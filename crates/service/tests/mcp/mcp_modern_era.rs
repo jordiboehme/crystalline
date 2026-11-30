@@ -561,8 +561,9 @@ async fn every_operation_the_caching_must_names_carries_its_hints_over_stdio() {
 /// advertised, and its job is to fail if the hints are ever emitted
 /// unconditionally instead of for the peers the revision defines them for. They are 2026-07-28 wire shape,
 /// so emitting them to a 2025-11-25 client would be inventing a shape that
-/// revision has no field for. rmcp strips `resultType` itself below the era
-/// (`handler/server.rs:246-260`); the other two are our own gate.
+/// revision has no field for. rmcp strips all three itself below the era since 3.12.0
+/// (`handler/server.rs`, `strip_cache_hints_for_legacy_peer`; before that only
+/// `resultType`), and our own gate withholds them too, belt and braces.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legacy_peer_on_the_same_binary_is_handed_none_of_it() {
     let h = Harness::new().await;
