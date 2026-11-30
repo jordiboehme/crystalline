@@ -33,9 +33,9 @@ crystalline-remote = { path = "crates/remote" }
 crystalline-rest = { path = "crates/rest" }
 crystalline-service = { path = "crates/service" }
 
-clap = { version = "4.6.7", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["full"] }
-rmcp = "3.11.0"
+rmcp = "3.12.0"
 turso = "0.8.3"
 # The allocator turso installs as the global one (its default `mimalloc`
 # feature), reached directly only for `mi_collect` on the read connections'
@@ -80,8 +80,8 @@ sqlx = { version = "0.9.1", default-features = false, features = [
 ] }
 pgvector = { version = "0.4.2", default-features = false, features = ["sqlx"] }
 notify = "9.0.0"
-interprocess = "2.4.7"
-sha2 = "0.11.1"
+interprocess = "2.4.11"
+sha2 = "0.11.3"
 # The webhook signature (`crystalline_core::automation::webhook_signature`):
 # HMAC-SHA256 over the same sha2 line.
 hmac = "0.13.0"
@@ -93,7 +93,7 @@ minisign = "0.10.0"
 # The date library behind crystalline_core::time from 0.34.0 on: no serde
 # (every date goes through a named adapter), no system time zone and no tz
 # database. Only crystalline-core names it.
-jiff = { version = "1.0.1", default-features = false, features = ["std"] }
+jiff = { version = "1.0.3", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 # The span-preserving JSONC editor install uses on harness files it shares
@@ -122,7 +122,7 @@ unicode-normalization = "0.1.26"
 # Cheaply cloned byte buffers for the collab broadcast fan-out; also the shape
 # axum's WebSocket binary frames take, so a frame crosses the seam without a
 # copy. Already in the graph through axum and tokio.
-bytes = "1.12.1"
+bytes = "1.12.2"
 # Dev-only: a WebSocket client to drive the collab session tests against the
 # real server socket.
 tokio-tungstenite = "0.30.0"
@@ -141,20 +141,20 @@ time = { version = "0.3.55", default-features = false }
 tower-service = "0.3.3"
 libc = "0.2.191"
 serde_yaml_ng = "0.10.0"
-toml = "1.1.8"
+toml = "1.2.3"
 async-trait = "0.1.92"
 uuid = { version = "1.29.0", features = ["v4"] }
 thiserror = "2.0.21"
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 etcetera = "0.11.0"
-walkdir = "2.5.0"
+walkdir = "2.5.1"
 # Canonicalizes without adding (and, on Windows, while stripping) a `\\?\`
 # verbatim prefix, so two paths naming the same file converge on one shape
 # instead of a plain `std::fs::canonicalize` call introducing a new mismatch
 # of its own (crates/cli's doctor, matching a verify finding back to a file
 # a separate walk of "the same" root already found).
 dunce = "1.0.5"
-globset = "0.4.21"
+globset = "0.4.22"
 schemars = "1.2.3"
 futures = "0.3.34"
 tracing = "0.1.44"
@@ -181,9 +181,9 @@ zeroize = "1.9.1"
 # reqwest's rustls; the feature set below is exactly what rustls enables, so no
 # new C build appears. Never the `rsa` crate: deny.toml ignores the Marvin
 # advisory on the ground that Crystalline never signs through it.
-aws-lc-rs = { version = "=1.18.2", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 # PEM decoding of the App private key (PKCS#1 and PKCS#8); already in the graph.
-rustls-pki-types = { version = "=1.15.1", features = ["std"] }
+rustls-pki-types = { version = "=1.16.0", features = ["std"] }
 # Percent-decoding for the MCP `resources/read` uri (crates/service). Already
 # in the graph through axum and url; named directly because the MCP surface
 # decodes an attachment uri itself, with no extractor doing it on the way in.
@@ -211,7 +211,7 @@ getrandom = "0.4.3"
 # Default features drag aes, bzip2, lzma, ppmd, zstd and xz in; the archives
 # this reads and writes are deflate only, and flate2 is already in the graph
 # through crates/remote, so the lean deflate backend is the whole need.
-zip = { version = "9.1.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 # The Fluid web bundle, compiled into the binary (crates/service, behind the
 # `fluid-ui` feature). This crate has no default features, and all three named
