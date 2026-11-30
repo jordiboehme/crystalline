@@ -607,9 +607,10 @@ async fn the_wire_format_baseline_the_conformance_tasks_measure_against() {
     // the reason is the assertion rather than an omission. SEP-2549's hints
     // (`ttlMs`, `cacheScope`) and SEP-2322's `resultType` are 2026-07-28 wire
     // shape, and this is a 2025-06-18 session: rmcp strips `resultType` for a
-    // peer below the era (`handler/server.rs:246-260`) and our own
-    // `CacheHinted` gate withholds the other two on the same test
-    // (`RequestContext::protocol_version()`). Emitting them here would be
+    // peer below the era and, since rmcp 3.12.0, so do `ttlMs` and `cacheScope`
+    // (`handler/server.rs`, `strip_cache_hints_for_legacy_peer`); our own
+    // `CacheHinted` gate withholds all of them on the same test
+    // (`RequestContext::protocol_version()`), belt and braces. Emitting them here would be
     // inventing wire shape for a revision that has none, so these five stay
     // absent for the whole program. Advertising the era added a **new**
     // modern-peer leg below rather than moving these lines, which is what that

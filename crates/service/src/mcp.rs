@@ -657,6 +657,15 @@ fn disclosure_yes(answer: &Value) -> bool {
 /// Attach the SEP-2549 caching hints a modern peer is owed, and nothing to a
 /// legacy one.
 ///
+/// **The legacy half is belt and braces since rmcp 3.12.0.** The handler there
+/// strips `resultType`, `ttlMs` and `cacheScope` from every result for a peer
+/// below the era (`handler/server.rs`, `strip_cache_hints_for_legacy_peer`,
+/// rust-sdk #1470), on the same version test as [`peer_gets_cache_hints`]. Up to
+/// 3.11.0 it stripped only `resultType` and this gate withheld the other two on
+/// its own. The gate stays: it costs a comparison, keeps the hints off the
+/// wire if a future rmcp narrows its strip, and the tests that pin the legacy
+/// shape cannot tell the two apart.
+///
 /// **The obligation, quoted, because six operations is not five call sites.**
 /// `/server/utilities/caching`: "Servers MUST include caching hints on results
 /// with `resultType: "complete"` returned by the following operations:
