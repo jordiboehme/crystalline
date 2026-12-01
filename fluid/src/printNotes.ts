@@ -2,8 +2,9 @@
  * A Reflection page on paper: its open threads as numbered notes at the end,
  * and a small number at the end of each thread's quote in the text.
  *
- * The numbers follow the page: sections in their order, and inside a section
- * the quotes by where they start. A thread on a whole section comes before
+ * The numbers follow the page: the threads on the whole page first, then
+ * sections in their order, and inside a section the quotes by where they
+ * start. A thread on a whole section comes before
  * the quotes in it; a thread whose words changed, or whose section is gone,
  * comes last, with a note and no number in the text. Resolved threads are
  * not printed.
@@ -18,7 +19,7 @@
 import type { AnchorState, ThreadView } from "./api/reflection";
 import { SKIP_ATTR, displayQuote } from "./reflectionQuotes";
 import type { SectionText } from "./reflectionText";
-import { TOP_SECTION, locateQuote } from "./reflectionText";
+import { PAGE_ANCHOR, TOP_SECTION, locateQuote } from "./reflectionText";
 
 /** One printed note. */
 export interface PrintNote {
@@ -46,6 +47,18 @@ export function printNotes(
   const keyed = threads
     .filter((thread) => thread.status === "open")
     .map((thread) => {
+      // A thread on the whole page: no section, no quote, always found,
+      // and numbered before every section.
+      if (thread.anchor.section === PAGE_ANCHOR) {
+        const state: AnchorState = "found";
+        return {
+          thread,
+          state,
+          quote: null,
+          heading: null,
+          order: [-1, -1] as const,
+        };
+      }
       const at = sections.findIndex(
         (s) => (s.id ?? s.heading) === thread.anchor.section,
       );

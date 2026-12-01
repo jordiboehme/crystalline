@@ -338,7 +338,7 @@ describe("comments on a reflection", () => {
     select(words, words, 5);
     expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
     expect(
-      screen.getByText("Select text in the page to comment on it."),
+      screen.getByRole("button", { name: "Comment on the page" }),
     ).toBeVisible();
   });
 
@@ -462,27 +462,150 @@ describe("comments on a reflection", () => {
     }
   });
 
-  it("shows a hint until something is selected, then the Comment button in its place", async () => {
+  it("always offers a comment on the page, and Comment beside it while something is selected", async () => {
     serve([]);
     renderApp("/d/eng/reflection/guides/deploying.md");
-    const hint = await screen.findByText(
-      "Select text in the page to comment on it.",
-    );
-    expect(hint).toBeVisible();
+    const page = await screen.findByRole("button", {
+      name: "Comment on the page",
+    });
+    expect(page).toBeVisible();
     expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
-    select(textNode("Deploys run"), textNode("Deploys run"), 6);
-    const button = screen.getByRole("button", { name: "Comment" });
-    expect(button).toBeVisible();
     expect(
       screen.queryByText("Select text in the page to comment on it."),
     ).toBeNull();
-    // A collapse on the page takes the button back to the hint.
+    select(textNode("Deploys run"), textNode("Deploys run"), 6);
+    expect(screen.getByRole("button", { name: "Comment" })).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Comment on the page" }),
+    ).toBeVisible();
+    // A collapse on the page takes Comment away; the page button stays.
     const caret = textNode("Deploys run");
     select(caret, caret, 0);
     expect(screen.queryByRole("button", { name: "Comment" })).toBeNull();
     expect(
-      screen.getByText("Select text in the page to comment on it."),
+      screen.getByRole("button", { name: "Comment on the page" }),
     ).toBeVisible();
+  });
+
+  it("comments on the whole page without a selection", async () => {
+    const opened = vi.fn((_path: string, _init?: RequestInit) =>
+      thread("t-00000001", {
+        anchor: {
+          section: "_page",
+          quote: null,
+          occurrence: 1,
+          state: "found",
+        },
+      }),
+    );
+    serve([], {
+      "/domains/eng/reflection/threads": (path, init) => opened(path, init),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Comment on the page" }),
+    );
+    const form = screen.getByRole("form", { name: "New comment" });
+    expect(within(form).getByText("On the page")).toBeVisible();
+    expect(within(form).queryByText(/cannot be pinned exactly/)).toBeNull();
+    expect(screen.getByRole("textbox", { name: "Your comment" })).toHaveFocus();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Your comment" }),
+      "Who is this for?",
+    );
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Comment" }),
+    );
+    await waitFor(() => {
+      expect(opened).toHaveBeenCalledTimes(1);
+    });
+    expect(bodyOf(opened.mock.calls[0]?.[1])).toEqual({
+      path: "guides/deploying.md",
+      section: "_page",
+      text: "Who is this for?",
+    });
+  });
+
+  it("drafts a comment on the page even while a passage is selected", async () => {
+    const opened = vi.fn((_path: string, _init?: RequestInit) =>
+      thread("t-00000001"),
+    );
+    serve([], {
+      "/domains/eng/reflection/threads": (path, init) => opened(path, init),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await screen.findByText("at");
+    select(textNode("Deploys run "), textNode(" night."), 6);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Comment on the page" }),
+    );
+    const form = screen.getByRole("form", { name: "New comment" });
+    expect(within(form).getByText("On the page")).toBeVisible();
+    expect(within(form).queryByText("Deploys run **at** night")).toBeNull();
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Your comment" }),
+      "General words.",
+    );
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Comment" }),
+    );
+    await waitFor(() => {
+      expect(opened).toHaveBeenCalledTimes(1);
+    });
+    expect(bodyOf(opened.mock.calls[0]?.[1])).toEqual({
+      path: "guides/deploying.md",
+      section: "_page",
+      text: "General words.",
+    });
+  });
+
+  it("returns focus to the page button when a comment on the page is cancelled", async () => {
+    serve([]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Comment on the page" }),
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form", { name: "New comment" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Comment on the page" }),
+    ).toHaveFocus();
+  });
+
+  it("shows a thread on the page first, says so on its card and paints nothing", async () => {
+    serve([
+      thread("t-00000001"),
+      thread("t-00000002", {
+        anchor: {
+          section: "_page",
+          quote: null,
+          occurrence: 1,
+          state: "found",
+        },
+        entries: [
+          {
+            at: "2026-09-30T10:00:00Z",
+            kind: "comment",
+            author: { name: "vera", agent: false },
+            text: "Who is this for?",
+          },
+        ],
+      }),
+    ]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await findOnScreen("Who is this for?");
+    const cards = screen.getAllByRole("article", { name: /^Thread on/ });
+    expect(cards.map((card) => card.id)).toEqual(["t-00000002", "t-00000001"]);
+    const page = cards[0] as HTMLElement;
+    expect(within(page).getByText("On the page")).toBeVisible();
+    expect(page).toHaveAccessibleName("Thread on the page");
+    expect(within(page).queryByText("Its section is gone.")).toBeNull();
+    expect(screen.queryByText("Not on the page any more")).toBeNull();
+    // Only the passage of the other thread is painted.
+    await waitFor(() => {
+      const ranges = registry.get(QUOTE_HIGHLIGHT)?.ranges ?? [];
+      expect(ranges.map((r) => r.toString())).toEqual(["Deploys run at night"]);
+    });
   });
 
   it("a thread whose passage was rewritten shows the old quote and says the text changed", async () => {
@@ -896,21 +1019,26 @@ describe("comments on a reflection", () => {
     );
   });
 
-  it("puts the Comment button under the Threads header and keeps the selection on press", async () => {
+  it("puts both buttons under the Threads header and keeps the selection on press", async () => {
     serve([]);
     renderApp("/d/eng/reflection/guides/deploying.md");
     const heading = await screen.findByRole("heading", { name: "Threads" });
     await screen.findByText("Deploys run");
     select(textNode("Deploys run"), textNode("Deploys run"), 6);
+    // The page button stays where it is; Comment comes in below it.
+    const page = screen.getByRole("button", { name: "Comment on the page" });
     const button = screen.getByRole("button", { name: "Comment" });
-    expect(button.previousElementSibling).toBe(heading.parentElement);
-    const down = new MouseEvent("mousedown", {
-      bubbles: true,
-      cancelable: true,
-    });
-    button.dispatchEvent(down);
-    expect(down.defaultPrevented).toBe(true);
-    expect(window.getSelection()?.toString()).not.toBe("");
+    expect(page.previousElementSibling).toBe(heading.parentElement);
+    expect(button.previousElementSibling).toBe(page);
+    for (const pressed of [button, page]) {
+      const down = new MouseEvent("mousedown", {
+        bubbles: true,
+        cancelable: true,
+      });
+      pressed.dispatchEvent(down);
+      expect(down.defaultPrevented).toBe(true);
+      expect(window.getSelection()?.toString()).not.toBe("");
+    }
   });
 
   it("paints the thread under the pointer a second time, and clears it all on leaving", async () => {
@@ -1483,7 +1611,7 @@ describe("comments on a reflection", () => {
     expect(await screen.findByText("Other words.")).toBeVisible();
     expect(screen.queryByRole("form", { name: "New comment" })).toBeNull();
     expect(
-      screen.getByText("Select text in the page to comment on it."),
+      screen.getByRole("button", { name: "Comment on the page" }),
     ).toBeVisible();
     // And back on the first page the words are gone too.
     await userEvent.click(
@@ -2372,6 +2500,47 @@ describe("threads on a narrow screen", () => {
     });
   });
 
+  it("comments on the page from the sheet", async () => {
+    const opened = vi.fn((_path: string, _init?: RequestInit) =>
+      thread("t-00000002", {
+        anchor: {
+          section: "_page",
+          quote: null,
+          occurrence: 1,
+          state: "found",
+        },
+      }),
+    );
+    serve([thread("t-00000001")], {
+      "/domains/eng/reflection/threads": (path, init) => opened(path, init),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await userEvent.click(
+      await screen.findByRole("button", { name: "Show 1 thread" }),
+    );
+    const sheet = await screen.findByRole("dialog", { name: "Threads" });
+    await userEvent.click(
+      within(sheet).getByRole("button", { name: "Comment on the page" }),
+    );
+    const form = within(sheet).getByRole("form", { name: "New comment" });
+    expect(within(form).getByText("On the page")).toBeVisible();
+    await userEvent.type(
+      within(form).getByRole("textbox", { name: "Your comment" }),
+      "Who is this for?",
+    );
+    await userEvent.click(
+      within(form).getByRole("button", { name: "Comment" }),
+    );
+    await waitFor(() => {
+      expect(opened).toHaveBeenCalledTimes(1);
+    });
+    expect(bodyOf(opened.mock.calls[0]?.[1])).toEqual({
+      path: "guides/deploying.md",
+      section: "_page",
+      text: "Who is this for?",
+    });
+  });
+
   it("drops an answer that landed while the sheet was shut", async () => {
     let land: (value: unknown) => void = () => undefined;
     serve([thread("t-00000001")], {
@@ -2561,8 +2730,8 @@ describe("threads on a narrow screen", () => {
     // everything outside it.
     const status = within(sheet).getByRole("status");
     expect(
-      within(sheet).queryByText("Select text in the page to comment on it."),
-    ).toBeNull();
+      within(sheet).getByRole("button", { name: "Comment on the page" }),
+    ).toBeVisible();
     await userEvent.click(
       within(sheet).getByRole("button", { name: "Comment" }),
     );
@@ -2738,6 +2907,41 @@ describe("threads on paper", () => {
     const after = pageText("Deploys run at night, after").node;
     expect(after).toBe(before);
     expect(after.data).toBe(words);
+  });
+
+  it("prints a thread on the page as the first note, with no number in the text", async () => {
+    const page = thread("t-00000004", {
+      anchor: { section: "_page", quote: null, occurrence: 1, state: "found" },
+      entries: [
+        {
+          at: "2026-09-30T10:00:00Z",
+          kind: "comment",
+          author: { name: "vera", agent: false },
+          text: "Who is this for?",
+        },
+      ],
+    });
+    serve([thread("t-00000001"), page]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await waitFor(() => {
+      expect(registry.get(QUOTE_HIGHLIGHT)?.ranges).toHaveLength(1);
+    });
+    act(() => {
+      window.dispatchEvent(new Event("beforeprint"));
+    });
+    const marks = [...document.querySelectorAll<HTMLElement>(".print-marker")];
+    expect(marks.map((mark) => mark.textContent)).toEqual(["2"]);
+    const notes = document.querySelector<HTMLElement>(
+      'section[aria-label="Notes"]',
+    );
+    const items = [...(notes?.querySelectorAll("li") ?? [])];
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent(/^1On the page\.vera/);
+    expect(items[0]).toHaveTextContent("Who is this for?");
+    expect(items[1]).toHaveTextContent(/^2Deploys run at night/);
+    act(() => {
+      window.dispatchEvent(new Event("afterprint"));
+    });
   });
 
   /** A range's boundaries and words, to compare one moment with another. */

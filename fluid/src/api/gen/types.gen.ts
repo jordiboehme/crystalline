@@ -2539,13 +2539,15 @@ export type OpenThreadBody = {
      */
     path: string;
     /**
-     * The exact passage, when the thread is about one.
+     * The exact passage, when the thread is about one. A thread on the
+     * whole page takes none.
      */
     quote?: string | null;
     /**
-     * The section the thread is about: its id, or its heading text.
+     * The section the thread is about: its id, or its heading text. Leave
+     * it out, or send `_page`, for a thread on the whole page.
      */
-    section: string;
+    section?: string | null;
     /**
      * The first entry.
      */
@@ -7654,7 +7656,7 @@ export type GetReflectQueueError = GetReflectQueueErrors[keyof GetReflectQueueEr
 
 export type GetReflectQueueResponses = {
     /**
-     * ReflectQueue. `kind` is `feedback` (`what`: `new`, `changed`, `removed`), `update` (`source_changed`, `source_retired`, `source_missing`, `unreflected`, `off_structure`, `pact_changed`) or `review` (`thread`, with `thread`, the thread's id, and, when its opening comment is a conventional comment, `label` and `blocking`; a blocking thread comes first among the threads of its section). `sources`, an `unreflected` item's `folder` and `engrams`, and an `engram_attachment` item's `targets` are absent for a caller who cannot read engrams. The MCP `reflect` tool answers the same shape with `scope: { domains, kinds }` in place of `domain` and a `domain` member on each row; its `scope` may carry `unreadable`, the names of the domains whose queue could not be read, and `pending`, the names of the domains whose Reflection waits for engrams to leave `reflections/`. An update item's `what` may also be `asset_missing` (per section, with `assets`), `engram_attachment` (per section, with `targets`), `asset_unreferenced` (`path` empty, with `asset`) or `host_moved` (`path` empty, one per domain, after the domain moved to this instance on a shared database and this disk lacks files the previous host wrote: `only_elsewhere` is `{ previous_host, engrams, attachments, pages, files }`, counts only, `previous_host` null when unknown), `source_unavailable` (one per page and domain that cannot be checked here, `section` null, with `source_domain`, `count`, `sections` and `note`) or `source_too_wide` (one per section that cites a domain fewer people may read than the page's domain, with `sources`, `note`, `question`, what a person is asked before they share it on purpose through `POST /domains/{domain}/reflection/disclose`, and `basis`, what that call carries back; only sources the caller may open count). A source in `sources` may carry `domain`, the local name of another domain than the page's. Sources in a domain the caller may not open are never named. A feedback item and an update item then carry `hidden_sources`, their count, and `note`, one plain sentence whatever their state. A feedback item keeps its own `what`; for update items such sources are always on the section's `source_changed` item, aged by its page. An `off_structure` item carries `structure`, the pact's globs, and `hint` when none of them fits any page; a `pact_changed` item carries `diff` and `sections`, the ids of the changed parts of the pact. A `page_pact_changed` item (a page pact on the page's chain changed, or its stored pact hash no longer matches) carries `pacts`, `chain`, `pact_hash_changed` and `diff`; an `owner_gone` item carries `owner`, `owner_is` (`missing` or `retired`) and `hint`; `link_retired` and `link_broken` (per section) carry `links`, the pages it links that are retired or gone. `stale` items (a page whose freshness ran out) are a run's and never in this queue. `changed_by_display` maps each login in an item's `changed_by` that has a display name other than itself to that name; absent when none has.
+     * ReflectQueue. `kind` is `feedback` (`what`: `new`, `changed`, `removed`), `update` (`source_changed`, `source_retired`, `source_missing`, `unreflected`, `off_structure`, `pact_changed`) or `review` (`thread`, with `thread`, the thread's id, and, when its opening comment is a conventional comment, `label` and `blocking`; a blocking thread comes first among the threads of its section; a thread on the whole page has `section` `_page` and an empty `heading`, and comes before the page's other items). `sources`, an `unreflected` item's `folder` and `engrams`, and an `engram_attachment` item's `targets` are absent for a caller who cannot read engrams. The MCP `reflect` tool answers the same shape with `scope: { domains, kinds }` in place of `domain` and a `domain` member on each row; its `scope` may carry `unreadable`, the names of the domains whose queue could not be read, and `pending`, the names of the domains whose Reflection waits for engrams to leave `reflections/`. An update item's `what` may also be `asset_missing` (per section, with `assets`), `engram_attachment` (per section, with `targets`), `asset_unreferenced` (`path` empty, with `asset`) or `host_moved` (`path` empty, one per domain, after the domain moved to this instance on a shared database and this disk lacks files the previous host wrote: `only_elsewhere` is `{ previous_host, engrams, attachments, pages, files }`, counts only, `previous_host` null when unknown), `source_unavailable` (one per page and domain that cannot be checked here, `section` null, with `source_domain`, `count`, `sections` and `note`) or `source_too_wide` (one per section that cites a domain fewer people may read than the page's domain, with `sources`, `note`, `question`, what a person is asked before they share it on purpose through `POST /domains/{domain}/reflection/disclose`, and `basis`, what that call carries back; only sources the caller may open count). A source in `sources` may carry `domain`, the local name of another domain than the page's. Sources in a domain the caller may not open are never named. A feedback item and an update item then carry `hidden_sources`, their count, and `note`, one plain sentence whatever their state. A feedback item keeps its own `what`; for update items such sources are always on the section's `source_changed` item, aged by its page. An `off_structure` item carries `structure`, the pact's globs, and `hint` when none of them fits any page; a `pact_changed` item carries `diff` and `sections`, the ids of the changed parts of the pact. A `page_pact_changed` item (a page pact on the page's chain changed, or its stored pact hash no longer matches) carries `pacts`, `chain`, `pact_hash_changed` and `diff`; an `owner_gone` item carries `owner`, `owner_is` (`missing` or `retired`) and `hint`; `link_retired` and `link_broken` (per section) carry `links`, the pages it links that are retired or gone. `stale` items (a page whose freshness ran out) are a run's and never in this queue. `changed_by_display` maps each login in an item's `changed_by` that has a display name other than itself to that name; absent when none has.
      */
     200: {
         [key: string]: unknown;
@@ -7968,7 +7970,7 @@ export type ListReflectionThreadsError = ListReflectionThreadsErrors[keyof ListR
 
 export type ListReflectionThreadsResponses = {
     /**
-     * `{ threads: [ThreadView] }`, oldest first. A thread's `anchor.section` is the section's id, or its heading text for a heading with no id yet; `anchor.state` is `found`, `text_changed` or `section_gone`; `waiting_on` is `agent` when the last entry is a person's and `people` when it is an agent's; `age_secs` counts from the last entry. A person's `author` carries `display`, the account's display name, when it has one other than its login.
+     * `{ threads: [ThreadView] }`, oldest first. A thread's `anchor.section` is the section's id, its heading text for a heading with no id yet, or `_page` for a thread on the whole page; `anchor.state` is `found`, `text_changed` or `section_gone` (always `found` for `_page`); `waiting_on` is `agent` when the last entry is a person's and `people` when it is an agent's; `age_secs` counts from the last entry. A person's `author` carries `display`, the account's display name, when it has one other than its login.
      */
     200: {
         [key: string]: unknown;
@@ -8007,7 +8009,7 @@ export type OpenReflectionThreadErrors = {
      */
     409: ProblemDetail;
     /**
-     * An unknown section, a quote the section does not hold, or an empty text.
+     * An unknown section, a quote the section does not hold, a quote on a thread on the whole page, or an empty text.
      */
     422: ProblemDetail;
 };
@@ -8016,7 +8018,7 @@ export type OpenReflectionThreadError = OpenReflectionThreadErrors[keyof OpenRef
 
 export type OpenReflectionThreadResponses = {
     /**
-     * The new thread as a ThreadView; its `anchor.section` is the section's id, or its heading text for a heading with no id yet.
+     * The new thread as a ThreadView; its `anchor.section` is the section's id, its heading text for a heading with no id yet, or `_page` for a thread on the whole page.
      */
     201: {
         [key: string]: unknown;
@@ -8072,7 +8074,7 @@ export type StepReflectionThreadError = StepReflectionThreadErrors[keyof StepRef
 
 export type StepReflectionThreadResponses = {
     /**
-     * The thread as a ThreadView after the step; its `anchor.section` is the section's id, or its heading text for a heading with no id yet.
+     * The thread as a ThreadView after the step; its `anchor.section` is the section's id, its heading text for a heading with no id yet, or `_page` for a thread on the whole page.
      */
     200: {
         [key: string]: unknown;
