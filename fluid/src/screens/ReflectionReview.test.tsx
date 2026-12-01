@@ -230,6 +230,12 @@ describe("the review screen", () => {
       ...thread("t-00000004", "agent", 120, "Who is this for?"),
       anchor: { section: "_page", quote: null, occurrence: 1, state: "found" },
     };
+    // A thread on the intro has no heading either, and must not pass for
+    // the page thread.
+    const intro = {
+      ...thread("t-00000005", "agent", 60, "Is the intro still true?"),
+      anchor: { section: "_top", quote: null, occurrence: 1, state: "found" },
+    };
     const queue = {
       ...REVIEW.queue,
       total: 1,
@@ -250,7 +256,11 @@ describe("the review screen", () => {
     serve({
       ...REVIEW,
       waiting_for_the_agent: [
-        { path: "guides/deploying.md", title: "Deploying", threads: [page] },
+        {
+          path: "guides/deploying.md",
+          title: "Deploying",
+          threads: [page, intro],
+        },
       ],
       queue,
     });
@@ -262,6 +272,13 @@ describe("the review screen", () => {
       name: "Thread on the page",
     });
     expect(within(card).getByText("On the page")).toBeVisible();
+    const introCard = within(agent).getByRole("article", {
+      name: "Thread on the introduction",
+    });
+    expect(
+      within(introCard).getByText("Is the intro still true?"),
+    ).toBeVisible();
+    expect(within(introCard).queryByText("On the page")).toBeNull();
     expect(within(card).getByText("Who is this for?")).toBeVisible();
     expect(
       within(card).getByRole("link", { name: "2 minutes ago" }),

@@ -421,6 +421,32 @@ export function effectiveAnchor(
     : "found";
 }
 
+/**
+ * A thread card's accessible name: where the thread sits, in words that
+ * tell the page, the intro and a gone section apart, as the list does (the
+ * page thread says "On the page", a gone section's thread stands under "Not
+ * on the page any more").
+ */
+function threadName(
+  thread: ThreadView,
+  heading: string | null,
+  state: AnchorState,
+): string {
+  if (thread.anchor.section === PAGE_ANCHOR) {
+    return "Thread on the page";
+  }
+  if (state === "section_gone") {
+    return "Thread on a removed section";
+  }
+  if (heading !== null) {
+    return `Thread on ${heading}`;
+  }
+  // The review screen knows no headings: only the intro is named there.
+  return thread.anchor.section === TOP_SECTION
+    ? "Thread on the introduction"
+    : "Thread on a section";
+}
+
 /** The heading a thread is shown under, or null for the intro and the page. */
 function headingOf(
   thread: ThreadView,
@@ -602,7 +628,7 @@ export function ThreadCard({
       // Focusable by script only: a tap on its quote in the text, or the
       // sheet opening at it, puts the keyboard here.
       tabIndex={-1}
-      aria-label={`Thread on ${heading ?? "the page"}`}
+      aria-label={threadName(thread, heading, state)}
       className="flex flex-col gap-3 text-sm outline-none"
     >
       {quote !== null && (
