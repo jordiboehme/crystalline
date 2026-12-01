@@ -781,6 +781,22 @@ mod tests {
     /// 3.5): the chain run, the readable domains searched, only what new
     /// information requires changed, every source named, owned pages created
     /// with `owner`, retired and never deleted, and `reconciled` recorded
+    /// Step 1 asks `reflect` for stale pages itself. The due count always
+    /// includes stale pages, but the tool hands them out by default only to a
+    /// session the server recognises as a run, so a custom runner on an
+    /// account token without the run headers never got them (an incident on
+    /// 2026-12-01).
+    #[test]
+    fn the_reflect_prompt_asks_for_stale_items_itself() {
+        let prompt = headless_prompt(Loop::Reflect, "work", 7, false);
+        let step = prompt
+            .lines()
+            .find(|line| line.starts_with("1. Call `reflect`"))
+            .expect("step 1 calls reflect");
+        assert!(step.contains("stale: true"), "{step}");
+        assert!(step.contains("\"work\""), "{step}");
+    }
+
     /// with the item's version, owned pages first and the owner last, each
     /// page one item toward the cap.
     #[test]
