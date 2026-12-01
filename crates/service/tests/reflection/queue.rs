@@ -614,6 +614,56 @@ async fn a_thread_on_a_heading_without_an_id_joins_that_sections_group() {
     assert_eq!(waiting["anchor"]["state"], "found", "{review}");
 }
 
+/// A person's thread on the whole page is a review item with the section
+/// `_page` and no heading, and comes before the page's section threads,
+/// even when those are older.
+#[tokio::test]
+async fn a_thread_on_the_whole_page_comes_before_the_pages_section_threads() {
+    let fx = curated(&[]).await;
+    let thread = |section: Option<&str>, text: &str| DiscussParams {
+        domain: "eng".into(),
+        path: Some("guides/deploying.md".into()),
+        section: section.map(str::to_string),
+        text: Some(text.into()),
+        ..Default::default()
+    };
+    fx.engine
+        .discuss(&thread(Some("Rollback"), "Still the script?"), &person())
+        .await
+        .unwrap();
+    let page = fx
+        .engine
+        .discuss(&thread(None, "question: who reads this page?"), &person())
+        .await
+        .unwrap();
+    assert_eq!(page["anchor"]["section"], "_page", "{page}");
+    let queue = fx
+        .engine
+        .reflect(&ReflectParams::default(), &agent())
+        .await
+        .unwrap();
+    assert_eq!(
+        rows(&queue),
+        [
+            ("review".into(), "thread".into(), String::new()),
+            ("review".into(), "thread".into(), "Rollback".into()),
+        ],
+        "{queue}"
+    );
+    assert_eq!(queue["queue"][0]["section"], "_page", "{queue}");
+    assert_eq!(queue["queue"][0]["thread"], page["id"], "{queue}");
+    let review = fx.engine.reflection_review("eng", &agent()).await.unwrap();
+    let waiting = &review["waiting_for_the_agent"][0]["threads"];
+    assert!(
+        waiting
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["anchor"]["section"] == "_page" && t["anchor"]["state"] == "found"),
+        "{review}"
+    );
+}
+
 #[tokio::test]
 async fn an_answered_feedback_item_waits_while_its_thread_is_open() {
     let fx = curated(&[]).await;

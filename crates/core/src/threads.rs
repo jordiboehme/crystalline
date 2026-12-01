@@ -8,6 +8,14 @@
 
 use serde::{Deserialize, Serialize};
 
+/// The reserved section key of a thread on the whole page. It is stored as
+/// `section: _page`, a [`SectionRef::Id`], so the thread file keeps its
+/// format. Real section ids are 8 hex digits and the intro is `_top`, so it
+/// names no section. A page thread has no quote, and its anchor is always
+/// found ([`resolve_anchor`]). A server that does not know the key reads it
+/// as a section that is gone and shows the thread at the top of the page.
+pub const PAGE_ANCHOR: &str = "_page";
+
 /// How an anchor names its section.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SectionRef {
@@ -33,14 +41,20 @@ impl SectionRef {
             SectionRef::Id(key) | SectionRef::Heading(key) => key,
         }
     }
+
+    /// Whether this names the whole page ([`PAGE_ANCHOR`]) and no section.
+    pub fn is_page(&self) -> bool {
+        self.id() == Some(PAGE_ANCHOR)
+    }
 }
 
 /// Where a thread is anchored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Anchor {
-    /// The section.
+    /// The section, or [`PAGE_ANCHOR`] for the whole page.
     pub section: SectionRef,
-    /// The quoted passage; `None` for the whole section.
+    /// The quoted passage; `None` for the whole section. Always `None` on a
+    /// page thread.
     pub quote: Option<String>,
     /// Which occurrence of the quote in the section, 1-based.
     pub occurrence: u32,
@@ -577,7 +591,9 @@ fn with_section(yaml: &str, meta: &Meta, id: &str) -> Option<String> {
 /// Where an anchor stands in its document now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnchorState {
-    /// The passage is there; byte offsets within the section's text.
+    /// The passage is there; byte offsets within the section's text. For a
+    /// page thread ([`PAGE_ANCHOR`]) both are 0: it names no section, so
+    /// there is no section text to slice.
     Found { start: usize, end: usize },
     /// The section is there, the passage is not.
     TextChanged,
@@ -597,11 +613,17 @@ impl AnchorState {
 }
 
 /// Resolve an anchor. `section_text` is the target's lookup: the text of
-/// the section an anchor names, or `None` when it is gone.
+/// the section an anchor names, or `None` when it is gone. A page thread
+/// ([`PAGE_ANCHOR`]) is answered here, before the lookup: it is always
+/// found, at `0..0`, whatever its quote, and the lookup is never asked for
+/// `_page`.
 pub fn resolve_anchor(
     anchor: &Anchor,
     section_text: &dyn Fn(&SectionRef) -> Option<String>,
 ) -> AnchorState {
+    if anchor.section.is_page() {
+        return AnchorState::Found { start: 0, end: 0 };
+    }
     let Some(text) = section_text(&anchor.section) else {
         return AnchorState::SectionGone;
     };
@@ -1079,6 +1101,47 @@ mod tests {
             resolve_anchor(&whole, &lookup),
             AnchorState::Found { .. }
         ));
+    }
+
+    #[test]
+    fn a_page_anchor_is_always_found_and_never_asks_the_lookup() {
+        let page = Anchor {
+            section: SectionRef::Id(PAGE_ANCHOR.into()),
+            quote: None,
+            occurrence: 1,
+        };
+        assert!(page.section.is_page());
+        assert!(!SectionRef::Heading(PAGE_ANCHOR.into()).is_page());
+        let asked = std::cell::Cell::new(false);
+        let lookup = |_: &SectionRef| {
+            asked.set(true);
+            None
+        };
+        assert_eq!(
+            resolve_anchor(&page, &lookup),
+            AnchorState::Found { start: 0, end: 0 }
+        );
+        assert!(!asked.get(), "the lookup is not asked for the page");
+        let quoted = Anchor {
+            quote: Some("gone".into()),
+            ..page.clone()
+        };
+        assert_eq!(
+            resolve_anchor(&quoted, &lookup).as_str(),
+            "found",
+            "never text_changed"
+        );
+        let thread = Thread {
+            anchor: page.clone(),
+            ..thread(None, 1)
+        };
+        let file = open_thread("", &thread);
+        assert!(file.contains("section: _page"), "{file}");
+        assert_eq!(
+            parse_threads(&file)[0].anchor,
+            page,
+            "the format reads it back"
+        );
     }
 
     /// A thread anchored by heading moves onto the section's id once the

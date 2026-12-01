@@ -647,6 +647,37 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
         groups.push(group);
     }
     groups.extend(stale);
+    // A page's threads on the whole page come before the page's other
+    // groups of the same part, after its feedback (the engine's own rule).
+    let mut placed: Vec<Group> = Vec::with_capacity(groups.len());
+    for group in groups {
+        let on_page = group
+            .key
+            .as_ref()
+            .is_some_and(|(_, _, section)| section == crystalline_core::threads::PAGE_ANCHOR);
+        let same_page = |g: &Group| {
+            g.part == group.part
+                && g.path == group.path
+                && text(&g.rows[0], "domain") == text(&group.rows[0], "domain")
+        };
+        let first_of_page = on_page
+            .then(|| {
+                let after = placed
+                    .iter()
+                    .rposition(|g| same_page(g) && is(g, "kind", "feedback"))
+                    .map_or(0, |at| at + 1);
+                placed[after..]
+                    .iter()
+                    .position(same_page)
+                    .map(|at| after + at)
+            })
+            .flatten();
+        match first_of_page {
+            Some(at) => placed.insert(at, group),
+            None => placed.push(group),
+        }
+    }
+    let groups = placed;
     let start = (page - 1).saturating_mul(limit);
     let queue: Vec<Value> = groups
         .into_iter()
@@ -710,6 +741,41 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    /// A page's threads on the whole page come before the page's other
+    /// groups, however old those are, but after its feedback, as the engine
+    /// ranks them.
+    #[test]
+    fn a_merged_page_thread_comes_before_the_pages_other_groups() {
+        let row = |kind: &str, what: &str, path: &str, section: &str, age: i64| json!({ "kind": kind, "what": what, "domain": "notes", "path": path, "section": section, "heading": "", "age_secs": age });
+        let local = Part {
+            source: None,
+            answer: json!({ "total": 5, "queue": [
+                row("feedback", "changed", "w.md", "s0", 400),
+                row("update", "link_broken", "w.md", "s1", 300),
+                row("review", "thread", "a.md", "s2", 200),
+                row("review", "thread", "w.md", "_page", 100),
+                row("review", "thread", "w.md", "_page", 50),
+            ] }),
+        };
+        let merged = merge_reflect(vec![local], 1, 10, &[]);
+        let order: Vec<(&str, &str)> = merged["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["path"].as_str().unwrap(), r["section"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("w.md", "s0"),
+                ("w.md", "_page"),
+                ("w.md", "_page"),
+                ("w.md", "s1"),
+                ("a.md", "s2")
+            ]
+        );
+    }
 
     /// Within one part a stale group comes before another group of the
     /// same age on the same page, as the engine ranks it
