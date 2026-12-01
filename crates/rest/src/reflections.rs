@@ -920,9 +920,11 @@ pub struct ThreadsQuery {
         (
             status = 200,
             description = "`{ threads: [ThreadView] }`, oldest first. A thread's \
-                           `anchor.section` is the section's id, or its heading \
-                           text for a heading with no id yet; `anchor.state` is \
-                           `found`, `text_changed` or `section_gone`; \
+                           `anchor.section` is the section's id, its heading \
+                           text for a heading with no id yet, or `_page` for a \
+                           thread on the whole page; `anchor.state` is \
+                           `found`, `text_changed` or `section_gone` (always \
+                           `found` for `_page`); \
                            `waiting_on` is `agent` when the last entry is a \
                            person's and `people` when it is an agent's; \
                            `age_secs` counts from the last entry. A person's \
@@ -980,9 +982,12 @@ pub async fn threads(
 pub struct OpenThreadBody {
     /// The reflection, its path inside reflections/.
     pub path: String,
-    /// The section the thread is about: its id, or its heading text.
-    pub section: String,
-    /// The exact passage, when the thread is about one.
+    /// The section the thread is about: its id, or its heading text. Leave
+    /// it out, or send `_page`, for a thread on the whole page.
+    #[serde(default)]
+    pub section: Option<String>,
+    /// The exact passage, when the thread is about one. A thread on the
+    /// whole page takes none.
     #[serde(default)]
     pub quote: Option<String>,
     /// Which occurrence of the quote, from 1.
@@ -998,17 +1003,20 @@ pub struct OpenThreadBody {
     path = "/api/v1/domains/{domain}/reflection/threads",
     tag = "reflection",
     operation_id = "open_reflection_thread",
-    summary = "Open a thread on a reflection's section.",
+    summary = "Open a thread on a reflection page, one of its sections or a passage.",
     description = "Reading and commenting are one level: `read` is enough. \
-                   The anonymous viewer reads threads and never writes one.",
+                   The anonymous viewer reads threads and never writes one. \
+                   Without `section`, or with `section` `_page`, the thread \
+                   is on the whole page and takes no `quote`.",
     params(("domain" = String, Path, description = "The domain.")),
     request_body = OpenThreadBody,
     responses(
         (
             status = 201,
             description = "The new thread as a ThreadView; its `anchor.section` \
-                           is the section's id, or its heading text for a \
-                           heading with no id yet.",
+                           is the section's id, its heading text for a \
+                           heading with no id yet, or `_page` for a thread on \
+                           the whole page.",
             body = Object,
             example = json!({ "id": "t-3f9a2c1b", "path": "guides/deploying.md",
                 "anchor": { "section": "7f3a9c2e", "quote": "at night",
@@ -1048,7 +1056,7 @@ pub struct OpenThreadBody {
         (
             status = 422,
             description = "An unknown section, a quote the section does not hold, \
-                           or an empty text.",
+                           a quote on a thread on the whole page, or an empty text.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -1066,7 +1074,7 @@ pub async fn open(
         domain,
         action: Some("open".into()),
         path: Some(body.path),
-        section: Some(body.section),
+        section: body.section,
         quote: body.quote,
         occurrence: body.occurrence,
         text: Some(body.text),
@@ -1113,8 +1121,9 @@ pub struct ThreadStepBody {
         (
             status = 200,
             description = "The thread as a ThreadView after the step; its \
-                           `anchor.section` is the section's id, or its heading \
-                           text for a heading with no id yet.",
+                           `anchor.section` is the section's id, its heading \
+                           text for a heading with no id yet, or `_page` for a \
+                           thread on the whole page.",
             body = Object,
             example = json!({ "id": "t-3f9a2c1b", "path": "guides/deploying.md",
                 "anchor": { "section": "7f3a9c2e", "quote": "at night",
@@ -1225,7 +1234,10 @@ pub struct QueueQuery {
                            (`thread`, with `thread`, the thread's id, and, \
                            when its opening comment is a conventional \
                            comment, `label` and `blocking`; a blocking thread \
-                           comes first among the threads of its section). \
+                           comes first among the threads of its section; a \
+                           thread on the whole page has `section` `_page` and \
+                           an empty `heading`, and comes before the page's \
+                           other items). \
                            `sources`, an `unreflected` item's \
                            `folder` and `engrams`, and an `engram_attachment` \
                            item's `targets` are absent for a caller who \

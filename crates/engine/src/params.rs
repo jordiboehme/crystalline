@@ -849,11 +849,13 @@ pub struct DiscussParams {
     /// the threads of every reflection.
     #[serde(default)]
     pub path: Option<String>,
-    /// open: the section the thread is about, by id or heading.
+    /// open: the section the thread is about, by id or heading. Omit it (or
+    /// pass `_page`) to open a thread on the whole page, with no quote.
     #[serde(default)]
     pub section: Option<String>,
     /// open: the exact passage the thread is about, quoted from the section.
-    /// Omit to discuss the whole section.
+    /// Omit to discuss the whole section. A thread on the whole page takes
+    /// none.
     #[serde(default)]
     pub quote: Option<String>,
     /// open: which occurrence of the quote in the section, counting from 1.
@@ -869,7 +871,8 @@ pub struct DiscussParams {
     pub text: Option<String>,
     /// open: this thread answers a person's change to the section (a feedback
     /// item from reflect) instead of settling it; the feedback item waits while
-    /// the thread is open. Needs curate access.
+    /// the thread is open. Needs curate access and a section: a thread on the
+    /// whole page answers no feedback.
     #[serde(default)]
     pub answers_feedback: bool,
     /// list: open (the default), resolved or all.

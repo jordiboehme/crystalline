@@ -1,13 +1,19 @@
 /**
- * The threads of one reflection, beside the page: comments anchored on a
- * passage, like familiar document comments.
+ * The threads of one reflection, beside the page: comments anchored on the
+ * whole page or on a passage, like familiar document comments.
  *
- * A comment is opened on what is selected on the page at the moment the
- * Comment button is pressed. Without a selection the column shows a hint in
- * the button's place; the button keeps the page's selection (its mousedown
- * is not allowed to take focus), and the anchor is computed from that
- * selection by `selectionAnchor`: a source quote with its occurrence, or the
- * section alone when the passage cannot be placed exactly.
+ * A comment is opened in one of two ways. "Comment on the page" is always
+ * there for whoever may comment: it opens a thread on the whole page
+ * (`PAGE_ANCHOR`), with no quote, and never reads the selection. "Comment"
+ * stands beside it while text is selected on the page: it opens a thread on
+ * what is selected at the moment it is pressed. That button keeps the
+ * page's selection (its mousedown is not allowed to take focus), and the
+ * anchor is computed from that selection by `selectionAnchor`: a source
+ * quote with its occurrence, or the section alone when the passage cannot
+ * be placed exactly.
+ *
+ * A thread on the whole page says "On the page" where a quote would be,
+ * paints nothing in the text, is always found and is listed first.
  *
  * A thread's quote is painted on the page while it is still there, judged
  * against the text on screen rather than trusted from the answer: the page
@@ -98,7 +104,7 @@ import { PageOutline } from "./PageOutline";
 import { SelectionBar } from "./SelectionBar";
 import { SELECTION_BAR_ATTR } from "./selectionBarMark";
 import type { SectionText } from "../reflectionText";
-import { TOP_SECTION, locateQuote } from "../reflectionText";
+import { PAGE_ANCHOR, TOP_SECTION, locateQuote } from "../reflectionText";
 import {
   BUTTON,
   Chip,
@@ -386,7 +392,10 @@ function sectionOf(
   key: string,
   sections: readonly SectionText[],
 ): SectionText | undefined {
-  return sections.find((s) => (s.id ?? s.heading) === key);
+  // The whole page is no section, even beside a heading that reads `_page`.
+  return key === PAGE_ANCHOR
+    ? undefined
+    : sections.find((s) => (s.id ?? s.heading) === key);
 }
 
 /** Where a thread stands on the text on screen. */
@@ -395,6 +404,10 @@ export function effectiveAnchor(
   thread: ThreadView,
   sections: readonly SectionText[],
 ): AnchorState {
+  // A thread on the whole page is always found, as the engine says.
+  if (thread.anchor.section === PAGE_ANCHOR) {
+    return "found";
+  }
   const section = sectionOf(thread.anchor.section, sections);
   if (section === undefined) {
     return "section_gone";
@@ -408,7 +421,7 @@ export function effectiveAnchor(
     : "found";
 }
 
-/** The heading a thread is shown under, or null for the intro. */
+/** The heading a thread is shown under, or null for the intro and the page. */
 function headingOf(
   thread: ThreadView,
   sections: readonly SectionText[],
@@ -567,7 +580,8 @@ export function ThreadCard({
   viewer?: string | null;
 }): ReactElement {
   const now = new Date();
-  const quote = quoteOf(thread.anchor.quote);
+  const onPage = thread.anchor.section === PAGE_ANCHOR;
+  const quote = onPage ? null : quoteOf(thread.anchor.quote);
   const opening = openingHead(thread);
   const cue = waitingWords(thread, viewer);
   const Icon = cue.answered ? Reply : Clock;
@@ -607,6 +621,12 @@ export function ThreadCard({
             {shownQuote(quote, thread.anchor.occurrence, source)}
           </span>
         </blockquote>
+      )}
+      {onPage && (
+        <p className="flex items-center gap-1.5 text-[12.5px] text-muted">
+          {opening !== null && <LabelIcon head={opening} size={13} alone />}
+          On the page
+        </p>
       )}
       {state === "text_changed" && (
         <p className="-mt-1 text-[12.5px] text-muted">The text changed.</p>
@@ -742,11 +762,15 @@ export function ReflectionThreads({
   // The thread a comment just opened, focused once the page lists it.
   const focusNew = useRef<string | null>(null);
   const commentButton = useRef<HTMLButtonElement | null>(null);
+  const pageButton = useRef<HTMLButtonElement | null>(null);
   const pillRef = useRef<HTMLButtonElement | null>(null);
   const threadsHeading = useRef<HTMLHeadingElement | null>(null);
   // Set when the form closes, so focus goes back to the button once it is
   // drawn again (or to the heading when the selection went with the send).
   const backToComment = useRef(false);
+  // The section the last form was drafted on, so focus goes back to the
+  // button that opened it.
+  const draftedOn = useRef<string | null>(null);
   // The painted quotes by thread, for a tap on one in the text.
   const painted = useRef(new Map<string, Range>());
   // The threads the column lists now, for a tap on a quote whose card a
@@ -781,7 +805,14 @@ export function ReflectionThreads({
   useEffect(() => {
     if (drafting === null && backToComment.current) {
       backToComment.current = false;
-      (commentButton.current ?? threadsHeading.current)?.focus();
+      // Back to the button the form came from: a comment on the page to
+      // its own button, a passage to Comment, or to the heading when the
+      // selection went with the send.
+      const from =
+        draftedOn.current === PAGE_ANCHOR
+          ? pageButton.current
+          : commentButton.current;
+      (from ?? threadsHeading.current)?.focus();
     }
   }, [drafting]);
 
@@ -1168,7 +1199,7 @@ export function ReflectionThreads({
           : {}),
         text,
       }),
-    onSuccess: (thread) => {
+    onSuccess: (thread, { anchor }) => {
       kept.store.delete(commentKey);
       kept.store.delete(commentLabelKey);
       kept.store.delete(`${commentLabelKey}-removed`);
@@ -1178,8 +1209,11 @@ export function ReflectionThreads({
       say("Comment posted.");
       backToComment.current = true;
       setDrafting(null);
-      setCaptured(null);
-      window.getSelection()?.removeAllRanges();
+      // A comment on the page leaves a selection in the text alone.
+      if (anchor.section !== PAGE_ANCHOR) {
+        setCaptured(null);
+        window.getSelection()?.removeAllRanges();
+      }
       void refresh();
     },
   });
@@ -1188,7 +1222,22 @@ export function ReflectionThreads({
   // what is selected now, or on what was when the selection was last heard.
   const startComment = (pressed: SelectionAnchor | null = null) => {
     comment.reset();
-    setDrafting(selectionNow() ?? captured ?? pressed);
+    const anchor = selectionNow() ?? captured ?? pressed;
+    draftedOn.current = anchor?.section ?? null;
+    setDrafting(anchor);
+  };
+
+  // "Comment on the page": a thread on the whole page. It never reads the
+  // selection, so a passage selected on the page does not move it.
+  const startPageComment = () => {
+    comment.reset();
+    draftedOn.current = PAGE_ANCHOR;
+    setDrafting({
+      section: PAGE_ANCHOR,
+      heading: "",
+      quote: null,
+      occurrence: null,
+    });
   };
 
   // The bar stands by a live selection in the page, for whoever may
@@ -1291,8 +1340,11 @@ export function ReflectionThreads({
     const key = item.state === "section_gone" ? "" : item.thread.anchor.section;
     bySection.set(key, [...(bySection.get(key) ?? []), item]);
   }
+  // The threads on the whole page first, then the page's sections in order.
   // Two id-less sections with one heading share a key; it is listed once.
-  const order = [...new Set([...sections.map((s) => s.id ?? s.heading), ""])];
+  const order = [
+    ...new Set([PAGE_ANCHOR, ...sections.map((s) => s.id ?? s.heading), ""]),
+  ];
 
   const heading = (
     <h2
@@ -1362,31 +1414,40 @@ export function ReflectionThreads({
         )}
       </div>
       <KeptComments domain={domain} path={path} />
-      {mayComment &&
-        drafting === null &&
-        (captured === null ? (
-          <p className="flex items-center gap-2.5 rounded-[10px] border border-dashed border-hair-strong px-3 py-2.5 text-[13px] text-muted">
-            <MessageSquarePlus aria-hidden size={16} className="shrink-0" />
-            Select text in the page to comment on it.
-          </p>
-        ) : (
-          <button
-            ref={commentButton}
-            type="button"
-            // Keep the page's selection: a press that took focus would
-            // collapse it before the click is handled.
-            onMouseDown={(event) => {
-              event.preventDefault();
-            }}
-            onClick={() => {
-              startComment();
-            }}
-            className={`flex items-center gap-2.5 rounded-[10px] border border-accent-300 bg-accent-50 px-3 py-2.5 text-left text-[13px] font-medium text-accent-800 hover:bg-accent-100 dark:border-accent-700 dark:bg-accent-400/10 dark:text-accent-200 dark:hover:bg-accent-400/20 ${FOCUS_RING}`}
-          >
-            <MessageSquarePlus aria-hidden size={16} className="shrink-0" />
-            Comment
-          </button>
-        ))}
+      {mayComment && drafting === null && (
+        <button
+          ref={pageButton}
+          type="button"
+          // Leave a selection on the page as it is: this button never reads
+          // it, and Comment stays there for it.
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
+          onClick={startPageComment}
+          className={`flex items-center gap-2.5 rounded-[10px] border border-hair-strong px-3 py-2.5 text-left text-[13px] font-medium text-ink hover:bg-sunken ${FOCUS_RING}`}
+        >
+          <MessageSquarePlus aria-hidden size={16} className="shrink-0" />
+          Comment on the page
+        </button>
+      )}
+      {mayComment && drafting === null && captured !== null && (
+        <button
+          ref={commentButton}
+          type="button"
+          // Keep the page's selection: a press that took focus would
+          // collapse it before the click is handled.
+          onMouseDown={(event) => {
+            event.preventDefault();
+          }}
+          onClick={() => {
+            startComment();
+          }}
+          className={`flex items-center gap-2.5 rounded-[10px] border border-accent-300 bg-accent-50 px-3 py-2.5 text-left text-[13px] font-medium text-accent-800 hover:bg-accent-100 dark:border-accent-700 dark:bg-accent-400/10 dark:text-accent-200 dark:hover:bg-accent-400/20 ${FOCUS_RING}`}
+        >
+          <MessageSquarePlus aria-hidden size={16} className="shrink-0" />
+          Comment
+        </button>
+      )}
       {showResolved && resolved.error && (
         <p role="alert" className={`text-sm ${ALERT}`}>
           {problemDetail(resolved.error)}
@@ -1606,7 +1667,8 @@ function CommentForm({
   const label = useLabel(COMMENT_LABEL_KEY, setText);
   const field = useId();
   const box = useRef<HTMLTextAreaElement | null>(null);
-  const quote = quoteOf(anchor.quote);
+  const onPage = anchor.section === PAGE_ANCHOR;
+  const quote = onPage ? null : quoteOf(anchor.quote);
   useEffect(() => {
     box.current?.focus();
   }, []);
@@ -1623,7 +1685,9 @@ function CommentForm({
         }
       }}
     >
-      {quote !== null ? (
+      {onPage ? (
+        <p className="text-caption">On the page</p>
+      ) : quote !== null ? (
         <blockquote className="border-l-2 border-(--mark-rule) py-px pl-2.5 text-[13px] text-ink-3">
           {shownQuote(quote, anchor.occurrence ?? 1, source)}
         </blockquote>

@@ -215,9 +215,31 @@ impl Engine {
         self.refuse_read_only_domain(domain, &crate::scope::Scope::Unrestricted)
             .await?;
         refuse_anonymous_comment(self, domain, caller)?;
-        let key = p.section.as_deref().ok_or_else(|| {
-            EngineError::Invalid("open needs `section`, an id or a heading".into())
-        })?;
+        // No section, or the reserved `_page`, is a thread on the whole
+        // page: it has no passage and belongs to no section's feedback.
+        let key = p
+            .section
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .unwrap_or(th::PAGE_ANCHOR);
+        let on_page = key == th::PAGE_ANCHOR;
+        if on_page {
+            if p.quote.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+                return Err(EngineError::Invalid(
+                    "a thread on the whole page has no quote: name the `section` the quote \
+                     is in, or leave the quote out to discuss the whole page"
+                        .into(),
+                ));
+            }
+            if p.answers_feedback {
+                return Err(EngineError::Invalid(
+                    "answers_feedback needs the `section` whose change the thread answers: \
+                     a feedback item belongs to a section, not to the whole page"
+                        .into(),
+                ));
+            }
+        }
         let text = p
             .text
             .as_deref()
@@ -240,7 +262,11 @@ impl Engine {
                 })?;
                 let sections = r::split_sections(&page);
                 let section = match r::resolve_section_key(&sections, key) {
-                    Ok(s) if s.id.as_deref() != Some(r::TOP_SECTION) || key == r::TOP_SECTION => s,
+                    // Checked before the lookup: `_page` names no section.
+                    _ if on_page => None,
+                    Ok(s) if s.id.as_deref() != Some(r::TOP_SECTION) || key == r::TOP_SECTION => {
+                        Some(s)
+                    }
                     Err(r::SectionKeyMiss::Ambiguous(headings)) => {
                         // Headings typed in a plain editor have no id until
                         // the page's next write through Crystalline.
@@ -291,14 +317,19 @@ impl Engine {
                 // rewrite would make a person's open editor stale), so the
                 // thread anchors on the heading instead; the write that
                 // later gives the section its id moves the thread onto it.
-                let section_ref = match &section.id {
-                    Some(id) => SectionRef::Id(id.clone()),
-                    None => SectionRef::Heading(section.heading.clone()),
+                let section_ref = match section {
+                    None => SectionRef::Id(th::PAGE_ANCHOR.to_string()),
+                    Some(r::Section { id: Some(id), .. }) => SectionRef::Id(id.clone()),
+                    Some(section) => SectionRef::Heading(section.heading.clone()),
                 };
                 let anchor = th::Anchor {
                     section: section_ref,
                     quote: p.quote.clone().filter(|q| !q.trim().is_empty()),
-                    occurrence: p.occurrence.unwrap_or(1).max(1),
+                    occurrence: if on_page {
+                        1
+                    } else {
+                        p.occurrence.unwrap_or(1).max(1)
+                    },
                 };
                 if let Some(quote) = anchor.quote.as_deref()
                     && !matches!(

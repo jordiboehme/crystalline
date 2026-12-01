@@ -225,6 +225,53 @@ describe("the review screen", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("shows a thread on the whole page as on the page, linked to the thread, never to a section", async () => {
+    const page = {
+      ...thread("t-00000004", "agent", 120, "Who is this for?"),
+      anchor: { section: "_page", quote: null, occurrence: 1, state: "found" },
+    };
+    const queue = {
+      ...REVIEW.queue,
+      total: 1,
+      count: 1,
+      queue: [
+        {
+          n: 1,
+          kind: "review",
+          what: "thread",
+          path: "guides/deploying.md",
+          section: "_page",
+          heading: "",
+          thread: "t-00000004",
+          age_secs: 120,
+        },
+      ],
+    };
+    serve({
+      ...REVIEW,
+      waiting_for_the_agent: [
+        { path: "guides/deploying.md", title: "Deploying", threads: [page] },
+      ],
+      queue,
+    });
+    renderApp("/d/eng/reflection/review");
+    const agent = await screen.findByRole("region", {
+      name: "Waiting for the agent",
+    });
+    const card = within(agent).getByRole("article", {
+      name: "Thread on the page",
+    });
+    expect(within(card).getByText("On the page")).toBeVisible();
+    expect(within(card).getByText("Who is this for?")).toBeVisible();
+    expect(
+      within(card).getByRole("link", { name: "2 minutes ago" }),
+    ).toHaveAttribute(
+      "href",
+      "/d/eng/reflection/guides/deploying.md#t-00000004",
+    );
+    expect(document.querySelector('a[href*="#s-_page"]')).toBeNull();
+  });
+
   it("links a thread to its place on the page and draws no page link for a row with no path", async () => {
     const queue = {
       ...REVIEW.queue,
