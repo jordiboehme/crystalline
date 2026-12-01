@@ -217,6 +217,9 @@ impl Engine {
         refuse_anonymous_comment(self, domain, caller)?;
         // No section, or the reserved `_page`, is a thread on the whole
         // page: it has no passage and belongs to no section's feedback.
+        // Known limit: a heading literally named `_page` with no id yet is
+        // read as the whole page here, so a quote in it is refused. It goes
+        // away once the heading gets its id on the next write.
         let key = p
             .section
             .as_deref()

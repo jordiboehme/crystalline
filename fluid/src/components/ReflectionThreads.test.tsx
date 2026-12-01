@@ -608,6 +608,81 @@ describe("comments on a reflection", () => {
     });
   });
 
+  it("names a thread on the page, on the intro and on a removed section apart", async () => {
+    const whole = (id: string, section: string, state: string, text: string) =>
+      thread(id, {
+        anchor: { section, quote: null, occurrence: 1, state },
+        entries: [
+          {
+            at: "2026-09-30T10:00:00Z",
+            kind: "comment",
+            author: { name: "vera", agent: false },
+            text,
+          },
+        ],
+      });
+    serve(
+      [
+        whole("t-00000001", "_top", "found", "Is the intro right?"),
+        whole("t-00000002", "_page", "found", "Who is this for?"),
+        whole("t-00000003", "0b1c2d3e", "section_gone", "Where did it go?"),
+      ],
+      {},
+      `# Deploying\n\nWhat this page is about.\n\n${MARKDOWN.slice("# Deploying\n\n".length)}`,
+    );
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    await findOnScreen("Who is this for?");
+    const names = screen
+      .getAllByRole("article", { name: /^Thread on/ })
+      .map((card) => [card.id, card.getAttribute("aria-label")]);
+    expect(Object.fromEntries(names)).toEqual({
+      "t-00000001": "Thread on the introduction",
+      "t-00000002": "Thread on the page",
+      "t-00000003": "Thread on a removed section",
+    });
+    expect(
+      screen.getAllByRole("article", { name: "Thread on the page" }),
+    ).toHaveLength(1);
+  });
+
+  it("puts the keyboard on the new thread after a comment on the page", async () => {
+    const page = thread("t-00000009", {
+      anchor: { section: "_page", quote: null, occurrence: 1, state: "found" },
+    });
+    let posted = false;
+    serve([], {
+      "/domains/eng/reflection/threads": () => {
+        posted = true;
+        return page;
+      },
+      "/domains/eng/reflections/guides/deploying.md": docWith(() =>
+        posted ? [page] : [],
+      ),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const button = await screen.findByRole("button", {
+      name: "Comment on the page",
+    });
+    await userEvent.click(button);
+    await userEvent.type(
+      screen.getByRole("textbox", { name: "Your comment" }),
+      "Who is this for?",
+    );
+    await userEvent.click(
+      within(screen.getByRole("form", { name: "New comment" })).getByRole(
+        "button",
+        { name: "Comment" },
+      ),
+    );
+    const card = await screen.findByRole("article", {
+      name: "Thread on the page",
+    });
+    await waitFor(() => {
+      expect(card).toHaveFocus();
+    });
+    expect(button).not.toHaveFocus();
+  });
+
   it("a thread whose passage was rewritten shows the old quote and says the text changed", async () => {
     // The server answered "found" before an agent rewrote the passage; the
     // text on screen no longer holds it, and that is what counts.
@@ -696,7 +771,9 @@ describe("comments on a reflection", () => {
     ]);
     renderApp("/d/eng/reflection/guides/deploying.md");
     expect(
-      await screen.findByRole("article", { name: "Thread on the page" }),
+      await screen.findByRole("article", {
+        name: "Thread on a removed section",
+      }),
     ).toBeVisible();
     expect(
       screen.getByRole("heading", { name: "Not on the page any more" }),
@@ -1159,7 +1236,7 @@ describe("comments on a reflection", () => {
       await screen.findByRole("heading", { name: "Not on the page any more" }),
     ).toBeVisible();
     expect(
-      screen.getByRole("article", { name: "Thread on the page" }),
+      screen.getByRole("article", { name: "Thread on a removed section" }),
     ).toBeVisible();
   });
 

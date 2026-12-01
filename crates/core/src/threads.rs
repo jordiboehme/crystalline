@@ -13,8 +13,42 @@ use serde::{Deserialize, Serialize};
 /// format. Real section ids are 8 hex digits and the intro is `_top`, so it
 /// names no section. A page thread has no quote, and its anchor is always
 /// found ([`resolve_anchor`]). A server that does not know the key reads it
-/// as a section that is gone and shows the thread at the top of the page.
+/// as a section that is gone: an older Fluid lists the thread last, under
+/// the threads whose section is gone.
 pub const PAGE_ANCHOR: &str = "_page";
+
+/// Puts a thread on the whole page before the other threads of its page in
+/// a ranked queue. Each group of threads on the whole page moves up to just
+/// before the first other thread group of its page, when that group is
+/// ahead of it; otherwise it keeps the place age order gave it. No other
+/// group moves, so feedback and update items keep their order.
+///
+/// The engine's reflect queue and the queue merged from connected servers
+/// both rank with this. `on_page` tells a group of threads on the whole
+/// page, `has_thread` a group that holds a thread, and `same_page` whether
+/// two groups are about the same page.
+pub fn page_threads_first<G>(
+    groups: Vec<G>,
+    on_page: impl Fn(&G) -> bool,
+    has_thread: impl Fn(&G) -> bool,
+    same_page: impl Fn(&G, &G) -> bool,
+) -> Vec<G> {
+    let mut placed: Vec<G> = Vec::with_capacity(groups.len());
+    for group in groups {
+        let first_thread = if on_page(&group) {
+            placed
+                .iter()
+                .position(|g| same_page(g, &group) && has_thread(g) && !on_page(g))
+        } else {
+            None
+        };
+        match first_thread {
+            Some(at) => placed.insert(at, group),
+            None => placed.push(group),
+        }
+    }
+    placed
+}
 
 /// How an anchor names its section.
 #[derive(Debug, Clone, PartialEq, Eq)]

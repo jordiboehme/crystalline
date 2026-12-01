@@ -1127,13 +1127,15 @@ test.describe.serial("the Reflection journeys", () => {
       .getByRole("textbox", { name: "Your comment" })
       .fill("Who is this page for?");
     await form.getByRole("button", { name: "Comment", exact: true }).click();
-    const card = threads.getByRole("article", { name: "Thread on the page" });
+    // "Thread on the page" names only a thread on the whole page: a thread
+    // on the intro is "Thread on the introduction".
+    const card = threads
+      .getByRole("article", { name: "Thread on the page", exact: true })
+      .filter({ hasText: "Who is this page for?" });
     await expect(card).toContainText("On the page");
-    await expect(card).toContainText("Who is this page for?");
     // It is listed before the threads on the page's sections.
-    await expect(threads.getByRole("article").first()).toHaveAttribute(
-      "aria-label",
-      "Thread on the page",
-    );
+    const first = threads.getByRole("article").first();
+    await expect(first).toHaveAccessibleName("Thread on the page");
+    await expect(first).toContainText("Who is this page for?");
   });
 });

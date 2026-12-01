@@ -1236,8 +1236,8 @@ pub struct QueueQuery {
                            comment, `label` and `blocking`; a blocking thread \
                            comes first among the threads of its section; a \
                            thread on the whole page has `section` `_page` and \
-                           an empty `heading`, and comes before the page's \
-                           other items). \
+                           an empty `heading`; a thread on the whole page \
+                           comes before the other threads of its page). \
                            `sources`, an `unreflected` item's \
                            `folder` and `engrams`, and an `engram_attachment` \
                            item's `targets` are absent for a caller who \

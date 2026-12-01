@@ -170,34 +170,20 @@ fn rank(items: Vec<Item>) -> Vec<Item> {
         out.push(group);
     }
     out.extend(stale);
-    // A page's threads on the whole page come before its other groups, so
-    // a reader's word on the page is read before the sections it is about;
-    // a feedback group of the page stays ahead of them (feedback first).
+    // A thread on the whole page comes before the other threads of its
+    // page, so a reader's word on the page is read before the sections it
+    // is about; no other group moves (`page_threads_first`, the same rule
+    // `merge_reflect` in crystalline-remote applies to a merged queue).
     let on_page = |g: &Vec<Item>| {
         g.iter()
             .all(|i| i.section.as_deref() == Some(th::PAGE_ANCHOR))
     };
-    let mut placed: Vec<Vec<Item>> = Vec::with_capacity(out.len());
-    for group in out {
-        let same_page =
-            |g: &Vec<Item>| g[0].domain == group[0].domain && g[0].path == group[0].path;
-        let first_of_page = on_page(&group)
-            .then(|| {
-                let after = placed
-                    .iter()
-                    .rposition(|g| same_page(g) && g.iter().any(|i| i.kind == "feedback"))
-                    .map_or(0, |at| at + 1);
-                placed[after..]
-                    .iter()
-                    .position(same_page)
-                    .map(|at| after + at)
-            })
-            .flatten();
-        match first_of_page {
-            Some(at) => placed.insert(at, group),
-            None => placed.push(group),
-        }
-    }
+    let placed = th::page_threads_first(
+        out,
+        on_page,
+        |g| g.iter().any(|i| i.what == "thread"),
+        |a, b| a[0].domain == b[0].domain && a[0].path == b[0].path,
+    );
     placed.into_iter().flatten().collect()
 }
 
@@ -1995,10 +1981,11 @@ mod rank_tests {
         }
     }
 
-    /// A page's threads on the whole page come before its section threads
-    /// and its other groups, however old those are, but after its feedback;
-    /// inside the page group a blocking thread still comes first, and other
-    /// pages keep their place.
+    /// A thread on the whole page comes before the other threads of its
+    /// page, however old those are; the page's older feedback and the
+    /// update group behind the section thread keep their places, inside the
+    /// page group a blocking thread still comes first, and other pages keep
+    /// their place.
     #[test]
     fn page_threads_come_before_the_pages_section_groups() {
         let feedback = Item {
@@ -2026,6 +2013,84 @@ mod rank_tests {
                 ("w.md", "s1", 300),
                 ("w.md", "s2", 250),
                 ("a.md", "s3", 200),
+            ]
+        );
+    }
+
+    /// Path, section and age of each ranked item, in queue order.
+    fn places(ranked: &[Item]) -> Vec<(&str, &str, i64)> {
+        ranked
+            .iter()
+            .map(|i| (i.path.as_str(), i.section.as_deref().unwrap(), i.age_secs))
+            .collect()
+    }
+
+    /// A section thread older than the page's feedback, and a newer thread
+    /// on the whole page: the page thread moves up before the section
+    /// thread, and the feedback stays where its age put it.
+    #[test]
+    fn a_page_thread_comes_before_an_older_section_thread_ahead_of_the_feedback() {
+        let feedback = Item {
+            kind: "feedback",
+            ..item("changed", "w.md", Some("s0"), 200)
+        };
+        let ranked = rank(vec![
+            thread("w.md", "s1", 300, false),
+            feedback,
+            thread("w.md", th::PAGE_ANCHOR, 100, false),
+        ]);
+        assert_eq!(
+            places(&ranked),
+            [
+                ("w.md", "_page", 100),
+                ("w.md", "s1", 300),
+                ("w.md", "s0", 200)
+            ]
+        );
+    }
+
+    /// A thread on the whole page older than every other group of its page
+    /// stays first.
+    #[test]
+    fn an_oldest_page_thread_stays_first() {
+        let feedback = Item {
+            kind: "feedback",
+            ..item("changed", "w.md", Some("s0"), 200)
+        };
+        let ranked = rank(vec![
+            thread("w.md", "s1", 300, false),
+            feedback,
+            thread("w.md", th::PAGE_ANCHOR, 400, false),
+        ]);
+        assert_eq!(
+            places(&ranked),
+            [
+                ("w.md", "_page", 400),
+                ("w.md", "s1", 300),
+                ("w.md", "s0", 200)
+            ]
+        );
+    }
+
+    /// A page with no other threads keeps age order: the thread on the
+    /// whole page stays behind the page's older feedback and update groups.
+    #[test]
+    fn a_page_thread_on_a_page_without_other_threads_keeps_age_order() {
+        let feedback = Item {
+            kind: "feedback",
+            ..item("changed", "w.md", Some("s0"), 300)
+        };
+        let ranked = rank(vec![
+            feedback,
+            item("link_broken", "w.md", Some("s1"), 200),
+            thread("w.md", th::PAGE_ANCHOR, 100, false),
+        ]);
+        assert_eq!(
+            places(&ranked),
+            [
+                ("w.md", "s0", 300),
+                ("w.md", "s1", 200),
+                ("w.md", "_page", 100)
             ]
         );
     }
