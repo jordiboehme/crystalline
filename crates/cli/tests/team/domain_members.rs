@@ -44,7 +44,7 @@ impl Fixture {
         for (name, role) in [("ada", "editor"), ("bob", "viewer")] {
             fx.stdin(
                 &["users", "add", name, "--role", role, "--password-stdin"],
-                "s3cret\n",
+                "s3cret-s3cret\n",
             );
         }
         fx
@@ -873,7 +873,7 @@ fn governed_by_the_daemon_only(tag: &str, env_team: bool) -> crate::daemon_env::
         let (ok, _, err) = in_daemon_env(
             &env,
             &["users", "add", name, "--role", role, "--password-stdin"],
-            Some("s3cret\n"),
+            Some("s3cret-s3cret\n"),
         );
         assert!(ok, "{err}");
     }

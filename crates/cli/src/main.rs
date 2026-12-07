@@ -1265,6 +1265,10 @@ enum UsersCommand {
         /// Read the new password from stdin instead of prompting.
         #[arg(long)]
         password_stdin: bool,
+        /// Accept a password shorter than 12 characters, for a scripted
+        /// recovery or a test setup. An empty password is still refused.
+        #[arg(long)]
+        allow_short: bool,
     },
     /// Change what an account may do. Demoting the last enabled admin is
     /// refused, so an installation cannot lock itself out.

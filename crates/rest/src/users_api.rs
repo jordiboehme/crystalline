@@ -458,7 +458,7 @@ pub struct CreateBody {
         (
             status = 422,
             description = "The body is JSON but not an account, or the password \
-                           is empty.",
+                           is shorter than 12 characters.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -489,7 +489,7 @@ pub async fn create(
     // folds the login name but keeps this one as given.
     let display = body.display.unwrap_or_else(|| body.name.trim().to_string());
     // Under the login limiter: `add_user` hashes with argon2id, which costs
-    // about 19 MiB on a blocking thread, and an admin client looping over a
+    // about 64 MiB on a blocking thread, and an admin client looping over a
     // list of new accounts would otherwise reserve that memory without bound
     // while logins on the same instance are being held to four.
     state
@@ -1259,7 +1259,7 @@ pub async fn update_me(
         ),
         (
             status = 422,
-            description = "The new password is empty.",
+            description = "The new password is shorter than 12 characters.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -2169,14 +2169,22 @@ mod tests {
         );
     }
 
-    /// An empty password is refused before it reaches the store.
+    /// A password under twelve characters is refused before it reaches the
+    /// store; spaces count like any other character.
     #[test]
-    fn an_empty_password_is_refused() {
-        assert_eq!(
-            check_password("").unwrap_err().status,
-            StatusCode::UNPROCESSABLE_ENTITY
+    fn a_short_password_is_refused() {
+        for short in ["", "hunter2", "eleven char"] {
+            assert_eq!(
+                check_password(short).unwrap_err().status,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{short:?}"
+            );
+        }
+        assert!(
+            check_password("            ").is_ok(),
+            "a space is a character"
         );
-        assert!(check_password(" ").is_ok(), "a space is a character");
+        assert!(check_password("twelve chars").is_ok());
     }
     fn user(name: &str, seen: Option<&str>) -> User {
         User {

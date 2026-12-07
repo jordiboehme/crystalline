@@ -165,7 +165,7 @@ async fn serve(opts: Options) -> Fixture {
             .unwrap(),
     );
     // One account per role, so every matrix row has a caller.
-    auth.add_user("root", "Root", None, Role::Admin, "rootpw")
+    auth.add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
         .await
         .unwrap();
     auth.add_user("eddy", "Eddy", None, Role::Editor, "eddypw")
@@ -511,7 +511,7 @@ async fn a_crlf_engram_and_manifest_read_as_lf_and_their_etag_guards_a_save() {
         .replace('\n', "\r\n");
     std::fs::write(&manifest, &crlf_manifest).unwrap();
     // A MANIFEST is an admin's to save.
-    let editor = login(fx.addr, "root", "rootpw").await;
+    let editor = login(fx.addr, "root", "rootpw-rootpw").await;
     let read = as_session(
         fx.addr,
         reqwest::Method::GET,
@@ -990,7 +990,7 @@ async fn an_archive_import_does_not_mark_its_domain_pending() {
     // maintenance state file. See `crate::support::maintenance_guard`.
     let _serialized = crate::support::maintenance_guard().await;
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let before = crystalline_service::maintenance::load();
 
     let mut zipped = std::io::Cursor::new(Vec::new());
@@ -1316,7 +1316,7 @@ async fn a_read_only_instance_refuses_before_the_precondition_check() {
     // needs a caller that clears that gate - an editor would 403 there
     // regardless of read_only, which would not exercise the ordering this
     // test is actually about.
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
 
     let no_if_match = as_session(
         fx.addr,
@@ -1577,7 +1577,7 @@ async fn the_manifest_reads_with_an_etag_and_saves_under_if_match() {
     // Manifest saves are admin, not editor (spec section 5: MANIFEST editing
     // is a domain-management screen); reads stay open to any account, so the
     // GET below still goes through the editor session.
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
 
     let read = as_session(
         fx.addr,
@@ -1694,7 +1694,7 @@ async fn the_manifest_reads_with_an_etag_and_saves_under_if_match() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_domain_is_renamed_and_a_taken_name_is_a_conflict() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
 
     let resp = as_session(
         fx.addr,
@@ -1773,7 +1773,7 @@ async fn ask_rename(fx: &Fixture, to: &str) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_manifest_rename_is_kept_or_finished_over_rest() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let editor = login(fx.addr, "eddy", "eddypw").await;
     ask_rename(&fx, "platform").await;
 
@@ -1814,7 +1814,7 @@ async fn a_manifest_rename_is_kept_or_finished_over_rest() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_manifest_save_can_keep_the_links() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let config_path = fx._tmp.path().join("config.yaml");
     let mut cfg: GlobalConfig = crystalline_core::config::load_yaml(&config_path).unwrap();
     let entry: &mut DomainEntry = cfg.domains.get_mut("eng").unwrap();
@@ -1874,7 +1874,7 @@ async fn a_manifest_save_can_keep_the_links() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_invalid_name_a_missing_domain_and_a_non_owner_are_refused_honestly() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let editor = login(fx.addr, "eddy", "eddypw").await;
 
     let bad_name = as_session(
@@ -1951,7 +1951,7 @@ async fn an_unwritable_manifest_is_a_422_naming_local_only() {
     use std::os::unix::fs::PermissionsExt;
 
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let eng_dir = fx._tmp.path().join("eng");
 
     std::fs::set_permissions(&eng_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -2007,7 +2007,7 @@ async fn a_read_only_instance_refuses_a_rename() {
         ..Options::default()
     })
     .await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
 
     let resp = as_session(
         fx.addr,
@@ -2033,7 +2033,7 @@ async fn an_instance_on_another_index_refuses_a_rename_and_lines_up_no_names() {
         ..Options::default()
     })
     .await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let resp = as_session(
         fx.addr,
         reqwest::Method::POST,
@@ -2087,7 +2087,7 @@ async fn an_instance_that_cannot_name_this_machines_index_refuses_a_rename() {
         ..Options::default()
     })
     .await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let resp = as_session(
         fx.addr,
         reqwest::Method::POST,
@@ -2125,7 +2125,7 @@ async fn an_instance_on_this_machines_own_index_renames() {
         ..Options::default()
     })
     .await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let resp = as_session(
         fx.addr,
         reqwest::Method::POST,
@@ -2250,7 +2250,7 @@ async fn a_taken_name_hidden_from_the_caller_answers_generically() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_leftovers_refusal_hides_a_server_path_from_a_non_admin_but_not_from_an_admin() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let editor = login(fx.addr, "eddy", "eddypw").await;
 
     // State a removed domain named `taken` would have left behind under
@@ -2432,7 +2432,7 @@ async fn serve_with_a_virtual_domain() -> Fixture {
         .unwrap();
     // The manifest save below needs admin (spec section 5): domain
     // management, MANIFEST editing included, is held to that role.
-    auth.add_user("root", "Root", None, Role::Admin, "rootpw")
+    auth.add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
         .await
         .unwrap();
 
@@ -2481,7 +2481,7 @@ async fn the_manifest_round_trip_holds_for_a_virtual_domain() {
     let fx = serve_with_a_virtual_domain().await;
     let editor = login(fx.addr, "eddy", "eddypw").await;
     // Reads stay open to any account; the save below is admin-only.
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
 
     let read = as_session(
         fx.addr,
@@ -2539,7 +2539,7 @@ async fn a_missing_manifest_reads_as_missing_and_a_put_creates_it() {
     let _serialized = crate::support::maintenance_guard().await;
     let fx = serve(Options::default()).await;
     let editor = login(fx.addr, "eddy", "eddypw").await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let path = fx._tmp.path().join("eng/MANIFEST.md");
     std::fs::remove_file(&path).unwrap();
 
@@ -2624,7 +2624,7 @@ async fn a_read_only_instance_refuses_a_manifest_create() {
         ..Options::default()
     })
     .await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let path = fx._tmp.path().join("eng/MANIFEST.md");
     std::fs::remove_file(&path).unwrap();
 
@@ -2851,7 +2851,7 @@ async fn a_proxy_identity_writes_once_it_is_an_editor_carrying_its_token() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_edits_display_names_and_resets_passwords() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
 
     // Display name set and cleared.
     let patched = as_session(
@@ -2890,7 +2890,7 @@ async fn an_admin_edits_display_names_and_resets_passwords() {
         "/api/v1/users/eddy",
         &admin,
     )
-    .json(&serde_json::json!({"password": "newpw"}))
+    .json(&serde_json::json!({"password": "newpw-newpw-newpw"}))
     .send()
     .await
     .unwrap();
@@ -2906,14 +2906,14 @@ async fn an_admin_edits_display_names_and_resets_passwords() {
         "/api/v1/users/eddy/password",
         &admin,
     )
-    .json(&serde_json::json!({"password": "newpw"}))
+    .json(&serde_json::json!({"password": "newpw-newpw-newpw"}))
     .send()
     .await
     .unwrap();
     assert_eq!(reset.status(), 200);
 
     // The reset revoked eddy's sessions: the old login is dead, the new works.
-    let editor = login(fx.addr, "eddy", "newpw").await;
+    let editor = login(fx.addr, "eddy", "newpw-newpw-newpw").await;
     let probe = as_session(fx.addr, reqwest::Method::GET, "/api/v1/auth/me", &editor)
         .send()
         .await
@@ -3013,7 +3013,7 @@ async fn a_person_changes_their_own_display_name_and_only_their_own() {
     assert_eq!(body["user"]["display"], "vera");
 
     // The admin route keeps the same rules.
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let refused = as_session(
         fx.addr,
         reqwest::Method::PATCH,
@@ -3063,7 +3063,7 @@ async fn a_read_only_instance_refuses_a_display_name_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn deactivation_and_reset_revoke_live_sessions_through_the_api() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let eddy = login(fx.addr, "eddy", "eddypw").await;
 
     // Deactivate: eddy's live session stops resolving mid-flight.
@@ -3102,7 +3102,7 @@ async fn deactivation_and_reset_revoke_live_sessions_through_the_api() {
         "/api/v1/users/eddy/password",
         &admin,
     )
-    .json(&serde_json::json!({"password": "rotated"}))
+    .json(&serde_json::json!({"password": "rotated-rotated"}))
     .send()
     .await
     .unwrap();
@@ -3118,7 +3118,7 @@ async fn deactivation_and_reset_revoke_live_sessions_through_the_api() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_last_admin_is_protected_through_the_api() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
 
     for (method, path, body) in [
         (
@@ -3149,7 +3149,7 @@ async fn the_last_admin_is_protected_through_the_api() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bulk_change_reports_per_account() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let eddy = login(fx.addr, "eddy", "eddypw").await;
     let bulk = |body: serde_json::Value| {
         as_session(fx.addr, reqwest::Method::POST, "/api/v1/users/bulk", &admin).json(&body)
@@ -3221,7 +3221,7 @@ async fn a_bulk_change_reports_per_account() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bulk_role_change_guards_every_account() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     fx.auth
         .add_user("alex", "Alex", None, Role::Admin, "alexpw")
         .await
@@ -3270,7 +3270,7 @@ async fn a_bulk_role_change_guards_every_account() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bulk_request_is_validated_and_admin_only() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     for body in [
         serde_json::json!({"names": [], "action": "deactivate"}),
         serde_json::json!({"names": ["mark"], "action": "role"}),
@@ -3325,7 +3325,7 @@ async fn a_bulk_request_is_validated_and_admin_only() {
         ..Options::default()
     })
     .await;
-    let admin = login(ro.addr, "root", "rootpw").await;
+    let admin = login(ro.addr, "root", "rootpw-rootpw").await;
     let resp = as_session(ro.addr, reqwest::Method::POST, "/api/v1/users/bulk", &admin)
         .json(&serde_json::json!({"names": ["mark"], "action": "deactivate"}))
         .send()
@@ -3352,7 +3352,7 @@ async fn a_bulk_request_is_validated_and_admin_only() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_account_is_read_with_its_write_list_and_drafts() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let get = |path: &str| as_session(fx.addr, reqwest::Method::GET, path, &admin).send();
 
     let resp = get("/api/v1/users/Eddy").await.unwrap();
@@ -3418,7 +3418,7 @@ async fn one_account_is_read_with_its_write_list_and_drafts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_write_list_is_set_read_and_removed() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let put = |name: &str, body: serde_json::Value| {
         as_session(
             fx.addr,
@@ -3507,7 +3507,7 @@ async fn the_write_list_is_set_read_and_removed() {
         ..Options::default()
     })
     .await;
-    let admin = login(ro.addr, "root", "rootpw").await;
+    let admin = login(ro.addr, "root", "rootpw-rootpw").await;
     let resp = as_session(
         ro.addr,
         reqwest::Method::PUT,
@@ -3552,10 +3552,10 @@ async fn a_read_only_instance_refuses_user_mutations() {
         ..Options::default()
     })
     .await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
 
     let created = as_session(fx.addr, reqwest::Method::POST, "/api/v1/users", &admin)
-        .json(&serde_json::json!({"name": "gina", "role": "viewer", "password": "hunter2"}))
+        .json(&serde_json::json!({"name": "gina", "role": "viewer", "password": "hunter2-hunter2"}))
         .send()
         .await
         .unwrap();
@@ -3583,7 +3583,7 @@ async fn a_read_only_instance_refuses_user_mutations() {
         "/api/v1/users/eddy/password",
         &admin,
     )
-    .json(&serde_json::json!({"password": "newpw"}))
+    .json(&serde_json::json!({"password": "newpw-newpw-newpw"}))
     .send()
     .await
     .unwrap();
@@ -3626,7 +3626,7 @@ async fn admins_manage_agents_and_their_tokens() {
         ..Options::default()
     })
     .await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let req = |method: reqwest::Method, path: &str| as_session(fx.addr, method, path, &admin);
 
     let resp = req(reqwest::Method::POST, "/api/v1/agents")
@@ -3667,7 +3667,7 @@ async fn admins_manage_agents_and_their_tokens() {
         .unwrap();
     assert_eq!(resp.status(), 409);
     let resp = req(reqwest::Method::POST, "/api/v1/users")
-        .json(&serde_json::json!({"name": "nightly", "role": "viewer", "password": "pw12345678"}))
+        .json(&serde_json::json!({"name": "nightly", "role": "viewer", "password": "pw1234567890"}))
         .send()
         .await
         .unwrap();
@@ -3753,7 +3753,7 @@ async fn admins_manage_agents_and_their_tokens() {
         ..Options::default()
     })
     .await;
-    let admin = login(ro.addr, "root", "rootpw").await;
+    let admin = login(ro.addr, "root", "rootpw-rootpw").await;
     let resp = as_session(ro.addr, reqwest::Method::POST, "/api/v1/agents", &admin)
         .json(&serde_json::json!({"name": "nightly"}))
         .send()
@@ -4185,7 +4185,9 @@ fn write_ops() -> Vec<WriteOp> {
         WriteOp {
             method: Method::POST,
             path: "/api/v1/users",
-            body: Some(serde_json::json!({"name": "new", "role": "viewer", "password": "pw"})),
+            body: Some(
+                serde_json::json!({"name": "new", "role": "viewer", "password": "pw-long-enough"}),
+            ),
             min_role: Role::Admin,
             read_only_exempt: false,
         },
@@ -4213,7 +4215,7 @@ fn write_ops() -> Vec<WriteOp> {
         WriteOp {
             method: Method::POST,
             path: "/api/v1/users/mark/password",
-            body: Some(serde_json::json!({"password": "pw2"})),
+            body: Some(serde_json::json!({"password": "pw2-long-enough"})),
             min_role: Role::Admin,
             read_only_exempt: false,
         },
@@ -4673,7 +4675,7 @@ async fn the_write_matrix_holds_on_every_route() {
         ..Options::default()
     })
     .await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let editor = login(fx.addr, "eddy", "eddypw").await;
     let viewer = login(fx.addr, "vera", "verapw").await;
 
@@ -4774,7 +4776,7 @@ async fn the_write_matrix_holds_on_every_route() {
         ..Options::default()
     })
     .await;
-    let admin = login(ro.addr, "root", "rootpw").await;
+    let admin = login(ro.addr, "root", "rootpw-rootpw").await;
     for op in write_ops() {
         let resp = request_for(ro.addr, &op, Some(&admin), None)
             .send()
@@ -4928,7 +4930,7 @@ fn canonicalize(path: &str) -> String {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn review_mode_route_is_owner_only_and_in_the_matrix() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let editor = login(fx.addr, "eddy", "eddypw").await;
 
     // The route is in the matrix at all, which is what keeps it from shipping
@@ -5423,7 +5425,7 @@ async fn a_hidden_domains_engram_never_reaches_a_strangers_receipt() {
         "a closed domain's engram is nobody else's neighbour: {stranger}"
     );
 
-    let root = login(fx.addr, "root", "rootpw").await;
+    let root = login(fx.addr, "root", "rootpw-rootpw").await;
     let owner = as_session(
         fx.addr,
         reqwest::Method::POST,
@@ -5455,7 +5457,7 @@ async fn creating_a_domain_a_stranger_holds_privately_is_a_conflict() {
     // maintenance state file. See `crate::support::maintenance_guard`.
     let _serialized = crate::support::maintenance_guard().await;
     let fx = serve(Options::default()).await;
-    let root = login(fx.addr, "root", "rootpw").await;
+    let root = login(fx.addr, "root", "rootpw-rootpw").await;
     // `set_domain_visibility` requires a live account behind the owner it
     // records, so the stranger needs an account before it can hold one.
     fx.auth
@@ -5560,7 +5562,7 @@ async fn creating_a_domain_a_stranger_holds_privately_is_a_conflict() {
 async fn the_direct_hand_over_works_on_a_registered_domain_a_stranger_holds_privately() {
     let _serialized = crate::support::maintenance_guard().await;
     let fx = serve(Options::default()).await;
-    let root = login(fx.addr, "root", "rootpw").await;
+    let root = login(fx.addr, "root", "rootpw-rootpw").await;
     fx.auth
         .add_user(
             "stranger2",
@@ -5614,7 +5616,7 @@ async fn the_direct_hand_over_works_on_a_registered_domain_a_stranger_holds_priv
 async fn creating_a_domain_whose_name_differs_only_in_case_is_a_conflict() {
     let _serialized = crate::support::maintenance_guard().await;
     let fx = serve(Options::default()).await;
-    let root = login(fx.addr, "root", "rootpw").await;
+    let root = login(fx.addr, "root", "rootpw-rootpw").await;
     for mode in ["local", "virtual"] {
         let response = as_session(fx.addr, reqwest::Method::POST, "/api/v1/domains", &root)
             .json(&serde_json::json!({ "mode": mode, "name": "ENG" }))
@@ -5638,7 +5640,7 @@ async fn creating_a_domain_whose_name_differs_only_in_case_is_a_conflict() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_is_refused_while_auth_mcp_is_off() {
     let fx = serve(Options::default()).await;
-    let admin = login(fx.addr, "root", "rootpw").await;
+    let admin = login(fx.addr, "root", "rootpw-rootpw").await;
     let resp = as_session(fx.addr, reqwest::Method::POST, "/api/v1/agents", &admin)
         .json(&serde_json::json!({"name": "nightly"}))
         .send()

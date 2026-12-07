@@ -802,7 +802,7 @@ async fn screened_origin_fixture() -> Fixture {
             name,
             None,
             crystalline_service::rest::Role::Editor,
-            "pw12345678",
+            "pw1234567890",
         )
         .await
         .unwrap();
@@ -2844,7 +2844,7 @@ async fn screened_fixture() -> Fixture {
             name,
             None,
             crystalline_service::rest::Role::Editor,
-            "pw12345678",
+            "pw1234567890",
         )
         .await
         .unwrap();
@@ -3984,7 +3984,7 @@ async fn an_authenticated_search_finds_the_callers_draft_and_nobody_elses() {
     f.engine.sync(None).await.unwrap();
 
     for who in ["alice", "bob"] {
-        auth.add_user(who, who, None, Role::Editor, "pw12345678")
+        auth.add_user(who, who, None, Role::Editor, "pw1234567890")
             .await
             .unwrap();
     }
@@ -9371,7 +9371,7 @@ async fn the_remote_origin_changes_run_as_the_calling_account() {
         .unwrap();
     });
     for who in ["alice", "bob"] {
-        auth.add_user(who, who, None, Role::Editor, "pw12345678")
+        auth.add_user(who, who, None, Role::Editor, "pw1234567890")
             .await
             .unwrap();
     }
@@ -9441,7 +9441,7 @@ async fn the_remote_origin_status_hides_a_domain_the_account_cannot_see() {
         .unwrap();
     });
     for who in ["alice", "bob"] {
-        auth.add_user(who, who, None, Role::Editor, "pw12345678")
+        auth.add_user(who, who, None, Role::Editor, "pw1234567890")
             .await
             .unwrap();
     }
@@ -10028,7 +10028,7 @@ async fn a_review_read_of_an_engram_whose_file_is_missing_answers_the_body() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_review_read_of_a_missing_file_answers_the_body_over_rest_and_mcp() {
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("alice", "alice", None, Role::Editor, "pw12345678")
+    auth.add_user("alice", "alice", None, Role::Editor, "pw1234567890")
         .await
         .unwrap();
     std::fs::remove_file(f.domain_root("team").join("plan.md")).unwrap();
@@ -10049,7 +10049,7 @@ async fn a_review_read_of_a_missing_file_answers_the_body_over_rest_and_mcp() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let login = client
         .post(format!("http://{addr}/api/v1/auth/login"))
-        .json(&serde_json::json!({ "name": "alice", "password": "pw12345678" }))
+        .json(&serde_json::json!({ "name": "alice", "password": "pw1234567890" }))
         .send()
         .await
         .unwrap();
@@ -10347,7 +10347,7 @@ async fn sign_in(addr: std::net::SocketAddr, name: &str) -> (String, String) {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let answer = client
         .post(format!("http://{addr}/api/v1/auth/login"))
-        .json(&serde_json::json!({ "name": name, "password": "pw12345678" }))
+        .json(&serde_json::json!({ "name": name, "password": "pw1234567890" }))
         .send()
         .await
         .unwrap();
@@ -10376,7 +10376,7 @@ async fn a_removed_accounts_drafts_stay_and_only_an_admin_ends_them() {
         ("ada", Role::Editor),
         ("bob", Role::Editor),
     ] {
-        auth.add_user(who, who, None, role, "pw12345678")
+        auth.add_user(who, who, None, role, "pw1234567890")
             .await
             .unwrap();
     }
@@ -10425,7 +10425,7 @@ async fn a_removed_accounts_drafts_stay_and_only_an_admin_ends_them() {
     );
 
     // Refused, and no account stands.
-    let new = serde_json::json!({ "name": "ada", "password": "pw12345678", "role": "editor" });
+    let new = serde_json::json!({ "name": "ada", "password": "pw1234567890", "role": "editor" });
     let (status, answer) = users_call(
         addr,
         &root,
@@ -10442,7 +10442,7 @@ async fn a_removed_accounts_drafts_stay_and_only_an_admin_ends_them() {
     assert_eq!(f.engine.account_drafts("ada").await.unwrap().len(), 1);
 
     // Another name is made as before.
-    let other = serde_json::json!({ "name": "cleo", "password": "pw12345678", "role": "editor" });
+    let other = serde_json::json!({ "name": "cleo", "password": "pw1234567890", "role": "editor" });
     let (status, answer) = users_call(
         addr,
         &root,
@@ -10524,7 +10524,7 @@ async fn new_account(
         admin,
         reqwest::Method::POST,
         "/api/v1/users",
-        Some(serde_json::json!({ "name": name, "password": "pw12345678", "role": "editor" })),
+        Some(serde_json::json!({ "name": name, "password": "pw1234567890", "role": "editor" })),
     )
     .await;
     (status, answer)
@@ -10549,7 +10549,7 @@ async fn remove_account(addr: std::net::SocketAddr, admin: &(String, String), na
 async fn a_kept_text_of_a_removed_account_never_reaches_a_new_one() {
     let (f, addr, auth) = served_review_instance().await;
     for (who, role) in [("root", Role::Admin), ("ada", Role::Editor)] {
-        auth.add_user(who, who, None, role, "pw12345678")
+        auth.add_user(who, who, None, role, "pw1234567890")
             .await
             .unwrap();
     }
@@ -10660,7 +10660,7 @@ async fn a_kept_text_of_a_removed_account_never_reaches_a_new_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_machine_owners_drafts_are_not_a_removed_accounts() {
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("root", "root", None, Role::Admin, "pw12345678")
+    auth.add_user("root", "root", None, Role::Admin, "pw1234567890")
         .await
         .unwrap();
     f.draft("team", "owner", "plan.md", ALICE_DRAFT).await;
@@ -10690,7 +10690,7 @@ async fn the_machine_owners_drafts_are_not_a_removed_accounts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_engine_refuses_to_discard_a_live_accounts_drafts() {
     let (f, _addr, auth) = served_review_instance().await;
-    auth.add_user("ada", "ada", None, Role::Editor, "pw12345678")
+    auth.add_user("ada", "ada", None, Role::Editor, "pw1234567890")
         .await
         .unwrap();
     f.draft("team", "ada", "plan.md", ALICE_DRAFT).await;
@@ -10708,7 +10708,7 @@ async fn the_engine_refuses_to_discard_a_live_accounts_drafts() {
 async fn an_unreadable_folder_refuses_only_the_names_it_can_hold() {
     use std::os::unix::fs::PermissionsExt as _;
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("root", "root", None, Role::Admin, "pw12345678")
+    auth.add_user("root", "root", None, Role::Admin, "pw1234567890")
         .await
         .unwrap();
     f.file("team", "bob", "assets/deck.png", DECK_PNG).await;
@@ -10742,7 +10742,7 @@ async fn an_unreadable_folder_refuses_only_the_names_it_can_hold() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_count_sees_the_journal_and_a_domain_that_stopped_reviewing() {
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("root", "root", None, Role::Admin, "pw12345678")
+    auth.add_user("root", "root", None, Role::Admin, "pw1234567890")
         .await
         .unwrap();
     let root = sign_in(addr, "root").await;
@@ -10797,7 +10797,7 @@ async fn the_count_sees_the_journal_and_a_domain_that_stopped_reviewing() {
 async fn a_discard_that_fails_half_way_says_what_went() {
     use std::os::unix::fs::PermissionsExt as _;
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("root", "root", None, Role::Admin, "pw12345678")
+    auth.add_user("root", "root", None, Role::Admin, "pw1234567890")
         .await
         .unwrap();
     f.draft("team", "ada", "plan.md", ALICE_DRAFT).await;

@@ -24,6 +24,7 @@ import { BUTTON } from "../components/primitives";
 import { useAuth } from "./AuthContext";
 import { CARD_FIELD, CARD_LABEL } from "./card";
 import { SETUP_MUTATION_KEY } from "./keys";
+import { PASSWORD_RULE } from "./passwordRule";
 
 /** Whether this refusal is one a setup token could answer. */
 function asksForAToken(error: unknown): boolean {
@@ -47,6 +48,7 @@ export function FirstRunSetup({
   const { setup } = useAuth();
   const nameField = useId();
   const passwordField = useId();
+  const passwordHelp = useId();
   const confirmField = useId();
   const confirmHelp = useId();
   const tokenField = useId();
@@ -175,12 +177,19 @@ export function FirstRunSetup({
             // rather than filling in one it remembers.
             autoComplete="new-password"
             required
+            aria-describedby={passwordHelp}
             value={password}
             onChange={(event) => {
               setPassword(event.target.value);
             }}
             className={CARD_FIELD}
           />
+          <p
+            id={passwordHelp}
+            className="text-sm text-slate-600 dark:text-slate-400"
+          >
+            {PASSWORD_RULE}
+          </p>
         </div>
 
         <div className="flex flex-col gap-1">
