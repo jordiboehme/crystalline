@@ -7465,8 +7465,10 @@ impl Drop for PgScratch {
 
 /// When rmcp ends the embedded session on its own, the process leaves at
 /// once, stdin still open. The session here is a modern `server/discover`
-/// with every SEP-2575 key, then a notification, which the stdio start-up
-/// loop refuses (`ExpectedInitializeRequest`, pinned in `mcp_modern_era.rs`).
+/// with every SEP-2575 key, then a stray error response, which the stdio
+/// start-up loop refuses (`ExpectedInitializeRequest`). A notification no
+/// longer serves: since rmcp 3.12.1 the loop drops one and keeps waiting
+/// (pinned in `mcp_modern_era.rs`).
 /// Nothing the runtime waits for at its drop may be parked in a read of
 /// stdin: the bounded reader reads it on a thread of its own, which the
 /// process exit ends.
@@ -7484,7 +7486,10 @@ fn the_embedded_stack_exits_when_rmcp_ends_the_session_with_stdin_open() {
     }));
     let answer = mcp.read();
     assert!(answer.get("result").is_some(), "discover: {answer}");
-    mcp.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    mcp.send(&json!({
+        "jsonrpc": "2.0", "id": 99,
+        "error": { "code": -32603, "message": "stray" },
+    }));
     let start = Instant::now();
     loop {
         if mcp.child.try_wait().unwrap().is_some() {

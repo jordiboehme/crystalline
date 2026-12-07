@@ -501,9 +501,29 @@ pub async fn durable_state_for_command(
     };
     let config = config_state_for_command(cfg, config_path).await;
     let mut report = report_of(cfg, role, database, owner_state, owner, config);
+    // A start logs this before it takes the database (`daemon.rs`), so only
+    // a command's report carries it, and the owner's start line is not
+    // followed by it twice.
+    report.warnings.extend(database_tls_warning(cfg));
     report.secrets = secrets_state_for_command(cfg).await;
     report.github_app = app_source_for_command(cfg);
     Some(report)
+}
+
+/// The sentence for a Postgres connection that leaves this machine without
+/// `sslmode=verify-full` (see `PgTarget::tls_warning`), `None` when it is
+/// protected, stays local, or the backend is not Postgres. Never names a
+/// credential.
+#[cfg(feature = "postgres")]
+pub(crate) fn database_tls_warning(cfg: &GlobalConfig) -> Option<String> {
+    crystalline_index::postgres::PgTarget::from_config(&cfg.database())
+        .ok()?
+        .tls_warning()
+}
+
+#[cfg(not(feature = "postgres"))]
+pub(crate) fn database_tls_warning(_cfg: &GlobalConfig) -> Option<String> {
+    None
 }
 
 /// The sealed secrets as a command sees them: counted on a lock-free probe

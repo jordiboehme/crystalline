@@ -4647,9 +4647,11 @@ mod tests {
 
     // --- a message over the stdio line limit: answered, never dropped -------
     //
-    // rmcp drops a line over its limit with only a log line, so a client that
-    // sent one waited forever. Both stdio paths now answer it with an Invalid
-    // Request naming the limit, and carry on with the next line.
+    // Up to rmcp 3.12.0 a line over its limit was dropped with only a log line,
+    // so a client that sent one waited forever; since 3.12.1 rmcp answers it
+    // only when the id sits in the line's first 8 KiB. Both stdio paths answer
+    // every such request themselves with an Invalid Request naming the limit,
+    // before rmcp sees the line, and carry on with the next line.
 
     /// A request of exactly `len` bytes (newline not counted), padded with
     /// JSON whitespace inside its params so it still parses.
@@ -4966,7 +4968,9 @@ mod tests {
     /// dropped at once: stdin is read through [`read_on_thread`], so no read
     /// of it is parked on the runtime's blocking pool, which a runtime waits
     /// for at its drop. The session is a modern `server/discover` and then a
-    /// notification, which rmcp's start-up loop refuses.
+    /// stray error response, which rmcp's start-up loop refuses
+    /// (`ExpectedInitializeRequest`). A notification no longer serves: since
+    /// rmcp 3.12.1 the loop drops one and keeps waiting.
     #[test]
     fn a_session_rmcp_ends_lets_the_runtime_go_with_stdin_still_open() {
         let (stdin_read, mut stdin_write) = std::io::pipe().unwrap();
@@ -5001,8 +5005,10 @@ mod tests {
         );
         std::io::Write::write_all(
             &mut stdin_write,
-            format!("{probe}\n{{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}}\n")
-                .as_bytes(),
+            format!(
+                "{probe}\n{{\"jsonrpc\":\"2.0\",\"id\":99,\"error\":{{\"code\":-32603,\"message\":\"stray\"}}}}\n"
+            )
+            .as_bytes(),
         )
         .unwrap();
         let out = finished

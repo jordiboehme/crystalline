@@ -65,13 +65,16 @@ hf-xet = "1.7.0"
 # esaxx C++ trainer or progress bar; keeps musl static builds clean. Only the
 # JSON tokenizer load and encode paths are used.
 tokenizers = { version = "0.23.2", default-features = false, features = ["fancy-regex"] }
-# The PostgreSQL backend. `tls-rustls` shares reqwest's rustls (ring provider)
-# rather than pulling OpenSSL, so the musl static release binaries stay
+# The PostgreSQL backend. `tls-rustls-aws-lc-rs` shares reqwest's rustls and
+# its aws-lc-rs provider (the plain `tls-rustls` feature means ring, which has
+# no post-quantum key exchange), so a database connection offers the hybrid
+# X25519MLKEM768 group first like every other outbound TLS connection, and no
+# OpenSSL is pulled in, so the musl static release binaries stay
 # self-contained; the runtime query API is used (no compile-time macros) so no
 # live database is needed at build time. Gated behind the `postgres` feature.
 sqlx = { version = "0.9.1", default-features = false, features = [
     "runtime-tokio",
-    "tls-rustls",
+    "tls-rustls-aws-lc-rs",
     "postgres",
     # `EXPLAIN (FORMAT JSON)` comes back as a `json` column, which the plan
     # registry in crates/index/tests/it/plans.rs reads as a tree. serde_json is

@@ -554,6 +554,12 @@ pub async fn run_serve(
             gone = test_parent_gone() => gone,
         }
     });
+    // A Postgres connection that leaves this machine without
+    // `sslmode=verify-full` is said once at every start, active or standby,
+    // before the database is taken; `status` and `doctor` say it too.
+    if let Some(warning) = crate::durable::database_tls_warning(&loaded.effective) {
+        tracing::warn!("{warning}");
+    }
     let (pg_start, turso_stop) = crate::standby::start_on_postgres(
         &loaded.effective,
         &ownership,

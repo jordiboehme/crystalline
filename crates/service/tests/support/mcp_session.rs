@@ -9,10 +9,10 @@
 //! same for a `ping` and for a request it refuses there. A harness that opened
 //! with discover and then awaited the server task therefore waited forever.
 //!
-//! A **notification** (or a response) in that window is not neutral: the
-//! start-up loop accepts only requests, so it ends the session with
-//! `ExpectedInitializeRequest`. Under rmcp 3.5.0 the discover had already
-//! chosen the modern lifecycle and such a notification was served.
+//! A **notification** in that window chooses nothing either: since rmcp 3.12.1
+//! (#1506) the start-up loop drops it and keeps waiting (from 3.5.1 to 3.12.0
+//! it ended the session with `ExpectedInitializeRequest`). A response there
+//! still ends the session with that error.
 //!
 //! [`ServedSession`] holds that task and is waited on only after a message
 //! that chooses the lifecycle was answered. [`chooses_lifecycle`] names those

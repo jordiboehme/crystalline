@@ -209,6 +209,106 @@ impl PgTarget {
     }
 }
 
+impl PgTarget {
+    /// The warning a start logs and `doctor` reports when this connection
+    /// leaves the machine without `sslmode=verify-full`, `None` when it is
+    /// protected, stays on this machine or the URL does not parse (the
+    /// connect then says why). Read the way a connect reads it: the URL
+    /// first, then the `PG*` environment variables sqlx falls back to.
+    /// Names only the host, the port and the mode, never a credential.
+    pub fn tls_warning(&self) -> Option<String> {
+        let opts = PgConnectOptions::from_str(&self.url).ok()?;
+        let query = url::Url::parse(&self.url).ok();
+        let param = |keys: &[&str]| {
+            query.as_ref().and_then(|u| {
+                u.query_pairs()
+                    .find(|(k, _)| keys.contains(&k.as_ref()))
+                    .map(|(_, v)| v.into_owned())
+            })
+        };
+        // `hostaddr` is the address a connect dials when it is set; the host
+        // then only names the certificate.
+        let dial = param(&["hostaddr"])
+            .or_else(|| std::env::var("PGHOSTADDR").ok())
+            .unwrap_or_else(|| opts.get_host().to_string());
+        let socket = opts.get_socket().is_some() || dial.starts_with('/');
+        let defaulted =
+            param(&["sslmode", "ssl-mode"]).is_none() && std::env::var_os("PGSSLMODE").is_none();
+        let place = if socket {
+            dial.clone()
+        } else {
+            format!("{}:{}", dial, opts.get_port())
+        };
+        weak_tls_warning(&dial, socket, opts.get_ssl_mode(), defaulted)
+            .map(|why| format!("the database connection to {place} {why}"))
+    }
+}
+
+/// Whether a connection to `dial` (the host name or address a connect dials,
+/// or a Unix socket path) stays on this machine: a Unix socket, `localhost`
+/// or a loopback address. Everything else leaves it, a private network name
+/// included.
+pub fn stays_on_this_machine(dial: &str, socket: bool) -> bool {
+    if socket || dial.starts_with('/') {
+        return true;
+    }
+    let host = dial.trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// The reason a connection to `dial` in `mode` is weaker than
+/// `verify-full`, as the second half of a sentence that starts with the
+/// connection; `None` when the connection stays on this machine
+/// ([`stays_on_this_machine`]) or already verifies the server's certificate
+/// and name. `defaulted` says the mode was not set anywhere, so it is sqlx's
+/// default, `prefer`. Pure: nothing is read or connected.
+pub fn weak_tls_warning(
+    dial: &str,
+    socket: bool,
+    mode: sqlx::postgres::PgSslMode,
+    defaulted: bool,
+) -> Option<String> {
+    use sqlx::postgres::PgSslMode;
+    if stays_on_this_machine(dial, socket) {
+        return None;
+    }
+    let (word, what) = match mode {
+        PgSslMode::VerifyFull => return None,
+        PgSslMode::Disable => (
+            "disable",
+            "sends everything in plain text, the password included",
+        ),
+        PgSslMode::Allow | PgSslMode::Prefer => (
+            if matches!(mode, PgSslMode::Allow) {
+                "allow"
+            } else {
+                "prefer"
+            },
+            "does not check the server's certificate and uses plain text when the server offers no TLS",
+        ),
+        PgSslMode::Require => (
+            "require",
+            "encrypts but does not check that the certificate was issued for this host, so a machine on the path can pose as the server",
+        ),
+        PgSslMode::VerifyCa => (
+            "verify-ca",
+            "checks the certificate's CA but not that it was issued for this host",
+        ),
+    };
+    let set = if defaulted {
+        format!("uses sslmode={word}, the default when none is set")
+    } else {
+        format!("uses sslmode={word}")
+    };
+    Some(format!(
+        "{set}, which {what}. Set sslmode=verify-full in the database URL, plus sslrootcert=<file> when the server's certificate comes from a private CA"
+    ))
+}
+
 /// The TCP keepalive startup options every connection carries: the first
 /// probe after 10 s idle, then every 5 s, and the session is given up after 3
 /// unanswered probes.
@@ -336,6 +436,113 @@ mod tests {
         PgRole::Cli,
         PgRole::Probe,
     ];
+
+    /// Only a Unix socket, `localhost` and loopback addresses stay on this
+    /// machine; a private network name or address leaves it.
+    #[test]
+    fn only_sockets_and_loopback_stay_on_this_machine() {
+        for (dial, socket) in [
+            ("/var/run/postgresql", false),
+            ("db", true),
+            ("localhost", false),
+            ("LocalHost", false),
+            ("127.0.0.1", false),
+            ("127.8.9.10", false),
+            ("::1", false),
+            ("[::1]", false),
+        ] {
+            assert!(stays_on_this_machine(dial, socket), "{dial}");
+        }
+        for dial in [
+            "db.internal",
+            "10.0.0.5",
+            "192.168.1.2",
+            "[2001:db8::1]",
+            "localhost.example.com",
+        ] {
+            assert!(!stays_on_this_machine(dial, false), "{dial}");
+        }
+    }
+
+    /// Every mode weaker than `verify-full` is named for a host that leaves
+    /// the machine, with the fix; `verify-full` and a local connection get
+    /// no warning in any mode.
+    #[test]
+    fn a_remote_connection_weaker_than_verify_full_is_warned_about() {
+        use sqlx::postgres::PgSslMode;
+        let weak = [
+            (PgSslMode::Disable, "sslmode=disable"),
+            (PgSslMode::Allow, "sslmode=allow"),
+            (PgSslMode::Prefer, "sslmode=prefer"),
+            (PgSslMode::Require, "sslmode=require"),
+            (PgSslMode::VerifyCa, "sslmode=verify-ca"),
+        ];
+        for (mode, word) in weak {
+            let why = weak_tls_warning("db.internal", false, mode, false)
+                .unwrap_or_else(|| panic!("{mode:?} is weaker than verify-full"));
+            assert!(why.starts_with(&format!("uses {word},")), "{why}");
+            assert!(why.contains("Set sslmode=verify-full"), "{why}");
+            assert!(why.contains("sslrootcert"), "{why}");
+            assert!(
+                weak_tls_warning("localhost", false, mode, false).is_none(),
+                "{mode:?} on loopback"
+            );
+            assert!(
+                weak_tls_warning("/tmp", true, mode, false).is_none(),
+                "{mode:?} on a socket"
+            );
+        }
+        assert!(weak_tls_warning("db.internal", false, PgSslMode::VerifyFull, false).is_none());
+        let defaulted = weak_tls_warning("db.internal", false, PgSslMode::Prefer, true).unwrap();
+        assert!(
+            defaulted.starts_with("uses sslmode=prefer, the default when none is set,"),
+            "{defaulted}"
+        );
+    }
+
+    /// The warning of a whole URL names the host, the port and the mode, and
+    /// never the user, the password or another query value.
+    #[test]
+    fn the_url_warning_names_the_host_and_never_a_credential() {
+        let t = PgTarget {
+            url: "postgres://ada:s3cret-pw@db.internal:6543/crystalline?sslmode=require&sslpassword=other-secret".to_string(),
+            schema: None,
+        };
+        let warning = t
+            .tls_warning()
+            .expect("require leaves the machine unverified");
+        assert!(
+            warning
+                .starts_with("the database connection to db.internal:6543 uses sslmode=require,"),
+            "{warning}"
+        );
+        for secret in ["ada", "s3cret-pw", "other-secret", "crystalline"] {
+            assert!(!warning.contains(secret), "{secret} in {warning}");
+        }
+        let full = PgTarget {
+            url: "postgres://ada:pw@db.internal/c?sslmode=verify-full".to_string(),
+            schema: None,
+        };
+        assert!(full.tls_warning().is_none());
+        let local = PgTarget {
+            url: "postgres://ada:pw@127.0.0.1/c?sslmode=disable".to_string(),
+            schema: None,
+        };
+        assert!(local.tls_warning().is_none());
+        let socket = PgTarget {
+            url: "postgres://ada:pw@%2Fvar%2Frun%2Fpostgresql/c?sslmode=disable".to_string(),
+            schema: None,
+        };
+        assert!(socket.tls_warning().is_none());
+        // `hostaddr` is what a connect dials: a loopback name in front of a
+        // remote address still leaves the machine.
+        let dialed = PgTarget {
+            url: "postgres://ada:pw@localhost/c?hostaddr=10.0.0.5&sslmode=require".to_string(),
+            schema: None,
+        };
+        let warning = dialed.tls_warning().expect("the dialed address is remote");
+        assert!(warning.contains("10.0.0.5:5432"), "{warning}");
+    }
 
     /// A target is described without its credentials or query string.
     #[test]
