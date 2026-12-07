@@ -1041,6 +1041,11 @@ pub(crate) fn checks_line(checks: &Checks, tag: &str) -> String {
     if checks.signature {
         ran.push(format!("the minisign signature over SHA256SUMS for {tag}"));
     }
+    if checks.pq_signature {
+        ran.push(format!(
+            "the post-quantum signature over SHA256SUMS for {tag}"
+        ));
+    }
     if checks.sums {
         ran.push("the line in SHA256SUMS".to_string());
     }
@@ -3148,6 +3153,7 @@ mod tests {
             digest: true,
             sums: true,
             signature: true,
+            pq_signature: false,
             codesign: false,
             version: false,
         };
@@ -3162,6 +3168,14 @@ mod tests {
         assert_eq!(
             checks_line(&fallback, "v0.34.0"),
             "Verified: the minisign signature over SHA256SUMS for v0.34.0, the line in SHA256SUMS. GitHub's API did not answer, so there was no digest to check."
+        );
+        let both = Checks {
+            pq_signature: true,
+            ..all
+        };
+        assert_eq!(
+            checks_line(&both, "v0.38.0"),
+            "Verified: the sha256 digest GitHub lists, the minisign signature over SHA256SUMS for v0.38.0, the post-quantum signature over SHA256SUMS for v0.38.0, the line in SHA256SUMS."
         );
         let tarball = Checks {
             codesign: true,

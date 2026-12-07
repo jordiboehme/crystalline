@@ -58,6 +58,16 @@ struct Served {
     asset: String,
     sums: String,
     sig: String,
+    /// `SHA256SUMS.minisig2`: its status and body, or a 404 when `None`
+    /// (a release from before 0.38.0).
+    sig2: Option<(StatusCode, String)>,
+}
+
+/// The post-quantum signature over [`Served::good`]'s sums, made by the
+/// minisign 2.0.0 binary with the SLH-DSA test key (`pq-test.pub`) and
+/// `-t tag:v0.34.0`.
+fn good_sig2() -> String {
+    std::fs::read_to_string(fixture("v0.34.0-SHA256SUMS.pq-test-key.minisig2")).unwrap()
 }
 
 impl Served {
@@ -67,8 +77,26 @@ impl Served {
             asset: BYTES.to_string(),
             sig: sign(sums.as_bytes(), &format!("tag:{TAG}")),
             sums,
+            sig2: None,
         }
     }
+
+    /// [`Served::good`] with its post-quantum signature.
+    fn good_with_sig2() -> Served {
+        Served {
+            sig2: Some((StatusCode::OK, good_sig2())),
+            ..Served::good()
+        }
+    }
+}
+
+#[test]
+fn the_post_quantum_fixture_signs_these_sums() {
+    assert_eq!(
+        std::fs::read_to_string(fixture("v0.34.0-SHA256SUMS")).unwrap(),
+        Served::good().sums,
+        "the minisig2 fixture was made over exactly the sums served here"
+    );
 }
 
 async fn serve(served: Served) -> Fake {
@@ -77,6 +105,10 @@ async fn serve(served: Served) -> Fake {
         Some(ASSET) => respond(StatusCode::OK, &[], &served.asset),
         Some("SHA256SUMS") => respond(StatusCode::OK, &[], &served.sums),
         Some("SHA256SUMS.minisig") => respond(StatusCode::OK, &[], &served.sig),
+        Some("SHA256SUMS.minisig2") => match &served.sig2 {
+            Some((status, body)) => respond(*status, &[], body),
+            None => respond(StatusCode::NOT_FOUND, &[], ""),
+        },
         _ => respond(StatusCode::NOT_FOUND, &[], ""),
     })
     .await;
@@ -108,12 +140,19 @@ fn good_digest() -> Option<String> {
 pub(super) struct TestKey;
 
 pub(super) fn trust_test_key(on: bool) -> TestKey {
+    trust_test_keys(if on { &["test.pub"] } else { &[] })
+}
+
+/// The fixture keys `names` trusted through the debug-only seam (several
+/// joined like `PATH`) while the guard lives; none when `names` is empty.
+pub(super) fn trust_test_keys(names: &[&str]) -> TestKey {
     // SAFETY: every test that touches the environment holds `ENV`.
     unsafe {
-        if on {
-            std::env::set_var("CRYSTALLINE_TEST_UPDATE_KEY", fixture("test.pub"));
-        } else {
+        if names.is_empty() {
             std::env::remove_var("CRYSTALLINE_TEST_UPDATE_KEY");
+        } else {
+            let paths = std::env::join_paths(names.iter().map(|name| fixture(name))).unwrap();
+            std::env::set_var("CRYSTALLINE_TEST_UPDATE_KEY", paths);
         }
     }
     TestKey
@@ -161,12 +200,14 @@ async fn a_signed_release_verifies_with_every_check() {
             digest: true,
             sums: true,
             signature: true,
+            pq_signature: false,
             codesign: false,
             version: false,
         }
     );
     assert_eq!(files_in(&dir), ["SHA256SUMS", "SHA256SUMS.minisig", ASSET]);
-    // One tag value names every download.
+    // One tag value names every download. The post-quantum signature is
+    // asked for too; this release (as every one before 0.38.0) answers 404.
     let paths: Vec<String> = fake.seen().into_iter().map(|seen| seen.path).collect();
     let base = format!("/jordiboehme/crystalline/releases/download/{TAG}");
     assert_eq!(
@@ -175,8 +216,120 @@ async fn a_signed_release_verifies_with_every_check() {
             format!("{base}/{ASSET}"),
             format!("{base}/SHA256SUMS"),
             format!("{base}/SHA256SUMS.minisig"),
+            format!("{base}/SHA256SUMS.minisig2"),
         ]
     );
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_release_with_both_signatures_verifies_both() {
+    let _env = ENV.lock().await;
+    let _fake = serve(Served::good_with_sig2()).await;
+    let _keys = trust_test_keys(&["test.pub", "pq-test.pub"]);
+    for from_api in [true, false] {
+        let cache = tempfile::tempdir().unwrap();
+        let dir = cache.path().join("updates").join(TAG);
+        let digest = if from_api { good_digest() } else { None };
+        let verified = fetch_verified(&release(digest, from_api), ASSET, &dir)
+            .await
+            .expect("verified");
+        assert!(verified.checks.signature && verified.checks.pq_signature);
+        assert_eq!(verified.checks.digest, from_api);
+        assert_eq!(
+            files_in(&dir),
+            [
+                "SHA256SUMS",
+                "SHA256SUMS.minisig",
+                "SHA256SUMS.minisig2",
+                ASSET
+            ]
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("SHA256SUMS.minisig2")).unwrap(),
+            good_sig2()
+        );
+    }
+}
+
+/// A post-quantum signature that is there must verify, and a failure to
+/// fetch it is never read as "not there".
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_bad_or_unreachable_post_quantum_signature_is_refused() {
+    let _env = ENV.lock().await;
+    let good = Served::good_with_sig2();
+    let with_sig2 = |status: StatusCode, body: String| Served {
+        sig2: Some((status, body)),
+        ..good.clone()
+    };
+    let listed = {
+        let mut release = release(good_digest(), true);
+        release.digests.insert(
+            "SHA256SUMS.minisig2".to_string(),
+            format!("sha256:{}", sha256_hex(good_sig2().as_bytes())),
+        );
+        release
+    };
+    let both = &["test.pub", "pq-test.pub"][..];
+    let cases: Vec<(&str, Served, LatestRelease, &[&str], &str)> = vec![
+        (
+            "a changed trusted comment",
+            with_sig2(
+                StatusCode::OK,
+                good_sig2().replace("tag:v0.34.0", "tag:v0.34.1"),
+            ),
+            release(good_digest(), true),
+            both,
+            "verification failed: the post-quantum signature over SHA256SUMS is not valid",
+        ),
+        (
+            "a key this build does not trust",
+            good.clone(),
+            release(good_digest(), true),
+            &["test.pub"],
+            "verification failed: SHA256SUMS.minisig2 is signed by a key this build does not trust",
+        ),
+        (
+            "garbage",
+            with_sig2(StatusCode::OK, "not a signature".to_string()),
+            release(None, false),
+            both,
+            "verification failed: SHA256SUMS.minisig2 is malformed: it does not start with an untrusted comment",
+        ),
+        (
+            "a server error",
+            with_sig2(StatusCode::INTERNAL_SERVER_ERROR, String::new()),
+            release(None, false),
+            both,
+            "GitHub answered with status 500",
+        ),
+        (
+            "a file the API lists answers 404",
+            Served {
+                sig2: None,
+                ..good.clone()
+            },
+            listed,
+            both,
+            "GitHub answered with status 404",
+        ),
+    ];
+    for (name, served, release, keys, message) in cases {
+        let _fake = serve(served).await;
+        let key = trust_test_keys(keys);
+        let dir = tempfile::tempdir().unwrap();
+        let err = fetch_verified(&release, ASSET, dir.path())
+            .await
+            .expect_err(name);
+        drop(key);
+        assert_eq!(err.to_string(), message, "{name}");
+        assert!(
+            files_in(dir.path()).is_empty(),
+            "{name}: left {:?}",
+            files_in(dir.path())
+        );
+    }
 }
 
 #[cfg(debug_assertions)]
