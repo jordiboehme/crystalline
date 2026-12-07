@@ -89,7 +89,7 @@ pub use owner::{
 };
 pub use session::{
     OwnerFence, PgRole, PgSessionOptions, PgTarget, application_name, connect_one, lock_key,
-    owner_key,
+    owner_key, stays_on_this_machine, weak_tls_warning,
 };
 
 /// The search statements the plan registry (`tests/it/plans.rs`) reads, reachable
