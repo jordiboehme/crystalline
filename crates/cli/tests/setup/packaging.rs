@@ -247,6 +247,7 @@ fn ci_names_every_secret_the_release_declares() {
         .filter_map(|key| key.as_str().map(str::to_string))
         .collect();
     assert!(declared.iter().any(|name| name == "MINISIGN_SECRET_KEY"));
+    assert!(declared.iter().any(|name| name == "MINISIGN_PQ_SECRET_KEY"));
     let passed = ci["jobs"]["release"]["secrets"]
         .as_mapping()
         .expect("ci.yml's release job names its secrets");
@@ -259,6 +260,49 @@ fn ci_names_every_secret_the_release_declares() {
             "ci.yml's release call must name {name}"
         );
     }
+}
+
+/// Every release carries both signatures, so every check release.yml runs
+/// on them names the post-quantum one: `update verify-sums` without
+/// `--minisig2` would pass a release whose `SHA256SUMS.minisig2` is missing
+/// or never checked. The sign job makes both with their pinned tools and
+/// shreds both keys.
+#[test]
+fn the_release_signs_and_checks_both_signatures() {
+    let text = repo_file(".github/workflows/release.yml");
+    let checks: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("update verify-sums"))
+        .collect();
+    assert_eq!(checks.len(), 2, "check-signature and publish: {checks:?}");
+    for line in checks {
+        assert!(
+            line.contains("SHA256SUMS.minisig --minisig2 ")
+                && line.trim_end().ends_with("/SHA256SUMS.minisig2"),
+            "{line}"
+        );
+    }
+    let workflow: serde_yaml_ng::Value =
+        serde_yaml_ng::from_str(&text).expect("release.yml parses");
+    let sign: Vec<String> = workflow["jobs"]["sign"]["steps"]
+        .as_sequence()
+        .expect("the sign job has steps")
+        .iter()
+        .filter_map(|step| step["run"].as_str().map(str::to_string))
+        .collect();
+    let sign = sign.join("\n");
+    for needle in [
+        "minisign -S -s \"$key\" -t \"tag:${TAG}\" -m SHA256SUMS -x SHA256SUMS.minisig < /dev/null",
+        "minisign2 -S -s \"$pq_key\" -t \"tag:${TAG}\" -m SHA256SUMS -x SHA256SUMS.minisig2 < /dev/null",
+        "\"$RUNNER_TEMP/minisign.key\" \"$RUNNER_TEMP/minisign2.key\"",
+        "shred -u",
+    ] {
+        assert!(sign.contains(needle), "the sign job runs {needle}");
+    }
+    assert!(
+        text.contains("            SHA256SUMS.minisig2 \\\n"),
+        "publish checks the second signature as an attestation subject"
+    );
 }
 
 /// Every `CRYSTALLINE_TEST_UPDATE_*` name any crate under crates/ holds is
