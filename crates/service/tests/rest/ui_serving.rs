@@ -633,6 +633,61 @@ async fn the_health_probe_answers_ahead_of_every_ui_rule() {
     );
 }
 
+/// GET `path` naming `host` and, when given, a forwarded protocol, and read
+/// the `Strict-Transport-Security` it was answered with.
+async fn hsts_of(
+    addr: std::net::SocketAddr,
+    path: &str,
+    host: &str,
+    proto: Option<&str>,
+) -> String {
+    let mut request = client()
+        .get(format!("http://{addr}{path}"))
+        .header(header::ACCEPT, BROWSER_ACCEPT)
+        .header(header::HOST, host);
+    if let Some(proto) = proto {
+        request = request.header("x-forwarded-proto", proto);
+    }
+    head(
+        &request.send().await.unwrap(),
+        header::STRICT_TRANSPORT_SECURITY,
+    )
+}
+
+#[tokio::test]
+async fn hsts_goes_out_only_on_answers_that_went_out_over_https() {
+    let server = serve_fixture().await;
+
+    // Behind a TLS terminator: the probe and the app shell both carry it.
+    for path in ["/health", "/"] {
+        assert_eq!(
+            hsts_of(server.addr, path, "kb.example.com", Some("https")).await,
+            "max-age=31536000",
+            "{path} behind https pins the host for a year, and nothing more"
+        );
+    }
+    // Plain http, and a browser on this machine, never.
+    assert_eq!(
+        hsts_of(server.addr, "/health", "kb.example.com", Some("http")).await,
+        ""
+    );
+    assert_eq!(
+        hsts_of(server.addr, "/health", "10.0.0.5:7411", None).await,
+        ""
+    );
+    assert_eq!(
+        hsts_of(
+            server.addr,
+            "/health",
+            &server.addr.to_string(),
+            Some("https")
+        )
+        .await,
+        "",
+        "a loopback host is never pinned"
+    );
+}
+
 #[tokio::test]
 async fn the_api_nest_is_unreachable_from_the_ui_dispatch() {
     let server = serve_fixture().await;

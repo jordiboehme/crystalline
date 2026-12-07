@@ -2440,7 +2440,7 @@ pub(super) fn is_loopback_request(headers: &HeaderMap) -> bool {
 }
 
 /// `localhost` or a loopback IP literal, with or without a port.
-fn host_is_loopback(host: &str) -> bool {
+pub(super) fn host_is_loopback(host: &str) -> bool {
     let host = host.trim();
     let bare = if let Some(rest) = host.strip_prefix('[') {
         // A bracketed IPv6 literal, `[::1]:8080`.

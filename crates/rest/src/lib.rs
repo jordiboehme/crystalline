@@ -60,6 +60,7 @@ mod members;
 mod oauth;
 mod oauth_grants;
 mod oidc;
+pub mod transport_security;
 use crystalline_engine::pending;
 mod reflection_pages;
 mod reflections;
