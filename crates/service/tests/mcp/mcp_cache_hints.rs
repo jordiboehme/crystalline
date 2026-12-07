@@ -54,11 +54,12 @@ use crystalline_service::mcp::McpServer;
 use crystalline_service::{DegradedServer, StubStatus};
 use rmcp::ServerHandler;
 use rmcp::model::{
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, RequestId, RequestMetaObject,
+    GetSkillRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
+    RequestId, RequestMetaObject,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, service::Peer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 /// One engram-less domain is enough: nothing here reads content, only the
@@ -339,5 +340,62 @@ async fn the_degraded_server_hints_every_operation_it_answers() {
     }
     for (label, result) in degraded_results(&lease, "2025-06-18").await {
         assert_unhinted(label, &result);
+    }
+}
+
+/// `skills/list` and `skills/get` answer per caller, so they are private for
+/// a modern peer even when the answer holds only built-ins: a shared cache
+/// must never hand one caller's list to another. Neither joins
+/// `mcp_results`, which pins `public`. A legacy peer gets no hints.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skills_list_and_get_are_private_even_with_only_built_ins() {
+    let (_tmp, engine) = build_engine().await;
+    let lease = peer_lease(engine.clone()).await;
+    let server = McpServer::new(engine);
+    let get = || GetSkillRequestParams::new("skill://builtin/crystalline-routing/SKILL.md");
+    let list = serde_json::to_value(
+        server
+            .list_skills(None, context_at(&lease, "2026-07-28"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let got = serde_json::to_value(
+        server
+            .get_skill(get(), context_at(&lease, "2026-07-28"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    for (what, v) in [("skills/list", &list), ("skills/get", &got)] {
+        assert_eq!(
+            (v["ttlMs"].clone(), v["cacheScope"].clone()),
+            (json!(0), json!("private")),
+            "{what}: {v}"
+        );
+    }
+    for legacy in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+        let old = serde_json::to_value(
+            server
+                .list_skills(None, context_at(&lease, legacy))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            old.get("ttlMs").is_none() && old.get("cacheScope").is_none(),
+            "{legacy}: {old}"
+        );
+        let old = serde_json::to_value(
+            server
+                .get_skill(get(), context_at(&lease, legacy))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            old.get("ttlMs").is_none() && old.get("cacheScope").is_none(),
+            "{legacy}: {old}"
+        );
     }
 }

@@ -10,7 +10,7 @@ use crystalline_service::mcp::newest_legacy_handshake_version;
 use crystalline_service::{DegradedServer, StubStatus};
 use rmcp::model::{CallToolRequestParams, ClientConfig, ProtocolVersion};
 use rmcp::service::RunningService;
-use rmcp::{RoleClient, RoleServer};
+use rmcp::{RoleClient, RoleServer, ServerHandler};
 use serde_json::Value;
 
 /// A newer-daemon-on-mcpb status: the upgrade-skew case whose copy points at
@@ -205,5 +205,26 @@ async fn a_stale_real_tool_call_is_a_tool_error_carrying_the_fix() {
     assert!(
         text.contains("install it over the current extension"),
         "the error carries the fix to relay:\n{text}"
+    );
+}
+
+/// The degraded server serves no skills: it declares no skills extension, so
+/// rmcp answers `skills/list` with method not found before any handler runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_degraded_server_does_not_offer_skills() {
+    let server = DegradedServer::new(mcpb_skew_status());
+    assert!(!server.get_info().capabilities.supports_skills());
+    let (client, _server) = connect(mcpb_skew_status()).await;
+    let err = client
+        .peer()
+        .list_skills(None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("-32601")
+            || err.contains("method not found")
+            || err.contains("MethodNotFound"),
+        "{err}"
     );
 }

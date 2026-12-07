@@ -127,6 +127,14 @@
 //! the resource list and the prompt list are empty while direct reads keep
 //! answering, the same hidden-not-disabled doctrine the tool gates follow.
 //!
+//! The shipped skills and the skills folders of the domains a caller may read
+//! are also served through the Skills extension (`io.modelcontextprotocol/skills`,
+//! `skills/list` and `skills/get`, see `crate::mcp_skills`). `skills.serve`
+//! off withholds the extension itself, so rmcp answers both methods with
+//! method not found; an onboarded harness keeps the extension and is answered
+//! an empty `skills/list`. The resource list and the `skills` tool keep their
+//! own gate.
+//!
 //! That gate is tri-state. `true` and `false` force always and never, and
 //! `auto`, the default, withholds the surface from a session whose spawning
 //! harness already has the six managed skills on disk. **That answer is resolved
@@ -265,10 +273,11 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CacheScope, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult, ElicitRequest,
     ElicitRequestParams, ElicitationSchema, ErrorData, GetPromptRequestParams, GetPromptResponse,
-    Implementation, InitializeRequestParams, InitializeResult, InputRequest, InputRequests,
-    InputRequiredResult, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
-    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, PromptMessage,
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
+    GetSkillRequestParams, GetSkillResult, Implementation, InitializeRequestParams,
+    InitializeResult, InputRequest, InputRequests, InputRequiredResult, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, PromptMessage, ProtocolVersion,
+    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
     ResourceContents, ResourceTemplate, Role, ServerCapabilities, ServerConfig, SubscriptionFilter,
     Tool,
 };
@@ -437,6 +446,13 @@ const CACHE_TTL_MS: u64 = 0;
 /// answer under a public scope would hand one caller's attachment to the next
 /// one, so that branch passes [`CacheScope::Private`] to
 /// [`CacheHinted::with_cache_hints_as`] instead of taking this default.
+///
+/// **The two skill methods are not that either.** `skills/list` and
+/// `skills/get` answer per caller: a domain's skills are served only to a
+/// caller who may read the domain, and an onboarded harness is answered an
+/// empty list. Both pass [`CacheScope::Private`], like an attachment read,
+/// also when the answer holds only built-ins, so a shared cache never hands
+/// one caller's list to another.
 const CACHE_SCOPE: CacheScope = CacheScope::Public;
 
 /// Whether the peer this request belongs to gets SEP-2549 caching hints.
@@ -691,8 +707,9 @@ pub(crate) trait CacheHinted: Sized {
     }
 
     /// Set both hints, or neither, at a scope this result chose for itself.
-    /// The one caller that does is the attachment branch of
-    /// [`McpServer::read_resource`], whose answer varies by who asked.
+    /// The callers that do are the attachment branch of
+    /// [`McpServer::read_resource`] and the two skill methods, whose answers
+    /// vary by who asked.
     fn with_cache_hints_as(self, context: &RequestContext<RoleServer>, scope: CacheScope) -> Self;
 }
 
@@ -720,6 +737,8 @@ impl_cache_hinted!(
     ListResourcesResult,
     ListResourceTemplatesResult,
     ReadResourceResult,
+    ListSkillsResult,
+    GetSkillResult,
 );
 
 /// The seven GitHub collaboration tools, gated on the engine's live
@@ -1035,6 +1054,7 @@ fn refused_collab_tool(name: &str, github_enabled: bool) -> bool {
 }
 
 use crystalline_core::config::{ResponseFormat, SkillsServe};
+use crystalline_core::served_skill::{ServedSkill, built_in_skills, parse_skill_uri};
 
 use crate::DiscardTarget;
 use crate::ReflectionCaller;
@@ -1048,6 +1068,7 @@ use crate::engine::{
 /// The two facts the `crystalline mcp` process resolved about its harness,
 /// re-exported here because [`McpServer::with_harness_gate`] takes one.
 pub use crate::instance::HarnessGate;
+use crate::mcp_skills::{listable, skills_extension_on, to_rmcp_skill, unknown_skill};
 use crate::params::*;
 use crate::scope::Scope;
 use crate::similar::SimilarProbe;
@@ -5880,6 +5901,32 @@ impl McpServer {
         ))
     }
 
+    /// Which skills this caller may be served right now: the built-ins only
+    /// while the extension is off, or for an agent of the loops whose reads
+    /// are refused (outside a run of its loop, or its leases unreadable),
+    /// else [`Engine::served_skills`] for the caller's scope under its read
+    /// limit. The list differs between callers, so its answers are private.
+    async fn caller_skills(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Vec<ServedSkill>, ErrorData> {
+        if !skills_extension_on(self.engine.skills_serve(), &self.gate) {
+            return Ok(built_in_skills());
+        }
+        let leases = self.leases_of(context).await;
+        if self.agent_read_refusal(context, &leases).is_err() {
+            return Ok(built_in_skills());
+        }
+        let limit = self.read_limit(context, &leases).await;
+        let scope = self.scope_of(context);
+        crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
+            limit,
+            self.engine.served_skills(&scope),
+        ))
+        .await
+        .map_err(to_error)
+    }
+
     /// [`ServerHandler::read_resource`] inside the request's read limit.
     async fn read_resource_limited(
         &self,
@@ -6099,20 +6146,34 @@ impl ServerHandler for McpServer {
         // shipped skills are static for a binary's lifetime, so there is
         // nothing to subscribe to.
         //
+        // The skills extension is a construction-time fact like the others:
+        // `skills_extension_on` reads only the engine's snapshot of
+        // `skills.serve` and the harness gate this server was built with, so
+        // the answer cannot move under a session even though rmcp asks
+        // `get_info` again on every skills request
+        // (`validate_skills_capability`). With `skills.serve` off the
+        // extension is not declared and rmcp answers both skills methods with
+        // method not found.
+        //
         // The three list-changed capabilities are what a modern client is
         // allowed to open a `subscriptions/listen` stream for: rmcp intersects
         // any requested filter with exactly this set (rmcp 3.1.2
         // `handler/server.rs:157-160`), and
         // [`McpServer::accepted_subscription_filter`] names the same three, so
         // the advertisement and the accepted filter cannot drift.
-        info.capabilities = ServerCapabilities::builder()
+        let builder = ServerCapabilities::builder()
             .enable_tools()
             .enable_tool_list_changed()
             .enable_resources()
             .enable_resources_list_changed()
             .enable_prompts()
-            .enable_prompts_list_changed()
-            .build();
+            .enable_prompts_list_changed();
+        let builder = if skills_extension_on(self.engine.skills_serve(), &self.gate) {
+            builder.enable_skills_with_directory_read()
+        } else {
+            builder
+        };
+        info.capabilities = builder.build();
         info
     }
 
@@ -6581,6 +6642,68 @@ impl ServerHandler for McpServer {
             .with_description(REFLECTION_ASSET_TEMPLATE_DESCRIPTION),
         ];
         Ok(ListResourceTemplatesResult::with_all_items(templates).with_cache_hints(&context))
+    }
+
+    /// `skills/list`: the built-ins, then the skills of every domain this
+    /// caller may read, in one page (the cursor is ignored). Empty for an
+    /// onboarded harness whose files are on disk: the extension stays
+    /// declared, so its request is still seen, and the harness gets no
+    /// duplicates. Empty too when the extension is off, which only a direct
+    /// call reaches (rmcp answers method not found on the wire). Always
+    /// private: the list differs between callers.
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        let skills_serve = self.engine.skills_serve();
+        let skills = if !skills_extension_on(skills_serve, &self.gate)
+            || hidden_skills_surface(skills_serve, self.gate.clone())
+        {
+            Vec::new()
+        } else {
+            listable(&self.caller_skills(&context).await?)
+        };
+        Ok(ListSkillsResult::with_all_items(skills)
+            .with_cache_hints_as(&context, CacheScope::Private))
+    }
+
+    /// `skills/get`: one skill by the uri of its `SKILL.md`, exactly as
+    /// `skills/list` names it. A legacy `skill://<name>/SKILL.md`, a uri that
+    /// names any other file, a non-canonical spelling and a skill this caller
+    /// is not served all get the same invalid-params error, built from the
+    /// uri alone. A domain skill goes through the agent gate and the read
+    /// limit like any engram read. Private, built-ins included.
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        let uri = request.uri;
+        let Some((prefix, name, file)) = parse_skill_uri(&uri) else {
+            return Err(unknown_skill(&uri));
+        };
+        if file != "SKILL.md" {
+            return Err(unknown_skill(&uri));
+        }
+        let leases = self.leases_of(&context).await;
+        if prefix != crystalline_core::served_skill::BUILT_IN_SKILL_PREFIX {
+            self.agent_read_refusal(&context, &leases)?;
+        }
+        let limit = self.read_limit(&context, &leases).await;
+        let scope = self.scope_of(&context);
+        let skill =
+            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
+                limit,
+                self.engine.served_skill(&scope, &prefix, &name),
+            ))
+            .await
+            .map_err(to_error)?;
+        match skill {
+            Some(skill) if skill.uri() == uri => Ok(GetSkillResult::new(to_rmcp_skill(&skill))
+                .with_cache_hints_as(&context, CacheScope::Private)),
+            _ => Err(unknown_skill(&uri)),
+        }
     }
 
     /// Read one shipped skill, one attachment or one file of a Reflection, by

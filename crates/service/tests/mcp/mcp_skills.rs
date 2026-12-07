@@ -17,7 +17,10 @@ use crystalline_index::TursoStore;
 use crystalline_service::Engine;
 use crystalline_service::mcp::{HarnessGate, McpServer};
 use rmcp::RoleClient;
-use rmcp::model::{CallToolRequestParams, GetPromptRequestParams, ReadResourceRequestParams};
+use rmcp::model::{
+    CallToolRequestParams, GetPromptRequestParams, GetSkillRequestParams,
+    ReadResourceRequestParams, SkillResources,
+};
 use rmcp::service::{Peer, RunningService};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -32,6 +35,25 @@ const SKILL_NAMES: [&str; 7] = [
     "crystalline-presentation",
     "crystalline-intelligence",
 ];
+
+/// The skills served through the skills extension, in served order: the
+/// shipped ones without `crystalline-intelligence`, which ships only as the
+/// Claude Desktop zip.
+const SERVED_SKILL_NAMES: [&str; 6] = [
+    "crystalline-routing",
+    "crystalline-capture",
+    "crystalline-schema",
+    "crystalline-collaboration",
+    "crystalline-provisioning",
+    "crystalline-presentation",
+];
+
+/// A folder skill's SKILL.md, with the version a later test reads.
+const TIDE_SKILL_MD: &str = "---\nname: tide-tables\ndescription: Read the tide tables for the harbour before a launch.\nmetadata:\n  version: 1.2.0\n---\n\n# Tide tables\n\nRead the table, then plan the launch.\n";
+
+/// One domain's folder skills for [`Harness::with_folder_skills`]: each skill
+/// by name with its files (path, bytes).
+type DomainSkills<'a> = (&'a str, &'a [(&'a str, &'a [(&'a str, &'a [u8])])]);
 
 struct Harness {
     _tmp: tempfile::TempDir,
@@ -57,7 +79,34 @@ impl Harness {
         Harness::build(domains, false, Some(value)).await
     }
 
+    /// A harness whose domains ship folder skills, each domain decided
+    /// "serve everything" in the config before the engine is built (a live
+    /// engine keeps its startup snapshot of the decisions).
+    async fn with_folder_skills(domains: &[DomainSkills<'_>]) -> Harness {
+        let names: Vec<&str> = domains.iter().map(|(d, _)| *d).collect();
+        Harness::build_with(&names, false, None, |root, cfg| {
+            for (domain, skills) in domains {
+                let dir = root.join(domain);
+                for (name, files) in *skills {
+                    crate::support::write_provisioned_skill(&dir, name, files);
+                }
+                cfg.domains.get_mut(*domain).unwrap().provision =
+                    Some(crystalline_core::config::Provision::all());
+            }
+        })
+        .await
+    }
+
     async fn build(domains: &[&str], read_only: bool, skills_serve: Option<&str>) -> Harness {
+        Harness::build_with(domains, read_only, skills_serve, |_, _| {}).await
+    }
+
+    async fn build_with(
+        domains: &[&str],
+        read_only: bool,
+        skills_serve: Option<&str>,
+        prepare: impl FnOnce(&std::path::Path, &mut GlobalConfig),
+    ) -> Harness {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         let mut cfg = GlobalConfig::default();
@@ -82,6 +131,7 @@ impl Harness {
         if let Some(value) = skills_serve {
             crystalline_service::settings::apply(&mut cfg, "skills.serve", value).unwrap();
         }
+        prepare(&root, &mut cfg);
         let config_path = root.join("config.yaml");
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
         // The `configure` tool's snapshot reads the GitHub credential once
@@ -614,4 +664,170 @@ async fn the_setting_decides_the_surface_for_an_onboarded_harness_too() {
             "the prompts follow the same gate"
         );
     }
+}
+
+/// The server declares the skills extension, with directory read, beside the
+/// resources capability it requires.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_declares_the_skills_extension_with_directory_read() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _s) = h.connect().await;
+    let caps = &client.peer_info().unwrap().capabilities;
+    assert!(caps.supports_skills() && caps.supports_directory_read());
+}
+
+/// `skills/list` serves the built-ins first, then each domain's folder
+/// skills, every entry a manifest the protocol's own validator accepts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skills_list_serves_built_ins_then_folder_skills_with_valid_manifests() {
+    let h = Harness::with_folder_skills(&[(
+        "eng",
+        &[(
+            "tide-tables",
+            &[
+                ("SKILL.md", TIDE_SKILL_MD.as_bytes()),
+                ("scripts/chart.sh", b"echo hi\n"),
+            ],
+        )],
+    )])
+    .await;
+    let (client, _s) = h.connect().await;
+    let skills = client.peer().list_all_skills().await.unwrap();
+    let uris: Vec<&str> = skills.iter().map(|s| s.uri.as_str()).collect();
+    let mut expected: Vec<String> = SERVED_SKILL_NAMES
+        .iter()
+        .map(|n| format!("skill://builtin/{n}/SKILL.md"))
+        .collect();
+    expected.push("skill://domain/eng/tide-tables/SKILL.md".into());
+    assert_eq!(uris, expected);
+    rmcp::model::validate_skills(&skills).unwrap();
+    let tide = skills.last().unwrap();
+    assert_eq!(tide.frontmatter.name, "tide-tables");
+    let SkillResources::Files(files) = &tide.resources else {
+        panic!("a folder skill lists its files: {tide:?}")
+    };
+    assert_eq!(
+        files.iter().map(|f| f.uri.as_str()).collect::<Vec<_>>(),
+        [
+            "skill://domain/eng/tide-tables/SKILL.md",
+            "skill://domain/eng/tide-tables/scripts/chart.sh"
+        ]
+    );
+}
+
+/// A folder skill whose frontmatter name does not match its folder is left
+/// out; the domain's other skills are still listed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_broken_folder_skill_leaves_the_rest_listed() {
+    let good = "---\nname: good\ndescription: A good skill.\n---\n\n# Good\n";
+    let mismatch = "---\nname: other\ndescription: Its name is not its folder.\n---\n\n# Other\n";
+    let h = Harness::with_folder_skills(&[(
+        "eng",
+        &[
+            ("good", &[("SKILL.md", good.as_bytes())]),
+            ("mismatch", &[("SKILL.md", mismatch.as_bytes())]),
+        ],
+    )])
+    .await;
+    let (client, _s) = h.connect().await;
+    let skills = client.peer().list_all_skills().await.unwrap();
+    assert!(
+        skills
+            .iter()
+            .any(|s| s.uri == "skill://domain/eng/good/SKILL.md"),
+        "{skills:?}"
+    );
+    assert!(
+        !skills.iter().any(|s| s.uri.contains("mismatch")),
+        "{skills:?}"
+    );
+}
+
+/// `skills/get` echoes the uri it was asked for, and refuses with invalid
+/// params a legacy uri, an unknown skill, the consolidated skill and a
+/// domain skill nobody ships.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skills_get_echoes_the_uri_and_refuses_a_legacy_one() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    let got = peer
+        .get_skill(GetSkillRequestParams::new(
+            "skill://builtin/crystalline-capture/SKILL.md",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        got.skill.uri,
+        "skill://builtin/crystalline-capture/SKILL.md"
+    );
+    assert_eq!(got.skill.frontmatter.name, "crystalline-capture");
+    for bad in [
+        "skill://crystalline-capture/SKILL.md",
+        "skill://builtin/nonesuch/SKILL.md",
+        "skill://builtin/crystalline-intelligence/SKILL.md",
+        "skill://domain/eng/nonesuch/SKILL.md",
+    ] {
+        let err = peer
+            .get_skill(GetSkillRequestParams::new(bad))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("-32602")
+                || err.contains("invalid params")
+                || err.contains("InvalidParams"),
+            "{bad}: {err}"
+        );
+    }
+}
+
+/// `skills.serve: false` withholds the extension, so rmcp answers
+/// `skills/list` with method not found. Under `auto` a harness that is
+/// onboarded and has its files on disk keeps the extension and gets an empty
+/// list, and a session with no resolved harness gets the whole list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skills_serve_off_withholds_the_extension_and_an_onboarded_harness_gets_an_empty_list() {
+    let off = Harness::with_skills_serve(&["eng"], "false").await;
+    let (client, _s) = off.connect().await;
+    assert!(!client.peer_info().unwrap().capabilities.supports_skills());
+    let err = client
+        .peer()
+        .list_skills(None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("-32601")
+            || err.contains("method not found")
+            || err.contains("MethodNotFound"),
+        "{err}"
+    );
+
+    let onboarded = Harness::with_folder_skills(&[(
+        "eng",
+        &[("tide-tables", &[("SKILL.md", TIDE_SKILL_MD.as_bytes())])],
+    )])
+    .await;
+    let (client, _s) = onboarded.connect_onboarded(true).await;
+    assert!(client.peer_info().unwrap().capabilities.supports_skills());
+    assert!(client.peer().list_all_skills().await.unwrap().is_empty());
+
+    let (client, _s) = onboarded.connect().await;
+    let uris: Vec<String> = client
+        .peer()
+        .list_all_skills()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.uri)
+        .collect();
+    assert!(
+        uris.contains(&"skill://domain/eng/tide-tables/SKILL.md".to_string()),
+        "{uris:?}"
+    );
+    assert!(
+        uris.contains(&"skill://builtin/crystalline-routing/SKILL.md".to_string()),
+        "{uris:?}"
+    );
 }
