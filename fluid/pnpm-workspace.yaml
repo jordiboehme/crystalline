@@ -21,3 +21,11 @@ overrides:
   # minimatch(), which 11 keeps, so keep it at the fixed release. GHSA-3924-r96c-gp9w
   # is fixed in 11.0.10.
   "minimatch@<11.0.10": ^11.0.10
+# @codemirror/view 6.44.2 drops the measured height of a line that holds a
+# widget when the editor's first measure refreshes its height estimates, so a
+# picture already loaded by the read view is counted at one text line's
+# height and a click below it lands at the end of the document. The patch
+# lets the measured height win again, as 6.43.15 did. See "Known upstream
+# workarounds" in AGENTS.md for when it goes.
+patchedDependencies:
+  "@codemirror/view@6.44.2": patches/@codemirror__view@6.44.2.patch
