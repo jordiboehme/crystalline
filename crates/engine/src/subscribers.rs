@@ -1,4 +1,5 @@
-//! The `subscriptions/listen` sinks a moved tool list is announced on.
+//! The `subscriptions/listen` sinks a moved tool or skill list is announced
+//! on.
 //!
 //! MCP 2026-07-28 removed the unsolicited notification channel outright: a
 //! `notifications/tools/list_changed` either rides a subscription stream the
@@ -17,6 +18,15 @@
 //! call: the control socket and the REST API write the same setting, which is
 //! why `Engine::configure` is what sends on these sinks.
 //!
+//! The skill list moves too, and unlike the tool list it moves per caller:
+//! which skills a subscriber is served depends on the domains it may read.
+//! So an entry registered with [`ListSubscribers::register_scoped`] keeps the
+//! caller's scope and the fingerprint of the skill list it was last served,
+//! and the engine (`Engine::announce_skills_changed`) recomputes each
+//! fingerprint and sends `notifications/resources/list_changed` only to the
+//! entries whose own list moved. An entry registered with
+//! [`ListSubscribers::register`] has no scope and is never told about skills.
+//!
 //! [`ToolListSink`] is the seam: whatever wraps the live stream on the MCP
 //! side (see the service crate's `RmcpListSink` in `mcp.rs`) is
 //! `Send + Sync + 'static`, so an entry left behind after its stream ended
@@ -27,13 +37,19 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// One place a `notifications/tools/list_changed` can be sent: in the daemon,
-/// a `subscriptions/listen` stream (`crate::mcp` wraps rmcp's sink in it).
+use crate::scope::Scope;
+
+/// One place a list-changed notification can be sent: in the daemon, a
+/// `subscriptions/listen` stream (`crate::mcp` wraps rmcp's sink in it).
 /// A trait so the engine, which owns the registry, never names the MCP crate.
 #[async_trait::async_trait]
 pub trait ToolListSink: Send + Sync + std::fmt::Debug {
     /// Announce that the tool list moved, and say how it went.
     async fn notify_tool_list_changed(&self) -> SinkDelivery;
+
+    /// Announce that the resource list moved (here: the skills this
+    /// subscriber is served), and say how it went.
+    async fn notify_resource_list_changed(&self) -> SinkDelivery;
 }
 
 /// How one announcement went, in the terms the registry acts on.
@@ -43,10 +59,36 @@ pub enum SinkDelivery {
     Delivered,
     /// The stream has ended: the registry drops the sink.
     Closed,
-    /// The subscriber did not ask for the tools category.
+    /// The subscriber did not ask for the category.
     NotAccepted,
     /// Anything else, with the error's own text for the log line.
     Failed(String),
+}
+
+/// Which list a notification announces.
+#[derive(Debug, Clone, Copy)]
+enum ListKind {
+    Tools,
+    Resources,
+}
+
+impl ListKind {
+    fn category(self) -> &'static str {
+        match self {
+            ListKind::Tools => "tools",
+            ListKind::Resources => "resources",
+        }
+    }
+}
+
+/// One registered stream.
+#[derive(Debug, Clone)]
+struct Entry {
+    id: u64,
+    sink: Arc<dyn ToolListSink>,
+    /// The caller's scope and the fingerprint of the skill list it was last
+    /// served; `None` for an entry that is never told about skills.
+    skills: Option<(Scope, String)>,
 }
 
 /// Every open `subscriptions/listen` stream, keyed by a registration id this
@@ -57,25 +99,51 @@ pub enum SinkDelivery {
 /// send (`service/server.rs:180-215`). So a stream that subscribed to
 /// resources only is held here too and simply declines a tools notification.
 ///
-/// A plain `std` mutex on purpose: the critical section only ever clones or
-/// drops sinks and never awaits. Sending is done on clones taken outside the
-/// lock, so one slow or wedged peer cannot block a `configure` call or another
-/// subscriber's notification.
+/// A plain `std` mutex on purpose: the critical section only ever clones,
+/// compares or drops entries and never awaits. Sending is done on clones
+/// taken outside the lock, so one slow or wedged peer cannot block a
+/// `configure` call or another subscriber's notification.
 #[derive(Debug, Default)]
 pub struct ListSubscribers {
-    sinks: std::sync::Mutex<Vec<(u64, Arc<dyn ToolListSink>)>>,
+    sinks: std::sync::Mutex<Vec<Entry>>,
     next_id: AtomicU64,
 }
 
 impl ListSubscribers {
-    /// Record `sink` and return the guard that removes it again. Held by
-    /// `McpServer::listen` for exactly as long as the stream is open.
+    /// Record `sink` and return the guard that removes it again. An entry
+    /// registered this way has no scope and is never told about skills.
     ///
     /// An associated function rather than a method because the guard has to
     /// own a handle on the registry, and the engine is what holds the `Arc`.
     pub fn register(registry: &Arc<Self>, sink: Arc<dyn ToolListSink>) -> Subscriber {
+        Self::insert(registry, sink, None)
+    }
+
+    /// Record `sink` with the caller's scope and `skills`, the fingerprint of
+    /// the skill list that scope is served now, and return the guard that
+    /// removes it again. Held by `McpServer::listen` (through
+    /// `Engine::register_list_sink`) for exactly as long as the stream is
+    /// open.
+    pub fn register_scoped(
+        registry: &Arc<Self>,
+        sink: Arc<dyn ToolListSink>,
+        scope: Scope,
+        skills: String,
+    ) -> Subscriber {
+        Self::insert(registry, sink, Some((scope, skills)))
+    }
+
+    fn insert(
+        registry: &Arc<Self>,
+        sink: Arc<dyn ToolListSink>,
+        skills: Option<(Scope, String)>,
+    ) -> Subscriber {
         let id = registry.next_id.fetch_add(1, Ordering::Relaxed);
-        registry.sinks.lock().unwrap().push((id, sink));
+        registry
+            .sinks
+            .lock()
+            .unwrap()
+            .push(Entry { id, sink, skills });
         Subscriber {
             registry: registry.clone(),
             id,
@@ -91,6 +159,37 @@ impl ListSubscribers {
     /// Whether nobody is listening.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
+    }
+
+    /// Each scoped entry with its id and scope, for the engine to recompute
+    /// its skill list. Clones taken under the lock.
+    pub fn scoped(&self) -> Vec<(u64, Scope)> {
+        self.sinks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e.skills.as_ref().map(|(scope, _)| (e.id, scope.clone())))
+            .collect()
+    }
+
+    /// Record `fingerprint` for entry `id`, and answer whether it differs from
+    /// the one recorded before. Recorded under the lock, so of two announces
+    /// racing on the same change only one sees it move. `false` for an entry
+    /// that has gone or was never scoped.
+    pub fn skills_moved(&self, id: u64, fingerprint: String) -> bool {
+        let mut sinks = self.sinks.lock().unwrap();
+        let Some((_, recorded)) = sinks
+            .iter_mut()
+            .find(|e| e.id == id)
+            .and_then(|e| e.skills.as_mut())
+        else {
+            return false;
+        };
+        if *recorded == fingerprint {
+            return false;
+        }
+        *recorded = fingerprint;
+        true
     }
 
     /// Announce that `tools/list` now answers differently, to every open
@@ -109,20 +208,57 @@ impl ListSubscribers {
     /// transport trouble and is logged, also without unregistering, so the
     /// next flip tries again.
     pub async fn notify_tool_list_changed(&self) {
-        let current: Vec<(u64, Arc<dyn ToolListSink>)> = self.sinks.lock().unwrap().clone();
+        let current: Vec<(u64, Arc<dyn ToolListSink>)> = self
+            .sinks
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|e| (e.id, e.sink.clone()))
+            .collect();
+        self.deliver(current, ListKind::Tools).await;
+    }
+
+    /// Send `notifications/resources/list_changed` to the entries `ids`
+    /// names, under the same drop and keep rules as
+    /// [`ListSubscribers::notify_tool_list_changed`]. An id that has gone
+    /// since is skipped.
+    pub async fn notify_resource_list_changed(&self, ids: &[u64]) {
+        let current: Vec<(u64, Arc<dyn ToolListSink>)> = self
+            .sinks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| ids.contains(&e.id))
+            .map(|e| (e.id, e.sink.clone()))
+            .collect();
+        self.deliver(current, ListKind::Resources).await;
+    }
+
+    /// Send one notification of `kind` to each of `targets`, cloned out of
+    /// the lock, and drop the entries whose stream has closed.
+    async fn deliver(&self, targets: Vec<(u64, Arc<dyn ToolListSink>)>, kind: ListKind) {
         let mut closed: Vec<u64> = Vec::new();
-        for (id, sink) in current {
-            match sink.notify_tool_list_changed().await {
+        for (id, sink) in targets {
+            let delivery = match kind {
+                ListKind::Tools => sink.notify_tool_list_changed().await,
+                ListKind::Resources => sink.notify_resource_list_changed().await,
+            };
+            match delivery {
                 SinkDelivery::Delivered => {}
                 SinkDelivery::Closed => closed.push(id),
                 SinkDelivery::NotAccepted => {
                     tracing::debug!(
                         subscription = id,
-                        "subscriber did not ask for the tools category"
+                        category = kind.category(),
+                        "subscriber did not ask for this category"
                     );
                 }
                 SinkDelivery::Failed(e) => {
-                    tracing::debug!(error = %e, "tools/list_changed could not be delivered");
+                    tracing::debug!(
+                        error = %e,
+                        category = kind.category(),
+                        "list_changed could not be delivered"
+                    );
                 }
             }
         }
@@ -130,7 +266,7 @@ impl ListSubscribers {
             self.sinks
                 .lock()
                 .unwrap()
-                .retain(|(id, _)| !closed.contains(id));
+                .retain(|e| !closed.contains(&e.id));
         }
     }
 }
@@ -150,6 +286,6 @@ impl Drop for Subscriber {
             .sinks
             .lock()
             .unwrap()
-            .retain(|(id, _)| *id != self.id);
+            .retain(|e| e.id != self.id);
     }
 }

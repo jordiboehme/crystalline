@@ -298,6 +298,41 @@ pub fn write_provisioned_skill(domain_root: &std::path::Path, name: &str, files:
     }
 }
 
+/// A subscription sink that counts what it is told, for the engine-level
+/// tests of the list-changed announcements: every notification is
+/// [`crystalline_service::subscribers::SinkDelivery::Delivered`].
+#[derive(Debug, Default)]
+pub struct Recording {
+    tools: std::sync::atomic::AtomicUsize,
+    resources: std::sync::atomic::AtomicUsize,
+}
+
+impl Recording {
+    /// How many `notifications/tools/list_changed` it was sent.
+    pub fn tools(&self) -> usize {
+        self.tools.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many `notifications/resources/list_changed` it was sent.
+    pub fn resources(&self) -> usize {
+        self.resources.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl crystalline_service::subscribers::ToolListSink for Recording {
+    async fn notify_tool_list_changed(&self) -> crystalline_service::subscribers::SinkDelivery {
+        self.tools.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crystalline_service::subscribers::SinkDelivery::Delivered
+    }
+
+    async fn notify_resource_list_changed(&self) -> crystalline_service::subscribers::SinkDelivery {
+        self.resources
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crystalline_service::subscribers::SinkDelivery::Delivered
+    }
+}
+
 /// The lowercase hex SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();

@@ -8,10 +8,12 @@
 
 use std::sync::Arc;
 
+use crate::support::Recording;
 use crystalline_core::config::{DomainEntry, GlobalConfig, Provision};
 use crystalline_core::served_skill::built_in_skills;
 use crystalline_core::{ServedSkill, SkillOrigin};
 use crystalline_index::TursoStore;
+use crystalline_service::subscribers::ListSubscribers;
 use crystalline_service::{Engine, Scope, read_limit};
 use tokio::sync::Mutex;
 
@@ -264,4 +266,116 @@ async fn served_skills_leave_out_a_domain_the_read_limit_hides() {
         .unwrap()
         .is_none()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skills_moved_reports_only_a_change() {
+    let subs = Arc::new(ListSubscribers::default());
+    let _g = ListSubscribers::register_scoped(
+        &subs,
+        Arc::new(Recording::default()),
+        Scope::Unrestricted,
+        "a".into(),
+    );
+    let (id, _) = subs.scoped()[0].clone();
+    assert!(!subs.skills_moved(id, "a".into()));
+    assert!(subs.skills_moved(id, "b".into()));
+    assert!(!subs.skills_moved(id, "b".into()));
+    assert!(
+        !subs.skills_moved(id + 1, "c".into()),
+        "an id nobody holds never moves"
+    );
+}
+
+/// A sink registered the old way has no scope, so it is never told about
+/// skills, and a dropped guard takes its entry with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_scoped_entry_is_recomputed() {
+    let subs = Arc::new(ListSubscribers::default());
+    let plain = ListSubscribers::register(&subs, Arc::new(Recording::default()));
+    assert!(subs.scoped().is_empty());
+    let scoped = ListSubscribers::register_scoped(
+        &subs,
+        Arc::new(Recording::default()),
+        Scope::Anonymous,
+        "a".into(),
+    );
+    assert_eq!(subs.scoped().len(), 1);
+    assert_eq!(subs.len(), 2);
+    drop(scoped);
+    assert!(subs.scoped().is_empty());
+    drop(plain);
+    assert!(subs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_announce_tells_a_subscriber_once_when_its_skills_move() {
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let sink = Arc::new(Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    engine.announce_skills_changed().await;
+    assert_eq!(sink.resources(), 0, "nothing moved since it registered");
+    let md = skill_md("gamma", false);
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("ops"),
+        "gamma",
+        &[("SKILL.md", md.as_bytes())],
+    );
+    engine.announce_skills_changed().await;
+    assert_eq!(sink.resources(), 1);
+    engine.announce_skills_changed().await;
+    assert_eq!(sink.resources(), 1, "the same list is not announced twice");
+    assert_eq!(sink.tools(), 0, "a skill change is no tool change");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_announce_inside_a_read_limit_is_fingerprinted_without_it() {
+    let (_tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let sink = Arc::new(Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let limit = Some(read_limit::Limit {
+        hidden: ["eng".to_string()].into(),
+        unattended: true,
+        ..Default::default()
+    });
+    read_limit::within(limit, engine.announce_skills_changed()).await;
+    assert_eq!(
+        sink.resources(),
+        0,
+        "a limit that hides eng must not move an unlimited subscriber's list"
+    );
+}
+
+/// A targeted pass announces only when one of its paths can move a skill: the
+/// MANIFEST or a file under the domain's skills folder. An ordinary engram
+/// write does not re-read every skill.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_targeted_pass_announces_only_for_a_skill_path() {
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let sink = Arc::new(Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let ops = tmp.path().join("ops");
+    let md = skill_md("gamma", false);
+    crate::support::write_provisioned_skill(&ops, "gamma", &[("SKILL.md", md.as_bytes())]);
+    std::fs::write(
+        ops.join("note.md"),
+        "---\ntype: note\ntitle: Note\npermalink: note\nstatus: current\n---\n\n# Note\n",
+    )
+    .unwrap();
+    engine
+        .sync_paths("ops", vec!["note.md".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(sink.resources(), 0, "an engram path is not a skill path");
+    engine
+        .sync_paths("ops", vec!["skills/gamma/SKILL.md".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(sink.resources(), 1);
 }

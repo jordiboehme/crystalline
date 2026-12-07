@@ -1510,3 +1510,29 @@ async fn served_skills_follow_domain_visibility() {
             .is_none()
     );
 }
+
+const LAB_NEW_SKILL_MD: &str =
+    "---\nname: lab-new\ndescription: A second skill only lab readers see.\n---\n\n# lab-new\n";
+
+/// A new skill in a private domain moves the skill list of the people who may
+/// read that domain, and only theirs: a stranger's list did not move, so a
+/// stranger is told nothing, and so learns nothing about the domain either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_change_is_announced_only_to_callers_who_see_it() {
+    let (tmp, engine) = fixture_with_skills().await;
+    let owner_sink = Arc::new(crate::support::Recording::default());
+    let stranger_sink = Arc::new(crate::support::Recording::default());
+    let _owner = engine
+        .register_list_sink(owner_sink.clone(), user("keeper"))
+        .await;
+    let _stranger = engine
+        .register_list_sink(stranger_sink.clone(), user("out"))
+        .await;
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("lab"),
+        "lab-new",
+        &[("SKILL.md", LAB_NEW_SKILL_MD.as_bytes())],
+    );
+    engine.sync(Some("lab")).await.unwrap();
+    assert_eq!((owner_sink.resources(), stranger_sink.resources()), (1, 0));
+}

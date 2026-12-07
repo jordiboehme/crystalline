@@ -188,11 +188,14 @@
 //! `#[prompt_handler]` replaces any `list_prompts` in its impl block and the
 //! gate needs one it can empty.
 //!
-//! # One list can change, and it is announced to subscribers only
+//! # Two lists can change, and they are announced to subscribers only
 //!
 //! `configure` flipping `github.enabled` moves the tool list, because the six
-//! GitHub-gated collaboration tools are listed only while it is on. That is
-//! the single mover on this server: `resources/list` and `prompts/list` read
+//! GitHub-gated collaboration tools are listed only while it is on. The
+//! skills a caller is served move too: a skill folder changes, a domain is
+//! removed, a provisioning decision is made. That one moves per caller, so
+//! `notifications/resources/list_changed` goes only to a subscriber whose own
+//! skill list moved (`Engine::announce_skills_changed`). `prompts/list` reads
 //! `skills.serve` and the harness gate, both fixed before the first request
 //! arrives, and the provisioning gate that `add_domain` and `update_domain`
 //! could once move became a call-time refusal instead.
@@ -1156,17 +1159,30 @@ impl rmcp::schemars::JsonSchema for ReflectArgs {
 #[derive(Debug)]
 struct RmcpListSink(rmcp::service::SubscriptionSink);
 
-#[async_trait::async_trait]
-impl crate::subscribers::ToolListSink for RmcpListSink {
-    async fn notify_tool_list_changed(&self) -> crate::subscribers::SinkDelivery {
+impl RmcpListSink {
+    /// How a send went, in the registry's terms.
+    fn delivery(
+        sent: Result<(), rmcp::service::SubscriptionSendError>,
+    ) -> crate::subscribers::SinkDelivery {
         use crate::subscribers::SinkDelivery;
         use rmcp::service::SubscriptionSendError;
-        match self.0.notify_tool_list_changed().await {
+        match sent {
             Ok(()) => SinkDelivery::Delivered,
             Err(SubscriptionSendError::SubscriptionClosed) => SinkDelivery::Closed,
             Err(SubscriptionSendError::NotificationNotAccepted(_)) => SinkDelivery::NotAccepted,
             Err(e) => SinkDelivery::Failed(e.to_string()),
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::subscribers::ToolListSink for RmcpListSink {
+    async fn notify_tool_list_changed(&self) -> crate::subscribers::SinkDelivery {
+        Self::delivery(self.0.notify_tool_list_changed().await)
+    }
+
+    async fn notify_resource_list_changed(&self) -> crate::subscribers::SinkDelivery {
+        Self::delivery(self.0.notify_resource_list_changed().await)
     }
 }
 
@@ -6186,9 +6202,10 @@ impl ServerHandler for McpServer {
         // Capabilities are initialize facts a session cannot renegotiate, so
         // resources and prompts stay advertised whatever `skills.serve` says;
         // the gate empties the two lists instead of retracting the capability
-        // mid-session. Resource subscribe is deliberately not enabled: the
-        // shipped skills are static for a binary's lifetime, so there is
-        // nothing to subscribe to.
+        // mid-session. Resource subscribe is deliberately not enabled: no
+        // single resource is watched for `notifications/resources/updated`. A
+        // moved skill list is announced as a list change instead, on
+        // `resources_list_changed`, to each subscriber whose own list moved.
         //
         // The skills extension is a construction-time fact like the others:
         // `skills_extension_on` reads only the engine's snapshot of
@@ -6449,7 +6466,8 @@ impl ServerHandler for McpServer {
     /// `get_info` advertises (`:157-160`), so `resource_subscriptions`
     /// (`notifications/resources/updated`) is dropped twice over: it is absent
     /// here, and `resources.subscribe` is deliberately not advertised because
-    /// the shipped skills are static for a binary's lifetime.
+    /// no single resource is watched; a moved skill list is announced as a
+    /// list change instead.
     ///
     /// The requested filter is not read. Accepting a category is a statement
     /// about what this server can deliver, not about who is asking, which is
@@ -6472,14 +6490,22 @@ impl ServerHandler for McpServer {
     ///
     /// # What can move, and what cannot
     ///
-    /// One thing this server can be asked to do moves a list: `configure` can
-    /// flip `github.enabled`, and six collaboration tools appear or disappear
-    /// with it (see `hidden_collab_tool`). That is the only mover.
-    /// `resources/list` and `prompts/list` read `skills.serve` and
-    /// the harness gate, both fixed before the first request arrives, so
-    /// those two categories are accepted on a subscription and then never
-    /// carry anything - accepting a category is a statement about what this
-    /// server may deliver, not a promise that it will.
+    /// Two things move a list. `configure` can flip `github.enabled`, and six
+    /// collaboration tools appear or disappear with it (see
+    /// `hidden_collab_tool`): that is announced as
+    /// `notifications/tools/list_changed` to every subscriber. And the skills
+    /// a subscriber is served can change (a skill folder, a removed domain, a
+    /// provisioning decision): that is announced as
+    /// `notifications/resources/list_changed`, per subscriber, only to those
+    /// whose own skill list moved. So the stream is registered with the
+    /// caller's scope (`Engine::register_list_sink`), which seeds the
+    /// fingerprint the engine compares against. Whether a host re-lists its
+    /// skills on that notification is not verified; nothing here depends on
+    /// it. `prompts/list` reads `skills.serve` and the harness gate, both
+    /// fixed before the first request arrives, so that category is accepted
+    /// on a subscription and then never carries anything - accepting a
+    /// category is a statement about what this server may deliver, not a
+    /// promise that it will.
     ///
     /// # The sink lives on the engine, not on this handler
     ///
@@ -6496,8 +6522,9 @@ impl ServerHandler for McpServer {
     ///
     /// `SubscriptionSink` holds a `Peer` and a child cancellation token
     /// (`service/server.rs:139-144`), so an entry outliving its stream would
-    /// pin a dead peer. The guard returned by `register` is held for exactly
-    /// the body of this method and drops the entry however the stream ends.
+    /// pin a dead peer. The guard returned by `register_list_sink` is held for
+    /// exactly the body of this method and drops the entry however the stream
+    /// ends.
     ///
     /// # What the client is guaranteed before this runs
     ///
@@ -6509,10 +6536,11 @@ impl ServerHandler for McpServer {
     /// filter on anything sent later (`:184-257`). Both are pinned by
     /// `tests/mcp/mcp_subscriptions.rs` off the wire, not assumed.
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
-        let _registered = crate::subscribers::ListSubscribers::register(
-            self.engine.list_subscribers(),
-            Arc::new(RmcpListSink(context.sink().clone())),
-        );
+        let scope = self.scope_of(context.request_context());
+        let _registered = self
+            .engine
+            .register_list_sink(Arc::new(RmcpListSink(context.sink().clone())), scope)
+            .await;
         tracing::debug!(
             accepted = ?context.accepted(),
             listening = self.engine.list_subscribers().len(),

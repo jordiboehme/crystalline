@@ -20,14 +20,35 @@
 //! screens, shadowed connected-server domains, unregistered rows and the read
 //! limit of the current task, so an unattended caller is served no skill of a
 //! domain its limit hides.
+//!
+//! A subscriber is told when its own skill list moves
+//! ([`Engine::announce_skills_changed`]), with these known limits:
+//!
+//! - The daemon's watcher sees only domain roots, so a skills folder outside
+//!   the domain folder (`../tools/skills`, or an origin's artifact mirror) is
+//!   announced at that domain's next sync, not when its files change.
+//! - The fingerprint is of [`Engine::served_skills`], not of what an agent
+//!   outside a run is given (built-ins only), so an agent may be told about a
+//!   list it does not see yet. Harmless.
+//! - A hand edit of a domain's `provision` in config.yaml takes effect at the
+//!   next daemon start, and nothing announces it: the running engine keeps
+//!   its startup snapshot ahead of the file (`registered_domain_entries`,
+//!   `union_registrations`). Decisions made through `provision` (tool, CLI,
+//!   control socket) are announced.
+//! - Whether a host re-lists skills on `notifications/resources/list_changed`
+//!   is not verified (SEP-2640 has no skills-specific notification). It is
+//!   sent because it is the closest signal; nothing in Crystalline depends on
+//!   a host acting on it.
 
 use crystalline_core::config::{DomainEntry, Provision};
 use crystalline_core::served_skill::{
     BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, folder_skills, skill_prefix_for_domain,
+    skills_fingerprint,
 };
 
 use super::*;
 use crate::scope::Scope;
+use crate::subscribers::{ListSubscribers, Subscriber, ToolListSink};
 
 impl Engine {
     /// Built-ins, then the skills of every domain `scope` may read, in
@@ -91,6 +112,85 @@ impl Engine {
             skills.extend(self.domain_skills(&domain, &entry, scope).await);
         }
         Ok(skills)
+    }
+
+    /// Register a subscription sink with the caller's scope, seeding the
+    /// fingerprint of the caller's skill list, so the first change after it
+    /// is detected exactly. `listen` calls this instead of
+    /// [`ListSubscribers::register`].
+    ///
+    /// The seed is computed exactly as [`Engine::announce_skills_changed`]
+    /// recomputes it (inside [`crate::read_limit::lifted`]), so a limit the
+    /// subscribing request ran under cannot make the first unrelated sync
+    /// look like a change.
+    pub async fn register_list_sink(
+        &self,
+        sink: Arc<dyn ToolListSink>,
+        scope: Scope,
+    ) -> Subscriber {
+        let seed = crate::read_limit::lifted(self.skills_fingerprint_of(&scope))
+            .await
+            .unwrap_or_default();
+        ListSubscribers::register_scoped(self.list_subscribers(), sink, scope, seed)
+    }
+
+    /// For every scoped subscriber, recompute the fingerprint of the skills
+    /// its scope is served (once per distinct scope) and send
+    /// `notifications/resources/list_changed` to the subscribers whose
+    /// fingerprint moved. Does nothing while nobody listens.
+    ///
+    /// Runs inside [`crate::read_limit::lifted`], so the limit of whoever
+    /// triggered the announce (an unattended write through `sync_paths_as`)
+    /// never narrows another subscriber's list. A scope whose list cannot be
+    /// read is logged and left as it was, so it is compared again next time.
+    ///
+    /// Called at the end of a sync, of a domain removal and of a provisioning
+    /// decision. Part 2 calls it after a skill engram write, Part 3 after a
+    /// decision change in the auth store. See the module doc for what it
+    /// does not see.
+    pub async fn announce_skills_changed(&self) {
+        let subscribers = self.list_subscribers();
+        let scoped = subscribers.scoped();
+        if scoped.is_empty() {
+            return;
+        }
+        let moved = crate::read_limit::lifted(async {
+            // `Scope` has no `Hash`, so the distinct scopes are kept in a list.
+            let mut computed: Vec<(Scope, Option<String>)> = Vec::new();
+            let mut moved = Vec::new();
+            for (id, scope) in scoped {
+                let fingerprint = match computed.iter().find(|(s, _)| *s == scope) {
+                    Some((_, fingerprint)) => fingerprint.clone(),
+                    None => {
+                        let fingerprint = self.skills_fingerprint_of(&scope).await;
+                        computed.push((scope, fingerprint.clone()));
+                        fingerprint
+                    }
+                };
+                if let Some(fingerprint) = fingerprint
+                    && subscribers.skills_moved(id, fingerprint)
+                {
+                    moved.push(id);
+                }
+            }
+            moved
+        })
+        .await;
+        if !moved.is_empty() {
+            subscribers.notify_resource_list_changed(&moved).await;
+        }
+    }
+
+    /// The fingerprint of the skills `scope` is served, or `None` (logged)
+    /// when they cannot be read.
+    async fn skills_fingerprint_of(&self, scope: &Scope) -> Option<String> {
+        match self.served_skills(scope).await {
+            Ok(skills) => Some(skills_fingerprint(&skills)),
+            Err(e) => {
+                tracing::warn!("reading the skills a subscriber is served failed: {e}");
+                None
+            }
+        }
     }
 
     /// The skills one domain ships, unfiltered: its skill engrams first (Part

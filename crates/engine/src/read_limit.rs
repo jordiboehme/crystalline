@@ -54,6 +54,18 @@ pub async fn within<F: Future>(limit: Option<Limit>, work: F) -> F::Output {
     }
 }
 
+/// Run `work` under an empty limit (nothing hidden, `writes: None`,
+/// `unattended: false`), whatever limit the current task carries.
+///
+/// For work done on behalf of somebody other than the caller: the skill list
+/// announcement recomputes every subscriber's list, and the limit of
+/// whoever triggered it (an unattended write through `sync_paths_as`) must
+/// not narrow another subscriber's list. [`within`] with `None` cannot do
+/// this, as it runs inside the caller's task-local limit.
+pub async fn lifted<F: Future>(work: F) -> F::Output {
+    LIMIT.scope(Arc::new(Limit::default()), work).await
+}
+
 /// The limit of the current request, when it is unattended.
 pub fn current() -> Option<Arc<Limit>> {
     LIMIT.try_with(Arc::clone).ok()

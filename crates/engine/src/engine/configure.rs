@@ -729,6 +729,9 @@ impl Engine {
                     self.commit_config(&mut file_guard, file)?;
                     outcome
                 };
+                // The decision is written, so the skills this domain serves
+                // moved, even when the reconcile below fails.
+                self.announce_skills_changed().await;
                 let mut value = self.run_provision_apply(&receipt_path, &harnesses, &hidden)?;
                 // After the hidden-domain filter: the domain passed the scope
                 // check above, so what the decision says about it is the

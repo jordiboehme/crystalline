@@ -1402,3 +1402,91 @@ async fn the_daemon_and_the_fallback_write_the_same_pick() {
     assert!(yaml.contains("also:"), "{yaml}");
     sandbox.finish();
 }
+
+// --- the skills a decision serves --------------------------------------------
+
+/// A sink that counts the `notifications/resources/list_changed` it is sent.
+/// This binary has no `support` module, so it keeps its own.
+#[derive(Debug, Default)]
+struct CountingSink {
+    resources: std::sync::atomic::AtomicUsize,
+}
+
+impl CountingSink {
+    fn resources(&self) -> usize {
+        self.resources.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl crystalline_service::subscribers::ToolListSink for CountingSink {
+    async fn notify_tool_list_changed(&self) -> crystalline_service::subscribers::SinkDelivery {
+        crystalline_service::subscribers::SinkDelivery::Delivered
+    }
+
+    async fn notify_resource_list_changed(&self) -> crystalline_service::subscribers::SinkDelivery {
+        self.resources
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crystalline_service::subscribers::SinkDelivery::Delivered
+    }
+}
+
+/// A decision moves which of a domain's skills are served, so it is announced
+/// to a subscriber, through both entry points (they share `provision_frozen`);
+/// a status call moves nothing and announces nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decision_change_is_announced() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    // A domain of its own: harbor's skills carry no description, so none of
+    // them could ever be served.
+    let eng_dir = sandbox.work.path().join("kb-eng");
+    std::fs::create_dir_all(&eng_dir).unwrap();
+    std::fs::write(
+        eng_dir.join("MANIFEST.md"),
+        "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n\n## Provisioning\n\n- skills: skills\n",
+    )
+    .unwrap();
+    write(
+        &eng_dir,
+        "skills/alpha/SKILL.md",
+        "---\nname: alpha\ndescription: The alpha skill.\n---\n\n# alpha\n",
+    );
+    let mut cfg = GlobalConfig::default();
+    cfg.domains
+        .insert("eng".to_string(), DomainEntry::file(&eng_dir));
+    let engine = engine_at(&sandbox.config_path, cfg, false).await;
+    let alpha_served = |skills: Vec<crystalline_core::ServedSkill>| {
+        skills
+            .iter()
+            .any(|s| s.uri() == "skill://domain/eng/alpha/SKILL.md")
+    };
+    assert!(!alpha_served(
+        engine.served_skills(&Scope::Unrestricted).await.unwrap()
+    ));
+
+    let sink = Arc::new(CountingSink::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    engine
+        .provision(&allow("eng"), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert!(
+        alpha_served(engine.served_skills(&Scope::Unrestricted).await.unwrap()),
+        "the allow serves alpha"
+    );
+    assert_eq!(sink.resources(), 1);
+    engine
+        .provision_as_operator(&deny("eng"), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(sink.resources(), 2);
+    engine
+        .provision(&ProvisionAction::Status, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(sink.resources(), 2, "status moves nothing");
+    sandbox.finish();
+}

@@ -132,6 +132,9 @@ impl Engine {
         let walked = self.sync_walk(only, take_over, accept_disk).await;
         // A one-shot command gives back the locks it took, success or not.
         self.release_taken_hosts().await;
+        // A walk may have moved the skills a subscriber is served (a skill
+        // folder or a MANIFEST changed), whatever its result.
+        self.announce_skills_changed().await;
         walked
     }
 
@@ -354,6 +357,7 @@ impl Engine {
         // engram there holds the switch pending) can move the Reflection's
         // mode.
         let may_move_mode = paths.iter().any(|p| may_move_reflection_mode(p));
+        let may_move_skills = self.may_move_skills(name, &paths);
         let walked = self.sync_paths_walk(name, paths, actor).await;
         // A pass that changed the Reflection's mode (a MANIFEST edited by
         // hand, the last engram under `reflections/` given a page marker, a
@@ -364,7 +368,41 @@ impl Engine {
         }
         // A one-shot command gives back the lock it took, success or not.
         self.release_taken_hosts().await;
+        if may_move_skills {
+            self.announce_skills_changed().await;
+        }
         walked.map(|(report, _)| report)
+    }
+
+    /// Whether a targeted pass over `paths` of domain `name` may move the
+    /// skills a subscriber is served: one of them is the MANIFEST or lies
+    /// under one of the domain's `skills` source roots inside the domain
+    /// folder. An ordinary engram write then does not re-read every skill's
+    /// bytes. A root outside the domain folder (`../tools/skills`, an
+    /// origin's artifact mirror) is not watched and is announced at the
+    /// domain's next full sync. `false` while nobody listens.
+    fn may_move_skills(&self, name: &str, paths: &[String]) -> bool {
+        if self.list_subscribers().scoped().is_empty() {
+            return false;
+        }
+        if paths.iter().any(|p| p == "MANIFEST.md") {
+            return true;
+        }
+        let Ok(entry) = self.domain_entry(name) else {
+            return false;
+        };
+        let Some(root) = entry.file_path() else {
+            return false;
+        };
+        let skill_roots: Vec<PathBuf> =
+            crystalline_core::provision::resolve_source_roots(name, &entry)
+                .into_iter()
+                .filter(|(kind, _)| *kind == crystalline_core::manifest::ArtifactType::Skills)
+                .filter_map(|(_, dir)| dir.strip_prefix(&root).ok().map(Path::to_path_buf))
+                .collect();
+        paths
+            .iter()
+            .any(|p| skill_roots.iter().any(|dir| Path::new(p).starts_with(dir)))
     }
 
     /// Walk file domain `name` whole when its index rows disagree with the

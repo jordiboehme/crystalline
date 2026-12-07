@@ -1154,6 +1154,8 @@ impl Engine {
             map.insert("rooms_closed".to_string(), Value::from(rooms_closed));
             map.insert("drafts_swept".to_string(), Value::from(drafts_swept));
         }
+        // The domain's skills left every subscriber's list that had them.
+        self.announce_skills_changed().await;
         Ok(report)
     }
 }
