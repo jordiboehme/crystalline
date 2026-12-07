@@ -317,7 +317,7 @@ jobs:
         if: ${{ env.IDLE != 'true' }}
         run: rustup show
 
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         if: ${{ env.IDLE != 'true' }}
         with:
           tool: nextest@0.9.151
@@ -488,7 +488,7 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: nextest@0.9.151
           fallback: none
@@ -538,7 +538,7 @@ jobs:
       # CI, the image and a laptop are one fact. vitest 5 needs Node 22.12 or
       # newer; corepack is installed through npm just below, which needs Node
       # already present, so this step comes first.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
 
@@ -661,7 +661,7 @@ jobs:
           persist-credentials: false
 
       # The same pin and major as the fluid job.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
 
@@ -767,7 +767,7 @@ jobs:
           persist-credentials: false
 
       # The same pin and major as the fluid job.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
 
@@ -860,7 +860,7 @@ jobs:
         run: cargo build -p crystalline --locked
 
       # The same pin and major as the fluid job.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
 
@@ -937,7 +937,7 @@ jobs:
       # CI, the image and a laptop are one fact. vitest 5 needs Node 22.12 or
       # newer; corepack is installed through npm just below, which needs Node
       # already present, so this step comes first.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
 
@@ -1170,7 +1170,7 @@ jobs:
           persist-credentials: false
 
       # The same pin and major as the fluid job.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
 
@@ -1316,7 +1316,7 @@ jobs:
             echo "::error::a bad CRYSTALLINE_BASE_PATH was accepted"
             exit 1
           fi
-          if ! printf '%s\n' "$out" | grep -q 'CRYSTALLINE_BASE_PATH must look like /crystalline'; then
+          if ! grep -q 'CRYSTALLINE_BASE_PATH must look like /crystalline' <<<"$out"; then
             echo "::error::the container stopped, but not with the base path sentence"
             exit 1
           fi
@@ -1399,8 +1399,9 @@ jobs:
   # Static checks of the workflows and the bundled action. actionlint catches
   # expression, type and shell errors; zizmor catches the security mistakes
   # (template injection, over-wide tokens, persisted credentials, unpinned
-  # or impostor actions). Both tools run from images pinned by digest inside
-  # the SHA-pinned actions, at the versions named below. zizmor fails the job
+  # or impostor actions). Both tools are pinned inside the SHA-pinned actions,
+  # at the versions named below: actionlint as a release binary checked
+  # against a SHA-256, zizmor as an image pinned by digest. zizmor fails the job
   # inline instead of uploading SARIF, so the job needs no write scope, and an
   # accepted finding is ignored with a `# zizmor: ignore[...]` comment next to
   # its line and a reason above it. Not gated on `changes`: it takes seconds,
@@ -1414,9 +1415,13 @@ jobs:
         with:
           persist-credentials: false
 
-      # actionlint 1.7.12 (the image digest is in the action's settings.json).
+      # Since v2 the action runs jdx/jactionlint 2.6.0 (the release binary and
+      # its SHA-256 are pinned in the action's settings.json) with the
+      # `correctness` profile, the checks of actionlint. It also checks
+      # ./action/action.yml and .github/dependabot.yml, and it takes shellcheck
+      # from the runner's PATH.
       - name: actionlint
-        uses: devops-actions/actionlint@216abcda9203ffeaeb953db1b151c94e1927c5bf # v1.0.0
+        uses: devops-actions/actionlint@1127887bc5b38beddaafc906b5f293430ef6d255 # v2.0.1
 
       - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
@@ -1464,7 +1469,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
 
@@ -1547,8 +1552,10 @@ jobs:
 
       # `./action` on purpose: the job tests the action as it is in this
       # checkout, which is the same commit the self-repository syntax `$/`
-      # would resolve to. actionlint 1.7.12 does not parse `$/` yet, so
-      # zizmor's self-repository finding is ignored here.
+      # would resolve to. actionlint 1.7.12 did not parse `$/`, so zizmor's
+      # self-repository finding is ignored here. jactionlint 2.6.0 (the
+      # workflow-lint job since actionlint action v2) accepts `$/`, so the
+      # line can move to it in a change of its own.
       - uses: ./action # zizmor: ignore[self-repository]
         with:
           paths: tests/fixtures/domain-good

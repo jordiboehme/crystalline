@@ -161,7 +161,7 @@ jobs:
             echo "::error file=$file::$file is missing or empty. Add it to main (a merge releases again)."
             exit 1
           fi
-          if ! head -1 "$file" | grep -qE '^# .+'; then
+          if ! grep -qE '^# .+' < <(head -1 "$file"); then
             echo "::error file=$file::$file must open with an H1 (a line starting with '# ' followed by text), the release's motto. Fix the file on main (a merge releases again)."
             exit 1
           fi
@@ -285,7 +285,7 @@ jobs:
       # Pinned to the major CI's fluid job uses. No package cache: this job
       # makes release assets, and a cache a pull request could have written
       # must never reach them.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '26'
           package-manager-cache: false
@@ -400,9 +400,9 @@ jobs:
           # Exact-path assertions: each skill folder must sit at the zip ROOT
           # (an unanchored grep would also match a wrong skills/<name> layout)
           # and every topical skill must be present in the bundle zip.
-          unzip -Z1 "skill-out/crystalline-claude-desktop-skill-v${version}.zip" | grep -qx 'crystalline-intelligence/SKILL.md'
+          grep -qx 'crystalline-intelligence/SKILL.md' < <(unzip -Z1 "skill-out/crystalline-claude-desktop-skill-v${version}.zip")
           for s in crystalline-routing crystalline-capture crystalline-schema crystalline-collaboration crystalline-provisioning crystalline-presentation; do
-            unzip -Z1 "skill-out/crystalline-agent-skills-v${version}.zip" | grep -qx "$s/SKILL.md"
+            grep -qx "$s/SKILL.md" < <(unzip -Z1 "skill-out/crystalline-agent-skills-v${version}.zip")
           done
 
       - name: Upload skill zips artifact
@@ -454,7 +454,7 @@ jobs:
       # action's manifest; `fallback: none` fails the step rather than
       # downloading an unpinned binary if the manifest ever lacks this host.
       - name: Install cargo-cyclonedx
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
         with:
           tool: cargo-cyclonedx@0.5.9
           fallback: none
