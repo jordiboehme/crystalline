@@ -26,6 +26,8 @@ walkdir = { workspace = true }
 globset = { workspace = true }
 uuid = { workspace = true }
 url = { workspace = true }
+# Per-segment encoding of skill:// URIs (`served_skill`).
+percent-encoding = { workspace = true }
 sha2 = { workspace = true }
 minisign-verify = { workspace = true }
 slh-dsa = { workspace = true }
