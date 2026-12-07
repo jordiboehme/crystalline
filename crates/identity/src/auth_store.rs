@@ -2482,6 +2482,34 @@ impl AuthStore {
         self.db.finish(result).await
     }
 
+    /// Store `password` for `name` hashed at [`PASSWORD_PARAMS`], the cost a
+    /// released binary hashes with, rather than the cheap test cost.
+    ///
+    /// For a test that compares a round trip which verifies a password with
+    /// one that must not: at the test cost a verification takes about as long
+    /// as the HTTP noise around it, so the comparison would measure the noise.
+    /// Nothing else about the account changes and nothing is revoked. Only in
+    /// test builds and under the `testing` feature.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub async fn set_password_at_production_cost(&self, name: &str, password: &str) -> Result<()> {
+        let name = normalize_account_name(name)?;
+        let hash = hash_password_with(password, PASSWORD_PARAMS).await?;
+        let _guard = self.lock().await;
+        let changed = self
+            .db
+            .execute(
+                "UPDATE users SET pass_hash = ?2 WHERE name = ?1",
+                vec![Value::Text(name.clone()), Value::Text(hash)],
+            )
+            .await
+            .with_context(|| format!("updating user '{name}'"))?;
+        if changed == 0 {
+            bail!("no such user: '{name}'");
+        }
+        Ok(())
+    }
+
     /// Change an account's role. Demoting the last enabled admin is refused
     /// (see `NOT_LAST_ADMIN`); promoting anyone never is, so the `?2 =
     /// 'admin'` arm short-circuits the guard.

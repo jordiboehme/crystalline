@@ -305,6 +305,41 @@ async fn a_sign_in_at_the_current_cost_leaves_the_hash_alone() {
     assert_eq!(stored_hash(&store, "ada").await, before);
 }
 
+/// The test helper that seeds a production-cost hash really stores one, the
+/// password still verifies against it, a sign-in leaves it alone (it is
+/// stronger than the test cost), and an unknown name is an error.
+#[tokio::test]
+async fn a_password_can_be_seeded_at_the_production_cost() {
+    let (store, _guard) = test_store().await;
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "first password")
+        .await
+        .unwrap();
+    store
+        .set_password_at_production_cost("ada", "first password")
+        .await
+        .unwrap();
+    let stored = stored_hash(&store, "ada").await;
+    assert!(
+        stored.starts_with("$argon2id$v=19$m=65536,t=3,p=1$"),
+        "got {stored}"
+    );
+    assert!(
+        store
+            .verify_password("ada", "first password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(stored_hash(&store, "ada").await, stored, "no rehash down");
+    assert!(
+        store
+            .set_password_at_production_cost("nobody", "first password")
+            .await
+            .is_err()
+    );
+}
+
 /// The stored hash of `name`, read straight from the table.
 async fn stored_hash(store: &AuthStore, name: &str) -> String {
     let row = store
