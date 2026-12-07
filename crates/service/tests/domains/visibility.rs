@@ -13,7 +13,8 @@
 
 use std::sync::Arc;
 
-use crystalline_core::config::{DomainEntry, GlobalConfig, ReviewMode};
+use crystalline_core::ServedSkill;
+use crystalline_core::config::{DomainEntry, GlobalConfig, Provision, ReviewMode};
 use crystalline_index::TursoStore;
 use crystalline_service::params::{
     BrowseParams, ContextParams, EvolveParams, InferParams, ListDomainsParams, MoveParams,
@@ -45,6 +46,16 @@ async fn fixture() -> (tempfile::TempDir, Arc<Engine>) {
 
 /// [`fixture`], with the named domains reviewing changes (review mode on).
 async fn fixture_with(reviewing: &[&str]) -> (tempfile::TempDir, Arc<Engine>) {
+    fixture_built(reviewing, false).await
+}
+
+/// [`fixture`], with `lab` shipping the folder skill `lab-only` and decided
+/// `true` in config.yaml, so only read access decides who is served it.
+async fn fixture_with_skills() -> (tempfile::TempDir, Arc<Engine>) {
+    fixture_built(&[], true).await
+}
+
+async fn fixture_built(reviewing: &[&str], lab_skill: bool) -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let mut cfg = GlobalConfig {
@@ -66,6 +77,17 @@ async fn fixture_with(reviewing: &[&str]) -> (tempfile::TempDir, Arc<Engine>) {
     }
     for name in reviewing {
         cfg.domains.get_mut(*name).unwrap().review = Some(ReviewMode::Overlay);
+    }
+    if lab_skill {
+        crate::support::write_provisioned_skill(
+            &root.join("lab"),
+            "lab-only",
+            &[(
+                "SKILL.md",
+                b"---\nname: lab-only\ndescription: A skill only lab readers see.\n---\n\n# lab-only\n",
+            )],
+        );
+        cfg.domains.get_mut("lab").unwrap().provision = Some(Provision::all());
     }
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
@@ -1439,4 +1461,52 @@ async fn a_move_of_an_engram_deleted_in_review_is_not_found() {
     assert_eq!(err.to_string(), "no engram 'gone' in domain 'open'");
     assert!(!open.join("MANIFEST.md").exists());
     assert!(!engine.domain_is_read_only("open").await);
+}
+
+/// A skill of a private domain is served to the people who may read that
+/// domain and to nobody else, and a stranger's read of it answers exactly as
+/// a skill nobody wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn served_skills_follow_domain_visibility() {
+    let (_tmp, engine) = fixture_with_skills().await;
+    let lab = |skills: &[ServedSkill]| {
+        skills
+            .iter()
+            .any(|s| s.uri() == "skill://domain/lab/lab-only/SKILL.md")
+    };
+    assert!(lab(&engine.served_skills(&user("keeper")).await.unwrap()));
+    assert!(lab(&engine.served_skills(&user("mem")).await.unwrap()));
+    assert!(!lab(&engine.served_skills(&user("out")).await.unwrap()));
+    assert!(!lab(&engine
+        .served_skills(&Scope::Anonymous)
+        .await
+        .unwrap()));
+    assert!(
+        engine
+            .served_skill(&user("keeper"), "domain/lab", "lab-only")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        engine
+            .served_skill(&user("out"), "domain/lab", "lab-only")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        engine
+            .served_skill(&user("out"), "domain/lab", "nonesuch")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        engine
+            .served_skill(&Scope::Anonymous, "domain/lab", "lab-only")
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

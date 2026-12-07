@@ -268,6 +268,36 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "POST /api/v1/draft-links/leave",
 ];
 
+/// Write the folder skill `name` into the domain at `domain_root`: each
+/// `(path, bytes)` lands at `skills/<name>/<path>`, and the domain's
+/// MANIFEST gains a `## Provisioning` section declaring `- skills: skills`
+/// when it has none yet. Every test that needs a folder skill writes it
+/// through here, so the declaration and the layout stay in one place.
+pub fn write_provisioned_skill(domain_root: &std::path::Path, name: &str, files: &[(&str, &[u8])]) {
+    let manifest = domain_root.join("MANIFEST.md");
+    let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    if !text.contains("## Provisioning") {
+        let sep = if text.is_empty() || text.ends_with("\n\n") {
+            ""
+        } else if text.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        std::fs::write(
+            &manifest,
+            format!("{text}{sep}## Provisioning\n\n- skills: skills\n"),
+        )
+        .unwrap();
+    }
+    let skill_dir = domain_root.join("skills").join(name);
+    for (path, bytes) in files {
+        let target = skill_dir.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, bytes).unwrap();
+    }
+}
+
 /// The lowercase hex SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
