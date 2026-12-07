@@ -40,8 +40,10 @@ RUN for wait in 5 10 20 40 stop; do \
 # from it, and a frozen install fails if the lockfile records overrides the
 # visible config does not declare) on their own first, so the install layer
 # is rebuilt only when the dependencies actually change and not on every
-# edit to a source file.
+# edit to a source file. The patches the workspace file names come with them,
+# since the install applies them.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches ./patches
 RUN for wait in 5 10 20 40 stop; do \
       pnpm --version && break; \
       [ "$wait" != stop ] || { echo "::error::pnpm download through corepack failed after 5 tries"; exit 1; }; \
