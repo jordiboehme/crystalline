@@ -8,10 +8,16 @@
 
 use std::collections::HashSet;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use crystalline_core::config::SkillsServe;
-use crystalline_core::served_skill::{ServedSkill, SkillOrigin};
+use crystalline_core::served_skill::{
+    BUILT_IN_SKILL_PREFIX, ServedSkill, SkillOrigin, skill_file_mime,
+};
 use rmcp::ErrorData;
-use rmcp::model::{CacheScope, Skill, SkillFrontmatter, SkillResource, SkillResources};
+use rmcp::model::{
+    CacheScope, ResourceContents, Skill, SkillFrontmatter, SkillResource, SkillResources,
+};
 use serde_json::Value;
 
 use crate::instance::HarnessGate;
@@ -93,12 +99,35 @@ pub(crate) fn listable(skills: &[ServedSkill]) -> Vec<Skill> {
 /// built-in, which is the same static copy for every caller, private for a
 /// domain skill, which only callers who may read the domain get.
 /// `skills/list` and `skills/get` are always private and do not ask here.
-// Used by the skill file and directory reads (Part 1, Tasks 4 and 5).
-#[allow(dead_code)]
 pub(crate) fn skill_cache_scope(skill: &ServedSkill) -> CacheScope {
     match skill.origin {
         SkillOrigin::BuiltIn => CacheScope::Public,
         SkillOrigin::Folder { .. } | SkillOrigin::Engram { .. } => CacheScope::Private,
+    }
+}
+
+/// Whether a skill under `prefix` is refused because the extension is off:
+/// with `skills.serve` off no domain skill is reachable, from
+/// `resources/read` or from a direct `skills/get`, while the built-ins stay
+/// readable (the resources capability stays declared, so the read is the
+/// one path rmcp does not close for us).
+pub(crate) fn refused_while_off(
+    skills_serve: SkillsServe,
+    gate: &HarnessGate,
+    prefix: &str,
+) -> bool {
+    prefix != BUILT_IN_SKILL_PREFIX && !skills_extension_on(skills_serve, gate)
+}
+
+/// One skill file as resource contents: UTF-8 bytes as text, verbatim (no
+/// byte order mark stripped, no line ending changed), anything else base64
+/// in a blob, under [`skill_file_mime`]. The bytes a host digests are
+/// exactly the bytes `skills/list` announced.
+pub(crate) fn skill_contents(uri: &str, path: &str, bytes: &[u8]) -> ResourceContents {
+    let mime = skill_file_mime(path, bytes);
+    match std::str::from_utf8(bytes) {
+        Ok(text) => ResourceContents::text(text, uri).with_mime_type(mime),
+        Err(_) => ResourceContents::blob(BASE64.encode(bytes), uri).with_mime_type(mime),
     }
 }
 
@@ -215,6 +244,42 @@ mod tests {
         assert!(skills_extension_on(SkillsServe::Auto, &gate));
         assert!(skills_extension_on(SkillsServe::Always, &gate));
         assert!(!skills_extension_on(SkillsServe::Never, &gate));
+    }
+
+    #[test]
+    fn only_a_domain_skill_is_refused_while_the_extension_is_off() {
+        let gate = HarnessGate::default();
+        assert!(refused_while_off(SkillsServe::Never, &gate, "domain/eng"));
+        assert!(!refused_while_off(SkillsServe::Never, &gate, "builtin"));
+        assert!(!refused_while_off(SkillsServe::Auto, &gate, "domain/eng"));
+        assert!(!refused_while_off(SkillsServe::Always, &gate, "domain/eng"));
+    }
+
+    #[test]
+    fn skill_contents_keep_the_bytes_verbatim() {
+        let text = |c: &ResourceContents| match c {
+            ResourceContents::TextResourceContents {
+                text, mime_type, ..
+            } => (text.clone(), mime_type.clone()),
+            other => panic!("text: {other:?}"),
+        };
+        let crlf = skill_contents("skill://x", "refs/crlf.md", b"a\r\nb\r\n");
+        assert_eq!(
+            text(&crlf),
+            ("a\r\nb\r\n".to_string(), Some("text/markdown".to_string()))
+        );
+        let bom = skill_contents("skill://x", "bom.txt", "\u{feff}hi".as_bytes());
+        assert_eq!(text(&bom).0.as_bytes(), "\u{feff}hi".as_bytes());
+        let bytes = [0x89, b'P', b'N', b'G', 0, 0xff];
+        match skill_contents("skill://x", "logo.bin", &bytes) {
+            ResourceContents::BlobResourceContents {
+                blob, mime_type, ..
+            } => {
+                assert_eq!(BASE64.decode(blob).unwrap(), bytes);
+                assert_eq!(mime_type.as_deref(), Some("application/octet-stream"));
+            }
+            other => panic!("blob: {other:?}"),
+        }
     }
 
     #[test]

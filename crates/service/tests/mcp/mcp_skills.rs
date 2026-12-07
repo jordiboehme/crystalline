@@ -12,6 +12,8 @@
 
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
 use crystalline_index::TursoStore;
 use crystalline_service::Engine;
@@ -19,7 +21,7 @@ use crystalline_service::mcp::{HarnessGate, McpServer};
 use rmcp::RoleClient;
 use rmcp::model::{
     CallToolRequestParams, GetPromptRequestParams, GetSkillRequestParams,
-    ReadResourceRequestParams, SkillResources,
+    ReadResourceRequestParams, ReadResourceResult, ResourceContents, SkillResources,
 };
 use rmcp::service::{Peer, RunningService};
 use serde_json::{Value, json};
@@ -83,8 +85,16 @@ impl Harness {
     /// "serve everything" in the config before the engine is built (a live
     /// engine keeps its startup snapshot of the decisions).
     async fn with_folder_skills(domains: &[DomainSkills<'_>]) -> Harness {
+        Harness::with_folder_skills_serving(domains, None).await
+    }
+
+    /// [`Harness::with_folder_skills`] with `skills.serve` set as well.
+    async fn with_folder_skills_serving(
+        domains: &[DomainSkills<'_>],
+        skills_serve: Option<&str>,
+    ) -> Harness {
         let names: Vec<&str> = domains.iter().map(|(d, _)| *d).collect();
-        Harness::build_with(&names, false, None, |root, cfg| {
+        Harness::build_with(&names, false, skills_serve, |root, cfg| {
             for (domain, skills) in domains {
                 let dir = root.join(domain);
                 for (name, files) in *skills {
@@ -93,6 +103,24 @@ impl Harness {
                 cfg.domains.get_mut(*domain).unwrap().provision =
                     Some(crystalline_core::config::Provision::all());
             }
+        })
+        .await
+    }
+
+    /// A harness serving the committed fixture domain
+    /// `crates/core/tests/fixtures/served-skill` as `fixture`, decided "serve
+    /// everything". The folder is copied byte for byte into the tempdir and
+    /// the copy is registered, never the committed folder: sync writes
+    /// generated files into a file domain, which would dirty the repo.
+    async fn with_fixture_skill() -> Harness {
+        Harness::build_with(&[], false, None, |root, cfg| {
+            let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../core/tests/fixtures/served-skill");
+            let target = root.join("fixture");
+            copy_tree(&source, &target);
+            let mut entry = DomainEntry::file(target);
+            entry.provision = Some(crystalline_core::config::Provision::all());
+            cfg.domains.insert("fixture".to_string(), entry);
         })
         .await
     }
@@ -216,6 +244,21 @@ impl Harness {
     }
 }
 
+/// Copy every file under `from` to the same place under `to`, byte for byte
+/// with `std::fs::copy`.
+fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 /// Call a tool, returning the raw text of its first content block on success.
 async fn call_text(peer: &Peer<RoleClient>, tool: &str, args: Value) -> Result<String, String> {
     let mut params = CallToolRequestParams::new(tool.to_string());
@@ -307,9 +350,9 @@ async fn resources_list_the_skills_and_read_back_their_playbooks() {
         .iter()
         .map(|r| r.uri.as_str())
         .collect::<Vec<_>>();
-    let expected: Vec<String> = SKILL_NAMES
+    let expected: Vec<String> = SERVED_SKILL_NAMES
         .iter()
-        .map(|n| format!("skill://{n}/SKILL.md"))
+        .map(|n| format!("skill://builtin/{n}/SKILL.md"))
         .collect();
     assert_eq!(
         uris,
@@ -326,7 +369,7 @@ async fn resources_list_the_skills_and_read_back_their_playbooks() {
 
     let read = peer
         .read_resource(ReadResourceRequestParams::new(
-            "skill://crystalline-capture/SKILL.md",
+            "skill://builtin/crystalline-capture/SKILL.md",
         ))
         .await
         .unwrap();
@@ -498,7 +541,7 @@ async fn read_only_serving_still_teaches_the_skills() {
             .unwrap()
             .resources
             .len(),
-        SKILL_NAMES.len()
+        SERVED_SKILL_NAMES.len()
     );
 }
 
@@ -566,7 +609,7 @@ async fn an_onboarded_harness_is_served_none_of_the_three_lists() {
 
 /// A hook in the receipt is not enough to hide the skills: until a live check
 /// has confirmed that the harness loads them as files, an installed but
-/// unverified hook keeps the tool, the seven resources and the two prompts
+/// unverified hook keeps the tool, the six resources and the two prompts
 /// listed, so nothing is lost if the harness turns out to drop them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_installed_but_unverified_hook_keeps_the_whole_surface() {
@@ -589,11 +632,11 @@ async fn an_installed_but_unverified_hook_keeps_the_whole_surface() {
     );
     let resources = peer.list_resources(Default::default()).await.unwrap();
     let uris: Vec<&str> = resources.resources.iter().map(|r| r.uri.as_str()).collect();
-    let expected: Vec<String> = SKILL_NAMES
+    let expected: Vec<String> = SERVED_SKILL_NAMES
         .iter()
-        .map(|n| format!("skill://{n}/SKILL.md"))
+        .map(|n| format!("skill://builtin/{n}/SKILL.md"))
         .collect();
-    assert_eq!(uris.len(), 7, "all seven skill resources stay listed");
+    assert_eq!(uris.len(), 6, "all six skill resources stay listed");
     assert_eq!(
         uris,
         expected.iter().map(String::as_str).collect::<Vec<_>>()
@@ -623,7 +666,7 @@ async fn a_session_with_no_resolved_harness_keeps_the_whole_surface() {
             .unwrap()
             .resources
             .len(),
-        SKILL_NAMES.len()
+        SERVED_SKILL_NAMES.len()
     );
     assert_eq!(
         peer.list_prompts(Default::default())
@@ -844,4 +887,485 @@ async fn skills_serve_off_withholds_the_extension_and_an_onboarded_harness_gets_
         uris.contains(&"skill://builtin/crystalline-routing/SKILL.md".to_string()),
         "{uris:?}"
     );
+}
+
+/// The text of a resource read's single content block.
+fn text_of(read: ReadResourceResult) -> String {
+    match read.contents.into_iter().next() {
+        Some(ResourceContents::TextResourceContents { text, .. }) => text,
+        other => panic!("a text resource: {other:?}"),
+    }
+}
+
+/// The folder skill `mixed`, whose files cover every way bytes can be
+/// mangled on the way out: CRLF line endings, a byte order mark and bytes
+/// that are not UTF-8.
+const MIXED_SKILL_MD: &str =
+    "---\nname: mixed\ndescription: Use when a test needs files of every kind.\n---\n\n# Mixed\n";
+
+async fn mixed_harness() -> Harness {
+    Harness::with_folder_skills(&[(
+        "eng",
+        &[(
+            "mixed",
+            &[
+                ("SKILL.md", MIXED_SKILL_MD.as_bytes()),
+                ("crlf.md", b"a\r\nb\r\n"),
+                ("bom.txt", "\u{feff}hi".as_bytes()),
+                ("logo.png", &[0x89, b'P', b'N', b'G', 0, 0xff]),
+            ],
+        )],
+    )])
+    .await
+}
+
+/// The pre-0.38 uri `skill://<name>/SKILL.md` still reads back every shipped
+/// skill, `crystalline-intelligence` included, until 0.39.0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_skill_uri_still_reads_back() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    for asset in crystalline_core::SKILL_ASSETS {
+        let read = peer
+            .read_resource(ReadResourceRequestParams::new(
+                crystalline_core::served_skill::legacy_built_in_skill_uri(asset.name),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&read.contents[0]).unwrap()["text"],
+            json!(asset.content),
+            "{}",
+            asset.name
+        );
+    }
+}
+
+/// Every digest and size `skills/list` announces verifies against the bytes
+/// `resources/read` returns, and the announced frontmatter is the one the
+/// served `SKILL.md` carries.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_announced_digest_verifies_against_the_bytes_read() {
+    let h = mixed_harness().await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    let skills = peer.list_all_skills().await.unwrap();
+    assert!(
+        skills
+            .iter()
+            .any(|s| s.uri == "skill://domain/eng/mixed/SKILL.md"),
+        "{skills:?}"
+    );
+    for skill in skills {
+        let SkillResources::Files(files) = &skill.resources else {
+            panic!("files listed: {skill:?}")
+        };
+        for file in files {
+            let read = peer
+                .read_resource(ReadResourceRequestParams::new(file.uri.clone()))
+                .await
+                .unwrap();
+            let bytes = match &read.contents[0] {
+                ResourceContents::TextResourceContents { text, .. } => text.as_bytes().to_vec(),
+                ResourceContents::BlobResourceContents { blob, .. } => BASE64.decode(blob).unwrap(),
+                other => panic!("unexpected contents for {}: {other:?}", file.uri),
+            };
+            file.verify(&bytes)
+                .unwrap_or_else(|e| panic!("{}: {e}", file.uri));
+        }
+        let md = text_of(
+            peer.read_resource(ReadResourceRequestParams::new(skill.uri.clone()))
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            serde_json::Value::Object(
+                crystalline_core::served_skill::skill_frontmatter(&md).unwrap()
+            ),
+            serde_json::to_value(&skill.frontmatter).unwrap(),
+            "{}",
+            skill.uri
+        );
+    }
+}
+
+/// The resources of the committed fixture skill `tide-tables`, in served
+/// order: uri, digest, size. Computed once with `shasum -a 256` and `wc -c`
+/// over the files in `crates/core/tests/fixtures/served-skill`, never from a
+/// run of the code under test. A change to these constants means every host
+/// that pinned the old digests asks the person again.
+const TIDE_GOLDEN_RESOURCES: [(&str, &str, u64); 4] = [
+    (
+        "skill://domain/fixture/tide-tables/SKILL.md",
+        "sha256:57758cd0616c80940b5dc4ceff4a4f203e69e25d9bfda661382e10366a5ba8bb",
+        211,
+    ),
+    (
+        "skill://domain/fixture/tide-tables/logo.bin",
+        "sha256:ffdb519b788f33bddc8647611c3a24cc5e1a9ef5780c1f6f828a637c309ad8f1",
+        6,
+    ),
+    (
+        "skill://domain/fixture/tide-tables/refs/crlf.md",
+        "sha256:58055bdcc73787eb88c78d36f0b4939e9c5dc1c3ad17e25cc85a6833cf1a0cab",
+        6,
+    ),
+    (
+        "skill://domain/fixture/tide-tables/scripts/chart.sh",
+        "sha256:0a0ddf38cc0659fad1fbeb66f09979e0a1b089700e83e35579156fe2d07f6e67",
+        23,
+    ),
+];
+
+/// The announced frontmatter of the fixture skill, written by hand from its
+/// `SKILL.md`. `name` and `description` come first because rmcp's
+/// `SkillFrontmatter` declares them first; the other keys follow sorted. A
+/// change here means hosts ask the person again, like the digests above.
+const TIDE_GOLDEN_FRONTMATTER_JSON: &str = r#"{"name":"tide-tables","description":"Use when reading tide tables for a harbour, to find high and low water times.","metadata":{"version":"1.2.0"}}"#;
+
+/// Stable bytes: a built-in is served byte for byte as it ships, a folder
+/// skill's files byte for byte as on disk, and the digests and frontmatter
+/// hosts pin do not move between releases.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn served_bytes_and_digests_are_stable() {
+    let h = Harness::with_fixture_skill().await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+
+    // Built-in: the digest over the shipped bytes, computed here rather than
+    // a literal, so an edit to the skill text does not turn this red.
+    let routing = peer
+        .get_skill(GetSkillRequestParams::new(
+            "skill://builtin/crystalline-routing/SKILL.md",
+        ))
+        .await
+        .unwrap()
+        .skill;
+    let content = crystalline_core::skill("crystalline-routing")
+        .unwrap()
+        .content
+        .as_bytes();
+    let SkillResources::Files(files) = &routing.resources else {
+        panic!("files listed: {routing:?}")
+    };
+    assert_eq!(
+        (files[0].digest.clone(), files[0].size),
+        (
+            format!("sha256:{}", crate::support::sha256_hex(content)),
+            content.len() as u64
+        )
+    );
+    let read = peer
+        .read_resource(ReadResourceRequestParams::new(
+            "skill://builtin/crystalline-routing/SKILL.md",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(text_of(read).as_bytes(), content);
+
+    let tide = peer
+        .get_skill(GetSkillRequestParams::new(
+            "skill://domain/fixture/tide-tables/SKILL.md",
+        ))
+        .await
+        .unwrap()
+        .skill;
+    let SkillResources::Files(files) = &tide.resources else {
+        panic!("files listed: {tide:?}")
+    };
+    let got: Vec<(&str, &str, u64)> = files
+        .iter()
+        .map(|f| (f.uri.as_str(), f.digest.as_str(), f.size))
+        .collect();
+    assert_eq!(got, TIDE_GOLDEN_RESOURCES);
+    assert_eq!(
+        serde_json::to_string(&tide.frontmatter).unwrap(),
+        TIDE_GOLDEN_FRONTMATTER_JSON
+    );
+
+    let blob = peer
+        .read_resource(ReadResourceRequestParams::new(
+            "skill://domain/fixture/tide-tables/logo.bin",
+        ))
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            &blob.contents[0],
+            ResourceContents::BlobResourceContents { mime_type: Some(m), .. }
+                if m == "application/octet-stream"
+        ),
+        "{blob:?}"
+    );
+    let crlf = text_of(
+        peer.read_resource(ReadResourceRequestParams::new(
+            "skill://domain/fixture/tide-tables/refs/crlf.md",
+        ))
+        .await
+        .unwrap(),
+    );
+    let on_disk = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../core/tests/fixtures/served-skill/skills/tide-tables/refs/crlf.md"),
+    )
+    .unwrap();
+    assert_eq!(crlf.as_bytes(), on_disk.as_slice());
+}
+
+/// `resources/list` lists the built-ins only, at their new uris, whatever
+/// domain skills the caller is served: the list is the same for every caller
+/// (SEP-2567), and domain skills are reached through `skills/list`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resources_list_is_built_ins_only_even_with_domain_skills() {
+    let h = Harness::with_folder_skills(&[(
+        "eng",
+        &[("tide-tables", &[("SKILL.md", TIDE_SKILL_MD.as_bytes())])],
+    )])
+    .await;
+    let (client, _s) = h.connect().await;
+    let uris: Vec<String> = client
+        .peer()
+        .list_resources(Default::default())
+        .await
+        .unwrap()
+        .resources
+        .iter()
+        .map(|r| r.uri.clone())
+        .collect();
+    assert_eq!(
+        uris,
+        SERVED_SKILL_NAMES
+            .iter()
+            .map(|n| format!("skill://builtin/{n}/SKILL.md"))
+            .collect::<Vec<_>>()
+    );
+}
+
+/// With `skills.serve: false` no domain skill is reachable, though the
+/// resources capability stays declared: `resources/read` answers a domain
+/// skill uri as unknown and still serves a built-in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_domain_skill_does_not_read_while_skills_serve_is_off() {
+    let h = Harness::with_folder_skills_serving(
+        &[(
+            "eng",
+            &[("tide-tables", &[("SKILL.md", TIDE_SKILL_MD.as_bytes())])],
+        )],
+        Some("false"),
+    )
+    .await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    let err = peer
+        .read_resource(ReadResourceRequestParams::new(
+            "skill://domain/eng/tide-tables/SKILL.md",
+        ))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("-32602") || err.contains("invalid params") || err.contains("InvalidParams"),
+        "{err}"
+    );
+    assert!(
+        err.contains("unknown skill 'skill://domain/eng/tide-tables/SKILL.md'"),
+        "{err}"
+    );
+    assert!(
+        peer.read_resource(ReadResourceRequestParams::new(
+            "skill://builtin/crystalline-routing/SKILL.md"
+        ))
+        .await
+        .is_ok()
+    );
+    // skills/get refuses it too. On the wire rmcp answers method not found
+    // before our handler runs, since the extension is not declared; the
+    // handler's own refusal is pinned by the unit test of
+    // `refused_while_off` in `mcp_skills.rs`.
+    assert!(
+        peer.get_skill(GetSkillRequestParams::new(
+            "skill://domain/eng/tide-tables/SKILL.md"
+        ))
+        .await
+        .is_err()
+    );
+}
+
+/// An HTTP daemon with the domain access of `domains/visibility.rs`: `open`
+/// shared, `lab` private to `keeper` and shipping the folder skill
+/// `lab-only`, decided "serve everything", and `out` a signed-in stranger.
+struct LabHarness {
+    _tmp: tempfile::TempDir,
+    addr: std::net::SocketAddr,
+    auth: Arc<crystalline_service::rest::AuthStore>,
+}
+
+async fn lab_harness() -> LabHarness {
+    use crystalline_service::rest::{AuthStore, Role};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let mut cfg = GlobalConfig::default();
+    for name in ["open", "lab"] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("MANIFEST.md"),
+            format!(
+                "---\ntype: manifest\ntitle: {name}\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# {name}\n\n## Scope\n\n- The {name} domain\n\n## When to Use\n\n- Route here for {name} questions\n"
+            ),
+        )
+        .unwrap();
+        cfg.domains
+            .insert(name.to_string(), DomainEntry::file(dir.clone()));
+    }
+    crate::support::write_provisioned_skill(
+        &root.join("lab"),
+        "lab-only",
+        &[(
+            "SKILL.md",
+            b"---\nname: lab-only\ndescription: A skill only lab readers see.\n---\n\n# lab-only\n",
+        )],
+    );
+    cfg.domains.get_mut("lab").unwrap().provision =
+        Some(crystalline_core::config::Provision::all());
+    cfg.auth = Some(crystalline_core::config::AuthConfig {
+        mcp: Some(true),
+        oauth: Some(false),
+        ..crystalline_core::config::AuthConfig::default()
+    });
+    cfg.service = Some(ServiceConfig {
+        response_format: Some(ResponseFormat::Json),
+        ..ServiceConfig::default()
+    });
+    let config_path = root.join("config.yaml");
+    crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let engine = Arc::new(
+        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
+            .with_state_dir(root.join("state")),
+    );
+    engine.sync(None).await.unwrap();
+
+    let auth = Arc::new(AuthStore::open(&root.join("web-auth.db")).await.unwrap());
+    for name in ["keeper", "out"] {
+        auth.add_user(name, name, None, Role::Editor, "pw12345678")
+            .await
+            .unwrap();
+    }
+    auth.set_domain_visibility("lab", true, "keeper")
+        .await
+        .unwrap();
+    engine.set_domain_access(Arc::new(crystalline_service::DomainAccess::new(
+        auth.clone(),
+    )));
+    let router = crystalline_service::daemon::http_router(
+        engine.clone(),
+        Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        &[],
+        auth.clone(),
+        None,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    LabHarness {
+        _tmp: tmp,
+        addr,
+        auth,
+    }
+}
+
+/// The first JSON-RPC payload in an SSE-framed or plain-JSON response.
+fn payload(raw: &str) -> Value {
+    let line = raw
+        .lines()
+        .map(|line| line.strip_prefix("data: ").unwrap_or(line).trim())
+        .find(|line| line.starts_with('{'))
+        .unwrap_or_else(|| panic!("no JSON-RPC payload in:\n{raw}"));
+    serde_json::from_str(line).unwrap_or_else(|e| panic!("payload is not JSON ({e}):\n{line}"))
+}
+
+/// A skill from a domain the caller may not read is refused exactly like a
+/// skill from a domain nobody registered: same code, same message with the
+/// domain swapped, absent from `skills/list`. The owner reads it; a built-in
+/// reads for everyone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_the_caller_may_not_read_is_refused_like_an_unknown_one() {
+    let h = lab_harness().await;
+    let owner = crate::support::McpTestSession::open(
+        &h.addr,
+        Some(&h.auth.issue_mcp_token("keeper", "t").await.unwrap().token),
+    )
+    .await;
+    let stranger = crate::support::McpTestSession::open(
+        &h.addr,
+        Some(&h.auth.issue_mcp_token("out", "t").await.unwrap().token),
+    )
+    .await;
+
+    let read = |uri: &str| json!({ "uri": uri });
+    let owner_read = payload(
+        &owner
+            .request(
+                "resources/read",
+                read("skill://domain/lab/lab-only/SKILL.md"),
+            )
+            .await,
+    );
+    assert!(owner_read["result"]["contents"].is_array(), "{owner_read}");
+    let hidden = payload(
+        &stranger
+            .request(
+                "resources/read",
+                read("skill://domain/lab/lab-only/SKILL.md"),
+            )
+            .await,
+    );
+    let missing = payload(
+        &stranger
+            .request(
+                "resources/read",
+                read("skill://domain/nosuch/lab-only/SKILL.md"),
+            )
+            .await,
+    );
+    assert_eq!(hidden["error"]["code"].as_i64(), Some(-32602), "{hidden}");
+    assert_eq!(
+        hidden["error"]["message"]
+            .as_str()
+            .unwrap()
+            .replace("skill://domain/lab/", "skill://domain/nosuch/"),
+        missing["error"]["message"].as_str().unwrap(),
+        "{hidden} vs {missing}"
+    );
+    let get = payload(
+        &stranger
+            .request(
+                "skills/get",
+                json!({ "uri": "skill://domain/lab/lab-only/SKILL.md" }),
+            )
+            .await,
+    );
+    assert_eq!(get["error"]["code"].as_i64(), Some(-32602), "{get}");
+    let listed = payload(&stranger.request("skills/list", json!({})).await);
+    assert!(listed["result"]["skills"].is_array(), "{listed}");
+    assert!(!listed.to_string().contains("lab-only"), "{listed}");
+    let built_in = payload(
+        &stranger
+            .request(
+                "resources/read",
+                read("skill://builtin/crystalline-routing/SKILL.md"),
+            )
+            .await,
+    );
+    assert!(built_in["result"]["contents"].is_array(), "{built_in}");
 }

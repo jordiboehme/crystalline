@@ -823,19 +823,24 @@ const PROVISION_NOT_DECLARED: &str = "No registered domain declares a '## Provis
 /// `skills` tool's full read: a `SKILL.md` is plain markdown.
 const SKILL_MIME_TYPE: &str = "text/markdown";
 
-/// The resource uri one shipped skill is served under. The shape follows the
-/// converging skills-over-MCP proposal (`skill://<name>/SKILL.md`) without
-/// advertising its extension id, which is not ratified yet: a client that
-/// learns the shape reads the same bytes either way.
-fn skill_uri(name: &str) -> String {
-    format!("skill://{name}/SKILL.md")
+/// The built-in a pre-0.38 uri `skill://<name>/SKILL.md` names, any of the
+/// seven (`crystalline-intelligence` included). Answers until 0.39.0; an
+/// exact match against [`legacy_built_in_skill_uri`], so no other spelling
+/// reaches it.
+// Remove in 0.39.0.
+fn legacy_skill_for_uri(uri: &str) -> Option<&'static crystalline_core::SkillAsset> {
+    SKILL_ASSETS
+        .iter()
+        .find(|asset| legacy_built_in_skill_uri(asset.name) == uri)
 }
 
-/// The shipped skill a resource uri names, or `None` when the uri names no
-/// skill this server serves.
-fn skill_for_uri(uri: &str) -> Option<&'static crystalline_core::SkillAsset> {
-    let name = uri.strip_prefix("skill://")?.strip_suffix("/SKILL.md")?;
-    crystalline_core::skill(name)
+/// Whether `uri` names a built-in: the legacy alias, or a `skill://` uri
+/// whose prefix is `builtin`. The only uris `read_resource` exempts from
+/// `agent_read_refusal`: a built-in is static public copy, a domain skill is
+/// domain content.
+fn is_built_in_skill_uri(uri: &str) -> bool {
+    legacy_skill_for_uri(uri).is_some()
+        || parse_skill_uri(uri).is_some_and(|(prefix, _, _)| prefix == BUILT_IN_SKILL_PREFIX)
 }
 
 /// Every shipped skill name, comma separated, for an error that names
@@ -848,11 +853,11 @@ fn skill_names() -> String {
         .join(", ")
 }
 
-/// Every skill resource uri, comma separated, for the same reason.
+/// Every built-in skill resource uri, comma separated, for the same reason.
 fn skill_uris() -> String {
-    SKILL_ASSETS
+    built_in_skills()
         .iter()
-        .map(|s| skill_uri(s.name))
+        .map(ServedSkill::uri)
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1054,7 +1059,9 @@ fn refused_collab_tool(name: &str, github_enabled: bool) -> bool {
 }
 
 use crystalline_core::config::{ResponseFormat, SkillsServe};
-use crystalline_core::served_skill::{ServedSkill, built_in_skills, parse_skill_uri};
+use crystalline_core::served_skill::{
+    BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, legacy_built_in_skill_uri, parse_skill_uri,
+};
 
 use crate::DiscardTarget;
 use crate::ReflectionCaller;
@@ -1068,7 +1075,10 @@ use crate::engine::{
 /// The two facts the `crystalline mcp` process resolved about its harness,
 /// re-exported here because [`McpServer::with_harness_gate`] takes one.
 pub use crate::instance::HarnessGate;
-use crate::mcp_skills::{listable, servable, skills_extension_on, unknown_skill};
+use crate::mcp_skills::{
+    listable, refused_while_off, servable, skill_cache_scope, skill_contents, skills_extension_on,
+    unknown_skill,
+};
 use crate::params::*;
 use crate::scope::Scope;
 use crate::similar::SimilarProbe;
@@ -5933,11 +5943,44 @@ impl McpServer {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if let Some(asset) = skill_for_uri(&request.uri) {
+        if let Some(asset) = legacy_skill_for_uri(&request.uri) {
             return Ok(ReadResourceResult::new(vec![
                 ResourceContents::text(asset.content, &request.uri).with_mime_type(SKILL_MIME_TYPE),
             ])
             .with_cache_hints(&context)
+            .into());
+        }
+        if let Some((prefix, name, path)) = parse_skill_uri(&request.uri) {
+            // With `skills.serve` off no domain skill is reachable, and the
+            // resources capability stays declared, so this read is the one
+            // path rmcp does not close.
+            if refused_while_off(self.engine.skills_serve(), &self.gate, &prefix) {
+                return Err(unknown_skill(&request.uri));
+            }
+            // `served_skill` applies the caller's visibility and the
+            // domain's decision; a hidden domain reads as a missing one.
+            let scope = self.scope_of(&context);
+            let skill = self
+                .engine
+                .served_skill(&scope, &prefix, &name)
+                .await
+                .map_err(to_error)?;
+            let Some(skill) = skill else {
+                return Err(unknown_skill(&request.uri));
+            };
+            // Only the canonical spelling: the uri `skills/list` announced.
+            let Some(file) = skill
+                .file(&path)
+                .filter(|_| skill.file_uri(&path) == request.uri)
+            else {
+                return Err(unknown_skill(&request.uri));
+            };
+            return Ok(ReadResourceResult::new(vec![skill_contents(
+                &request.uri,
+                &file.path,
+                &file.bytes,
+            )])
+            .with_cache_hints_as(&context, skill_cache_scope(&skill))
             .into());
         }
         if let Some(url) = CrystallineUrl::parse(&request.uri) {
@@ -6600,11 +6643,14 @@ impl ServerHandler for McpServer {
         if hidden_skills_surface(self.engine.skills_serve(), self.gate.clone()) {
             return Ok(ListResourcesResult::with_all_items(Vec::new()).with_cache_hints(&context));
         }
-        let resources = SKILL_ASSETS
-            .iter()
+        // The built-ins only: domain skills differ between callers and are
+        // reached through `skills/list`, so this list stays the same for
+        // every caller (SEP-2567, as `list_tools` documents it).
+        let resources = built_in_skills()
+            .into_iter()
             .map(|s| {
-                Resource::new(skill_uri(s.name), s.name)
-                    .with_description(s.description())
+                Resource::new(s.uri(), s.name)
+                    .with_description(s.description)
                     .with_mime_type(SKILL_MIME_TYPE)
             })
             .collect();
@@ -6689,8 +6735,13 @@ impl ServerHandler for McpServer {
             return Err(unknown_skill(&uri));
         }
         let leases = self.leases_of(&context).await;
-        if prefix != crystalline_core::served_skill::BUILT_IN_SKILL_PREFIX {
+        if prefix != BUILT_IN_SKILL_PREFIX {
             self.agent_read_refusal(&context, &leases)?;
+        }
+        // Only a direct call gets here with the extension off (rmcp answers
+        // method not found on the wire); it reaches no domain skill either.
+        if refused_while_off(self.engine.skills_serve(), &self.gate, &prefix) {
+            return Err(unknown_skill(&uri));
         }
         let limit = self.read_limit(&context, &leases).await;
         let scope = self.scope_of(&context);
@@ -6715,14 +6766,18 @@ impl ServerHandler for McpServer {
         }
     }
 
-    /// Read one shipped skill, one attachment or one file of a Reflection, by
+    /// Read one skill file, one attachment or one file of a Reflection, by
     /// its resource uri.
     ///
-    /// A skill answers even while `skills.serve` is off, like every hidden
-    /// tool: the gate hides the surface from a listing rather than disabling
-    /// it, and a skill is static public copy this binary already carries, so a
-    /// client holding a uri from an earlier listing gets the bytes rather than
-    /// a puzzle.
+    /// A built-in skill answers even while `skills.serve` is off, like every
+    /// hidden tool: the gate hides the surface from a listing rather than
+    /// disabling it, and a built-in is static public copy this binary already
+    /// carries, so a client holding a uri from an earlier listing gets the
+    /// bytes rather than a puzzle. The pre-0.38 `skill://<name>/SKILL.md`
+    /// still answers for all seven until 0.39.0. A domain skill's file is
+    /// domain content: it goes through the agent gate and the read limit like
+    /// an attachment, answers only for a caller who may read the domain and
+    /// whose decision serves it, and not at all while `skills.serve` is off.
     ///
     /// A file uri is anything [`CrystallineUrl::asset_ref`] recognizes once
     /// its path has been percent-decoded (see `decoded_uri_path`): one branch
@@ -6739,10 +6794,10 @@ impl ServerHandler for McpServer {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        // An agent reads a skill at any time and anything else only during
-        // a run of its loop.
+        // An agent reads a built-in skill at any time and anything else,
+        // a domain skill included, only during a run of its loop.
         let leases = self.leases_of(&context).await;
-        if skill_for_uri(&request.uri).is_none() {
+        if !is_built_in_skill_uri(&request.uri) {
             self.agent_read_refusal(&context, &leases)?;
         }
         // An engram's attachment is engram content: an unattended session
@@ -8864,15 +8919,27 @@ mod tests {
     }
 
     #[test]
-    fn skill_uris_round_trip_to_their_assets() {
+    fn legacy_skill_uris_name_the_built_ins() {
+        use crystalline_core::served_skill::legacy_built_in_skill_uri;
         for asset in SKILL_ASSETS {
-            let uri = skill_uri(asset.name);
-            assert_eq!(uri, format!("skill://{}/SKILL.md", asset.name));
-            assert_eq!(skill_for_uri(&uri).map(|a| a.name), Some(asset.name));
+            assert_eq!(
+                legacy_skill_for_uri(&legacy_built_in_skill_uri(asset.name))
+                    .unwrap()
+                    .name,
+                asset.name
+            );
+            assert!(is_built_in_skill_uri(&legacy_built_in_skill_uri(
+                asset.name
+            )));
         }
-        assert!(skill_for_uri("skill://crystalline-routing").is_none());
-        assert!(skill_for_uri("skill://nonesuch/SKILL.md").is_none());
-        assert!(skill_for_uri("https://example.com/SKILL.md").is_none());
+        assert!(legacy_skill_for_uri("skill://builtin/crystalline-routing/SKILL.md").is_none());
+        assert!(is_built_in_skill_uri(
+            "skill://builtin/crystalline-routing/SKILL.md"
+        ));
+        assert!(!is_built_in_skill_uri("skill://domain/builtin/x/SKILL.md"));
+        assert!(legacy_skill_for_uri("skill://nonesuch/SKILL.md").is_none());
+        assert!(legacy_skill_for_uri("skill://crystalline-routing").is_none());
+        assert!(!is_built_in_skill_uri("https://example.com/SKILL.md"));
     }
 
     /// `origin_status`'s trim, over both proposal arrays at once.
