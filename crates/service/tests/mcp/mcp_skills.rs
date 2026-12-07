@@ -741,6 +741,20 @@ async fn one_broken_folder_skill_leaves_the_rest_listed() {
         !skills.iter().any(|s| s.uri.contains("mismatch")),
         "{skills:?}"
     );
+    // The two methods agree: a skill the list leaves out is unknown to
+    // skills/get, an invalid-params answer rather than an internal error.
+    let err = client
+        .peer()
+        .get_skill(GetSkillRequestParams::new(
+            "skill://domain/eng/mismatch/SKILL.md",
+        ))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("unknown skill 'skill://domain/eng/mismatch/SKILL.md'"),
+        "{err}"
+    );
 }
 
 /// `skills/get` echoes the uri it was asked for, and refuses with invalid

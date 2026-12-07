@@ -56,20 +56,30 @@ pub(crate) fn skills_extension_on(skills_serve: SkillsServe, gate: &HarnessGate)
     skills_serve != SkillsServe::Never
 }
 
+/// The wire form of `s` when the protocol's validator accepts it, else
+/// `None` with a warning. The one rule both skill methods serve by: a skill
+/// `skills/list` leaves out is a skill `skills/get` does not know, because
+/// rmcp validates every answer again and turns a refused entry into an
+/// internal error for the caller.
+pub(crate) fn servable(s: &ServedSkill) -> Option<Skill> {
+    let skill = to_rmcp_skill(s);
+    match skill.validate() {
+        Ok(()) => Some(skill),
+        Err(e) => {
+            tracing::warn!(uri = %skill.uri, "skill not served: {e}");
+            None
+        }
+    }
+}
+
 /// The wire form of every skill in `skills`, in order, leaving out any entry
-/// the protocol's validator refuses and any uri already listed (the first
-/// wins), each with a warning. rmcp validates the whole list again and turns
-/// one bad entry into an internal error for the caller, so a broken folder
-/// skill must not reach it.
+/// [`servable`] refuses and any uri already listed (the first wins, with a
+/// warning), so a broken folder skill never reaches rmcp's check of the
+/// whole list.
 pub(crate) fn listable(skills: &[ServedSkill]) -> Vec<Skill> {
     let mut seen = HashSet::new();
     let mut listed = Vec::with_capacity(skills.len());
-    for served in skills {
-        let skill = to_rmcp_skill(served);
-        if let Err(e) = skill.validate() {
-            tracing::warn!(uri = %skill.uri, "skill left out of skills/list: {e}");
-            continue;
-        }
+    for skill in skills.iter().filter_map(servable) {
         if !seen.insert(skill.uri.clone()) {
             tracing::warn!(uri = %skill.uri, "skill listed twice; the first one is kept");
             continue;
@@ -176,6 +186,19 @@ mod tests {
         let listed = listable(&[good.clone(), mismatch, good]);
         let uris: Vec<&str> = listed.iter().map(|s| s.uri.as_str()).collect();
         assert_eq!(uris, ["skill://domain/eng/good/SKILL.md"]);
+    }
+
+    #[test]
+    fn a_skill_the_list_leaves_out_is_not_servable_either() {
+        let mismatch = folder_skill("mismatch", "---\nname: other\ndescription: Other.\n---\n");
+        assert!(servable(&mismatch).is_none());
+        assert!(listable(std::slice::from_ref(&mismatch)).is_empty());
+        let mut bad_digest = folder_skill("good", "---\nname: good\ndescription: Good.\n---\n");
+        bad_digest.files[0].sha256 = Some("sha256:XYZ".to_string());
+        assert!(servable(&bad_digest).is_none());
+        assert!(listable(std::slice::from_ref(&bad_digest)).is_empty());
+        let good = folder_skill("good", "---\nname: good\ndescription: Good.\n---\n");
+        assert_eq!(servable(&good), Some(to_rmcp_skill(&good)));
     }
 
     #[test]

@@ -1068,7 +1068,7 @@ use crate::engine::{
 /// The two facts the `crystalline mcp` process resolved about its harness,
 /// re-exported here because [`McpServer::with_harness_gate`] takes one.
 pub use crate::instance::HarnessGate;
-use crate::mcp_skills::{listable, skills_extension_on, to_rmcp_skill, unknown_skill};
+use crate::mcp_skills::{listable, servable, skills_extension_on, unknown_skill};
 use crate::params::*;
 use crate::scope::Scope;
 use crate::similar::SimilarProbe;
@@ -6672,8 +6672,10 @@ impl ServerHandler for McpServer {
     /// `skills/list` names it. A legacy `skill://<name>/SKILL.md`, a uri that
     /// names any other file, a non-canonical spelling and a skill this caller
     /// is not served all get the same invalid-params error, built from the
-    /// uri alone. A domain skill goes through the agent gate and the read
-    /// limit like any engram read. Private, built-ins included.
+    /// uri alone, and so does a skill the protocol's validator refuses, which
+    /// `skills/list` leaves out too. A domain skill goes through the agent
+    /// gate and the read limit like any engram read. Private, built-ins
+    /// included.
     async fn get_skill(
         &self,
         request: GetSkillRequestParams,
@@ -6699,10 +6701,17 @@ impl ServerHandler for McpServer {
             ))
             .await
             .map_err(to_error)?;
-        match skill {
-            Some(skill) if skill.uri() == uri => Ok(GetSkillResult::new(to_rmcp_skill(&skill))
-                .with_cache_hints_as(&context, CacheScope::Private)),
-            _ => Err(unknown_skill(&uri)),
+        // The same rule `skills/list` serves by ([`servable`]): a skill the
+        // list leaves out is unknown here too, never an internal error.
+        match skill
+            .filter(|skill| skill.uri() == uri)
+            .as_ref()
+            .and_then(servable)
+        {
+            Some(skill) => {
+                Ok(GetSkillResult::new(skill).with_cache_hints_as(&context, CacheScope::Private))
+            }
+            None => Err(unknown_skill(&uri)),
         }
     }
 
