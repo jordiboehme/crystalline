@@ -174,7 +174,7 @@ On macOS the command is `shasum -a 256 -c SHA256SUMS --ignore-missing`. On Windo
 - `SHA256SUMS.minisig` (since 0.34.0) is a minisign signature with an Ed25519 key.
 - `SHA256SUMS.minisig2` (since 0.38.0) is a Minisign 2 signature with an SLH-DSA-SHA2-128s key (FIPS 205). SLH-DSA is a post-quantum scheme: its security rests only on SHA-256, so a future quantum computer that breaks Ed25519 cannot forge it.
 
-Both trusted comments name the release tag, for example `tag:v0.38.0`, so an old signature cannot pass for a new release. A release is only as safe as the weaker of the two checks you run, so check both. For each scheme two public keys are built into Crystalline, and a signature by either one is accepted. The Ed25519 keys for `SHA256SUMS.minisig`:
+Both trusted comments name the release tag, for example `tag:v0.38.0`, so an old signature cannot pass for a new release. Each signature protects only against a break of its own scheme, so check both: then a forger has to break both. For each scheme two public keys are built into Crystalline, and a signature by either one is accepted. The Ed25519 keys for `SHA256SUMS.minisig`:
 
 - the online key, which the release workflow signs with (`crates/core/src/update/keys/online.pub`, key ID `AC457F93DB463C6F`):
 
