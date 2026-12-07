@@ -21,7 +21,8 @@ use crystalline_service::mcp::{HarnessGate, McpServer};
 use rmcp::RoleClient;
 use rmcp::model::{
     CallToolRequestParams, GetPromptRequestParams, GetSkillRequestParams,
-    ReadResourceRequestParams, ReadResourceResult, ResourceContents, SkillResources,
+    ReadResourceDirectoryRequestParams, ReadResourceRequestParams, ReadResourceResult,
+    ResourceContents, SkillResources,
 };
 use rmcp::service::{Peer, RunningService};
 use serde_json::{Value, json};
@@ -756,6 +757,82 @@ async fn skills_list_serves_built_ins_then_folder_skills_with_valid_manifests() 
             "skill://domain/eng/tide-tables/scripts/chart.sh"
         ]
     );
+}
+
+/// `resources/directory/read` lists the direct children of a skill folder:
+/// files with their mime, subfolders as `inode/directory`, sorted by name; a
+/// file, a missing folder, an unknown skill and a legacy shape are refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_folder_lists_its_direct_children() {
+    let h = Harness::with_folder_skills(&[(
+        "eng",
+        &[(
+            "tide-tables",
+            &[
+                ("SKILL.md", TIDE_SKILL_MD.as_bytes()),
+                ("README.md", b"# Read me\n"),
+                ("scripts/chart.sh", b"echo hi\n"),
+            ],
+        )],
+    )])
+    .await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    let root = peer
+        .read_resource_directory(ReadResourceDirectoryRequestParams::new(
+            "skill://domain/eng/tide-tables",
+        ))
+        .await
+        .unwrap();
+    let got: Vec<(String, Option<String>)> = root
+        .resources
+        .iter()
+        .map(|r| (r.uri.clone(), r.mime_type.clone()))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "skill://domain/eng/tide-tables/README.md".into(),
+                Some("text/markdown".into())
+            ),
+            (
+                "skill://domain/eng/tide-tables/SKILL.md".into(),
+                Some("text/markdown".into())
+            ),
+            (
+                "skill://domain/eng/tide-tables/scripts".into(),
+                Some("inode/directory".into())
+            ),
+        ]
+    );
+    let scripts = peer
+        .read_resource_directory(ReadResourceDirectoryRequestParams::new(
+            "skill://domain/eng/tide-tables/scripts/",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(scripts.resources.len(), 1);
+    let built_in = peer
+        .read_resource_directory(ReadResourceDirectoryRequestParams::new(
+            "skill://builtin/crystalline-routing",
+        ))
+        .await
+        .unwrap();
+    assert!(!built_in.resources.is_empty());
+    for bad in [
+        "skill://domain/eng/tide-tables/SKILL.md",
+        "skill://domain/eng/nonesuch",
+        "skill://domain/eng/tide-tables/nope",
+        "skill://eng/tide-tables",
+    ] {
+        assert!(
+            peer.read_resource_directory(ReadResourceDirectoryRequestParams::new(bad))
+                .await
+                .is_err(),
+            "{bad}"
+        );
+    }
 }
 
 /// A folder skill whose frontmatter name does not match its folder is left

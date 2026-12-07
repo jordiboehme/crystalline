@@ -16,7 +16,8 @@ use crystalline_core::served_skill::{
 };
 use rmcp::ErrorData;
 use rmcp::model::{
-    CacheScope, ResourceContents, Skill, SkillFrontmatter, SkillResource, SkillResources,
+    CacheScope, DIRECTORY_MIME_TYPE, Resource, ResourceContents, Skill, SkillFrontmatter,
+    SkillResource, SkillResources,
 };
 use serde_json::Value;
 
@@ -131,6 +132,56 @@ pub(crate) fn skill_contents(uri: &str, path: &str, bytes: &[u8]) -> ResourceCon
     }
 }
 
+/// The invalid-params error for a directory uri that is no folder of a skill.
+pub(crate) fn not_a_skill_directory(uri: &str) -> ErrorData {
+    ErrorData::invalid_params(format!("not a skill directory: {uri}"), None)
+}
+
+/// The direct children of `dir` inside `skill` (`""` is the skill root):
+/// files as resources with size and mime, subfolders as resources with mime
+/// `inode/directory`, sorted by name. `None` when `dir` is not a folder of
+/// the skill (a file, or a path no file lies under).
+pub(crate) fn directory_listing(skill: &ServedSkill, dir: &str) -> Option<Vec<Resource>> {
+    let prefix = if dir.is_empty() {
+        String::new()
+    } else {
+        format!("{dir}/")
+    };
+    // name -> the file's resource, or `None` for a subfolder.
+    let mut children: std::collections::BTreeMap<
+        &str,
+        Option<&crystalline_core::served_skill::SkillFile>,
+    > = std::collections::BTreeMap::new();
+    for file in &skill.files {
+        let Some(rest) = file.path.strip_prefix(&prefix) else {
+            continue;
+        };
+        match rest.split_once('/') {
+            Some((folder, _)) => {
+                children.insert(folder, None);
+            }
+            None => {
+                children.insert(rest, Some(file));
+            }
+        }
+    }
+    if children.is_empty() {
+        return None;
+    }
+    Some(
+        children
+            .into_iter()
+            .map(|(name, file)| match file {
+                Some(file) => Resource::new(skill.file_uri(&file.path), name)
+                    .with_mime_type(skill_file_mime(&file.path, &file.bytes))
+                    .with_size(file.bytes.len() as u64),
+                None => Resource::new(skill.directory_uri(&format!("{prefix}{name}")), name)
+                    .with_mime_type(DIRECTORY_MIME_TYPE),
+            })
+            .collect(),
+    )
+}
+
 /// The invalid-params error for a skill uri this server does not serve the
 /// caller. Built from `uri` alone, so an unreadable domain and one that does
 /// not exist read the same.
@@ -160,6 +211,28 @@ mod tests {
                 sha256: None,
             }],
         }
+    }
+
+    #[test]
+    fn a_directory_listing_names_the_direct_children_only() {
+        let mut skill = folder_skill("tide", "---\nname: tide\n---\n");
+        for path in ["README.md", "scripts/chart.sh", "scripts/deep/a.txt"] {
+            skill.files.push(SkillFile {
+                path: path.to_string(),
+                bytes: b"x".to_vec(),
+                sha256: None,
+            });
+        }
+        let root = directory_listing(&skill, "").unwrap();
+        let names: Vec<&str> = root.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["README.md", "SKILL.md", "scripts"]);
+        assert_eq!(root[2].mime_type.as_deref(), Some("inode/directory"));
+        assert_eq!(root[0].size, Some(1));
+        let scripts = directory_listing(&skill, "scripts").unwrap();
+        assert_eq!(scripts.len(), 2);
+        assert_eq!(scripts[1].uri, "skill://domain/eng/tide/scripts/deep");
+        assert!(directory_listing(&skill, "SKILL.md").is_none());
+        assert!(directory_listing(&skill, "nope").is_none());
     }
 
     #[test]

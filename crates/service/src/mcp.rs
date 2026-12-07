@@ -277,9 +277,9 @@ use rmcp::model::{
     InitializeResult, InputRequest, InputRequests, InputRequiredResult, ListPromptsResult,
     ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult, ListToolsResult,
     PaginatedRequestParams, ProgressNotificationParam, PromptMessage, ProtocolVersion,
-    ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-    ResourceContents, ResourceTemplate, Role, ServerCapabilities, ServerConfig, SubscriptionFilter,
-    Tool,
+    ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role,
+    ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
 };
 use rmcp::service::{RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler, prompt, prompt_router, tool, tool_handler, tool_router};
@@ -1060,7 +1060,8 @@ fn refused_collab_tool(name: &str, github_enabled: bool) -> bool {
 
 use crystalline_core::config::{ResponseFormat, SkillsServe};
 use crystalline_core::served_skill::{
-    BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, legacy_built_in_skill_uri, parse_skill_uri,
+    BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, legacy_built_in_skill_uri,
+    parse_skill_dir_uri, parse_skill_uri,
 };
 
 use crate::DiscardTarget;
@@ -1076,8 +1077,8 @@ use crate::engine::{
 /// re-exported here because [`McpServer::with_harness_gate`] takes one.
 pub use crate::instance::HarnessGate;
 use crate::mcp_skills::{
-    listable, refused_while_off, servable, skill_cache_scope, skill_contents, skills_extension_on,
-    unknown_skill,
+    directory_listing, listable, not_a_skill_directory, refused_while_off, servable,
+    skill_cache_scope, skill_contents, skills_extension_on, unknown_skill,
 };
 use crate::params::*;
 use crate::scope::Scope;
@@ -6764,6 +6765,51 @@ impl ServerHandler for McpServer {
             }
             None => Err(unknown_skill(&uri)),
         }
+    }
+
+    /// `resources/directory/read`: the direct children of a skill folder,
+    /// one page. The same agent gate, extension-off refusal and read limit as
+    /// `skills/get`; every refusal, a skill [`servable`] leaves out included,
+    /// is the one unknown-skill error, and a uri that is no folder of the
+    /// skill is "not a skill directory", built from the uri alone. A built-in
+    /// folder is cached public, a domain skill's private.
+    async fn read_resource_directory(
+        &self,
+        request: ReadResourceDirectoryRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceDirectoryResult, ErrorData> {
+        let uri = request.uri;
+        let Some((prefix, name, dir)) = parse_skill_dir_uri(&uri) else {
+            return Err(not_a_skill_directory(&uri));
+        };
+        let leases = self.leases_of(&context).await;
+        if prefix != BUILT_IN_SKILL_PREFIX {
+            self.agent_read_refusal(&context, &leases)?;
+        }
+        if refused_while_off(self.engine.skills_serve(), &self.gate, &prefix) {
+            return Err(unknown_skill(&uri));
+        }
+        let limit = self.read_limit(&context, &leases).await;
+        let scope = self.scope_of(&context);
+        let skill =
+            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
+                limit,
+                self.engine.served_skill(&scope, &prefix, &name),
+            ))
+            .await
+            .map_err(to_error)?;
+        let Some(skill) = skill.filter(|s| servable(s).is_some()) else {
+            return Err(unknown_skill(&uri));
+        };
+        // Only the canonical spelling, with or without a trailing slash.
+        if skill.directory_uri(&dir) != uri.strip_suffix('/').unwrap_or(&uri) {
+            return Err(not_a_skill_directory(&uri));
+        }
+        let Some(children) = directory_listing(&skill, &dir) else {
+            return Err(not_a_skill_directory(&uri));
+        };
+        Ok(ReadResourceDirectoryResult::with_all_items(children)
+            .with_cache_hints_as(&context, skill_cache_scope(&skill)))
     }
 
     /// Read one skill file, one attachment or one file of a Reflection, by

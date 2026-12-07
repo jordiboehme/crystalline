@@ -54,8 +54,8 @@ use crystalline_service::mcp::McpServer;
 use crystalline_service::{DegradedServer, StubStatus};
 use rmcp::ServerHandler;
 use rmcp::model::{
-    GetSkillRequestParams, ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse,
-    RequestId, RequestMetaObject,
+    GetSkillRequestParams, ProtocolVersion, ReadResourceDirectoryRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, RequestId, RequestMetaObject,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, service::Peer};
@@ -63,7 +63,7 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 /// One engram-less domain is enough: nothing here reads content, only the
-/// shapes of the five results.
+/// shapes of the six results.
 async fn build_engine() -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
@@ -133,7 +133,7 @@ fn context_at(lease: &PeerLease, version: &str) -> RequestContext<RoleServer> {
     context
 }
 
-/// The five results `McpServer` answers with, as JSON, so the assertions read
+/// The six results `McpServer` answers with, as JSON, so the assertions read
 /// the wire spelling (`ttlMs`, `cacheScope`) rather than the Rust field names.
 async fn mcp_results(
     engine: Arc<Engine>,
@@ -167,6 +167,13 @@ async fn mcp_results(
     let ReadResourceResponse::Complete(read) = read else {
         panic!("a skill read completes rather than asking for input");
     };
+    let directory = server
+        .read_resource_directory(
+            ReadResourceDirectoryRequestParams::new("skill://builtin/crystalline-routing"),
+            context_at(lease, version),
+        )
+        .await
+        .unwrap();
     vec![
         ("tools/list", serde_json::to_value(&tools).unwrap()),
         ("prompts/list", serde_json::to_value(&prompts).unwrap()),
@@ -176,6 +183,10 @@ async fn mcp_results(
             serde_json::to_value(&templates).unwrap(),
         ),
         ("resources/read", serde_json::to_value(&read).unwrap()),
+        (
+            "resources/directory/read",
+            serde_json::to_value(&directory).unwrap(),
+        ),
     ]
 }
 
@@ -252,9 +263,9 @@ fn assert_unhinted(label: &str, result: &Value) {
     }
 }
 
-/// **The MUST, on the five operations `McpServer` answers itself.**
+/// **The MUST, on the six operations `McpServer` answers itself.**
 ///
-/// `server/discover` is the sixth and is rmcp's own construction; it has its
+/// `server/discover` is the seventh and is rmcp's own construction; it has its
 /// own test below because it is asserted rather than built.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_modern_peer_gets_cache_hints_on_every_operation_the_specification_names() {
