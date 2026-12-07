@@ -750,26 +750,34 @@ async fn a_request_missing_its_meta_straight_after_discover_is_refused_by_rmcps_
 }
 
 /// A notification after `server/discover` and before the first modern request
-/// ends the stdio session: rmcp's start-up loop accepts only requests, so it
-/// gives up with `ExpectedInitializeRequest`. Under rmcp 3.5.0 the discover had
-/// already chosen the modern lifecycle and the notification was served. A
-/// conforming modern client sends a request first, so this is a pin, not a
-/// problem we work around.
+/// is dropped by rmcp's start-up loop, and the session carries on: the loop
+/// stays on neither lifecycle (a `ping` is still answered `{}` from it), and
+/// the first complete modern request is answered and chooses the modern one.
+/// From rmcp 3.5.1 to 3.12.0 the loop accepted only requests and ended the
+/// session with `ExpectedInitializeRequest`; since 3.12.1 (#1506) it drops the
+/// notification, because before the first request there is nothing for it to
+/// act on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_notification_straight_after_discover_ends_the_stdio_session() {
+async fn a_notification_straight_after_discover_is_dropped_and_the_stdio_session_carries_on() {
     let h = Harness::new().await;
     let mut wire = h.stdio().await;
 
     wire.open(modern(1, "server/discover", json!({}))).await;
     wire.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
         .await;
-    let error = wire.server.start_error().await;
+    let pinged = wire.call(modern(2, "ping", json!({}))).await;
+    assert_eq!(pinged["id"], json!(2), "{pinged}");
+    assert_eq!(pinged["result"], json!({}), "{pinged}");
     assert!(
-        matches!(
-            error,
-            rmcp::service::ServerInitializeError::ExpectedInitializeRequest(_)
-        ),
-        "{error:?}"
+        !wire.server.rmcp_returned(),
+        "the notification chose no lifecycle: rmcp is still in its start-up loop"
+    );
+    let listed = wire.call(modern(3, "tools/list", json!({}))).await;
+    assert_eq!(listed["id"], json!(3), "{listed}");
+    assert_hinted("tools/list", &listed["result"]);
+    assert!(
+        wire.server.rmcp_returned(),
+        "the first complete modern request chose the modern lifecycle"
     );
 }
 
