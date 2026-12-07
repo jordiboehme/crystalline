@@ -91,7 +91,7 @@ async fn a_link_makes_a_local_account_and_signs_it_in() {
     let (status, cookies, done) = post_bare(
         &fx,
         "/invites/redeem",
-        json!({"token": token, "login": "Nina", "password": "pw12345678", "display_name": "Nina N"}),
+        json!({"token": token, "login": "Nina", "password": "pw1234567890", "display_name": "Nina N"}),
         &[],
     )
     .await;
@@ -126,7 +126,7 @@ async fn a_link_makes_a_local_account_and_signs_it_in() {
     let (status, _, body) = post_bare(
         &fx,
         "/invites/redeem",
-        json!({"token": token, "login": "nora", "password": "pw12345678"}),
+        json!({"token": token, "login": "nora", "password": "pw1234567890"}),
         &[],
     )
     .await;
@@ -243,13 +243,13 @@ async fn a_redemption_re_checks_the_cap_and_the_maker() {
     .await;
     let token = admin_link(&fx, json!({"domain": "team"})).await;
     fx.auth
-        .add_user("late", "late", None, Role::Viewer, "pw12345678")
+        .add_user("late", "late", None, Role::Viewer, "pw1234567890")
         .await
         .unwrap();
     let (status, _, body) = post_bare(
         &fx,
         "/invites/redeem",
-        json!({"token": token, "login": "nina", "password": "pw12345678"}),
+        json!({"token": token, "login": "nina", "password": "pw1234567890"}),
         &[],
     )
     .await;
@@ -345,7 +345,7 @@ async fn a_managers_link_waits_for_the_setting() {
     let (status, _, body) = post_bare(
         &fx,
         "/invites/redeem",
-        json!({"token": owners.token, "login": "nina", "password": "pw12345678"}),
+        json!({"token": owners.token, "login": "nina", "password": "pw1234567890"}),
         &[],
     )
     .await;
@@ -390,7 +390,7 @@ async fn a_forwarded_identity_redeems_for_itself() {
     let (status, _, body) = post_bare(
         &fx,
         "/invites/redeem",
-        json!({"token": issued.token, "login": "nina", "password": "pw12345678"}),
+        json!({"token": issued.token, "login": "nina", "password": "pw1234567890"}),
         &[],
     )
     .await;
@@ -457,7 +457,7 @@ async fn a_read_only_instance_refuses_redemption() {
     let (status, _, body) = post_bare(
         &fx,
         "/invites/redeem",
-        json!({"token": issued.token, "login": "nina", "password": "pw12345678"}),
+        json!({"token": issued.token, "login": "nina", "password": "pw1234567890"}),
         &[],
     )
     .await;

@@ -4820,7 +4820,7 @@ export type SetupErrors = {
      */
     415: ProblemDetail;
     /**
-     * The body is JSON but not a setup, the password is empty, or the name is not one this store can key on.
+     * The body is JSON but not a setup, the password is shorter than 12 characters, or the name is not one this store can key on.
      */
     422: ProblemDetail;
 };
@@ -9673,7 +9673,7 @@ export type RedeemInviteErrors = {
      */
     415: ProblemDetail;
     /**
-     * A local account needs a login name and a password, and one was missing, empty or not a login name.
+     * A local account needs a login name and a password, and one was missing, empty, not a login name or a password shorter than 12 characters.
      */
     422: ProblemDetail;
     /**
@@ -11056,7 +11056,7 @@ export type CreateUserErrors = {
      */
     415: ProblemDetail;
     /**
-     * The body is JSON but not an account, or the password is empty.
+     * The body is JSON but not an account, or the password is shorter than 12 characters.
      */
     422: ProblemDetail;
     /**
@@ -11363,7 +11363,7 @@ export type ResetUserPasswordErrors = {
      */
     415: ProblemDetail;
     /**
-     * The new password is empty.
+     * The new password is shorter than 12 characters.
      */
     422: ProblemDetail;
     /**

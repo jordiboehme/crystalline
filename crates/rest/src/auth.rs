@@ -69,8 +69,8 @@ pub const CSRF_HEADER: &str = "x-csrf-token";
 /// within a quarter. Logging out revokes immediately either way.
 pub const SESSION_TTL_SECS: i64 = 30 * 24 * 60 * 60;
 
-/// How many password verifications may run at once. Argon2id at the crate's
-/// recommended defaults costs about 19 MiB per verification, and every one runs
+/// How many password verifications may run at once. Argon2id at
+/// `PASSWORD_PARAMS` costs 64 MiB per verification, and every one runs
 /// on a `spawn_blocking` thread, of which tokio allows 512: unbounded, a burst
 /// of logins would reserve gigabytes of memory before any of them finished.
 /// Four is enough that a household of users never queues noticeably and small
@@ -1951,7 +1951,8 @@ impl<S: Send + Sync> FromRequestParts<S> for PeerAddr {
         (
             status = 422,
             description = "The body is JSON but not a setup, the password is \
-                           empty, or the name is not one this store can key on.",
+                           shorter than 12 characters, or the name is not one \
+                           this store can key on.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -2440,7 +2441,7 @@ pub(super) fn is_loopback_request(headers: &HeaderMap) -> bool {
 }
 
 /// `localhost` or a loopback IP literal, with or without a port.
-fn host_is_loopback(host: &str) -> bool {
+pub(super) fn host_is_loopback(host: &str) -> bool {
     let host = host.trim();
     let bare = if let Some(rest) = host.strip_prefix('[') {
         // A bracketed IPv6 literal, `[::1]:8080`.

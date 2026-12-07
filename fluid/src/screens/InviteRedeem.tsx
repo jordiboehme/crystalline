@@ -39,6 +39,7 @@ import type { InviteOffer, MemberLevel, RedeemResponse } from "../api/model";
 import { useAuth } from "../auth/AuthContext";
 import { CARD_FIELD, CARD_LABEL } from "../auth/card";
 import { ME_QUERY_KEY } from "../auth/keys";
+import { PASSWORD_RULE } from "../auth/passwordRule";
 import { GemTrio } from "../components/GemGlyph";
 import { BUTTON } from "../components/primitives";
 import { formatInstant } from "../format";
@@ -388,12 +389,19 @@ function NewAccount({
           type="password"
           autoComplete="new-password"
           required
+          aria-describedby={`${ids}-password-help`}
           value={password}
           onChange={(event) => {
             setPassword(event.target.value);
           }}
           className={CARD_FIELD}
         />
+        <p
+          id={`${ids}-password-help`}
+          className="text-sm text-slate-600 dark:text-slate-400"
+        >
+          {PASSWORD_RULE}
+        </p>
       </div>
       <button type="submit" aria-disabled={create.isPending} className={SUBMIT}>
         Create account and join

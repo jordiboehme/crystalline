@@ -144,10 +144,10 @@ async fn password_roundtrip() {
     );
 }
 
-/// The brief mandates argon2id specifically, and `Argon2::default()` is
-/// what supplies it, so pin the algorithm the PHC string records. The cost
-/// parameters are deliberately not pinned: those are meant to track the
-/// crate's recommendation, not a number frozen here.
+/// The brief mandates argon2id specifically, so pin the algorithm the PHC
+/// string records. The production cost is pinned by
+/// `the_production_cost_is_rfc_9106s_second_recommendation`; test builds hash
+/// at a cheaper one.
 #[tokio::test]
 async fn passwords_are_stored_as_argon2id_phc_strings() {
     let hash = hash_password("hunter2").await.unwrap();
@@ -187,6 +187,150 @@ async fn a_hash_written_under_argon2_0_5_still_verifies() {
             .unwrap(),
         "and it still refuses the wrong password"
     );
+}
+
+/// The production cost: 64 MiB, three passes, one lane, a 32 byte output,
+/// and one real hash at it, so the constant a released binary uses is
+/// exercised even though test builds hash at a cheaper one.
+#[tokio::test]
+async fn the_production_cost_is_rfc_9106s_second_recommendation() {
+    assert_eq!(PASSWORD_PARAMS.m_cost(), 65536);
+    assert_eq!(PASSWORD_PARAMS.t_cost(), 3);
+    assert_eq!(PASSWORD_PARAMS.p_cost(), 1);
+    assert_eq!(PASSWORD_PARAMS.output_len(), Some(32));
+    let hash = hash_password_with("correct horse battery staple", PASSWORD_PARAMS)
+        .await
+        .unwrap();
+    assert!(
+        hash.starts_with("$argon2id$v=19$m=65536,t=3,p=1$"),
+        "got {hash}"
+    );
+    assert!(
+        verify_hash(hash.clone(), "correct horse battery staple".to_string())
+            .await
+            .unwrap()
+    );
+    assert!(!needs_rehash(&hash, &PASSWORD_PARAMS));
+}
+
+/// Which stored hashes are made again: weaker ones and other algorithms, never
+/// a stronger one or a string that is not a hash.
+#[test]
+fn only_a_weaker_hash_is_made_again() {
+    // argon2 0.5's default cost, what every account before 0.38 carries.
+    const OLD: &str = "$argon2id$v=19$m=19456,t=2,p=1$lU1KHTS8csu8CtBAN/g/Zw$gq+EDJ0qxuAHNNk1oxZGDP88YjooUWCCp14VWhB+b30";
+    assert!(needs_rehash(OLD, &PASSWORD_PARAMS));
+    let stronger = OLD.replace("m=19456,t=2", "m=131072,t=4");
+    assert!(!needs_rehash(&stronger, &PASSWORD_PARAMS));
+    let argon2i = OLD.replace("$argon2id$", "$argon2i$");
+    assert!(needs_rehash(&argon2i, &PASSWORD_PARAMS));
+    let old_version = OLD.replace("$v=19$", "$v=16$");
+    assert!(needs_rehash(&old_version, &PASSWORD_PARAMS));
+    assert!(!needs_rehash("not a phc string", &PASSWORD_PARAMS));
+}
+
+/// A sign-in with a hash at a weaker cost stores the password again at the
+/// current one, keeps the account's sessions, and the password still works
+/// afterwards.
+#[tokio::test]
+async fn a_sign_in_rehashes_a_weaker_hash() {
+    let (store, _guard) = test_store().await;
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "first password")
+        .await
+        .unwrap();
+    let session = store.create_session("ada", 3600).await.unwrap();
+    // Weaker than anything this build hashes with: the smallest cost argon2
+    // accepts.
+    let weak = hash_password_with("first password", Params::new(8, 1, 1, Some(32)).unwrap())
+        .await
+        .unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE users SET pass_hash = ?2 WHERE name = ?1",
+            vec![Value::Text("ada".into()), Value::Text(weak.clone())],
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        store
+            .verify_password("ada", "first password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let stored = stored_hash(&store, "ada").await;
+    assert_ne!(stored, weak, "the weak hash was replaced");
+    assert!(!needs_rehash(&stored, &active_params()), "got {stored}");
+    assert!(
+        store
+            .verify_password("ada", "first password")
+            .await
+            .unwrap()
+            .is_some(),
+        "the same password still signs in"
+    );
+    assert!(
+        store
+            .verify_password("ada", "wrong")
+            .await
+            .unwrap()
+            .is_none(),
+        "and a wrong one still does not"
+    );
+    assert!(
+        store.session_user(&session.token).await.unwrap().is_some(),
+        "a rehash is not a password change: the session stays"
+    );
+}
+
+/// A sign-in at the current cost writes nothing.
+#[tokio::test]
+async fn a_sign_in_at_the_current_cost_leaves_the_hash_alone() {
+    let (store, _guard) = test_store().await;
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "first password")
+        .await
+        .unwrap();
+    let before = stored_hash(&store, "ada").await;
+    assert!(
+        store
+            .verify_password("ada", "first password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(stored_hash(&store, "ada").await, before);
+}
+
+/// The stored hash of `name`, read straight from the table.
+async fn stored_hash(store: &AuthStore, name: &str) -> String {
+    let row = store
+        .db
+        .query_first(
+            "SELECT pass_hash FROM users WHERE name = ?1",
+            vec![Value::Text(name.into())],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    cell_text(&row, 0).unwrap().to_string()
+}
+
+#[test]
+fn a_new_password_needs_twelve_characters() {
+    assert!(new_password_problem("").unwrap().contains("empty"));
+    assert!(
+        new_password_problem("twelve chars").is_none(),
+        "twelve characters pass"
+    );
+    let short = new_password_problem("hunter2").unwrap();
+    assert!(short.contains("at least 12 characters"), "{short}");
+    // Characters, not bytes: twelve accented letters pass, eleven do not.
+    assert!(new_password_problem(&"é".repeat(12)).is_none());
+    assert!(new_password_problem(&"é".repeat(11)).is_some());
 }
 
 #[tokio::test]

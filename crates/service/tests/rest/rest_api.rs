@@ -304,7 +304,7 @@ async fn serve_with_ada(opts: AuthOptions) -> Fixture {
     let fixture = serve_with_auth(opts).await;
     fixture
         .auth
-        .add_user("ada", "Ada", None, Role::Viewer, "s3cret")
+        .add_user("ada", "Ada", None, Role::Viewer, "s3cret-s3cret")
         .await
         .unwrap();
     fixture
@@ -317,10 +317,10 @@ async fn serve_as_admin(opts: AuthOptions) -> (Fixture, String, String) {
     let fixture = serve_with_auth(opts).await;
     fixture
         .auth
-        .add_user("root", "Root", None, Role::Admin, "rootpw")
+        .add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
         .await
         .unwrap();
-    let (token, csrf) = login(fixture.addr, "root", "rootpw").await;
+    let (token, csrf) = login(fixture.addr, "root", "rootpw-rootpw").await;
     (fixture, token, csrf)
 }
 
@@ -544,7 +544,7 @@ async fn me_reports_anonymous_access_when_it_is_enabled() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn me_reissues_the_sessions_csrf_token() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
-    let (token, csrf) = login(fixture.addr, "ada", "s3cret").await;
+    let (token, csrf) = login(fixture.addr, "ada", "s3cret-s3cret").await;
     let body: serde_json::Value = client()
         .get(format!("http://{}/api/v1/auth/me", fixture.addr))
         .header("cookie", format!("fluid_session={token}"))
@@ -592,7 +592,7 @@ async fn me_carries_no_csrf_token_without_a_session() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unknown_api_path_is_problem_json() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
-    let (token, _) = login(fixture.addr, "ada", "s3cret").await;
+    let (token, _) = login(fixture.addr, "ada", "s3cret-s3cret").await;
     let resp = client()
         .get(format!("http://{}/api/v1/nope", fixture.addr))
         .header("cookie", format!("fluid_session={token}"))
@@ -625,7 +625,7 @@ async fn login_sets_cookie_and_me_identifies() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
     let resp = client()
         .post(format!("http://{}/api/v1/auth/login", fixture.addr))
-        .json(&serde_json::json!({"name": "ada", "password": "s3cret"}))
+        .json(&serde_json::json!({"name": "ada", "password": "s3cret-s3cret"}))
         .send()
         .await
         .unwrap();
@@ -670,7 +670,7 @@ async fn login_sets_cookie_and_me_identifies() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn login_folds_the_name_case() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
-    let (token, _) = login(fixture.addr, "  AdA ", "s3cret").await;
+    let (token, _) = login(fixture.addr, "  AdA ", "s3cret-s3cret").await;
     let me: serde_json::Value = client()
         .get(format!("http://{}/api/v1/auth/me", fixture.addr))
         .header("cookie", format!("fluid_session={token}"))
@@ -689,7 +689,11 @@ async fn login_folds_the_name_case() {
 async fn a_failed_login_is_an_indistinguishable_401() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
     let mut bodies = Vec::new();
-    for (name, password) in [("ada", "wrong"), ("ghost", "s3cret"), ("", "s3cret")] {
+    for (name, password) in [
+        ("ada", "wrong"),
+        ("ghost", "s3cret-s3cret"),
+        ("", "s3cret-s3cret"),
+    ] {
         let resp = client()
             .post(format!("http://{}/api/v1/auth/login", fixture.addr))
             .json(&serde_json::json!({"name": name, "password": password}))
@@ -765,7 +769,7 @@ async fn data_routes_401_without_identity_when_not_anonymous() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openapi_route_serves_the_document_the_snapshot_pins() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
-    let (token, _) = login(fixture.addr, "ada", "s3cret").await;
+    let (token, _) = login(fixture.addr, "ada", "s3cret-s3cret").await;
     let resp = client()
         .get(format!("http://{}/api/v1/openapi.json", fixture.addr))
         .header("cookie", format!("fluid_session={token}"))
@@ -784,7 +788,7 @@ async fn openapi_route_serves_the_document_the_snapshot_pins() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn data_routes_pass_the_guard_with_a_session() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
-    let (token, _) = login(fixture.addr, "ada", "s3cret").await;
+    let (token, _) = login(fixture.addr, "ada", "s3cret-s3cret").await;
     let resp = client()
         .get(format!("http://{}/api/v1/domains", fixture.addr))
         .header("cookie", format!("fluid_session={token}"))
@@ -1153,7 +1157,7 @@ async fn a_request_without_the_headers_falls_back_to_the_session_path() {
     let nobody = get(fixture.addr, "/api/v1/domains").await;
     assert_eq!(nobody.status(), 401, "no headers and no cookie is nobody");
 
-    let (token, _csrf) = login(fixture.addr, "ada", "s3cret").await;
+    let (token, _csrf) = login(fixture.addr, "ada", "s3cret-s3cret").await;
     let signed_in = client()
         .get(format!("http://{}/api/v1/domains", fixture.addr))
         .header("cookie", format!("fluid_session={token}"))
@@ -1586,7 +1590,7 @@ async fn a_derived_oauth_value_never_trips_the_daemon_guards() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logout_requires_csrf() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
-    let (token, csrf) = login(fixture.addr, "ada", "s3cret").await;
+    let (token, csrf) = login(fixture.addr, "ada", "s3cret-s3cret").await;
 
     let refused = client()
         .post(format!("http://{}/api/v1/auth/logout", fixture.addr))
@@ -1660,7 +1664,7 @@ async fn logout_requires_csrf() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn login_needs_no_csrf_token() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
-    let (_token, _csrf) = login(fixture.addr, "ada", "s3cret").await;
+    let (_token, _csrf) = login(fixture.addr, "ada", "s3cret-s3cret").await;
 }
 
 /// Concurrent failed logins all get an answer: the semaphore that caps argon2
@@ -1700,7 +1704,7 @@ async fn a_forwarded_https_login_gets_a_secure_cookie() {
         let resp = client()
             .post(format!("http://{}/api/v1/auth/login", fixture.addr))
             .header(header, value)
-            .json(&serde_json::json!({"name": "ada", "password": "s3cret"}))
+            .json(&serde_json::json!({"name": "ada", "password": "s3cret-s3cret"}))
             .send()
             .await
             .unwrap();
@@ -1718,12 +1722,12 @@ async fn a_forwarded_https_login_gets_a_secure_cookie() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn logging_in_retires_the_session_that_was_presented() {
     let fixture = serve_with_ada(AuthOptions::default()).await;
-    let (planted, _) = login(fixture.addr, "ada", "s3cret").await;
+    let (planted, _) = login(fixture.addr, "ada", "s3cret-s3cret").await;
 
     let resp = client()
         .post(format!("http://{}/api/v1/auth/login", fixture.addr))
         .header("cookie", format!("fluid_session={planted}"))
-        .json(&serde_json::json!({"name": "ada", "password": "s3cret"}))
+        .json(&serde_json::json!({"name": "ada", "password": "s3cret-s3cret"}))
         .send()
         .await
         .unwrap();
@@ -3839,16 +3843,18 @@ async fn user_routes_are_refused_to_a_viewer_and_an_editor() {
         let fixture = serve_with_auth(AuthOptions::default()).await;
         fixture
             .auth
-            .add_user("ada", "Ada", None, role, "s3cret")
+            .add_user("ada", "Ada", None, role, "s3cret-s3cret")
             .await
             .unwrap();
-        let (token, csrf) = login(fixture.addr, "ada", "s3cret").await;
+        let (token, csrf) = login(fixture.addr, "ada", "s3cret-s3cret").await;
         let cases = [
             (reqwest::Method::GET, "/api/v1/users", None),
             (
                 reqwest::Method::POST,
                 "/api/v1/users",
-                Some(serde_json::json!({"name": "bob", "role": "viewer", "password": "hunter2"})),
+                Some(
+                    serde_json::json!({"name": "bob", "role": "viewer", "password": "hunter2-hunter2"}),
+                ),
             ),
             (
                 reqwest::Method::PATCH,
@@ -3858,7 +3864,7 @@ async fn user_routes_are_refused_to_a_viewer_and_an_editor() {
             (
                 reqwest::Method::POST,
                 "/api/v1/users/ada/password",
-                Some(serde_json::json!({"password": "hunter2"})),
+                Some(serde_json::json!({"password": "hunter2-hunter2"})),
             ),
             (reqwest::Method::DELETE, "/api/v1/users/ada", None),
         ];
@@ -4108,7 +4114,7 @@ async fn an_admin_creates_lists_edits_and_removes_an_account() {
             "display": "Bob",
             "email": "bob@example.com",
             "role": "editor",
-            "password": "hunter2",
+            "password": "hunter2-hunter2",
         }))
         .send()
         .await
@@ -4260,7 +4266,7 @@ async fn an_admin_sets_knowledge_none_and_the_reflection_level() {
             "name": "nora",
             "role": "none",
             "reflection": "contributor",
-            "password": "hunter2",
+            "password": "hunter2-hunter2",
         }))
         .send()
         .await
@@ -4314,7 +4320,7 @@ async fn an_admin_cannot_delete_or_disable_itself() {
     let addr = fixture.addr;
     fixture
         .auth
-        .add_user("ada", "Ada", None, Role::Admin, "s3cret")
+        .add_user("ada", "Ada", None, Role::Admin, "s3cret-s3cret")
         .await
         .unwrap();
 
@@ -4400,7 +4406,7 @@ async fn demoting_the_last_admin_is_refused_with_the_stores_message() {
     // refused it was the guard and not the route.
     fixture
         .auth
-        .add_user("ada", "Ada", None, Role::Admin, "s3cret")
+        .add_user("ada", "Ada", None, Role::Admin, "s3cret-s3cret")
         .await
         .unwrap();
     let ok = as_session(
@@ -4426,7 +4432,7 @@ async fn demoting_the_last_admin_is_refused_with_the_stores_message() {
 async fn creating_an_account_needs_the_csrf_token() {
     let (fixture, token, csrf) = serve_as_admin(AuthOptions::default()).await;
     let addr = fixture.addr;
-    let body = serde_json::json!({"name": "bob", "role": "viewer", "password": "hunter2"});
+    let body = serde_json::json!({"name": "bob", "role": "viewer", "password": "hunter2-hunter2"});
 
     let refused = client()
         .post(format!("http://{addr}/api/v1/users"))
@@ -4486,7 +4492,7 @@ async fn a_trusted_header_mutation_without_a_token_is_refused() {
             .post(&url)
             .header("remote-user", "proxy")
             .header("content-type", content_type)
-            .body(r#"{"name":"bob","role":"admin","password":"hunter2"}"#)
+            .body(r#"{"name":"bob","role":"admin","password":"hunter2-hunter2"}"#)
             .send()
             .await
             .unwrap();
@@ -4540,7 +4546,7 @@ async fn the_auth_endpoints_are_never_cached() {
 
     let login = client()
         .post(format!("http://{addr}/api/v1/auth/login"))
-        .json(&serde_json::json!({"name": "ada", "password": "s3cret"}))
+        .json(&serde_json::json!({"name": "ada", "password": "s3cret-s3cret"}))
         .send()
         .await
         .unwrap();
@@ -4594,7 +4600,7 @@ async fn repeated_probes_reuse_one_session_for_a_trusted_header_identity() {
     let addr = fixture.addr;
     fixture
         .auth
-        .add_user("root", "Root", None, Role::Admin, "rootpw")
+        .add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
         .await
         .unwrap();
     assert_eq!(fixture.auth.session_count().await.unwrap(), 0);
@@ -4646,7 +4652,7 @@ async fn repeated_probes_reuse_one_session_for_a_trusted_header_identity() {
         .post(format!("http://{addr}/api/v1/users"))
         .header("remote-user", "root")
         .header("x-csrf-token", tokens.last().unwrap())
-        .json(&serde_json::json!({"name": "bob", "role": "viewer", "password": "pw"}))
+        .json(&serde_json::json!({"name": "bob", "role": "viewer", "password": "pw-long-enough"}))
         .send()
         .await
         .unwrap();
@@ -4663,7 +4669,7 @@ async fn repeated_probes_reuse_one_session_for_a_trusted_header_identity() {
         .post(format!("http://{addr}/api/v1/users"))
         .header("remote-user", "root")
         .header("x-csrf-token", "not-the-token")
-        .json(&serde_json::json!({"name": "cyd", "role": "viewer", "password": "pw"}))
+        .json(&serde_json::json!({"name": "cyd", "role": "viewer", "password": "pw-long-enough"}))
         .send()
         .await
         .unwrap();
@@ -4689,15 +4695,15 @@ async fn a_foreign_cookie_does_not_survive_the_probe() {
     let addr = fixture.addr;
     fixture
         .auth
-        .add_user("root", "Root", None, Role::Admin, "rootpw")
+        .add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
         .await
         .unwrap();
     fixture
         .auth
-        .add_user("ada", "Ada", None, Role::Viewer, "s3cret")
+        .add_user("ada", "Ada", None, Role::Viewer, "s3cret-s3cret")
         .await
         .unwrap();
-    let (adas_cookie, _) = login(addr, "ada", "s3cret").await;
+    let (adas_cookie, _) = login(addr, "ada", "s3cret-s3cret").await;
     assert_eq!(
         fixture.auth.session_owner(&adas_cookie).await.unwrap(),
         Some("ada".to_string())
@@ -4763,7 +4769,7 @@ async fn a_trusted_header_identity_is_minted_a_csrf_token_by_the_probe() {
     .await;
     fixture
         .auth
-        .add_user("root", "Root", None, Role::Admin, "rootpw")
+        .add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
         .await
         .unwrap();
 
@@ -4771,7 +4777,7 @@ async fn a_trusted_header_identity_is_minted_a_csrf_token_by_the_probe() {
     let refused = client()
         .post(format!("http://{}/api/v1/users", fixture.addr))
         .header("x-forwarded-user", "root")
-        .json(&serde_json::json!({"name": "bob", "role": "viewer", "password": "pw"}))
+        .json(&serde_json::json!({"name": "bob", "role": "viewer", "password": "pw-long-enough"}))
         .send()
         .await
         .unwrap();
@@ -4794,7 +4800,7 @@ async fn a_trusted_header_identity_is_minted_a_csrf_token_by_the_probe() {
         .header("x-forwarded-user", "root")
         .header("cookie", format!("fluid_session={cookie}"))
         .header("x-csrf-token", csrf)
-        .json(&serde_json::json!({"name": "bob", "role": "viewer", "password": "pw"}))
+        .json(&serde_json::json!({"name": "bob", "role": "viewer", "password": "pw-long-enough"}))
         .send()
         .await
         .unwrap();
@@ -4830,7 +4836,7 @@ async fn the_anonymous_viewer_cannot_reach_the_user_routes() {
 
     let created = client()
         .post(format!("http://{addr}/api/v1/users"))
-        .json(&serde_json::json!({"name": "bob", "role": "admin", "password": "hunter2"}))
+        .json(&serde_json::json!({"name": "bob", "role": "admin", "password": "hunter2-hunter2"}))
         .send()
         .await
         .unwrap();
@@ -4850,7 +4856,7 @@ async fn user_request_failures_are_classified() {
     let addr = fixture.addr;
 
     let duplicate = as_session(addr, reqwest::Method::POST, "/api/v1/users", &token, &csrf)
-        .json(&serde_json::json!({"name": "Root", "role": "admin", "password": "hunter2"}))
+        .json(&serde_json::json!({"name": "Root", "role": "admin", "password": "hunter2-hunter2"}))
         .send()
         .await
         .unwrap();
@@ -4868,7 +4874,7 @@ async fn user_request_failures_are_classified() {
     for (path, body, expected) in [
         (
             "/api/v1/users",
-            serde_json::json!({"name": "  ", "role": "viewer", "password": "hunter2"}),
+            serde_json::json!({"name": "  ", "role": "viewer", "password": "hunter2-hunter2"}),
             422,
         ),
         (
@@ -4878,7 +4884,7 @@ async fn user_request_failures_are_classified() {
         ),
         (
             "/api/v1/users",
-            serde_json::json!({"name": "bob", "role": "wizard", "password": "hunter2"}),
+            serde_json::json!({"name": "bob", "role": "wizard", "password": "hunter2-hunter2"}),
             422,
         ),
     ] {
@@ -4918,7 +4924,7 @@ async fn user_request_failures_are_classified() {
         &token,
         &csrf,
     )
-    .json(&serde_json::json!({"password": "hunter2"}))
+    .json(&serde_json::json!({"password": "hunter2-hunter2"}))
     .send()
     .await
     .unwrap();
@@ -4968,10 +4974,10 @@ async fn a_password_reset_revokes_the_targets_sessions() {
     let addr = fixture.addr;
     fixture
         .auth
-        .add_user("ada", "Ada", None, Role::Viewer, "s3cret")
+        .add_user("ada", "Ada", None, Role::Viewer, "s3cret-s3cret")
         .await
         .unwrap();
-    let (ada, _) = login(addr, "ada", "s3cret").await;
+    let (ada, _) = login(addr, "ada", "s3cret-s3cret").await;
     let signed_in = client()
         .get(format!("http://{addr}/api/v1/domains"))
         .header("cookie", format!("fluid_session={ada}"))
@@ -5053,10 +5059,10 @@ async fn disabling_and_re_enabling_does_not_restore_the_old_sessions() {
     let addr = fixture.addr;
     fixture
         .auth
-        .add_user("ada", "Ada", None, Role::Viewer, "s3cret")
+        .add_user("ada", "Ada", None, Role::Viewer, "s3cret-s3cret")
         .await
         .unwrap();
-    let (ada, _) = login(addr, "ada", "s3cret").await;
+    let (ada, _) = login(addr, "ada", "s3cret-s3cret").await;
 
     for disabled in [true, false] {
         let resp = as_session(
@@ -5085,7 +5091,7 @@ async fn disabling_and_re_enabling_does_not_restore_the_old_sessions() {
         "the session was deleted, not hidden while the flag was set"
     );
     // The account is enabled again, so a fresh login works.
-    login(addr, "ada", "s3cret").await;
+    login(addr, "ada", "s3cret-s3cret").await;
 }
 
 /// Creating accounts is argon2 work like logging in, and it goes through the
@@ -5107,7 +5113,7 @@ async fn concurrent_account_creations_all_answer() {
                 .json(&serde_json::json!({
                     "name": format!("user{n}"),
                     "role": "viewer",
-                    "password": "hunter2",
+                    "password": "hunter2-hunter2",
                 }))
                 .send()
                 .await

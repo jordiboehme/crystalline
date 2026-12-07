@@ -1179,7 +1179,7 @@
             }
           },
           "422": {
-            "description": "The body is JSON but not a setup, the password is empty, or the name is not one this store can key on.",
+            "description": "The body is JSON but not a setup, the password is shorter than 12 characters, or the name is not one this store can key on.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11280,7 +11280,7 @@
             }
           },
           "422": {
-            "description": "A local account needs a login name and a password, and one was missing, empty or not a login name.",
+            "description": "A local account needs a login name and a password, and one was missing, empty, not a login name or a password shorter than 12 characters.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13777,7 +13777,7 @@
             }
           },
           "422": {
-            "description": "The body is JSON but not an account, or the password is empty.",
+            "description": "The body is JSON but not an account, or the password is shorter than 12 characters.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -14354,7 +14354,7 @@
             }
           },
           "422": {
-            "description": "The new password is empty.",
+            "description": "The new password is shorter than 12 characters.",
             "content": {
               "application/problem+json": {
                 "schema": {

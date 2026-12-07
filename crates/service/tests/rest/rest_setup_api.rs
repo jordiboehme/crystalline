@@ -235,7 +235,11 @@ async fn me_reports_needs_setup_until_an_account_exists() {
     assert_eq!(probe["needs_setup"], true);
     assert_eq!(probe["user"], Value::Null, "and nobody is signed in yet");
 
-    let resp = setup(fixture.addr, json!({"name": "root", "password": "rootpw"})).await;
+    let resp = setup(
+        fixture.addr,
+        json!({"name": "root", "password": "rootpw-rootpw"}),
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     assert_eq!(me(fixture.addr, None).await["needs_setup"], false);
 
@@ -245,7 +249,7 @@ async fn me_reports_needs_setup_until_an_account_exists() {
     assert_eq!(me(seeded.addr, None).await["needs_setup"], true);
     seeded
         .auth
-        .add_user("ada", "Ada", None, Role::Viewer, "s3cret")
+        .add_user("ada", "Ada", None, Role::Viewer, "s3cret-s3cret")
         .await
         .unwrap();
     assert_eq!(me(seeded.addr, None).await["needs_setup"], false);
@@ -255,7 +259,11 @@ async fn me_reports_needs_setup_until_an_account_exists() {
 #[tokio::test]
 async fn setup_creates_a_signed_in_admin() {
     let fixture = serve(Options::default()).await;
-    let resp = setup(fixture.addr, json!({"name": "Root", "password": "rootpw"})).await;
+    let resp = setup(
+        fixture.addr,
+        json!({"name": "Root", "password": "rootpw-rootpw"}),
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     assert_eq!(
         resp.headers()[reqwest::header::CACHE_CONTROL],
@@ -287,7 +295,7 @@ async fn setup_creates_a_signed_in_admin() {
         .post(format!("http://{}/api/v1/users", fixture.addr))
         .header("cookie", format!("fluid_session={token}"))
         .header("x-csrf-token", csrf)
-        .json(&json!({"name": "ada", "role": "viewer", "password": "s3cret"}))
+        .json(&json!({"name": "ada", "role": "viewer", "password": "s3cret-s3cret"}))
         .send()
         .await
         .unwrap();
@@ -300,12 +308,19 @@ async fn setup_creates_a_signed_in_admin() {
 async fn setup_is_gone_once_any_account_exists() {
     let fixture = serve(Options::default()).await;
     assert_eq!(
-        setup(fixture.addr, json!({"name": "root", "password": "rootpw"}))
-            .await
-            .status(),
+        setup(
+            fixture.addr,
+            json!({"name": "root", "password": "rootpw-rootpw"})
+        )
+        .await
+        .status(),
         200
     );
-    let resp = setup(fixture.addr, json!({"name": "boss", "password": "bosspw"})).await;
+    let resp = setup(
+        fixture.addr,
+        json!({"name": "boss", "password": "bosspw-bosspw"}),
+    )
+    .await;
     assert_eq!(resp.status(), 410);
     let doc = problem(resp).await;
     assert_eq!(doc["status"], 410);
@@ -321,10 +336,14 @@ async fn setup_is_gone_once_any_account_exists() {
     let seeded = serve(Options::default()).await;
     seeded
         .auth
-        .add_user("ada", "Ada", None, Role::Viewer, "s3cret")
+        .add_user("ada", "Ada", None, Role::Viewer, "s3cret-s3cret")
         .await
         .unwrap();
-    let resp = setup(seeded.addr, json!({"name": "root", "password": "rootpw"})).await;
+    let resp = setup(
+        seeded.addr,
+        json!({"name": "root", "password": "rootpw-rootpw"}),
+    )
+    .await;
     assert_eq!(resp.status(), 410);
     assert_eq!(seeded.auth.user_count().await.unwrap(), 1);
 
@@ -340,12 +359,12 @@ async fn setup_is_gone_once_any_account_exists() {
     .await;
     configured
         .auth
-        .add_user("ada", "Ada", None, Role::Viewer, "s3cret")
+        .add_user("ada", "Ada", None, Role::Viewer, "s3cret-s3cret")
         .await
         .unwrap();
     let resp = setup_forwarded(
         configured.addr,
-        json!({"name": "root", "password": "rootpw"}),
+        json!({"name": "root", "password": "rootpw-rootpw"}),
     )
     .await;
     assert_eq!(resp.status(), 410, "the account gate is checked first");
@@ -372,10 +391,13 @@ async fn only_one_of_many_concurrent_setups_wins() {
     for i in 0..16 {
         let addr = fixture.addr;
         tasks.push(tokio::spawn(async move {
-            setup(addr, json!({"name": format!("admin{i}"), "password": "pw"}))
-                .await
-                .status()
-                .as_u16()
+            setup(
+                addr,
+                json!({"name": format!("admin{i}"), "password": "pw-long-enough"}),
+            )
+            .await
+            .status()
+            .as_u16()
         }));
     }
     let mut statuses = Vec::new();
@@ -406,9 +428,12 @@ async fn locality_is_the_peer_address_and_headers_only_narrow_it() {
     let fixture = serve(Options::default()).await;
     // No token configured, no token sent, loopback peer: served.
     assert_eq!(
-        setup(fixture.addr, json!({"name": "root", "password": "rootpw"}))
-            .await
-            .status(),
+        setup(
+            fixture.addr,
+            json!({"name": "root", "password": "rootpw-rootpw"})
+        )
+        .await
+        .status(),
         200
     );
 
@@ -428,7 +453,7 @@ async fn locality_is_the_peer_address_and_headers_only_narrow_it() {
         let resp = client()
             .post(format!("http://{}/api/v1/auth/setup", fixture.addr))
             .header(header, value)
-            .json(&json!({"name": "root", "password": "rootpw"}))
+            .json(&json!({"name": "root", "password": "rootpw-rootpw"}))
             .send()
             .await
             .unwrap();
@@ -454,13 +479,16 @@ async fn the_setup_token_is_required_and_compared_for_a_non_local_caller() {
     })
     .await;
 
-    let missing =
-        setup_forwarded(fixture.addr, json!({"name": "root", "password": "rootpw"})).await;
+    let missing = setup_forwarded(
+        fixture.addr,
+        json!({"name": "root", "password": "rootpw-rootpw"}),
+    )
+    .await;
     assert_eq!(missing.status(), 403);
     let missing = problem(missing).await;
     let wrong = setup_forwarded(
         fixture.addr,
-        json!({"name": "root", "password": "rootpw", "token": "0000000000000000000000000000face"}),
+        json!({"name": "root", "password": "rootpw-rootpw", "token": "0000000000000000000000000000face"}),
     )
     .await;
     assert_eq!(wrong.status(), 403);
@@ -489,7 +517,7 @@ async fn the_setup_token_is_required_and_compared_for_a_non_local_caller() {
 
     let right = setup_forwarded(
         fixture.addr,
-        json!({"name": "root", "password": "rootpw", "token": TOKEN}),
+        json!({"name": "root", "password": "rootpw-rootpw", "token": TOKEN}),
     )
     .await;
     assert_eq!(right.status(), 200, "the right token is the way in");
@@ -504,7 +532,7 @@ async fn the_setup_token_is_required_and_compared_for_a_non_local_caller() {
     let tokenless = serve(Options::default()).await;
     let resp = setup_forwarded(
         tokenless.addr,
-        json!({"name": "root", "password": "rootpw"}),
+        json!({"name": "root", "password": "rootpw-rootpw"}),
     )
     .await;
     assert_eq!(resp.status(), 403);
@@ -522,7 +550,7 @@ async fn the_setup_token_is_required_and_compared_for_a_non_local_caller() {
     // against.
     let resp = setup_forwarded(
         tokenless.addr,
-        json!({"name": "root", "password": "rootpw", "token": TOKEN}),
+        json!({"name": "root", "password": "rootpw-rootpw", "token": TOKEN}),
     )
     .await;
     assert_eq!(resp.status(), 403);
@@ -547,8 +575,11 @@ async fn a_blank_setup_token_is_no_token_rather_than_a_skeleton_key() {
         .await;
         // A remote caller sending nothing: refused, and told the truth - this
         // instance holds no token, so no token field may be offered.
-        let resp =
-            setup_forwarded(fixture.addr, json!({"name": "root", "password": "rootpw"})).await;
+        let resp = setup_forwarded(
+            fixture.addr,
+            json!({"name": "root", "password": "rootpw-rootpw"}),
+        )
+        .await;
         assert_eq!(resp.status(), 403, "a blank token admits nobody");
         let doc = problem(resp).await;
         assert!(
@@ -559,7 +590,7 @@ async fn a_blank_setup_token_is_no_token_rather_than_a_skeleton_key() {
         for presented in ["", "   "] {
             let resp = setup_forwarded(
                 fixture.addr,
-                json!({"name": "root", "password": "rootpw", "token": presented}),
+                json!({"name": "root", "password": "rootpw-rootpw", "token": presented}),
             )
             .await;
             assert_eq!(resp.status(), 403, "{presented:?} is not a token either");
@@ -568,9 +599,12 @@ async fn a_blank_setup_token_is_no_token_rather_than_a_skeleton_key() {
         // The local path is untouched: a blank token closes the token path, not
         // the endpoint.
         assert_eq!(
-            setup(fixture.addr, json!({"name": "root", "password": "rootpw"}))
-                .await
-                .status(),
+            setup(
+                fixture.addr,
+                json!({"name": "root", "password": "rootpw-rootpw"})
+            )
+            .await
+            .status(),
             200
         );
     }
@@ -583,7 +617,11 @@ async fn setup_needs_no_csrf_but_everything_else_still_does() {
     let fixture = serve(Options::default()).await;
     // No cookie, no CSRF header, no token: this is the pre-session request the
     // wizard sends, and it is served.
-    let resp = setup(fixture.addr, json!({"name": "root", "password": "rootpw"})).await;
+    let resp = setup(
+        fixture.addr,
+        json!({"name": "root", "password": "rootpw-rootpw"}),
+    )
+    .await;
     assert_eq!(resp.status(), 200);
     let token = session_cookie(&resp).unwrap();
 
@@ -592,7 +630,7 @@ async fn setup_needs_no_csrf_but_everything_else_still_does() {
     let refused = client()
         .post(format!("http://{}/api/v1/users", fixture.addr))
         .header("cookie", format!("fluid_session={token}"))
-        .json(&json!({"name": "ada", "role": "viewer", "password": "s3cret"}))
+        .json(&json!({"name": "ada", "role": "viewer", "password": "s3cret-s3cret"}))
         .send()
         .await
         .unwrap();
@@ -619,7 +657,11 @@ async fn setup_works_on_a_read_only_instance() {
     assert_eq!(probe["read_only"], true);
     assert_eq!(probe["needs_setup"], true);
 
-    let resp = setup(fixture.addr, json!({"name": "root", "password": "rootpw"})).await;
+    let resp = setup(
+        fixture.addr,
+        json!({"name": "root", "password": "rootpw-rootpw"}),
+    )
+    .await;
     assert_eq!(resp.status(), 200, "the first admin is creatable here");
     let token = session_cookie(&resp).unwrap();
     let csrf = resp.json::<Value>().await.unwrap()["csrf"]
@@ -631,7 +673,7 @@ async fn setup_works_on_a_read_only_instance() {
         .post(format!("http://{}/api/v1/users", fixture.addr))
         .header("cookie", format!("fluid_session={token}"))
         .header("x-csrf-token", csrf)
-        .json(&json!({"name": "ada", "role": "viewer", "password": "s3cret"}))
+        .json(&json!({"name": "ada", "role": "viewer", "password": "s3cret-s3cret"}))
         .send()
         .await
         .unwrap();
@@ -681,7 +723,11 @@ async fn setup_serves_problem_json_like_the_rest() {
     // reworded store message would turn a typo on the first screen a new user
     // ever sees into a 500.
     for name in ["ada lovelace", "   "] {
-        let resp = setup(fixture.addr, json!({"name": name, "password": "rootpw"})).await;
+        let resp = setup(
+            fixture.addr,
+            json!({"name": name, "password": "rootpw-rootpw"}),
+        )
+        .await;
         assert_eq!(resp.status(), 422, "{name:?} is not a login name");
         let doc = problem(resp).await;
         assert!(
@@ -705,7 +751,7 @@ async fn setup_serves_problem_json_like_the_rest() {
     assert_eq!(
         setup(
             anonymous.addr,
-            json!({"name": "root", "password": "rootpw"})
+            json!({"name": "root", "password": "rootpw-rootpw"})
         )
         .await
         .status(),
@@ -736,7 +782,11 @@ async fn the_production_router_creates_the_first_admin_over_a_real_socket() {
     let fixture = serve_production(None).await;
     assert_eq!(me(fixture.addr, None).await["needs_setup"], true);
 
-    let resp = setup(fixture.addr, json!({"name": "Root", "password": "rootpw"})).await;
+    let resp = setup(
+        fixture.addr,
+        json!({"name": "Root", "password": "rootpw-rootpw"}),
+    )
+    .await;
     assert_eq!(
         resp.status(),
         200,
@@ -759,7 +809,7 @@ async fn the_production_router_threads_the_setup_token_to_the_handler() {
     let configured = serve_production(Some(TOKEN.to_string())).await;
     let resp = setup_forwarded(
         configured.addr,
-        json!({"name": "root", "password": "rootpw", "token": TOKEN}),
+        json!({"name": "root", "password": "rootpw-rootpw", "token": TOKEN}),
     )
     .await;
     assert_eq!(resp.status(), 200, "the threaded token is the way in");
@@ -771,7 +821,7 @@ async fn the_production_router_threads_the_setup_token_to_the_handler() {
     let tokenless = serve_production(None).await;
     let resp = setup_forwarded(
         tokenless.addr,
-        json!({"name": "root", "password": "rootpw", "token": TOKEN}),
+        json!({"name": "root", "password": "rootpw-rootpw", "token": TOKEN}),
     )
     .await;
     assert_eq!(resp.status(), 403);

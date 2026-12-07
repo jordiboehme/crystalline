@@ -721,7 +721,7 @@ fn domain_add_origin_on_an_already_connected_domain_refuses_private_and_does_not
         "editor",
         "--password-stdin",
     ])
-    .write_stdin("s3cret\n")
+    .write_stdin("s3cret-s3cret\n")
     .assert()
     .success();
 
@@ -793,7 +793,7 @@ fn domain_add_origin_with_no_name_on_an_already_connected_domain_refuses_private
         "editor",
         "--password-stdin",
     ])
-    .write_stdin("s3cret\n")
+    .write_stdin("s3cret-s3cret\n")
     .assert()
     .success();
 
@@ -1018,7 +1018,7 @@ fn domain_add_origin_with_no_name_adopting_an_origin_less_domain_refuses_private
         "editor",
         "--password-stdin",
     ])
-    .write_stdin("s3cret\n")
+    .write_stdin("s3cret-s3cret\n")
     .assert()
     .success();
 

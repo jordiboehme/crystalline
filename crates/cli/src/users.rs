@@ -93,7 +93,7 @@ pub async fn run(command: UsersCommand, json: bool) -> Result<()> {
                     .await
                     .map(Some),
                 None => {
-                    let password = read_password(password_stdin, password_file.as_deref())?;
+                    let password = read_password(password_stdin, password_file.as_deref(), None)?;
                     store
                         .add_user_with_reflection(
                             &name,
@@ -212,8 +212,9 @@ pub async fn run(command: UsersCommand, json: bool) -> Result<()> {
         UsersCommand::Passwd {
             name,
             password_stdin,
+            allow_short,
         } => {
-            let password = read_password(password_stdin, None)?;
+            let password = read_password(password_stdin, None, Some(allow_short))?;
             store.set_password(&name, &password).await?;
             println!(
                 "Changed the password for '{}'. Its sessions, MCP tokens and OAuth connections are revoked.",
@@ -903,7 +904,18 @@ fn warn_unmatched(entries: &[String]) {
 /// than letting anyone assume otherwise. A non-terminal run without
 /// `--password-stdin` or `--password-file` refuses instead of hanging on a
 /// pipe that will never carry an answer.
-fn read_password(from_stdin: bool, from_file: Option<&std::path::Path>) -> Result<String> {
+///
+/// The password must have at least
+/// [`MIN_PASSWORD_CHARS`](crystalline_service::rest::MIN_PASSWORD_CHARS)
+/// characters, the rule every surface applies. `allow_short` is `users passwd
+/// --allow-short` (`None` where the command has no such flag): a scripted
+/// recovery may set a shorter one on the machine that holds the accounts, but
+/// never an empty one.
+fn read_password(
+    from_stdin: bool,
+    from_file: Option<&std::path::Path>,
+    allow_short: Option<bool>,
+) -> Result<String> {
     let password = if let Some(path) = from_file {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading the password from {}", path.display()))?;
@@ -936,8 +948,13 @@ fn read_password(from_stdin: bool, from_file: Option<&std::path::Path>) -> Resul
             .context("reading the password")?;
         answer.trim_end_matches(['\r', '\n']).to_string()
     };
-    if password.is_empty() {
-        bail!("the password is empty; pick one with at least one character");
+    if let Some(problem) = crystalline_service::rest::new_password_problem(&password) {
+        match allow_short {
+            _ if password.is_empty() => bail!("{problem}"),
+            Some(true) => {}
+            Some(false) => bail!("{problem}, or pass --allow-short"),
+            None => bail!("{problem}"),
+        }
     }
     Ok(password)
 }

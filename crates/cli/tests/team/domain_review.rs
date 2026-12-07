@@ -312,7 +312,7 @@ fn users_add_refuses_a_name_with_drafts_and_discard_drafts_is_the_way_out() {
             "editor",
             "--password-stdin",
         ])
-        .write_stdin("hunter2\n");
+        .write_stdin("hunter2-hunter2\n");
     };
     let mut cmd = bin();
     isolate(&mut cmd, fx.home.path());

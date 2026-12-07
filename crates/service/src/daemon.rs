@@ -3043,8 +3043,22 @@ fn http_router_inner(
             shutdown,
             update,
         )?;
-        Ok(under_base_path(router.fallback_service(service), base_path))
+        Ok(with_transport_security(
+            under_base_path(router.fallback_service(service), base_path),
+            config.service_public_url(),
+        ))
     }
+}
+
+/// `router` with `Strict-Transport-Security` on every answer that went out
+/// over https (see `rest::transport_security`). Outermost, around the base
+/// path too, so the JSON API, the MCP transport, the app shell and the
+/// probes all answer the same way.
+fn with_transport_security(router: axum::Router, public_url: Option<&str>) -> axum::Router {
+    router.layer(axum::middleware::from_fn_with_state(
+        crate::rest::transport_security::TransportSecurity::new(public_url),
+        crate::rest::transport_security::hsts,
+    ))
 }
 
 /// [`http_router`], told which embed to serve. The production call passes
@@ -3092,7 +3106,10 @@ pub fn http_router_with_assets<E: rust_embed::RustEmbed + 'static>(
         update,
     )?;
     if !ui {
-        return Ok(under_base_path(router.fallback_service(service), base_path));
+        return Ok(with_transport_security(
+            under_base_path(router.fallback_service(service), base_path),
+            config.service_public_url(),
+        ));
     }
     // The UI is mounted whether or not a bundle was embedded: with an empty
     // embed every navigation gets the 503 not-built page rather than falling
@@ -3108,7 +3125,7 @@ pub fn http_router_with_assets<E: rust_embed::RustEmbed + 'static>(
     // these paths is byte for byte the response the same request got before the
     // UI existed - a `get(...).fallback_service(...)` pair would decorate every
     // MCP answer at `/` with `Allow: GET,HEAD`.
-    Ok(under_base_path(
+    let router = under_base_path(
         router
             .route(
                 "/",
@@ -3125,7 +3142,8 @@ pub fn http_router_with_assets<E: rust_embed::RustEmbed + 'static>(
                 axum::middleware::from_fn_with_state(base_path.clone(), dispatch_ui::<E>),
             )),
         base_path,
-    ))
+    );
+    Ok(with_transport_security(router, config.service_public_url()))
 }
 
 /// Whether the UI may answer this request at all, which is the guard in front

@@ -53,9 +53,10 @@
 //! the other. If turso's multi-process behavior ever proves unreliable, the
 //! layer 1 test is where it will show up first.
 //!
-//! Two secrets are stored, neither in the clear. Passwords are argon2id at the
-//! [`argon2`] crate's own recommended defaults, so the cost parameters follow
-//! the crate rather than a number frozen here. Session tokens are 32 random
+//! Two secrets are stored, neither in the clear. Passwords are argon2id at
+//! [`PASSWORD_PARAMS`] (64 MiB, three passes, one lane: the second
+//! recommendation of RFC 9106), and a hash stored at weaker parameters is
+//! hashed again the next time its password signs in. Session tokens are 32 random
 //! bytes, handed to the client as hex and kept only as their sha256: a stolen
 //! copy of this file cannot be replayed as a live session. The CSRF token is
 //! not a bearer credential (it is checked against the value the session
@@ -64,9 +65,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use argon2::{Algorithm, Argon2, Params, Version};
 use crystalline_core::time::{self, Stamp};
 use sha2::{Digest, Sha256};
 use turso::{Builder, Connection, Database, Value};
@@ -2390,10 +2391,45 @@ impl AuthStore {
         let Some(hash) = cell_text(&row, 7) else {
             return Ok(PasswordCheck::NoHash);
         };
-        if verify_hash(hash, password.to_string()).await? {
-            Ok(PasswordCheck::Verified(user))
-        } else {
-            Ok(PasswordCheck::Mismatch)
+        let stored = hash.to_string();
+        if !verify_hash(stored.clone(), password.to_string()).await? {
+            return Ok(PasswordCheck::Mismatch);
+        }
+        if needs_rehash(&stored, &active_params()) {
+            self.rehash(&user.name, &stored, password).await;
+        }
+        Ok(PasswordCheck::Verified(user))
+    }
+
+    /// Store `password` again at the current [`PASSWORD_PARAMS`], after it
+    /// just verified against `stored`, a hash at weaker parameters.
+    ///
+    /// This is how the cost goes up without a reset: every account moves to
+    /// the new parameters the next time its owner signs in. The write only
+    /// replaces the exact hash that was verified, so a password change that
+    /// landed in the meantime wins, and nothing else about the account
+    /// changes: no session, token or grant is revoked, because the password is
+    /// the same one. A failure is logged and the sign-in goes on: the old hash
+    /// still works, and the next sign-in tries again.
+    async fn rehash(&self, name: &str, stored: &str, password: &str) {
+        let result = async {
+            let fresh = hash_password(password).await?;
+            let _guard = self.lock().await;
+            self.db
+                .execute(
+                    "UPDATE users SET pass_hash = ?3 WHERE name = ?1 AND pass_hash = ?2",
+                    vec![
+                        Value::Text(name.to_string()),
+                        Value::Text(stored.to_string()),
+                        Value::Text(fresh),
+                    ],
+                )
+                .await
+                .with_context(|| format!("storing the new password hash of '{name}'"))
+        }
+        .await;
+        if let Err(e) = result {
+            tracing::warn!("the password of '{name}' was not hashed again at the new cost: {e:#}");
         }
     }
 
@@ -7608,16 +7644,111 @@ fn token_hash(token: &str) -> String {
     crystalline_index::hex_lower(&hasher.finalize())
 }
 
-/// Hash a password with argon2id at the crate's recommended defaults. Argon2
-/// is deliberately expensive in both time and memory, so it runs on the
+/// The shortest password a person may set, in characters (Unicode scalar
+/// values, so an accented letter or an emoji counts once).
+///
+/// Checked where a password is chosen: first-run setup, an invite, an admin
+/// creating an account or setting a password, and `crystalline users`. The
+/// store itself does not check it, so a password set before the rule existed
+/// keeps signing in, and `crystalline users passwd --allow-short` can still
+/// set a short one on the machine that holds the accounts.
+pub const MIN_PASSWORD_CHARS: usize = 12;
+
+/// Why `password` cannot be chosen as a new password, or `None` when it can.
+/// The one wording of [`MIN_PASSWORD_CHARS`] every surface answers with.
+pub fn new_password_problem(password: &str) -> Option<String> {
+    if password.is_empty() {
+        return Some(format!(
+            "the password is empty; use at least {MIN_PASSWORD_CHARS} characters"
+        ));
+    }
+    let length = password.chars().count();
+    (length < MIN_PASSWORD_CHARS).then(|| {
+        format!(
+            "the password is too short ({length} characters); use at least \
+             {MIN_PASSWORD_CHARS} characters"
+        )
+    })
+}
+
+/// The argon2id cost every new password hash is made with: 64 MiB of memory,
+/// three passes, one lane, a 32 byte output. This is the second
+/// recommendation of RFC 9106 (section 4), for machines that cannot spend
+/// 2 GiB on one hash. Raising it later needs no reset: a hash at weaker
+/// parameters is made again at a successful sign-in (see
+/// [`AuthStore::check_password`]).
+pub const PASSWORD_PARAMS: Params = match Params::new(64 * 1024, 3, 1, Some(32)) {
+    Ok(params) => params,
+    Err(_) => panic!("the argon2 parameters are out of range"),
+};
+
+/// The cost the tests hash with: the smallest that is still argon2id with
+/// the production shape, so a suite that creates thousands of accounts does
+/// not spend minutes in argon2. Only in test builds and under the `testing`
+/// feature, which no released binary carries; `PASSWORD_PARAMS` itself is
+/// pinned and exercised by its own test.
+#[cfg(any(test, feature = "testing"))]
+const TEST_PASSWORD_PARAMS: Params = match Params::new(1024, 1, 1, Some(32)) {
+    Ok(params) => params,
+    Err(_) => panic!("the argon2 test parameters are out of range"),
+};
+
+/// The parameters this build hashes with: [`PASSWORD_PARAMS`], or the cheap
+/// test cost in a test build.
+fn active_params() -> Params {
+    #[cfg(any(test, feature = "testing"))]
+    {
+        TEST_PASSWORD_PARAMS
+    }
+    #[cfg(not(any(test, feature = "testing")))]
+    {
+        PASSWORD_PARAMS
+    }
+}
+
+/// The hasher for `params`: argon2id, version 0x13.
+fn hasher(params: Params) -> Argon2<'static> {
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+}
+
+/// Whether a stored PHC string should be made again at `target`: another
+/// algorithm or version, less memory, fewer passes or a shorter output. A
+/// stronger hash is left alone (lowering the cost is never a reason to
+/// rewrite one), and a string this cannot read is left alone too, since it
+/// did not verify anything.
+pub(crate) fn needs_rehash(stored: &str, target: &Params) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        return false;
+    };
+    if parsed.algorithm.as_str() != Algorithm::Argon2id.ident().as_str()
+        || parsed.version != Some(Version::V0x13.into())
+    {
+        return true;
+    }
+    let Ok(params) = Params::try_from(&parsed) else {
+        return true;
+    };
+    params.m_cost() < target.m_cost()
+        || params.t_cost() < target.t_cost()
+        || params.output_len().unwrap_or(Params::DEFAULT_OUTPUT_LEN)
+            < target.output_len().unwrap_or(Params::DEFAULT_OUTPUT_LEN)
+}
+
+/// Hash a password with argon2id at [`PASSWORD_PARAMS`]. Argon2 is
+/// deliberately expensive in both time and memory, so it runs on the
 /// blocking pool: a login must not stall the runtime worker that other
 /// requests are sharing. The salt is generated internally, under argon2's
 /// `getrandom` feature, rather than passed in: 0.6's `hash_password` no
 /// longer takes one.
 async fn hash_password(password: &str) -> Result<String> {
+    hash_password_with(password, active_params()).await
+}
+
+/// [`hash_password`] at explicit parameters.
+async fn hash_password_with(password: &str, params: Params) -> Result<String> {
     let password = password.to_string();
     tokio::task::spawn_blocking(move || {
-        Argon2::default()
+        hasher(params)
             .hash_password(password.as_bytes())
             .map(|h| h.to_string())
             .map_err(|e| anyhow!("hashing a password failed: {e}"))
@@ -7661,8 +7792,9 @@ tokio::task_local! {
 /// owes it.
 ///
 /// The hash is derived once per process from random bytes, so it is a real
-/// hash at the crate's current cost parameters (a frozen constant here would
-/// drift from them) and no password can match it.
+/// hash at the cost every new hash is made with ([`PASSWORD_PARAMS`]) and no
+/// password can match it. An account whose hash is still at an older, cheaper
+/// cost verifies a little faster than this until its next sign-in rehashes it.
 #[doc(hidden)]
 pub async fn dummy_verify(password: &str) -> Result<bool> {
     static DUMMY: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
@@ -7678,6 +7810,8 @@ pub async fn dummy_verify(password: &str) -> Result<bool> {
 async fn verify_hash(hash: String, password: String) -> Result<bool> {
     #[cfg(any(test, feature = "testing"))]
     let _ = VERIFICATIONS.try_with(|count| count.set(count.get() + 1));
+    // The parameters, algorithm and version come from the stored string;
+    // the hasher's own are not used to verify.
     tokio::task::spawn_blocking(move || match PasswordHash::new(&hash) {
         Ok(parsed) => Argon2::default()
             .verify_password(password.as_bytes(), &parsed)

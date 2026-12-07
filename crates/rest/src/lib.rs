@@ -60,6 +60,7 @@ mod members;
 mod oauth;
 mod oauth_grants;
 mod oidc;
+pub mod transport_security;
 use crystalline_engine::pending;
 mod reflection_pages;
 mod reflections;
@@ -1763,9 +1764,11 @@ pub(crate) async fn require_domain_write(
 
 pub(crate) use crate::scope::member_level_word;
 
-/// Refuse an empty password before it is hashed into an account nobody can log
-/// in as. The store would accept it; `crystalline users` refuses it, and this
-/// surface matches.
+/// Refuse a new password shorter than
+/// [`crystalline_identity::auth_store::MIN_PASSWORD_CHARS`] before it is
+/// hashed. The store would accept it; `crystalline users` refuses it too, and
+/// both answer with the same sentence. Only a password being chosen is
+/// checked: a shorter one set before the rule existed keeps signing in.
 ///
 /// Here rather than in [`users_api`], which is where it started, because the
 /// first-run [`auth::setup`] creates an account too and a second spelling of
@@ -1773,12 +1776,10 @@ pub(crate) use crate::scope::member_level_word;
 /// very first admin was allowed a password no later account could have is
 /// exactly the wrong place to discover that.
 pub(crate) fn check_password(password: &str) -> Result<(), ApiError> {
-    if password.is_empty() {
-        return Err(ApiError::unprocessable(
-            "the password is empty; pick one with at least one character",
-        ));
+    match crystalline_identity::auth_store::new_password_problem(password) {
+        Some(problem) => Err(ApiError::unprocessable(problem)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Split a comma-separated query parameter into the `Vec<String>` the engine's

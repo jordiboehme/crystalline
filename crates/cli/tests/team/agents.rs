@@ -110,14 +110,14 @@ fn agents_add_list_token_revoke_remove() {
     let (ok, _, err) = run(
         home,
         &["users", "add", "nightly", "--password-stdin"],
-        Some("pw12345678\n"),
+        Some("pw1234567890\n"),
     );
     assert!(!ok);
     assert!(err.contains("belongs to an agent"), "{err}");
     let (ok, _, err) = run(
         home,
         &["users", "add", "ada", "--role", "admin", "--password-stdin"],
-        Some("pw12345678\n"),
+        Some("pw1234567890\n"),
     );
     assert!(ok, "{err}");
     let (ok, _, err) = run(home, &["agents", "add", "ADA"], None);
