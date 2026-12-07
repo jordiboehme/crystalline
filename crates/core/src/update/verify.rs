@@ -145,7 +145,7 @@ impl Sha256Digest {
 }
 
 /// `SHA256SUMS` whose signature verified for the wanted tag. Only
-/// [`verify_signature`] makes one, from the very bytes it verified.
+/// [`verify_signatures`] makes one, from the very bytes it verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "check the asset's line with `SignedSums::line`"]
 pub struct SignedSums<'a> {
@@ -223,8 +223,8 @@ pub struct ReleaseKeys<'k> {
 
 /// Checks both signatures over `sums` and hands back the sums as
 /// [`SignedSums`] for the line check: first the Ed25519 minisign signature
-/// `minisig` (the text of `SHA256SUMS.minisig`, see [`verify_signature`]),
-/// then the post-quantum one, `minisig2`, the bytes of
+/// `minisig` (the text of `SHA256SUMS.minisig`, a pre-hashed signature by
+/// a key in `keys.ed25519`), then the post-quantum one, `minisig2`, the bytes of
 /// `SHA256SUMS.minisig2`: it must parse, be made by one of `keys.slh_dsa`
 /// and name exactly `tag:<tag>`, like the first. `minisig2` is `None` when
 /// the release carries no such file; that is [`VerifyError::PqMissing`]
