@@ -11,7 +11,7 @@ name: Release
 # - workflow_dispatch: a dry run, from any branch or tag. It builds and
 #   packages everything and publishes nothing (publish, images, fluid-image
 #   and homebrew skip). On main it also makes, signs and checks SHA256SUMS
-#   under a dry-run tag, which proves the signing key before a release.
+#   under a dry-run tag, which proves both signing keys before a release.
 #
 # A pushed `v*` tag starts nothing. The `release` environment, which holds
 # the signing keys, admits only main, so a run started by a tag push could
@@ -50,6 +50,10 @@ on:
       # job with an environment, so every secret declared here must be named
       # by the call in ci.yml (a packaging test checks it).
       MINISIGN_SECRET_KEY:
+        required: false
+      # The SLH-DSA (post-quantum) key of Minisign 2, beside the Ed25519 one
+      # above; the same rules hold.
+      MINISIGN_PQ_SECRET_KEY:
         required: false
 
 env:
@@ -610,17 +614,20 @@ jobs:
           # never ship should not linger.
           retention-days: 1
 
-  # Signs SHA256SUMS with the online minisign key, the only job that sees
-  # MINISIGN_SECRET_KEY. It stays small on purpose: no checkout, so no build
-  # script or repository file runs next to the key; no third-party action;
-  # no token scope at all. The key has no password (made with -W), so nothing
-  # is piped in, and stdin is /dev/null so a key that asked for one fails
-  # instead of waiting. The trusted comment names the tag (`tag:v0.34.0`),
-  # which is what crystalline_core::update::verify_signature checks, so an
-  # old signature cannot pass for a new release. A dry run on main signs
-  # with `tag:v<version>-dry-run`. The key file lives under RUNNER_TEMP,
-  # readable only by the runner user, and is shredded whatever the signing
-  # step did.
+  # Signs SHA256SUMS twice, with the two online minisign keys, the only job
+  # that sees MINISIGN_SECRET_KEY and MINISIGN_PQ_SECRET_KEY: minisign 0.12
+  # with the Ed25519 key makes SHA256SUMS.minisig, as every release since
+  # 0.34.0 has; minisign 2.0.0 with the SLH-DSA key (SLH-DSA-SHA2-128s,
+  # post-quantum) makes SHA256SUMS.minisig2, from 0.38.0 on. It stays small
+  # on purpose: no checkout, so no build script or repository file runs next
+  # to the keys; no third-party action; no token scope at all. The keys have
+  # no password (made with -W), so nothing is piped in, and stdin is
+  # /dev/null so a key that asked for one fails instead of waiting. Both
+  # trusted comments name the tag (`tag:v0.38.0`), which is what
+  # crystalline_core::update::verify_signatures checks, so an old signature
+  # cannot pass for a new release. A dry run on main signs both with
+  # `tag:v<version>-dry-run`. The key files live under RUNNER_TEMP, readable
+  # only by the runner user, and are shredded whatever the signing step did.
   sign:
     name: sign the checksums
     needs: [notes, checksums]
@@ -664,6 +671,39 @@ jobs:
             exit 1
           fi
 
+      # minisign 2.0.0 for the SLH-DSA signature, the upstream Linux build,
+      # pinned by its SHA-256 like 0.12 above (the archive's Ed25519
+      # signature by the key above and its SLH-DSA signature by
+      # U0ydTozIP3s57PgrY/1q9ZDA1h28+6Yg2Omth5KCXI18cSA/YcLZe3ks were checked
+      # by hand when the pin was set). It goes into a folder of its own as
+      # `minisign2`, since both archives hold minisign-linux/x86_64/minisign.
+      # 0.12 keeps making the Ed25519 signature, so that file stays exactly
+      # what every updater since 0.34.0 reads. A new pin changes both lines.
+      - name: Install minisign 2
+        env:
+          MINISIGN2_VERSION: '2.0.0'
+          MINISIGN2_SHA256: 4bd0249e44dd9859f90da0b01eff8b837b34f3986bc77db35310ad370790e14f
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/minisign2"
+          mkdir -p "$dir"
+          archive="$dir/minisign-linux.tar.gz"
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
+            --proto '=https' --tlsv1.2 \
+            --output "$archive" \
+            "https://github.com/jedisct1/minisign/releases/download/${MINISIGN2_VERSION}/minisign-${MINISIGN2_VERSION}-linux.tar.gz"
+          echo "${MINISIGN2_SHA256}  ${archive}" | sha256sum --check --strict
+          tar xzf "$archive" -C "$dir" minisign-linux/x86_64/minisign
+          mkdir -p "$dir/bin"
+          install -m 0755 "$dir/minisign-linux/x86_64/minisign" "$dir/bin/minisign2"
+          echo "$dir/bin" >> "$GITHUB_PATH"
+          said="$("$dir/bin/minisign2" -v)"
+          echo "$said"
+          if [ "$said" != "minisign ${MINISIGN2_VERSION}" ]; then
+            echo "::error::expected minisign ${MINISIGN2_VERSION}, got: $said"
+            exit 1
+          fi
+
       - name: Download the checksums
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -674,42 +714,60 @@ jobs:
         working-directory: signing
         env:
           MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PQ_SECRET_KEY: ${{ secrets.MINISIGN_PQ_SECRET_KEY }}
         run: |
           set -euo pipefail
           if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
             echo "::error::MINISIGN_SECRET_KEY is not set in the release environment"
             exit 1
           fi
+          if [ -z "${MINISIGN_PQ_SECRET_KEY:-}" ]; then
+            echo "::error::MINISIGN_PQ_SECRET_KEY is not set in the release environment"
+            exit 1
+          fi
           key="$RUNNER_TEMP/minisign.key"
+          pq_key="$RUNNER_TEMP/minisign2.key"
           (umask 077 && printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key")
-          unset MINISIGN_SECRET_KEY
+          (umask 077 && printf '%s\n' "$MINISIGN_PQ_SECRET_KEY" > "$pq_key")
+          unset MINISIGN_SECRET_KEY MINISIGN_PQ_SECRET_KEY
           minisign -S -s "$key" -t "tag:${TAG}" -m SHA256SUMS -x SHA256SUMS.minisig < /dev/null
+          minisign2 -S -s "$pq_key" -t "tag:${TAG}" -m SHA256SUMS -x SHA256SUMS.minisig2 < /dev/null
+          # One upload takes both files, and `if-no-files-found` fails only
+          # when none is there, so each is checked here.
+          for sig in SHA256SUMS.minisig SHA256SUMS.minisig2; do
+            [ -s "$sig" ] || { echo "::error::no $sig was made"; exit 1; }
+          done
           ls -la
 
-      - name: Remove the key
+      - name: Remove the keys
         if: always()
         run: |
           set -euo pipefail
-          key="$RUNNER_TEMP/minisign.key"
-          if [ -e "$key" ]; then
-            shred -u "$key"
-          fi
+          for key in "$RUNNER_TEMP/minisign.key" "$RUNNER_TEMP/minisign2.key"; do
+            if [ -e "$key" ]; then
+              shred -u "$key"
+            fi
+          done
 
-      - name: Upload the signature
+      - name: Upload the signatures
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-signature
-          path: signing/SHA256SUMS.minisig
+          path: |
+            signing/SHA256SUMS.minisig
+            signing/SHA256SUMS.minisig2
           if-no-files-found: error
           retention-days: 1
 
-  # Proves the key pair before anything is published: the release's own
-  # Linux binary checks the signature with the public keys compiled into it
-  # and the tag in the trusted comment, the check every updater runs. A
-  # missing, bad or wrongly tagged signature, or a secret key that does not
-  # match the compiled-in keys, fails here, before the tag and the release
-  # exist. In a dry run on main it checks the dry run's signature the same
-  # way, so the secret and the keys are proven before a release needs them.
+  # Proves both key pairs before anything is published: the release's own
+  # Linux binary checks both signatures with the public keys compiled into
+  # it and the tag in their trusted comments, the checks every updater runs
+  # (`--minisig2` makes the post-quantum one required here, whatever the
+  # updater still accepts from older releases). A missing, bad or wrongly
+  # tagged signature, or a secret key that does not match the compiled-in
+  # keys, fails here, before the tag and the release exist. In a dry run on
+  # main it checks the dry run's signatures the same way, so the secrets and
+  # the keys are proven before a release needs them.
   check-signature:
     name: check the signature
     needs: [notes, build, sign]
@@ -732,13 +790,13 @@ jobs:
           name: release-sums
           path: signed
 
-      - name: Download the signature
+      - name: Download the signatures
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-signature
           path: signed
 
-      - name: ${{ needs.notes.outputs.publish == 'true' && 'Check the release signature' || 'Check the release signature (dry run, nothing is published)' }}
+      - name: ${{ needs.notes.outputs.publish == 'true' && 'Check the release signatures' || 'Check the release signatures (dry run, nothing is published)' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -775,7 +833,7 @@ jobs:
             echo "::error::the release binary reports official=$official, expected $want for this run"
             exit 1
           fi
-          "$bin" update verify-sums --tag "$TAG" signed/SHA256SUMS signed/SHA256SUMS.minisig
+          "$bin" update verify-sums --tag "$TAG" signed/SHA256SUMS signed/SHA256SUMS.minisig --minisig2 signed/SHA256SUMS.minisig2
 
   publish:
     name: publish release
@@ -850,15 +908,15 @@ jobs:
 
       # The sums the sign job signed, and check-signature checked, must be
       # the sums made here: the same artifacts give the same file, and any
-      # difference stops the release. The signature then ships next to them
-      # as SHA256SUMS.minisig.
+      # difference stops the release. The signatures then ship next to them
+      # as SHA256SUMS.minisig and SHA256SUMS.minisig2.
       - name: Download the signed checksums
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-sums
           path: signed
 
-      - name: Download the signature
+      - name: Download the signatures
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-signature
@@ -873,10 +931,11 @@ jobs:
             exit 1
           fi
           cp signed/SHA256SUMS.minisig release/SHA256SUMS.minisig
+          cp signed/SHA256SUMS.minisig2 release/SHA256SUMS.minisig2
 
       # check-signature proved the key pair on its own download; this checks
       # the very files that ship, before the tag and the release exist.
-      - name: Check the release signature
+      - name: Check the release signatures
         shell: bash
         run: |
           set -euo pipefail
@@ -886,7 +945,7 @@ jobs:
           bin=$(find "$dir" -type f -name crystalline | head -n1)
           [ -n "$bin" ] || { echo "::error::no crystalline binary in crystalline-${TAG}-linux-amd64.tar.gz"; exit 1; }
           chmod +x "$bin"
-          "$bin" update verify-sums --tag "$TAG" release/SHA256SUMS release/SHA256SUMS.minisig
+          "$bin" update verify-sums --tag "$TAG" release/SHA256SUMS release/SHA256SUMS.minisig --minisig2 release/SHA256SUMS.minisig2
 
       # actions/attest fails only when a whole subject list matches nothing,
       # so a single renamed asset would drop out of its attestation without a
@@ -900,6 +959,7 @@ jobs:
           for f in \
             SHA256SUMS \
             SHA256SUMS.minisig \
+            SHA256SUMS.minisig2 \
             "crystalline-fluid-${TAG}.cdx.json" \
             "crystalline-claude-desktop-only-${TAG}-macos.mcpb"; do
             [ -f "release/$f" ] || { echo "::error::missing attestation subject release/$f"; missing=1; }

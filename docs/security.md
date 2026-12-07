@@ -164,7 +164,7 @@ Pact files and a page's settings are a curator's in every session. Only a curato
 
 ## Verify a release
 
-Every release has a `SHA256SUMS` file that lists every other asset except its own signature, `SHA256SUMS.minisig`.
+Every release has a `SHA256SUMS` file that lists every other asset except its own signatures, `SHA256SUMS.minisig` and, since 0.38.0, `SHA256SUMS.minisig2`.
 
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
@@ -172,7 +172,12 @@ sha256sum -c SHA256SUMS --ignore-missing
 
 On macOS the command is `shasum -a 256 -c SHA256SUMS --ignore-missing`. On Windows, run `Get-FileHash <file>` in PowerShell and compare the hash with the line in `SHA256SUMS` by hand.
 
-Since 0.34.0, `SHA256SUMS.minisig` is a minisign signature over `SHA256SUMS`. Its trusted comment names the release tag, for example `tag:v0.34.0`, so an old signature cannot pass for a new release. Two public keys are built into Crystalline, and a signature by either one is accepted:
+`SHA256SUMS` carries two signatures, made by two different schemes:
+
+- `SHA256SUMS.minisig` (since 0.34.0) is a minisign signature with an Ed25519 key.
+- `SHA256SUMS.minisig2` (since 0.38.0) is a Minisign 2 signature with an SLH-DSA-SHA2-128s key (FIPS 205). SLH-DSA is a post-quantum scheme: its security rests only on SHA-256, so a future quantum computer that breaks Ed25519 cannot forge it.
+
+Both trusted comments name the release tag, for example `tag:v0.38.0`, so an old signature cannot pass for a new release. Each signature protects only against a break of its own scheme, so check both: then a forger has to break both. For each scheme two public keys are built into Crystalline, and a signature by either one is accepted. The Ed25519 keys for `SHA256SUMS.minisig`:
 
 - the online key, which the release workflow signs with (`crates/core/src/update/keys/online.pub`, key ID `AC457F93DB463C6F`):
 
@@ -186,13 +191,28 @@ Since 0.34.0, `SHA256SUMS.minisig` is a minisign signature over `SHA256SUMS`. It
   RWQMXiFvg+46PrA7BssVKUH1T/ibuk7rN1eGcLPhGWgizLaUgC2QclPK
   ```
 
-Check the signature by hand with [minisign](https://jedisct1.github.io/minisign/), with both files in the current folder, then check that the trusted comment it prints names the tag you downloaded:
+The SLH-DSA keys for `SHA256SUMS.minisig2`:
+
+- the online key, which the release workflow signs with (`crates/core/src/update/keys/pq-online.pub`, key ID `E836F06919AF5931`):
+
+  ```
+  U0wxWa8ZafA26MRGfhtZcFZrzv0Kt9MWJ3WyhnFQGSyijE6MYKNGcvvC
+  ```
+
+- the offline key, kept off GitHub by the maintainer for a key rotation (`crates/core/src/update/keys/pq-offline.pub`, key ID `F0EB57D3CA001399`):
+
+  ```
+  U0yZEwDK01fr8HzXQHm3SJ3+QShH9Udatlk//h3t+uKCC1p4tT5OCcmP
+  ```
+
+Check the signatures by hand with [minisign](https://jedisct1.github.io/minisign/), with the files in the current folder, then check that the trusted comment each command prints names the tag you downloaded. The SLH-DSA signature needs minisign 2.0.0 or later; minisign 0.12 and earlier cannot read it. minisign 2.0.0 checks the Ed25519 signature too, and 0.12 checks only that one:
 
 ```sh
-minisign -Vm SHA256SUMS -P RWRvPEbbk39FrPS6oJA1keoQXJx9cF7aI8k9m6JcK2eFUyKIIxAYmfJC
+minisign -Vm SHA256SUMS -x SHA256SUMS.minisig -P RWRvPEbbk39FrPS6oJA1keoQXJx9cF7aI8k9m6JcK2eFUyKIIxAYmfJC
+minisign -Vm SHA256SUMS -x SHA256SUMS.minisig2 -P U0wxWa8ZafA26MRGfhtZcFZrzv0Kt9MWJ3WyhnFQGSyijE6MYKNGcvvC
 ```
 
-`-p online.pub` reads the same key from the file in the repository. `crystalline update now` runs these checks itself before it uses a download (see [Updating](deployment.md#updating)): the digest GitHub lists for the file, the file's line in `SHA256SUMS`, the signature with the tag, and on macOS the code signature of the new binary. The release workflow checks the signature with the freshly built binary before it publishes anything, so a broken key stops the release and not the next update.
+`-p online.pub` or `-p pq-online.pub` reads the same key from the file in the repository. `crystalline update now` runs these checks itself before it uses a download (see [Updating](deployment.md#updating)): the digest GitHub lists for the file, the file's line in `SHA256SUMS`, both signatures with the tag, and on macOS the code signature of the new binary. When a release has no `SHA256SUMS.minisig2` (every release before 0.38.0), 0.38.0 accepts it on the Ed25519 signature alone; a later release will refuse such a release. Only a "not found" from GitHub counts as "no second signature": when the file cannot be fetched for any other reason, or GitHub's API lists it and the download is not found, the update stops. The release workflow checks both signatures with the freshly built binary before it publishes anything, so a broken key stops the release and not the next update.
 
 What the signature protects: a file that was changed after the release was built, on GitHub or on the way to you, and an old release offered as the newest one. What it does not protect: anything that was built from the repository itself, such as a malicious change merged on main, because the workflow signs what it built. See [Known gaps](#known-gaps).
 
@@ -248,6 +268,6 @@ Crystalline is licensed under the Mozilla Public License 2.0 (see [LICENSE](../L
 - There is no encryption at rest and no built-in TLS.
 - The builds are not reproducible.
 - The release signature does not protect against a malicious change on main: the release workflow signs whatever it built from the tagged commit.
-- A leaked signing key cannot be revoked in binaries that are already installed. They accept a signature by that key until they are updated. The rule for a rotation: when the online key leaks or is lost, the next release is signed by hand with the offline key, and it builds in the offline key and a new online key and drops the old one. Both keys are never changed in the same release.
+- A leaked signing key cannot be revoked in binaries that are already installed. They accept a signature by that key until they are updated. The rule for a rotation, the same for the Ed25519 keys and for the SLH-DSA keys: when the online key leaks or is lost, the next release is signed by hand with the offline key, and it builds in the offline key and a new online key and drops the old one. Both keys of one scheme are never changed in the same release. A release carries both signatures, and while the updater still accepts a release without `SHA256SUMS.minisig2` (see [Verify a release](#verify-a-release)), the Ed25519 keys alone decide for anyone who can hide that file from a download.
 
 These are tracked, and a report about any of them is welcome (see [SECURITY.md](../SECURITY.md)).

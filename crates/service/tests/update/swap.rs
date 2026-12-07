@@ -191,6 +191,7 @@ async fn update_now_tarball_end_to_end() {
             digest: true,
             sums: true,
             signature: true,
+            pq_signature: false,
             codesign: macos,
             version: true,
         }

@@ -2693,8 +2693,14 @@ fn run() -> anyhow::Result<()> {
             cmd: UpdateCommand::Auto { state },
         }) => on_runtime(move || update::auto(state == OnOff::On, cli.json)),
         Some(Command::Update {
-            cmd: UpdateCommand::VerifySums { sums, minisig, tag },
-        }) => verify_sums(&sums, &minisig, &tag),
+            cmd:
+                UpdateCommand::VerifySums {
+                    sums,
+                    minisig,
+                    minisig2,
+                    tag,
+                },
+        }) => verify_sums(&sums, &minisig, minisig2.as_deref(), &tag),
         Some(Command::Update {
             cmd: UpdateCommand::Finish,
         }) => on_runtime(update::finish),
@@ -2981,17 +2987,42 @@ fn content_or_stdin(content: Option<String>) -> anyhow::Result<String> {
 }
 
 /// `update verify-sums`: exit 0 with one line when the signature over `sums`
-/// verifies with a trusted key ([`crystalline_core::update::trusted_keys`]) and names `tag`,
-/// else exit 1 with the refusal on stderr.
-fn verify_sums(sums: &std::path::Path, minisig: &std::path::Path, tag: &str) -> anyhow::Result<()> {
+/// verifies with a trusted key ([`crystalline_core::update::trusted_keys`])
+/// and names `tag`, and, when `minisig2` is given, the post-quantum
+/// signature in that file does too (required then: a file that cannot be
+/// read fails); else exit 1 with the refusal on stderr.
+fn verify_sums(
+    sums: &std::path::Path,
+    minisig: &std::path::Path,
+    minisig2: Option<&std::path::Path>,
+    tag: &str,
+) -> anyhow::Result<()> {
     use anyhow::Context;
+    use crystalline_core::update::PqRequirement;
     let sums_bytes =
         std::fs::read(sums).with_context(|| format!("cannot read {}", sums.display()))?;
     let signature = std::fs::read_to_string(minisig)
         .with_context(|| format!("cannot read {}", minisig.display()))?;
+    let signature2 = minisig2
+        .map(|path| std::fs::read(path).with_context(|| format!("cannot read {}", path.display())))
+        .transpose()?;
+    let requirement = if signature2.is_some() {
+        PqRequirement::Required
+    } else {
+        PqRequirement::IfPresent
+    };
     let keys = crystalline_core::update::trusted_keys()?;
-    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-    match crystalline_core::update::verify_signature(&sums_bytes, &signature, &keys, tag) {
+    match keys.verify_signatures(
+        &sums_bytes,
+        &signature,
+        signature2.as_deref(),
+        tag,
+        requirement,
+    ) {
+        Ok(signed) if signed.post_quantum() => {
+            println!("verified SHA256SUMS for {tag}, both signatures");
+            Ok(())
+        }
         Ok(_) => {
             println!("verified SHA256SUMS for {tag}");
             Ok(())
@@ -6185,7 +6216,8 @@ enum UpdateCommand {
     /// the package, then prints the apt command; it never runs apt. MSI and
     /// zip: downloads and verifies, then prints the steps. Every download is
     /// verified first: the digest GitHub lists, the signed SHA256SUMS and
-    /// its minisign signature for the release tag.
+    /// its minisign signatures for the release tag (Ed25519, and the
+    /// post-quantum SLH-DSA one when the release carries it).
     ///
     /// Homebrew and tar.gz installs change installed files, so they need
     /// `--yes` or a yes at the terminal's question. Without either and with
@@ -6216,16 +6248,20 @@ enum UpdateCommand {
         #[arg(value_enum)]
         state: OnOff,
     },
-    /// Release: check a `SHA256SUMS` signature with the compiled-in release
-    /// keys and the tag in its trusted comment, so the publish job proves the
-    /// key pair before anything is published. It checks no asset line: an
-    /// install does that. Hidden, and not a user step.
+    /// Release: check the `SHA256SUMS` signatures with the compiled-in
+    /// release keys and the tag in their trusted comments, so the publish
+    /// job proves both key pairs before anything is published. It checks no
+    /// asset line: an install does that. Hidden, and not a user step.
     #[command(name = "verify-sums", hide = true)]
     VerifySums {
         /// The `SHA256SUMS` file.
         sums: PathBuf,
         /// Its minisign signature, `SHA256SUMS.minisig`.
         minisig: PathBuf,
+        /// Its post-quantum signature, `SHA256SUMS.minisig2`. When given it
+        /// must exist and verify; the release job always gives it.
+        #[arg(long)]
+        minisig2: Option<PathBuf>,
         /// The release tag the signature must name, such as `v0.34.0`.
         #[arg(long)]
         tag: String,

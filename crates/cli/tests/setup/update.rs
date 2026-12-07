@@ -78,6 +78,64 @@ fn verify_sums_refuses_a_signature_for_another_tag() {
     assert!(out.stdout.is_empty(), "nothing on stdout");
 }
 
+/// `update verify-sums --minisig2` with both test keys trusted through the
+/// debug-only seam (two paths joined like `PATH`): the Ed25519 CLI test key
+/// and the SLH-DSA test key, whose signature the minisign 2.0.0 binary made.
+#[cfg(debug_assertions)]
+fn verify_both_with_the_test_keys(tag: &str, minisig2: &str) -> std::process::Output {
+    let keys = std::env::join_paths([fixture("cli-test.pub"), fixture("pq-test.pub")]).unwrap();
+    crate::common::crystalline()
+        .env("CRYSTALLINE_TEST_UPDATE_KEY", keys)
+        .args(["update", "verify-sums", "--tag", tag])
+        .arg(fixture("v0.0.0-SHA256SUMS"))
+        .arg(fixture("v0.0.0-SHA256SUMS.cli-test-key.minisig"))
+        .arg("--minisig2")
+        .arg(fixture(minisig2))
+        .output()
+        .unwrap()
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn verify_sums_checks_the_post_quantum_signature_when_given() {
+    let out = verify_both_with_the_test_keys("v0.0.0", "v0.0.0-SHA256SUMS.pq-test-key.minisig2");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "verified SHA256SUMS for v0.0.0, both signatures\n"
+    );
+
+    // A dry run's signature names another tag.
+    let out =
+        verify_both_with_the_test_keys("v0.0.0", "v0.0.0-SHA256SUMS.pq-test-key.dry-run.minisig2");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        "the post-quantum signature over SHA256SUMS is for \"tag:v0.0.0-dry-run\", not for tag v0.0.0"
+    );
+    assert!(out.stdout.is_empty(), "nothing on stdout");
+
+    // A signature by a key the build does not trust.
+    let out =
+        verify_both_with_the_test_keys("v0.0.0", "v0.0.0-SHA256SUMS.pq-test-other-key.minisig2");
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&out.stderr).trim(),
+        "SHA256SUMS.minisig2 is signed by a key this build does not trust"
+    );
+
+    // Named but not there: the release job never passes on a missing file.
+    let out = verify_both_with_the_test_keys("v0.0.0", "no-such.minisig2");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("cannot read"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.stdout.is_empty(), "nothing on stdout");
+}
+
 /// A release build has no key seam: the environment cannot add a trusted key.
 #[cfg(not(debug_assertions))]
 #[test]

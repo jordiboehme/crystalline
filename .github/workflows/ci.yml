@@ -1738,3 +1738,4 @@ jobs:
       # what lets the sign job's `release` environment copy take its place.
       # A secret the call does not name stays empty in the called workflow.
       MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+      MINISIGN_PQ_SECRET_KEY: ${{ secrets.MINISIGN_PQ_SECRET_KEY }}

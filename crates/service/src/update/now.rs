@@ -11,7 +11,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 
 use crystalline_core::update::{
-    Checks, LatestRelease, Sha256Digest, verify_digest, verify_signature,
+    Checks, LatestRelease, PQ_REQUIREMENT, Sha256Digest, TrustedKeys, verify_digest,
 };
 use crystalline_core::version::release_version;
 use fs4::FileExt;
@@ -27,8 +27,11 @@ const LOCK_FILE: &str = ".lock";
 /// The checksum list every release publishes.
 const SUMS: &str = "SHA256SUMS";
 
-/// Its minisign signature.
+/// Its minisign signature (Ed25519).
 const SUMS_SIG: &str = "SHA256SUMS.minisig";
+
+/// Its post-quantum signature (SLH-DSA, Minisign 2), carried from 0.38.0 on.
+const SUMS_SIG2: &str = "SHA256SUMS.minisig2";
 
 /// The update lock: held while the value lives. The file stays; only the
 /// lock on its open handle is released, so no run can remove a lock another
@@ -97,21 +100,35 @@ fn staged(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!(".{name}{UNVERIFIED}"))
 }
 
-/// Download `asset` of `release` with `SHA256SUMS` and its signature into
+/// Download `asset` of `release` with `SHA256SUMS` and its signatures into
 /// `dir`, and verify it, fail closed: the digest GitHub's API lists for the
 /// asset (only when the API answered; an API answer without a digest for it
 /// is refused before anything is downloaded), then the minisign signature
-/// over `SHA256SUMS` with the trusted keys and the release's tag, then the
-/// asset's line in those very signed bytes. One tag value, `release.tag`,
-/// names every download and the signature, and every check runs on the
-/// bytes that were written, never on a second read.
+/// over `SHA256SUMS` and, when the release carries `SHA256SUMS.minisig2`,
+/// the post-quantum signature too, each with the trusted keys and the
+/// release's tag, then the asset's line in those very signed bytes. One tag
+/// value, `release.tag`, names every download and both signatures, and
+/// every check runs on the bytes that were written, never on a second read.
 ///
-/// The three files are downloaded under staging names
-/// (`.<name>.unverified`) and take their final names only once every check
-/// passed, the asset last. So a run that is interrupted, killed or refused
-/// never leaves unverified bytes under the name a printed command points
-/// at, and never replaces a copy an earlier run verified. Staging files an
-/// earlier run left are removed first; call it under the update lock.
+/// Whether a release carries `SHA256SUMS.minisig2` is read from its
+/// download, never guessed: only a 404 means "not there" (every release
+/// before 0.38.0), and only when GitHub's API, if it answered, does not list
+/// the file. A failed connection, a timeout, any other status, a refused
+/// redirect or a file that is too large stops the update like any other
+/// failed download, so a network fault never turns into "the release has no
+/// post-quantum signature". A 404 comes from GitHub over TLS (release builds
+/// fetch over https only and follow redirects only to GitHub), so faking
+/// one takes breaking that connection; such an attacker still faces the
+/// Ed25519 signature, and once [`PQ_REQUIREMENT`] is
+/// [`Required`](crystalline_core::update::PqRequirement::Required) a
+/// missing file is refused outright.
+///
+/// The files are downloaded under staging names (`.<name>.unverified`) and
+/// take their final names only once every check passed, the asset last. So
+/// a run that is interrupted, killed or refused never leaves unverified
+/// bytes under the name a printed command points at, and never replaces a
+/// copy an earlier run verified. Staging files an earlier run left are
+/// removed first; call it under the update lock.
 ///
 /// On success the asset's path, the bytes that were checked and the checks
 /// that ran ([`Verified`]).
@@ -157,7 +174,8 @@ impl ReleaseSource {
     }
 
     /// A debug build's test source: the web root `base` and the extra
-    /// trusted public key `key` (the text of a `.pub` file).
+    /// trusted public key `key` (the text of a `.pub` file, Ed25519 or
+    /// SLH-DSA, added by its algorithm).
     #[cfg(debug_assertions)]
     pub fn for_test(base: &str, key: &str) -> ReleaseSource {
         ReleaseSource {
@@ -173,12 +191,12 @@ impl ReleaseSource {
         download_base()
     }
 
-    fn keys(&self) -> std::io::Result<Vec<String>> {
+    fn keys(&self) -> std::io::Result<TrustedKeys> {
         #[allow(unused_mut)]
         let mut keys = crystalline_core::update::trusted_keys()?;
         #[cfg(debug_assertions)]
         if let Some((_, key)) = &self.test {
-            keys.push(key.clone());
+            keys.add(key.clone());
         }
         Ok(keys)
     }
@@ -196,7 +214,7 @@ pub async fn fetch_verified_from(
     }
     std::fs::create_dir_all(dir)?;
     remove_staging_leftovers(dir);
-    let names = [asset, SUMS, SUMS_SIG];
+    let names = [asset, SUMS, SUMS_SIG, SUMS_SIG2];
     let staging = names.map(|name| staged(dir, name));
     let verified = fetch_and_verify(source, release, asset, &staging).await;
     let (checks, bytes) = match verified {
@@ -207,8 +225,12 @@ pub async fn fetch_verified_from(
         }
     };
     // The signature files first, the asset last: its final name appears
-    // only once everything beside it is in place.
+    // only once everything beside it is in place. A release without the
+    // post-quantum signature has no staged file for it.
     for (from, name) in staging.iter().zip(names).rev() {
+        if name == SUMS_SIG2 && !checks.pq_signature {
+            continue;
+        }
         if let Err(err) = std::fs::rename(from, dir.join(name)) {
             remove_all(&staging);
             return Err(err.into());
@@ -324,13 +346,21 @@ async fn fetch_and_verify(
     source: &ReleaseSource,
     release: &LatestRelease,
     asset: &str,
-    [asset_path, sums_path, sig_path]: &[PathBuf; 3],
+    [asset_path, sums_path, sig_path, sig2_path]: &[PathBuf; 4],
 ) -> Result<(Checks, Vec<u8>), UpdateError> {
     let tag = release.tag.as_str();
     let base = source.base();
     let bytes = download_from(&base, tag, asset, asset_path).await?;
     let sums = download_from(&base, tag, SUMS, sums_path).await?;
     let sig = download_from(&base, tag, SUMS_SIG, sig_path).await?;
+    let sig2 = match download_from(&base, tag, SUMS_SIG2, sig2_path).await {
+        Ok(sig2) => Some(sig2),
+        // Not there: a release from before 0.38.0. Only a 404, and only
+        // when the API (if it answered) does not list the file; see
+        // `fetch_verified`.
+        Err(UpdateError::Status(404)) if !release.digests.contains_key(SUMS_SIG2) => None,
+        Err(err) => return Err(err),
+    };
     let digest = Sha256Digest::of(&bytes);
     let mut checks = Checks::default();
     if release.from_api {
@@ -340,10 +370,12 @@ async fn fetch_and_verify(
     }
     let sig = std::str::from_utf8(&sig)
         .map_err(|_| UpdateError::Verify(crystalline_core::update::VerifyError::BadSignature))?;
-    let keys = source.keys()?;
-    let keys: Vec<&str> = keys.iter().map(String::as_str).collect();
-    let signed = verify_signature(&sums, sig, &keys, tag).map_err(UpdateError::Verify)?;
+    let signed = source
+        .keys()?
+        .verify_signatures(&sums, sig, sig2.as_deref(), tag, PQ_REQUIREMENT)
+        .map_err(UpdateError::Verify)?;
     checks.signature = true;
+    checks.pq_signature = signed.post_quantum();
     signed.line(asset, &digest).map_err(UpdateError::Verify)?;
     checks.sums = true;
     Ok((checks, bytes))

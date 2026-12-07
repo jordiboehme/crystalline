@@ -91,6 +91,10 @@ hmac = "0.13.0"
 # The release signature over SHA256SUMS (`crystalline_core::update::verify`):
 # verify only, no dependencies of its own.
 minisign-verify = "0.3.0"
+# The post-quantum release signature (`SHA256SUMS.minisig2`, SLH-DSA-SHA2-128s,
+# `crystalline_core::update::minisig2`): verify only, no default features, so
+# no key generation or signing code is built. See the module for the pick.
+slh-dsa = { version = "0.2.0", default-features = false }
 # Signs test fixtures in core's tests only (a dev-dependency), never shipped.
 minisign = "0.10.0"
 # The date library behind crystalline_core::time from 0.34.0 on: no serde
