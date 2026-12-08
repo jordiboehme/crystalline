@@ -1090,3 +1090,137 @@ async fn a_run_session_is_never_told_about_a_domain_its_limit_hides() {
     assert_eq!(plain.next_within(wait).await.as_deref(), Some(LIST_CHANGED));
     assert_eq!(run.next_within(short).await, None, "once");
 }
+
+/// Whether the `skills/list` answer for `token` (with the run-loop header
+/// when given) lists the domain skill `uri`.
+async fn lists(server: &RemoteServer, token: &str, run_loop: Option<&str>, uri: &str) -> bool {
+    let listed = payload(&mcp(server, "skills/list", json!({}), token, run_loop).await);
+    listed["result"]["skills"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{listed}"))
+        .iter()
+        .any(|s| s["uri"] == uri)
+}
+
+/// The error message of a `resources/directory/read` of `uri`, or `None`
+/// when it is answered.
+async fn directory_refusal(
+    server: &RemoteServer,
+    token: &str,
+    run_loop: Option<&str>,
+    uri: &str,
+) -> Option<String> {
+    let read = payload(
+        &mcp(
+            server,
+            "resources/directory/read",
+            json!({ "uri": uri }),
+            token,
+            run_loop,
+        )
+        .await,
+    );
+    read["error"]["message"].as_str().map(str::to_string)
+}
+
+/// **The gates hold for skill engrams as they hold for folder skills.** An
+/// agent outside its run is served none: the `skills` tool, `skills/list`,
+/// `resources/read` and `resources/directory/read` leave it out or refuse.
+/// A run's session is served only the skill engrams its read limit shows:
+/// one in open, not one in the private lab. An account that may not read
+/// lab is told nothing about lab's skill engram either, with the same
+/// refusal as for a skill that does not exist.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skill_engrams_pass_the_same_gates_as_folder_skills() {
+    let server = RemoteServer::start(Options::TOKENS.with_open_skill()).await;
+    write_skill(&server, "open", "open-checks").await;
+    write_skill(&server, "lab", "lab-checks").await;
+    let open_uri = "skill://domain/open/open-checks/SKILL.md";
+    let lab_uri = "skill://domain/lab/lab-checks/SKILL.md";
+
+    // An agent outside its run.
+    let agent_token = agent(&server, "writer", AgentLoops::Evolve).await;
+    let index = call(&server, &agent_token, "skills", json!({}), None)
+        .await
+        .unwrap();
+    assert!(!index.contains("open-checks"), "{index}");
+    assert!(!lists(&server, &agent_token, None, open_uri).await);
+    let read = payload(
+        &mcp(
+            &server,
+            "resources/read",
+            json!({ "uri": open_uri }),
+            &agent_token,
+            None,
+        )
+        .await,
+    );
+    assert!(
+        read["error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("reads only during a run"),
+        "{read}"
+    );
+    let refused = directory_refusal(
+        &server,
+        &agent_token,
+        None,
+        "skill://domain/open/open-checks",
+    )
+    .await
+    .expect("refused");
+    assert!(refused.contains("reads only during a run"), "{refused}");
+
+    // A run's session under its read limit.
+    let keeper = server.token_for("keeper").await;
+    assert!(lists(&server, &keeper, None, lab_uri).await, "the control");
+    assert!(lists(&server, &keeper, Some("evolve"), open_uri).await);
+    assert!(
+        !lists(&server, &keeper, Some("evolve"), lab_uri).await,
+        "lab is hidden from the run"
+    );
+    assert!(
+        directory_refusal(
+            &server,
+            &keeper,
+            Some("evolve"),
+            "skill://domain/lab/lab-checks"
+        )
+        .await
+        .is_some()
+    );
+    let index = call(&server, &keeper, "skills", json!({}), Some("evolve"))
+        .await
+        .unwrap();
+    assert!(
+        index.contains("open-checks") && !index.contains("lab-checks"),
+        "{index}"
+    );
+
+    // An account that may not read lab.
+    let out = server.token_for("out").await;
+    assert!(lists(&server, &out, None, open_uri).await);
+    assert!(!lists(&server, &out, None, lab_uri).await);
+    let hidden = directory_refusal(&server, &out, None, "skill://domain/lab/lab-checks")
+        .await
+        .expect("refused");
+    let missing = directory_refusal(&server, &out, None, "skill://domain/lab/no-such")
+        .await
+        .expect("refused");
+    assert_eq!(
+        hidden.replace("lab-checks", "X"),
+        missing.replace("no-such", "X"),
+        "a hidden skill reads as one that does not exist"
+    );
+    let err = call(
+        &server,
+        &out,
+        "skills",
+        json!({ "name": "lab-checks" }),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("no skill named 'lab-checks'"), "{err}");
+}

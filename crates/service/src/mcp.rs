@@ -917,7 +917,7 @@ const REFLECTION_ASSET_TEMPLATE_DESCRIPTION: &str = "A file in a domain's Reflec
 /// Hidden means hidden, not disabled: the lists come back empty while the
 /// tool, the resources and the prompts all keep answering a direct call.
 /// Read-only mode is not part of it either: reading a skill is a read.
-fn hidden_skills_surface(skills_serve: SkillsServe, gate: HarnessGate) -> bool {
+fn hidden_skills_surface(skills_serve: SkillsServe, gate: &HarnessGate) -> bool {
     match skills_serve {
         SkillsServe::Always => false,
         SkillsServe::Never => true,
@@ -5164,7 +5164,10 @@ impl McpServer {
         let text = |text: String| Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
         // The same served set as `skills/list` for this caller: built-ins
         // only while the extension is off or for an agent outside its run.
-        let skills = listed_skills(self.caller_skills(&ctx).await?);
+        let skills = listed_skills(self.caller_skills(&ctx).await.map_err(|e| ErrorData {
+            message: format!("skills: {}", e.message).into(),
+            ..e
+        })?);
         let Some(name) = p.name.as_deref() else {
             if p.file.is_some() {
                 return Err(refused(
@@ -5178,8 +5181,8 @@ impl McpServer {
                 .collect();
             return self.ok_list(json!({ "skills": index }));
         };
-        let skill = match resolve_skill(&skills, name) {
-            Ok(skill) => skill,
+        let (skill, shown) = match resolve_skill(&skills, name) {
+            Ok(found) => found,
             // The consolidated skill is no longer served, but its bare name
             // still reads its SKILL.md, like the legacy uri.
             // Remove in 0.39.0.
@@ -5195,11 +5198,6 @@ impl McpServer {
                 None => return Err(refused(message)),
             },
         };
-        let shown = display_names(&skills)
-            .into_iter()
-            .zip(&skills)
-            .find(|(_, s)| std::ptr::eq(*s, skill))
-            .map_or_else(|| skill.name.clone(), |(shown, _)| shown);
         match p.file.as_deref() {
             None => text(skill.skill_md().to_string()),
             Some(file) => skill_file_text(skill, &shown, file)
@@ -5999,17 +5997,21 @@ impl McpServer {
         name: &str,
         canonical: impl FnOnce(&ServedSkill) -> bool,
     ) -> Result<(ServedSkill, Skill), ErrorData> {
-        let leases = self.leases_of(context).await;
-        if prefix != BUILT_IN_SKILL_PREFIX {
+        // A built-in reads no domain, so it needs neither the leases nor a
+        // read limit: those are read only for a domain skill.
+        let limit = if prefix == BUILT_IN_SKILL_PREFIX {
+            None
+        } else {
+            let leases = self.leases_of(context).await;
             self.agent_read_refusal(context, &leases)?;
-        }
+            self.read_limit(context, &leases).await
+        };
         // Only a direct call gets here with the extension off on the skills
         // methods (rmcp answers method not found on the wire); `resources/read`
         // stays declared, so there this is the one refusal rmcp does not make.
         if refused_while_off(self.engine.skills_serve(), &self.gate, prefix) {
             return Err(unknown_skill(uri));
         }
-        let limit = self.read_limit(context, &leases).await;
         let scope = self.scope_of(context);
         let skill =
             crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
@@ -6667,7 +6669,7 @@ impl ServerHandler for McpServer {
     ) -> Result<ListToolsResult, ErrorData> {
         let read_only = self.engine.read_only();
         let github_enabled = self.engine.github_enabled();
-        let skills_hidden = hidden_skills_surface(self.engine.skills_serve(), self.gate.clone());
+        let skills_hidden = hidden_skills_surface(self.engine.skills_serve(), &self.gate);
         let mut tools = Self::tool_router().list_all();
         tools.retain(|t| {
             if is_write_tool(&t.name) && read_only {
@@ -6716,8 +6718,7 @@ impl ServerHandler for McpServer {
         if name == "provision" && hidden_provision_tool(read_only) {
             return None;
         }
-        if name == "skills" && hidden_skills_surface(self.engine.skills_serve(), self.gate.clone())
-        {
+        if name == "skills" && hidden_skills_surface(self.engine.skills_serve(), &self.gate) {
             return None;
         }
         let mut tool = Self::tool_router().get(name).cloned()?;
@@ -6736,7 +6737,7 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        if hidden_skills_surface(self.engine.skills_serve(), self.gate.clone()) {
+        if hidden_skills_surface(self.engine.skills_serve(), &self.gate) {
             return Ok(ListResourcesResult::with_all_items(Vec::new()).with_cache_hints(&context));
         }
         // The built-ins only: domain skills differ between callers and are
@@ -6800,7 +6801,7 @@ impl ServerHandler for McpServer {
     ) -> Result<ListSkillsResult, ErrorData> {
         let skills_serve = self.engine.skills_serve();
         let skills = if !skills_extension_on(skills_serve, &self.gate)
-            || hidden_skills_surface(skills_serve, self.gate.clone())
+            || hidden_skills_surface(skills_serve, &self.gate)
         {
             Vec::new()
         } else {
@@ -6924,7 +6925,7 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        let prompts = if hidden_skills_surface(self.engine.skills_serve(), self.gate.clone()) {
+        let prompts = if hidden_skills_surface(self.engine.skills_serve(), &self.gate) {
             Vec::new()
         } else {
             Self::prompt_router().list_all()
@@ -8998,24 +8999,24 @@ mod tests {
         let [serve, conditional, verified] = GATES;
         for gate in GATES {
             assert!(
-                !hidden_skills_surface(SkillsServe::Always, gate.clone()),
+                !hidden_skills_surface(SkillsServe::Always, &gate),
                 "true always serves, whoever spawned us"
             );
             assert!(
-                hidden_skills_surface(SkillsServe::Never, gate.clone()),
+                hidden_skills_surface(SkillsServe::Never, &gate),
                 "false never serves, whoever spawned us"
             );
         }
         assert!(
-            hidden_skills_surface(SkillsServe::Auto, verified),
+            hidden_skills_surface(SkillsServe::Auto, &verified),
             "auto plus a verified harness is the whole point of the feature"
         );
         assert!(
-            !hidden_skills_surface(SkillsServe::Auto, conditional),
+            !hidden_skills_surface(SkillsServe::Auto, &conditional),
             "a hook that is installed but unverified keeps the skills served"
         );
         assert!(
-            !hidden_skills_surface(SkillsServe::Auto, serve),
+            !hidden_skills_surface(SkillsServe::Auto, &serve),
             "auto serves everyone else, which is every case we cannot resolve"
         );
     }
@@ -9061,7 +9062,7 @@ mod tests {
     fn the_surface_and_the_instructions_read_the_same_answer() {
         for gate in GATES {
             assert_eq!(
-                hidden_skills_surface(SkillsServe::Auto, gate.clone()),
+                hidden_skills_surface(SkillsServe::Auto, &gate),
                 instructions_variant(SkillsServe::Auto, gate.clone())
                     == InstructionsVariant::Minimal,
                 "auto decides both together for {gate:?}"

@@ -1828,7 +1828,15 @@ impl Harness {
     /// A harness whose domain `eng` holds `files` (domain-relative path,
     /// bytes) before the first sync, decided "serve everything".
     async fn with_eng_files(files: &[(&str, &[u8])]) -> Harness {
-        Harness::build_with(&["eng"], false, None, |root, cfg| {
+        Harness::with_eng_files_serving(files, None).await
+    }
+
+    /// [`Harness::with_eng_files`] with `skills.serve` set as well.
+    async fn with_eng_files_serving(
+        files: &[(&str, &[u8])],
+        skills_serve: Option<&str>,
+    ) -> Harness {
+        Harness::build_with(&["eng"], false, skills_serve, |root, cfg| {
             let dir = root.join("eng");
             for (path, bytes) in files {
                 let abs = dir.join(path);
@@ -2072,4 +2080,157 @@ async fn a_skill_engram_in_a_domain_the_caller_cannot_read_is_not_listed() {
             "{method}: {answer}"
         );
     }
+}
+
+/// The `skills` tool indexes a skill engram with its domain and version and
+/// reads its generated `SKILL.md` and one of its files, as it does a folder
+/// skill.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_skills_tool_indexes_and_reads_a_skill_engram() {
+    let h = Harness::with_release_checks().await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    let index: Value =
+        serde_json::from_str(&call_text(peer, "skills", json!({})).await.unwrap()).unwrap();
+    let row = index["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "release-checks")
+        .unwrap_or_else(|| panic!("{index}"));
+    assert_eq!(
+        (row["domain"].as_str(), row["version"].as_str()),
+        (Some("eng"), Some("1.2.0")),
+        "{row}"
+    );
+    let md = call_text(peer, "skills", json!({ "name": "release-checks" }))
+        .await
+        .unwrap();
+    assert!(md.contains("name: release-checks"), "{md}");
+    let script = call_text(
+        peer,
+        "skills",
+        json!({ "name": "release-checks", "file": "scripts/check.sh" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(script.as_bytes(), CHECK_SH);
+}
+
+/// `resources/directory/read` lists a skill engram's folder: the generated
+/// `SKILL.md` beside its files, and a subfolder as a directory.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_engrams_directory_lists_its_files() {
+    let h = Harness::with_release_checks().await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    let root = peer
+        .read_resource_directory(ReadResourceDirectoryRequestParams::new(
+            "skill://domain/eng/release-checks",
+        ))
+        .await
+        .unwrap();
+    let got: Vec<&str> = root.resources.iter().map(|r| r.uri.as_str()).collect();
+    assert_eq!(
+        got,
+        [
+            "skill://domain/eng/release-checks/SKILL.md",
+            "skill://domain/eng/release-checks/scripts"
+        ]
+    );
+    let scripts = peer
+        .read_resource_directory(ReadResourceDirectoryRequestParams::new(
+            "skill://domain/eng/release-checks/scripts",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(
+        scripts.resources[0].uri,
+        "skill://domain/eng/release-checks/scripts/check.sh"
+    );
+}
+
+/// With `skills.serve: false` a skill engram is not reachable: the `skills`
+/// tool knows only the built-ins, `resources/read` answers its uri as
+/// unknown, and `resources/directory/read` and `skills/get` are refused
+/// (the extension is not declared, so rmcp answers before our handler).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_engram_is_not_reachable_while_skills_serve_is_off() {
+    let h = Harness::with_eng_files_serving(
+        &[
+            (
+                "agent-skills/release-checks.md",
+                RELEASE_CHECKS_MD.as_bytes(),
+            ),
+            ("assets/skills/release-checks/scripts/check.sh", CHECK_SH),
+        ],
+        Some("false"),
+    )
+    .await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    let index = call_text(peer, "skills", json!({})).await.unwrap();
+    assert!(!index.contains("release-checks"), "{index}");
+    let uri = "skill://domain/eng/release-checks/SKILL.md";
+    let err = peer
+        .read_resource(ReadResourceRequestParams::new(uri))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(&format!("unknown skill '{uri}'")), "{err}");
+    assert!(
+        peer.read_resource_directory(ReadResourceDirectoryRequestParams::new(
+            "skill://domain/eng/release-checks"
+        ))
+        .await
+        .is_err()
+    );
+    assert!(
+        peer.get_skill(GetSkillRequestParams::new(uri))
+            .await
+            .is_err()
+    );
+}
+
+/// A skill engram whose folder holds more files than a skill may carry is
+/// not served: neither listed nor read. The control below the limit is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_over_limit_skill_engram_is_not_served() {
+    let small = RELEASE_CHECKS_MD
+        .replace("release-checks", "small")
+        .replace("Release checks", "Small");
+    let mut files: Vec<(String, Vec<u8>)> = vec![
+        (
+            "agent-skills/release-checks.md".to_string(),
+            RELEASE_CHECKS_MD.as_bytes().to_vec(),
+        ),
+        ("agent-skills/small.md".to_string(), small.into_bytes()),
+        (
+            "assets/skills/small/scripts/check.sh".to_string(),
+            CHECK_SH.to_vec(),
+        ),
+    ];
+    let over = crystalline_core::served_skill::SKILL_FILE_LIMIT + 1;
+    for i in 0..over {
+        files.push((
+            format!("assets/skills/release-checks/f{i}.txt"),
+            b"x".to_vec(),
+        ));
+    }
+    let refs: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(p, b)| (p.as_str(), b.as_slice()))
+        .collect();
+    let h = Harness::with_eng_files(&refs).await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    let uris = domain_skill_uris(peer).await;
+    assert_eq!(uris, ["skill://domain/eng/small/SKILL.md"], "{uris:?}");
+    let uri = "skill://domain/eng/release-checks/SKILL.md";
+    let err = peer
+        .read_resource(ReadResourceRequestParams::new(uri))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains(&format!("unknown skill '{uri}'")), "{err}");
 }

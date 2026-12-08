@@ -65,6 +65,12 @@ use tokio::sync::Mutex;
 /// One engram-less domain is enough: nothing here reads content, only the
 /// shapes of the six results.
 async fn build_engine() -> (tempfile::TempDir, Arc<Engine>) {
+    build_engine_with(false).await
+}
+
+/// [`build_engine`], with `eng` shipping the folder skill `tide` and decided
+/// "serve everything" when `skill` is set.
+async fn build_engine_with(skill: bool) -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let mut cfg = GlobalConfig::default();
@@ -75,8 +81,21 @@ async fn build_engine() -> (tempfile::TempDir, Arc<Engine>) {
         "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n",
     )
     .unwrap();
-    cfg.domains
-        .insert("eng".to_string(), DomainEntry::file(dir));
+    if skill {
+        crate::support::write_provisioned_skill(
+            &dir,
+            "tide",
+            &[(
+                "SKILL.md",
+                b"---\nname: tide\ndescription: Use when a test needs a domain skill.\n---\n\n# Tide\n",
+            )],
+        );
+    }
+    let mut entry = DomainEntry::file(dir);
+    if skill {
+        entry.provision = Some(crystalline_core::config::Provision::all());
+    }
+    cfg.domains.insert("eng".to_string(), entry);
     cfg.service = Some(ServiceConfig {
         response_format: Some(ResponseFormat::Json),
         ..ServiceConfig::default()
@@ -409,4 +428,25 @@ async fn skills_list_and_get_are_private_even_with_only_built_ins() {
             "{legacy}: {old}"
         );
     }
+}
+
+/// A domain skill's directory read answers per caller (what the caller may
+/// read decides whether the skill exists for it), so it is private for a
+/// modern peer, where a built-in's is public.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_domain_skills_directory_read_is_private() {
+    let (_tmp, engine) = build_engine_with(true).await;
+    let lease = peer_lease(engine.clone()).await;
+    let server = McpServer::new(engine);
+    let read = |uri: &'static str| {
+        server.read_resource_directory(
+            ReadResourceDirectoryRequestParams::new(uri),
+            context_at(&lease, "2026-07-28"),
+        )
+    };
+    let domain = serde_json::to_value(read("skill://domain/eng/tide").await.unwrap()).unwrap();
+    assert_eq!(domain["cacheScope"], json!("private"), "{domain}");
+    let built_in =
+        serde_json::to_value(read("skill://builtin/crystalline-routing").await.unwrap()).unwrap();
+    assert_eq!(built_in["cacheScope"], json!("public"), "{built_in}");
 }
