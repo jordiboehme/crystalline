@@ -100,10 +100,10 @@ impl Engine {
                 Reach::Everything => None,
             };
             served.extend(
-                self.domain_skills(&domain, &entry, scope, &hidden, only)
-                    .await
-                    .into_iter()
-                    .filter(|skill| selected_by(decision, skill)),
+                self.domain_skills(&domain, &entry, scope, &hidden, only, |skill| {
+                    selected_by(decision, skill)
+                })
+                .await,
             );
         }
         Ok(served)
@@ -145,22 +145,31 @@ impl Engine {
             Reach::Names(_) | Reach::Everything => {}
         }
         Ok(self
-            .domain_skills(domain, &entry, scope, &hidden, Some(vec![name.to_string()]))
+            .domain_skills(
+                domain,
+                &entry,
+                scope,
+                &hidden,
+                Some(vec![name.to_string()]),
+                |s| selected_by(entry.provision.as_ref(), s),
+            )
             .await
             .into_iter()
-            .find(|s| s.name == name && selected_by(entry.provision.as_ref(), s)))
+            .find(|s| s.name == name))
     }
 
     /// The skills of every domain `scope` may read, in registration order,
     /// with no decision filter. [`Engine::served_skills`] is the built-ins
-    /// plus these, filtered by the decision. Part 3 uses it to check a take
-    /// or skip and for the new-skill notice.
+    /// plus these, filtered by the decision before a shared name is weighed,
+    /// so its domain skills can differ from these where a skill engram the
+    /// decision leaves out shares a name with a folder skill. Part 3 uses it
+    /// to check a take or skip and for the new-skill notice.
     pub async fn all_domain_skills(&self, scope: &Scope) -> Result<Vec<ServedSkill>> {
         let mut skills = Vec::new();
         let (hidden, domains) = self.skill_domains(scope).await?;
         for (domain, entry) in domains {
             skills.extend(
-                self.domain_skills(&domain, &entry, scope, &hidden, None)
+                self.domain_skills(&domain, &entry, scope, &hidden, None, |_| true)
                     .await,
             );
         }
@@ -459,15 +468,18 @@ impl Engine {
         }
     }
 
-    /// The skills one domain ships, unfiltered by the decision: its skill
-    /// engrams first, sorted by name, then its folder skills, only the
-    /// skills `only` names when it is given. The engrams are read through
-    /// `scope`'s own view of the domain ([`DomainView::for_read`] with
-    /// `hidden`, the caller's [`Engine::hidden_for`]), so in review mode the
-    /// author is served her drafts and everybody else the team's text
-    /// ([`Engine::engram_skills`]). A skill engram wins a name it shares with
-    /// a folder skill, logged once. A virtual domain has skill engrams but no
-    /// folder.
+    /// The skills one domain ships that `keep` keeps (the decision filter,
+    /// or everything): its skill engrams first, sorted by name, then its
+    /// folder skills, only the skills `only` names when it is given. The
+    /// engrams are read through `scope`'s own view of the domain
+    /// ([`DomainView::for_read`] with `hidden`, the caller's
+    /// [`Engine::hidden_for`]), so in review mode the author is served her
+    /// drafts and everybody else the team's text ([`Engine::engram_skills`]).
+    /// `keep` runs before a skill engram and a folder skill that share a name
+    /// are weighed: a skill engram wins the name, logged once, but only one
+    /// the decision keeps, so an optional engram the decision leaves out
+    /// never hides a folder skill it serves. A virtual domain has skill
+    /// engrams but no folder.
     async fn domain_skills(
         &self,
         domain: &str,
@@ -475,18 +487,23 @@ impl Engine {
         scope: &Scope,
         hidden: &HashSet<String>,
         only: Option<Vec<String>>,
+        keep: impl Fn(&ServedSkill) -> bool,
     ) -> Vec<ServedSkill> {
-        let mut skills = match DomainView::for_read(self, domain, hidden, scope) {
+        let mut skills: Vec<ServedSkill> = match DomainView::for_read(self, domain, hidden, scope) {
             Ok(view) => boxed(|| self.engram_skills(&view, only.as_deref())).await,
             Err(e) => {
                 tracing::warn!(domain, "reading the domain's skill engrams failed: {e}");
                 Vec::new()
             }
         };
+        skills.retain(|skill| keep(skill));
         if entry.is_virtual() {
             return skills;
         }
         for folder in self.folder_skills(domain, entry, scope, only).await {
+            if !keep(&folder) {
+                continue;
+            }
             match skills.iter().find(|engram| engram.name == folder.name) {
                 Some(engram) => {
                     let at = match &engram.origin {

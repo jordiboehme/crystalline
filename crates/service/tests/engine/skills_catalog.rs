@@ -728,3 +728,42 @@ async fn an_import_into_a_virtual_domain_is_announced() {
         .expect("the imported skill is served");
     assert!(tide.files.iter().any(|f| f.path == "run.sh"), "{tide:?}");
 }
+
+/// The decision runs before a skill engram and a folder skill that share a
+/// name are weighed: an optional skill engram the decision leaves out does
+/// not hide the folder skill of its name, which the decision serves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_optional_engram_the_decision_leaves_out_hides_no_folder_skill() {
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let eng = tmp.path().join("eng");
+    std::fs::create_dir_all(eng.join("agent-skills")).unwrap();
+    std::fs::write(
+        eng.join("agent-skills/alpha.md"),
+        skill_engram_md("alpha", "agent-skills/alpha").replace(
+            "version: 1.0.0\n",
+            "version: 1.0.0\nmetadata:\n  provision: optional\n",
+        ),
+    )
+    .unwrap();
+    engine.sync(Some("eng")).await.unwrap();
+    let alpha = engine
+        .served_skill(&Scope::Unrestricted, "domain/eng", "alpha")
+        .await
+        .unwrap()
+        .expect("the folder skill alpha is served");
+    assert!(
+        matches!(alpha.origin, SkillOrigin::Folder { .. }),
+        "{:?}",
+        alpha.origin
+    );
+    let skills = engine.served_skills(&Scope::Unrestricted).await.unwrap();
+    let alphas: Vec<&SkillOrigin> = skills
+        .iter()
+        .filter(|s| s.prefix == "domain/eng" && s.name == "alpha")
+        .map(|s| &s.origin)
+        .collect();
+    assert!(
+        matches!(alphas.as_slice(), [SkillOrigin::Folder { .. }]),
+        "{alphas:?}"
+    );
+}

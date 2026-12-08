@@ -335,8 +335,8 @@ impl Engine {
     /// The skill engrams this view serves, sorted by name: each one
     /// [`SkillEngram::is_servable`] today, and only the names `only` lists
     /// when it is given (checked before any file is read). Two engrams with
-    /// one name serve the one at the smaller path, with a warning naming
-    /// both. Each skill is served as [`served_from_engram`] builds it: the
+    /// one name serve the one at the smaller path that can be served, with a
+    /// warning naming both. Each skill is served as [`served_from_engram`] builds it: the
     /// generated `SKILL.md` with its engram links turned into
     /// `crystalline://` addresses (a link that does not resolve here stays as
     /// written), then the files under its folder, each with the digest its
@@ -361,7 +361,10 @@ impl Engine {
             }
         };
         let today = crystalline_core::time::today_utc();
-        let mut chosen: BTreeMap<String, (EngramDescriptor, SkillEngram)> = BTreeMap::new();
+        // Every servable candidate per name, so the winner is picked among
+        // the ones that also pass the checks on their files.
+        let mut candidates: BTreeMap<String, Vec<(EngramDescriptor, SkillEngram)>> =
+            BTreeMap::new();
         for (desc, skill) in found {
             if !skill.is_servable(today) {
                 tracing::debug!(
@@ -380,26 +383,9 @@ impl Engine {
                 );
                 continue;
             }
-            match chosen.entry(name) {
-                std::collections::btree_map::Entry::Vacant(slot) => {
-                    slot.insert((desc, skill));
-                }
-                std::collections::btree_map::Entry::Occupied(mut slot) => {
-                    let (kept, left) = if desc.path < slot.get().0.path {
-                        let left = slot.get().0.path.clone();
-                        slot.insert((desc, skill));
-                        (slot.get().0.path.clone(), left)
-                    } else {
-                        (slot.get().0.path.clone(), desc.path)
-                    };
-                    crate::warn_once::warn_once(&format!(
-                        "domain `{domain}`: skill engrams {kept} and {left} share the name `{}`, so only {kept} is served",
-                        slot.key()
-                    ));
-                }
-            }
+            candidates.entry(name).or_default().push((desc, skill));
         }
-        if chosen.is_empty() {
+        if candidates.is_empty() {
             return Vec::new();
         }
         let rows = match view.attachments().await {
@@ -412,14 +398,39 @@ impl Engine {
                 return Vec::new();
             }
         };
-        let mut served = Vec::with_capacity(chosen.len());
-        for (name, (desc, skill)) in chosen {
-            match self.engram_skill(view, &desc, &skill, &name, &rows).await {
-                Ok(skill) => served.push(skill),
-                Err(reason) => crate::warn_once::warn_once(&format!(
-                    "domain `{domain}`: skill engram {} (`{name}`) is not served: it {reason}",
-                    desc.path
-                )),
+        let mut served = Vec::with_capacity(candidates.len());
+        for (name, mut found) in candidates {
+            // The smaller path first: of two engrams that share a name (a
+            // merge can bring that in) the one at the smaller path that can
+            // be served is.
+            found.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+            let paths: Vec<String> = found.iter().map(|(desc, _)| desc.path.clone()).collect();
+            let mut kept = None;
+            for (desc, skill) in &found {
+                match self.engram_skill(view, desc, skill, &name, &rows).await {
+                    Ok(skill) => {
+                        kept = Some(desc.path.clone());
+                        served.push(skill);
+                        break;
+                    }
+                    Err(reason) => crate::warn_once::warn_once(&format!(
+                        "domain `{domain}`: skill engram {} (`{name}`) is not served: it {reason}",
+                        desc.path
+                    )),
+                }
+            }
+            if let Some(kept) = kept
+                && paths.len() > 1
+            {
+                let others: Vec<&str> = paths
+                    .iter()
+                    .filter(|p| **p != kept)
+                    .map(String::as_str)
+                    .collect();
+                crate::warn_once::warn_once(&format!(
+                    "domain `{domain}`: skill engrams {kept} and {} share the name `{name}`, so only {kept} is served",
+                    others.join(", ")
+                ));
             }
         }
         served
