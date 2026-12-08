@@ -3293,6 +3293,20 @@ fn own_entry_named(
     })
 }
 
+/// The skill name of a `type: skill` engram whose `name` is a non-empty
+/// string, the folder it owns in the sweep.
+pub(crate) fn skill_name_of(fm: &crystalline_core::Frontmatter) -> Option<String> {
+    if fm.engram_type.trim() != crystalline_core::skill_engram::SKILL_TYPE {
+        return None;
+    }
+    fm.extra
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod on_disk_choice_tests {
     use super::*;
@@ -3334,18 +3348,4 @@ mod on_disk_choice_tests {
     fn a_draft_or_row_spot_names_the_path_it_was_asked_for() {
         assert_eq!(Spot::exact("notes/gamma.md").name(), "notes/gamma.md");
     }
-}
-
-/// The skill name of a `type: skill` engram whose `name` is a non-empty
-/// string, the folder it owns in the sweep.
-pub(crate) fn skill_name_of(fm: &crystalline_core::Frontmatter) -> Option<String> {
-    if fm.engram_type.trim() != crystalline_core::skill_engram::SKILL_TYPE {
-        return None;
-    }
-    fm.extra
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|n| !n.is_empty())
-        .map(str::to_string)
 }
