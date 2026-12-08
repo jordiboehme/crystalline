@@ -273,6 +273,18 @@ fn run(n: usize) -> AutomationRun {
             key: format!("V102:eng:page-{n}"),
             version: "ev1".to_string(),
         }],
+        due_at_start: vec![
+            DueKey {
+                kind: "finding".to_string(),
+                key: format!("V102:eng:page-{n}"),
+                version: "ev1".to_string(),
+            },
+            DueKey {
+                kind: "thread".to_string(),
+                key: format!("thread:{n}"),
+                version: "v2".to_string(),
+            },
+        ],
     }
 }
 

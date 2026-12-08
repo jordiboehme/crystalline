@@ -1272,6 +1272,11 @@ fn automation_run_of(r: &Row) -> Result<AutomationRun> {
         summary: cell_text(r, 8).unwrap_or_default(),
         pr_url: cell_text(r, 9),
         left_items: serde_json::from_str(&cell_text(r, 10).unwrap_or_default())?,
+        // An empty cell reads as no due set, like a row from before it.
+        due_at_start: match cell_text(r, 11).filter(|t| !t.is_empty()) {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Vec::new(),
+        },
     })
 }
 
@@ -3541,7 +3546,7 @@ impl ReadStore for TursoStore {
         let rows = query_all(
             &self.conn,
             "SELECT started_at, ended_at, runner, account, outcome, done, \"left\", \
-             judgment_waiting, summary, pr_url, left_items FROM automation_run \
+             judgment_waiting, summary, pr_url, left_items, due_at_start FROM automation_run \
              WHERE domain_id=?1 AND loop_kind=?2 ORDER BY id DESC LIMIT ?3",
             vec![
                 Value::Integer(domain.0),
@@ -5137,11 +5142,13 @@ impl Store for TursoStore {
     ) -> Result<()> {
         let count = |n: u64| Value::Integer(i64::try_from(n).unwrap_or(i64::MAX));
         let left_items = serde_json::to_string(&run.left_items)?;
+        let due_at_start = serde_json::to_string(&run.due_at_start)?;
         self.conn
             .execute(
                 "INSERT INTO automation_run(domain_id, loop_kind, started_at, ended_at, runner, \
-                 account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items) \
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items, \
+                 due_at_start) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 vec![
                     Value::Integer(domain.0),
                     Value::Text(loop_kind.to_string()),
@@ -5156,6 +5163,7 @@ impl Store for TursoStore {
                     Value::Text(run.summary.clone()),
                     opt_text(&run.pr_url),
                     Value::Text(left_items),
+                    Value::Text(due_at_start),
                 ],
             )
             .await?;

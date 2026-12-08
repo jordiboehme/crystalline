@@ -202,6 +202,11 @@ pub const MIGRATIONS: &[Migration] = &[
         label: "reflection covered engrams",
         sql: SCHEMA_V35,
     },
+    Migration {
+        version: 36,
+        label: "automation run due set at start",
+        sql: SCHEMA_V36,
+    },
 ];
 
 /// A ledger and the ordered steps that raise it: the index set, and the
@@ -1004,6 +1009,14 @@ CREATE TABLE IF NOT EXISTS reflection_covered (
     checksum TEXT NOT NULL,
     PRIMARY KEY(domain_id, path, permalink)
 );
+"#;
+
+// The due items a run started with, kept with the run as JSON text (the
+// lease's `due_at_start`), so the status can tell that nothing changed
+// since the last done run. A row written before this reads an empty list.
+// Guarded, so a replay changes nothing.
+const SCHEMA_V36: &str = r#"
+ALTER TABLE automation_run ADD COLUMN IF NOT EXISTS due_at_start TEXT NOT NULL DEFAULT '[]';
 "#;
 
 const SCHEMA_V8: &str = r#"
@@ -2671,6 +2684,61 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(n, 1, "a null url and an empty list");
+        drop(conn);
+        store.drop_schema().await.unwrap();
+    }
+
+    /// v36, the due set a run started with: it follows v35, a replay
+    /// converges (the `ALTER` is `IF NOT EXISTS`), and a run row written
+    /// without it reads an empty list.
+    #[tokio::test]
+    async fn v36_adds_the_run_due_set_and_replays_cleanly() {
+        let Ok(url) = std::env::var("CRYSTALLINE_TEST_POSTGRES_URL") else {
+            return;
+        };
+        if url.is_empty() {
+            return;
+        }
+        let at_version = |v: i64| {
+            MIGRATIONS
+                .iter()
+                .position(|m| m.version == v)
+                .unwrap_or_else(|| panic!("no migration v{v}"))
+        };
+        let (v35, v36) = (at_version(35), at_version(36));
+        assert_eq!(MIGRATIONS[v36].label, "automation run due set at start");
+        assert_eq!(v36, v35 + 1, "it follows v35");
+
+        let schema = format!("mig_run_due_{}", std::process::id());
+        let store = crate::PostgresStore::open_in_schema(&url, &schema)
+            .await
+            .unwrap();
+        let mut conn = sqlx::PgConnection::connect(&url).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET search_path TO {schema}, public"
+        )))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::raw_sql(MIGRATIONS[v36].sql)
+            .execute(&mut conn)
+            .await
+            .expect("v36 applies twice");
+        sqlx::raw_sql(
+            "INSERT INTO domain (id, name, path) OVERRIDING SYSTEM VALUE VALUES (1, 'd', NULL);
+             INSERT INTO automation_run (domain_id, loop_kind, started_at, ended_at, runner,
+               outcome, done, \"left\", judgment_waiting, summary, left_items)
+             VALUES (1, 'reflect', 'a', 'b', 'cli', 'done', 0, 0, 0, '', '[]');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let n: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM automation_run WHERE due_at_start = '[]'")
+                .fetch_one(&mut conn)
+                .await
+                .unwrap();
+        assert_eq!(n, 1, "an empty list");
         drop(conn);
         store.drop_schema().await.unwrap();
     }

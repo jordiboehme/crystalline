@@ -864,9 +864,11 @@ async fn share_opens_a_pull_request_under_direct_sharing() {
     .await;
     assert_eq!(recorded["run"]["pr_url"], url.as_str(), "{recorded}");
     assert!(recorded["run"].get("left_items").is_none(), "{recorded}");
+    assert!(recorded["run"].get("due_at_start").is_none(), "{recorded}");
     let s = status_of(&eng, Loop::Evolve, "brand").await;
     assert_eq!(s["last_run"]["pr_url"], url.as_str(), "{s}");
     assert!(s["last_run"].get("left_items").is_none(), "{s}");
+    assert!(s["last_run"].get("due_at_start").is_none(), "{s}");
 }
 
 /// A second run while the first run's pull request is still open: the
@@ -1775,4 +1777,174 @@ async fn an_agent_takes_at_most_thirty_leases_in_ten_minutes() {
         .unwrap_err()
         .to_string();
     assert!(other.contains("Nothing is due"), "{other}");
+}
+
+// --- nothing changed since the last run --------------------------------------
+
+/// The status of `lp` on `eng` with `force`, as `run --force` asks for it.
+async fn forced_status(engine: &Engine, lp: Loop) -> Value {
+    let answer = engine
+        .automation_status_forced(lp, &["eng".to_string()], &Scope::Unrestricted, true)
+        .await
+        .unwrap();
+    answer["domains"][0].clone()
+}
+
+/// `eng` with one mechanical finding (the summary pair), the clock at
+/// [`START`].
+async fn evolving() -> Fx {
+    let fx = fixture(&[]).await;
+    fx.engine.set_automation_now(Some(start()));
+    write_summary_pair(&fx.root);
+    fx.engine.sync(None).await.unwrap();
+    let s = status(&fx.engine, Loop::Evolve).await;
+    assert_eq!(s["counts"]["mechanical"], 1, "{s}");
+    assert_eq!(s["due"], true, "{s}");
+    fx
+}
+
+/// A run of evolve that ends with `outcome` while its one finding is gone,
+/// so the run leaves nothing for a person; then the finding comes back as
+/// it was. The due set is the one that run started with.
+async fn run_while_the_finding_is_away(fx: &Fx, outcome: RunOutcome) {
+    let token = take(&fx.engine, Loop::Evolve, "eng", "cli").await;
+    std::fs::remove_file(fx.root.join("summary-doc.md")).unwrap();
+    fx.engine.sync(None).await.unwrap();
+    let recorded = record(
+        &fx.engine,
+        Loop::Evolve,
+        "eng",
+        &token,
+        report(outcome, 0, ""),
+    )
+    .await;
+    assert_eq!(recorded["run"]["left"], 0, "{recorded}");
+    write_summary_pair(&fx.root);
+    fx.engine.sync(None).await.unwrap();
+}
+
+/// Nothing changed since the last done run: every item due now was due, at
+/// the same version, when that run started. The loop is not due, the status
+/// says why and still counts the work; `force` runs it anyway.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_same_due_set_as_the_last_done_run_is_not_due() {
+    let fx = evolving().await;
+    run_while_the_finding_is_away(&fx, RunOutcome::Done).await;
+
+    let s = status(&fx.engine, Loop::Evolve).await;
+    assert_eq!(s["due"], false, "{s}");
+    assert_eq!(s["reason"], "nothing changed since the last run", "{s}");
+    assert_eq!(
+        s["counts"]["mechanical"], 1,
+        "the work is still counted: {s}"
+    );
+    assert_eq!(s["left_for_person"], 0, "{s}");
+
+    let forced = forced_status(&fx.engine, Loop::Evolve).await;
+    assert_eq!(forced["due"], true, "force runs it anyway: {forced}");
+    assert_eq!(forced["reason"], Value::Null, "{forced}");
+}
+
+/// A new item is a change: the loop is due again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_item_makes_the_loop_due_again() {
+    let fx = evolving().await;
+    run_while_the_finding_is_away(&fx, RunOutcome::Done).await;
+    assert_eq!(status(&fx.engine, Loop::Evolve).await["due"], false);
+
+    std::fs::write(
+        fx.root.join("short-doc.md"),
+        engram(
+            "Short doc",
+            "short-doc",
+            "The short version of the release notes.\n\n- summarizes [[Long doc]]\n- [context] written after the release",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        fx.root.join("long-doc.md"),
+        engram(
+            "Long doc",
+            "long-doc",
+            "The long release notes with every change listed.\n\n- [context] the source of the short version\n- [lesson] keep the change list out of the short one",
+        ),
+    )
+    .unwrap();
+    fx.engine.sync(None).await.unwrap();
+    let s = status(&fx.engine, Loop::Evolve).await;
+    assert_eq!(s["counts"]["mechanical"], 2, "{s}");
+    assert_eq!(s["due"], true, "{s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+}
+
+/// A run that failed or stopped at its cap does not count: what it was
+/// due stays due (after the wait a failure starts).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_failed_or_capped_run_the_same_due_set_is_due() {
+    let fx = evolving().await;
+    run_while_the_finding_is_away(&fx, RunOutcome::StoppedAtCap).await;
+    let s = status(&fx.engine, Loop::Evolve).await;
+    assert_eq!(s["due"], true, "{s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+
+    run_while_the_finding_is_away(&fx, RunOutcome::Failed).await;
+    let s = status(&fx.engine, Loop::Evolve).await;
+    assert_eq!(s["due"], false, "{s}");
+    assert_eq!(s["reason"], "backing off after 1 failed run", "{s}");
+    fx.engine
+        .set_automation_now(Some(start() + time::seconds(301)));
+    let s = status(&fx.engine, Loop::Evolve).await;
+    assert_eq!(s["due"], true, "{s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+}
+
+/// An item whose version moved is a change, even under the same key: a
+/// thread the person resolved during the run and then reopened is due.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_item_whose_version_moved_is_due() {
+    let fx = reflecting().await;
+    let id = open_thread(&fx, "aaaa1111", "Still true?").await;
+    let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    step(&fx, &person(), "resolve", &id, "Never mind.").await;
+    let recorded = record(
+        &fx.engine,
+        Loop::Reflect,
+        "eng",
+        &token,
+        report(RunOutcome::Done, 0, ""),
+    )
+    .await;
+    assert_eq!(recorded["run"]["left"], 0, "{recorded}");
+    step(&fx, &person(), "reopen", &id, "It is still a question.").await;
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["counts"]["waiting_for_the_agent"], 1, "{s}");
+    assert_eq!(s["due"], true, "{s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+}
+
+/// An agent of the loops takes no lease while nothing changed, and force
+/// lifts that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_takes_no_lease_while_nothing_changed() {
+    use crystalline_service::rest::AgentLoops;
+    let fx = evolving().await;
+    with_agents(&fx).await;
+    run_while_the_finding_is_away(&fx, RunOutcome::Done).await;
+    let nightly = agent_scope("nightly", AgentLoops::Both);
+    let refused = fx
+        .engine
+        .automation_lease_take_forced(Loop::Evolve, "eng", "cron", &nightly, false)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("Nothing changed for the evolve loop on 'eng' since its last run")
+            && refused.contains("force"),
+        "{refused}"
+    );
+    assert!(!refused.contains('\u{2014}') && !refused.contains('\u{2013}'));
+    fx.engine
+        .automation_lease_take_forced(Loop::Evolve, "eng", "cron", &nightly, true)
+        .await
+        .unwrap();
 }

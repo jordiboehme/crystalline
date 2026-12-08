@@ -28,6 +28,10 @@ const STALE_KEY: &str = "stale:";
 /// Why a domain whose loop can run nowhere here is not due.
 const NOT_HOSTED_HERE: &str = "not hosted here";
 
+/// Why a domain is not due when every item due now was due, at the same
+/// version, when the last run started, and that run ended done.
+const NOTHING_CHANGED: &str = "nothing changed since the last run";
+
 /// The refusal of a take while another run holds a fresh lease.
 const ALREADY_RUNNING: &str = "already running";
 
@@ -114,6 +118,25 @@ struct Due {
     items: Vec<(DueKey, String)>,
     left: usize,
     judgment: u64,
+    /// Nothing changed since the last run: see [`unchanged_since`].
+    unchanged: bool,
+}
+
+/// Whether nothing changed since the last run: `items` (due now) is not
+/// empty, the newest run in `runs` (newest first) ended done, and every
+/// item is in the due set that run started with, at the same version. A
+/// run that failed, expired or stopped at its cap does not count, so what
+/// it did not reach is tried again. A row from before the due set was kept
+/// has an empty one, which matches nothing.
+fn unchanged_since(runs: &[AutomationRun], items: &[(DueKey, String)]) -> bool {
+    let Some(last) = runs.first() else {
+        return false;
+    };
+    !items.is_empty()
+        && last.outcome == RunOutcome::Done.as_str()
+        && items
+            .iter()
+            .all(|(item, _)| last.due_at_start.iter().any(|seen| same_item(seen, item)))
 }
 
 /// The reflection caller a loop's rights are decided for.
@@ -201,13 +224,14 @@ fn version_of<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     crystalline_index::hex_lower(&hasher.finalize())
 }
 
-/// A run as the answers show it: everything but the items it left, which
-/// are bookkeeping keyed by page paths and folder names (`left` counts
-/// them).
+/// A run as the answers show it: everything but the items it left and the
+/// items it started with, which are bookkeeping keyed by page paths and
+/// folder names (`left` counts the first).
 fn run_json(run: &AutomationRun) -> Value {
     let mut value = json!(run);
     if let Some(obj) = value.as_object_mut() {
         obj.remove("left_items");
+        obj.remove("due_at_start");
     }
     split_holder(&mut value);
     value
@@ -561,8 +585,7 @@ impl Engine {
         let id = self.loop_domain_id(domain).await?;
         let due = self.loop_due(lp, domain, id, scope).await?;
         if matches!(scope, Scope::Agent { .. }) {
-            self.agent_take_refusal(lp, domain, id, due.items.is_empty(), force)
-                .await?;
+            self.agent_take_refusal(lp, domain, id, &due, force).await?;
         }
         let mut unshared_at_start = self.unshared_now(domain, scope).await?;
         // A claim of the evolve home an earlier run wrote and never shared
@@ -625,24 +648,30 @@ impl Engine {
     }
 
     /// Why an agent of the loops may not take the lease of `lp` on `domain`
-    /// now, when it may not: nothing is due (`nothing_due`), or the loop
-    /// waits after failed runs and `force` does not lift it. A lease another
-    /// run holds is left to the take, which refuses it as for anybody.
+    /// now, when it may not: nothing is due, or nothing changed since the
+    /// last run or the loop waits after failed runs and `force` does not
+    /// lift it. A lease another run holds is left to the take, which refuses
+    /// it as for anybody.
     async fn agent_take_refusal(
         &self,
         lp: Loop,
         domain: &str,
         id: DomainId,
-        nothing_due: bool,
+        due: &Due,
         force: bool,
     ) -> Result<()> {
-        if nothing_due {
+        if due.items.is_empty() {
             return Err(EngineError::Refused(format!(
                 "Nothing is due for the {lp} loop on '{domain}', so an agent takes no lease there. Ask automation_status which domains are due."
             )));
         }
         if force {
             return Ok(());
+        }
+        if due.unchanged {
+            return Err(EngineError::Refused(format!(
+                "Nothing changed for the {lp} loop on '{domain}' since its last run, so an agent takes no lease there. A person who starts the run by hand passes force to start it anyway."
+            )));
         }
         let runs = {
             let store = self.store.lock().await;
@@ -706,6 +735,7 @@ impl Engine {
                         summary: EXPIRED_SUMMARY.to_string(),
                         pr_url: old.pr_url.clone(),
                         left_items: Vec::new(),
+                        due_at_start: old.holder.due_at_start.clone(),
                     };
                     store
                         .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
@@ -836,6 +866,7 @@ impl Engine {
             summary: cap_summary(&report.summary, SUMMARY_MAX_BYTES).to_string(),
             pr_url: lease.pr_url.clone(),
             left_items,
+            due_at_start: lease.holder.due_at_start.clone(),
         };
         store
             .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
@@ -1569,7 +1600,8 @@ impl Engine {
     }
 
     /// [`Engine::loop_work`] less what a finished run among the last
-    /// [`RUNS_KEPT`] left for a person at the same version.
+    /// [`RUNS_KEPT`] left for a person at the same version, and whether
+    /// nothing changed since the last run ([`unchanged_since`]).
     async fn loop_due(&self, lp: Loop, domain: &str, id: DomainId, scope: &Scope) -> Result<Due> {
         let work = self.loop_work(lp, domain, scope).await?;
         let runs = self
@@ -1585,6 +1617,7 @@ impl Engine {
             .collect();
         Ok(Due {
             left: total - items.len(),
+            unchanged: unchanged_since(&runs, &items),
             items,
             judgment: work.judgment,
         })
@@ -1667,8 +1700,15 @@ impl Engine {
             (Loop::Reflect, Runs::Here, Some(_)) => self.next_stale(domain).await?,
             _ => None,
         };
+        // Nothing changed since the last done run: no run until something
+        // does. The counts stay, so a person still sees what waits.
+        let unchanged = running.is_none()
+            && !force
+            && backing_off.is_none()
+            && due.as_ref().is_some_and(|d| d.unchanged);
         let is_due = running.is_none()
             && (force || backing_off.is_none())
+            && !unchanged
             && due.as_ref().is_some_and(|d| !d.items.is_empty());
         // The trigger's delivery only where the MANIFEST turns it on.
         let delivery = if self.loop_trigger(domain, lp).await == crystalline_core::Trigger::Webhook
@@ -1690,6 +1730,7 @@ impl Engine {
             },
             "reason": match runs_on {
                 Runs::Nowhere(_) => Some(NOT_HOSTED_HERE.to_string()),
+                _ if unchanged => Some(NOTHING_CHANGED.to_string()),
                 _ => backing_off.map(backoff_reason),
             },
             "last_run": last_run.map(run_json),
@@ -2152,4 +2193,96 @@ fn lease_lost(lp: Loop, domain: &str) -> EngineError {
     EngineError::Refused(format!(
         "lease is not held: this run's {lp} lease of '{domain}' expired or another run took it"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(key: &str, version: &str) -> DueKey {
+        DueKey {
+            kind: "thread".to_string(),
+            key: key.to_string(),
+            version: version.to_string(),
+        }
+    }
+
+    fn due(keys: &[DueKey]) -> Vec<(DueKey, String)> {
+        keys.iter().map(|k| (k.clone(), String::new())).collect()
+    }
+
+    fn run(outcome: RunOutcome, due_at_start: Vec<DueKey>) -> AutomationRun {
+        AutomationRun {
+            started_at: "2026-12-08T10:00:00+00:00".to_string(),
+            ended_at: "2026-12-08T10:05:00+00:00".to_string(),
+            runner: "cli".to_string(),
+            account: None,
+            outcome: outcome.as_str().to_string(),
+            done: 0,
+            left: 0,
+            judgment_waiting: 0,
+            summary: String::new(),
+            pr_url: None,
+            left_items: Vec::new(),
+            due_at_start,
+        }
+    }
+
+    #[test]
+    fn the_same_due_set_as_the_last_done_run_is_unchanged() {
+        let a = key("thread:a", "v1");
+        let b = key("thread:b", "v1");
+        let runs = [run(RunOutcome::Done, vec![a.clone(), b.clone()])];
+        assert!(unchanged_since(&runs, &due(&[a.clone(), b])));
+        assert!(unchanged_since(&runs, &due(&[a])), "a subset is unchanged");
+    }
+
+    #[test]
+    fn a_moved_version_or_a_new_item_is_a_change() {
+        let a = key("thread:a", "v1");
+        let runs = [run(RunOutcome::Done, vec![a.clone()])];
+        assert!(!unchanged_since(&runs, &due(&[key("thread:a", "v2")])));
+        assert!(!unchanged_since(&runs, &due(&[a, key("thread:b", "v1")])));
+        assert!(!unchanged_since(&runs, &[]), "nothing due is no guard");
+    }
+
+    #[test]
+    fn only_a_done_run_counts_and_only_the_newest() {
+        let a = key("thread:a", "v1");
+        for outcome in [
+            RunOutcome::Failed,
+            RunOutcome::StoppedAtCap,
+            RunOutcome::Expired,
+            RunOutcome::NothingDue,
+        ] {
+            let runs = [run(outcome, vec![a.clone()])];
+            assert!(!unchanged_since(&runs, &due(&[a.clone()])), "{outcome:?}");
+        }
+        let runs = [
+            run(RunOutcome::Failed, vec![a.clone()]),
+            run(RunOutcome::Done, vec![a.clone()]),
+        ];
+        assert!(!unchanged_since(&runs, &due(&[a.clone()])));
+        assert!(!unchanged_since(&[], &due(&[a])), "no run yet");
+    }
+
+    #[test]
+    fn a_run_from_before_the_due_set_was_kept_guards_nothing() {
+        let old: AutomationRun = serde_json::from_value(json!({
+            "started_at": "2026-12-01T10:00:00+00:00",
+            "ended_at": "2026-12-01T10:05:00+00:00",
+            "runner": "cli",
+            "account": null,
+            "outcome": "done",
+            "done": 1,
+            "left": 0,
+            "judgment_waiting": 0,
+            "summary": "",
+            "pr_url": null,
+            "left_items": [],
+        }))
+        .unwrap();
+        assert!(old.due_at_start.is_empty());
+        assert!(!unchanged_since(&[old], &due(&[key("thread:a", "v1")])));
+    }
 }

@@ -2461,6 +2461,11 @@ pub struct AutomationRun {
     pub pr_url: Option<String>,
     /// The items left for a person, recorded only for a `done` run.
     pub left_items: Vec<DueKey>,
+    /// The loop's due items when the run took its lease, as the lease kept
+    /// them ([`LeaseHolder::due_at_start`]). A row written before 0.38.0
+    /// has none.
+    #[serde(default)]
+    pub due_at_start: Vec<DueKey>,
 }
 
 /// The rows of a file domain that the last complete walk did not see on

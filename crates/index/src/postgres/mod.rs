@@ -1049,6 +1049,11 @@ fn automation_run_of(r: &PgRow) -> Result<AutomationRun> {
         summary: cell_text(r, 8).unwrap_or_default(),
         pr_url: cell_text(r, 9),
         left_items: serde_json::from_str(&cell_text(r, 10).unwrap_or_default())?,
+        // An empty cell reads as no due set, like a row from before it.
+        due_at_start: match cell_text(r, 11).filter(|t| !t.is_empty()) {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Vec::new(),
+        },
     })
 }
 
@@ -3715,7 +3720,7 @@ impl ReadStore for PostgresStore {
         let mut conn = self.acquire().await?;
         let rows = sqlx::query(
             "SELECT started_at, ended_at, runner, account, outcome, done, \"left\", \
-             judgment_waiting, summary, pr_url, left_items FROM automation_run \
+             judgment_waiting, summary, pr_url, left_items, due_at_start FROM automation_run \
              WHERE domain_id=$1 AND loop_kind=$2 ORDER BY id DESC LIMIT $3",
         )
         .bind(domain.0)
@@ -5372,8 +5377,9 @@ impl Store for PostgresStore {
         let c = conn.as_mut();
         sqlx::query(
             "INSERT INTO automation_run(domain_id, loop_kind, started_at, ended_at, runner, \
-             account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items) \
-             VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+             account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items, \
+                 due_at_start) \
+             VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
         )
         .bind(domain.0)
         .bind(loop_kind)
@@ -5388,6 +5394,7 @@ impl Store for PostgresStore {
         .bind(&run.summary)
         .bind(run.pr_url.as_deref())
         .bind(serde_json::to_string(&run.left_items)?)
+        .bind(serde_json::to_string(&run.due_at_start)?)
         .execute(&mut *c)
         .await
         .map_err(IndexError::from)?;
