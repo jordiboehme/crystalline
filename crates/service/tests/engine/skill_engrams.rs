@@ -811,6 +811,38 @@ async fn replacing_a_file_counts_its_new_size_only() {
     assert_eq!(read_file(&dir, "assets/skills/big/one.txt"), other);
 }
 
+/// A replaced file is not counted twice: 8 MiB and 7 MiB, then the 7 MiB
+/// file grows to 8 MiB, which is 16 MiB and allowed (23 MiB if its old size
+/// still counted).
+#[tokio::test]
+async fn a_replacement_that_grows_counts_its_old_size_out() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    for (name, len) in [("one", 8 * MIB), ("two", 7 * MIB)] {
+        engine
+            .upload_attachment(
+                &upload(
+                    &format!("assets/skills/big/{name}.txt"),
+                    &"a".repeat(len),
+                    false,
+                ),
+                &Scope::Unrestricted,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let grown = "c".repeat(8 * MIB);
+    engine
+        .upload_attachment(
+            &upload("assets/skills/big/two.txt", &grown, true),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(read_file(&dir, "assets/skills/big/two.txt"), grown);
+}
+
 #[tokio::test]
 async fn an_upload_into_a_skill_folder_names_the_version_to_raise() {
     let (_tmp, engine, _dir, _scratch) = fixture().await;
