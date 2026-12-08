@@ -282,7 +282,7 @@ use rmcp::model::{
     PaginatedRequestParams, ProgressNotificationParam, PromptMessage, ProtocolVersion,
     ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
     ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role,
-    ServerCapabilities, ServerConfig, SubscriptionFilter, Tool,
+    ServerCapabilities, ServerConfig, Skill, SubscriptionFilter, Tool,
 };
 use rmcp::service::{RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler, prompt, prompt_router, tool, tool_handler, tool_router};
@@ -5973,6 +5973,78 @@ impl McpServer {
         .map_err(to_error)
     }
 
+    /// The one skill a single read names, under the rules every skill read
+    /// shares: `skills/get`, `resources/read` of a `skill://` file and
+    /// `resources/directory/read`. In order: the agent gate (a built-in
+    /// skips it, being static public copy), the refusal while `skills.serve`
+    /// is off, the caller's read limit around [`Engine::served_skill`]
+    /// (visibility and the domain's decision), `canonical` (the spelling the
+    /// caller sent is the one the list announced) and [`servable`] (a skill
+    /// `skills/list` leaves out is unknown here too). Every refusal is the
+    /// one unknown-skill error for `uri`, so a hidden domain reads like a
+    /// missing one. Returns the skill and its wire form.
+    async fn served_skill_for(
+        &self,
+        context: &RequestContext<RoleServer>,
+        uri: &str,
+        prefix: &str,
+        name: &str,
+        canonical: impl FnOnce(&ServedSkill) -> bool,
+    ) -> Result<(ServedSkill, Skill), ErrorData> {
+        let leases = self.leases_of(context).await;
+        if prefix != BUILT_IN_SKILL_PREFIX {
+            self.agent_read_refusal(context, &leases)?;
+        }
+        // Only a direct call gets here with the extension off on the skills
+        // methods (rmcp answers method not found on the wire); `resources/read`
+        // stays declared, so there this is the one refusal rmcp does not make.
+        if refused_while_off(self.engine.skills_serve(), &self.gate, prefix) {
+            return Err(unknown_skill(uri));
+        }
+        let limit = self.read_limit(context, &leases).await;
+        let scope = self.scope_of(context);
+        let skill =
+            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
+                limit,
+                self.engine.served_skill(&scope, prefix, name),
+            ))
+            .await
+            .map_err(to_error)?;
+        let Some(skill) = skill.filter(canonical) else {
+            return Err(unknown_skill(uri));
+        };
+        match servable(&skill) {
+            Some(wire) => Ok((skill, wire)),
+            None => Err(unknown_skill(uri)),
+        }
+    }
+
+    /// `resources/read` of one `skill://` file (not the legacy alias): the
+    /// file's bytes as [`skill_contents`] gives them, read through
+    /// [`McpServer::served_skill_for`]. Only the canonical spelling of a file
+    /// the skill carries answers. A built-in is cached public, a domain
+    /// skill's file private.
+    async fn read_skill_file(
+        &self,
+        uri: &str,
+        (prefix, name, path): (String, String, String),
+        context: &RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let (skill, _) = self
+            .served_skill_for(context, uri, &prefix, &name, |skill| {
+                skill.file(&path).is_some() && skill.file_uri(&path) == uri
+            })
+            .await?;
+        let Some(file) = skill.file(&path) else {
+            return Err(unknown_skill(uri));
+        };
+        Ok(
+            ReadResourceResult::new(vec![skill_contents(uri, &file.path, &file.bytes)])
+                .with_cache_hints_as(context, skill_cache_scope(&skill))
+                .into(),
+        )
+    }
+
     /// [`ServerHandler::read_resource`] inside the request's read limit.
     async fn read_resource_limited(
         &self,
@@ -5984,39 +6056,6 @@ impl McpServer {
                 ResourceContents::text(asset.content, &request.uri).with_mime_type(SKILL_MIME_TYPE),
             ])
             .with_cache_hints(&context)
-            .into());
-        }
-        if let Some((prefix, name, path)) = parse_skill_uri(&request.uri) {
-            // With `skills.serve` off no domain skill is reachable, and the
-            // resources capability stays declared, so this read is the one
-            // path rmcp does not close.
-            if refused_while_off(self.engine.skills_serve(), &self.gate, &prefix) {
-                return Err(unknown_skill(&request.uri));
-            }
-            // `served_skill` applies the caller's visibility and the
-            // domain's decision; a hidden domain reads as a missing one.
-            let scope = self.scope_of(&context);
-            let skill = self
-                .engine
-                .served_skill(&scope, &prefix, &name)
-                .await
-                .map_err(to_error)?;
-            let Some(skill) = skill else {
-                return Err(unknown_skill(&request.uri));
-            };
-            // Only the canonical spelling: the uri `skills/list` announced.
-            let Some(file) = skill
-                .file(&path)
-                .filter(|_| skill.file_uri(&path) == request.uri)
-            else {
-                return Err(unknown_skill(&request.uri));
-            };
-            return Ok(ReadResourceResult::new(vec![skill_contents(
-                &request.uri,
-                &file.path,
-                &file.bytes,
-            )])
-            .with_cache_hints_as(&context, skill_cache_scope(&skill))
             .into());
         }
         if let Some(url) = CrystallineUrl::parse(&request.uri) {
@@ -6782,36 +6821,10 @@ impl ServerHandler for McpServer {
         if file != "SKILL.md" {
             return Err(unknown_skill(&uri));
         }
-        let leases = self.leases_of(&context).await;
-        if prefix != BUILT_IN_SKILL_PREFIX {
-            self.agent_read_refusal(&context, &leases)?;
-        }
-        // Only a direct call gets here with the extension off (rmcp answers
-        // method not found on the wire); it reaches no domain skill either.
-        if refused_while_off(self.engine.skills_serve(), &self.gate, &prefix) {
-            return Err(unknown_skill(&uri));
-        }
-        let limit = self.read_limit(&context, &leases).await;
-        let scope = self.scope_of(&context);
-        let skill =
-            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
-                limit,
-                self.engine.served_skill(&scope, &prefix, &name),
-            ))
-            .await
-            .map_err(to_error)?;
-        // The same rule `skills/list` serves by ([`servable`]): a skill the
-        // list leaves out is unknown here too, never an internal error.
-        match skill
-            .filter(|skill| skill.uri() == uri)
-            .as_ref()
-            .and_then(servable)
-        {
-            Some(skill) => {
-                Ok(GetSkillResult::new(skill).with_cache_hints_as(&context, CacheScope::Private))
-            }
-            None => Err(unknown_skill(&uri)),
-        }
+        let (_, skill) = self
+            .served_skill_for(&context, &uri, &prefix, &name, |skill| skill.uri() == uri)
+            .await?;
+        Ok(GetSkillResult::new(skill).with_cache_hints_as(&context, CacheScope::Private))
     }
 
     /// `resources/directory/read`: the direct children of a skill folder,
@@ -6829,25 +6842,9 @@ impl ServerHandler for McpServer {
         let Some((prefix, name, dir)) = parse_skill_dir_uri(&uri) else {
             return Err(not_a_skill_directory(&uri));
         };
-        let leases = self.leases_of(&context).await;
-        if prefix != BUILT_IN_SKILL_PREFIX {
-            self.agent_read_refusal(&context, &leases)?;
-        }
-        if refused_while_off(self.engine.skills_serve(), &self.gate, &prefix) {
-            return Err(unknown_skill(&uri));
-        }
-        let limit = self.read_limit(&context, &leases).await;
-        let scope = self.scope_of(&context);
-        let skill =
-            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
-                limit,
-                self.engine.served_skill(&scope, &prefix, &name),
-            ))
-            .await
-            .map_err(to_error)?;
-        let Some(skill) = skill.filter(|s| servable(s).is_some()) else {
-            return Err(unknown_skill(&uri));
-        };
+        let (skill, _) = self
+            .served_skill_for(&context, &uri, &prefix, &name, |_| true)
+            .await?;
         // Only the canonical spelling, with or without a trailing slash.
         if skill.directory_uri(&dir) != uri.strip_suffix('/').unwrap_or(&uri) {
             return Err(not_a_skill_directory(&uri));
@@ -6887,8 +6884,14 @@ impl ServerHandler for McpServer {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        // An agent reads a built-in skill at any time and anything else,
-        // a domain skill included, only during a run of its loop.
+        // A `skill://` file goes through the one skill read every skill
+        // method shares, which applies the agent gate and the read limit
+        // itself. The legacy alias is answered below.
+        if let Some(parts) = parse_skill_uri(&request.uri) {
+            return self.read_skill_file(&request.uri, parts, &context).await;
+        }
+        // An agent reads a built-in skill at any time and anything else
+        // only during a run of its loop.
         let leases = self.leases_of(&context).await;
         if !is_built_in_skill_uri(&request.uri) {
             self.agent_read_refusal(&context, &leases)?;

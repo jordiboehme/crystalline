@@ -64,7 +64,7 @@ pub(crate) fn skills_extension_on(skills_serve: SkillsServe, gate: &HarnessGate)
 }
 
 /// The wire form of `s` when the protocol's validator accepts it, else
-/// `None` with a warning. The one rule both skill methods serve by: a skill
+/// `None` with a warning (logged once). The one rule both skill methods serve by: a skill
 /// `skills/list` leaves out is a skill `skills/get` does not know, because
 /// rmcp validates every answer again and turns a refused entry into an
 /// internal error for the caller.
@@ -73,7 +73,10 @@ pub(crate) fn servable(s: &ServedSkill) -> Option<Skill> {
     match skill.validate() {
         Ok(()) => Some(skill),
         Err(e) => {
-            tracing::warn!(uri = %skill.uri, "skill not served: {e}");
+            crystalline_engine::warn_once::warn_once(&format!(
+                "skill {} not served: {e}",
+                skill.uri
+            ));
             None
         }
     }
@@ -111,7 +114,10 @@ fn listed(skills: &[ServedSkill]) -> Vec<(usize, Skill)> {
             continue;
         };
         if !seen.insert(skill.uri.clone()) {
-            tracing::warn!(uri = %skill.uri, "skill listed twice; the first one is kept");
+            crystalline_engine::warn_once::warn_once(&format!(
+                "skill {} listed twice; the first one is kept",
+                skill.uri
+            ));
             continue;
         }
         listed.push((i, skill));
