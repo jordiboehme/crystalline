@@ -108,7 +108,7 @@ pub(crate) fn root_relative_into_assets(target: &str) -> bool {
 
 /// Whether a relative link target in the engram at the domain-relative
 /// `from_path` names a file under the reserved `assets/` folder: written
-/// from the domain root ([`root_relative_into_assets`]), or landing there
+/// from the domain root (`root_relative_into_assets`), or landing there
 /// once resolved against the engram's folder (`../assets/x.md` from
 /// `notes/a.md`). An engram never lives there, so a markdown file such a
 /// link names is a file, never a note. A link that climbs into a folder
