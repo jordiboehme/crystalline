@@ -11810,6 +11810,17 @@ struct MoveLinker {
     path: String,
 }
 
+/// What a cross-domain move does with the folder of the skill engram it
+/// moves ([`Engine::skill_files_to_carry`]).
+#[derive(Debug)]
+enum SkillCarry {
+    /// The folder is the engram's: these files travel, each at its path.
+    Folder(Vec<String>),
+    /// The folder `assets/skills/<folder>/` is not the engram's, so none of
+    /// its files travel, not even linked ones; `warning` says why.
+    Kept { folder: String, warning: String },
+}
+
 /// One attachment a cross-domain move takes along with its engram. Built by
 /// [`Engine::plan_attachment_carry`] and acted on by
 /// [`Engine::carry_attachments`].

@@ -1510,9 +1510,7 @@ impl Engine {
             EngineError::Invalid(format!("{key} cannot be removed: a skill engram needs one"))
         })?;
         if key == "name" && !crystalline_core::served_skill::is_valid_skill_name(value) {
-            return Err(EngineError::Invalid(format!(
-                "skill name `{value}` is not valid: use lowercase letters, digits and single hyphens, at most 64 characters"
-            )));
+            return Err(super::skill_engrams::invalid_skill_name(value));
         }
         Ok(set_frontmatter_field(source, key, value))
     }

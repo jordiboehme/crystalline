@@ -2603,3 +2603,178 @@ async fn a_restore_with_an_invalid_name_lands_and_keeps_the_files() {
     assert!(findings.iter().any(|f| f["code"] == "K002"), "{receipt}");
     assert!(dir.join("assets/skills/n/run.sh").exists());
 }
+
+// --- final fix wave: names in any letter case, the delete cascade lock ------
+
+/// A create of a skill engram whose name is not a valid skill name is
+/// refused with the message a rename and `set_frontmatter` give.
+#[tokio::test]
+async fn a_new_skill_with_an_invalid_name_is_refused() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let refused = engine
+        .write_engram(&full("Upper", "Foo"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    assert_eq!(
+        message(&refused),
+        "skill name `Foo` is not valid: use lowercase letters, digits and single hyphens, at most 64 characters"
+    );
+    assert!(!dir.join("agent-skills/upper.md").exists());
+}
+
+/// A domain with skill `foo` (whose body links its `run.sh`) at
+/// `agent-skills/foo.md` and a skill engram named `Foo` at
+/// `agent-skills/upper.md`, both written by sync, with
+/// `assets/skills/foo/run.sh` on disk. `ops` is a second domain.
+async fn foo_and_upper_foo() -> (
+    tempfile::TempDir,
+    Arc<Engine>,
+    std::path::PathBuf,
+    crate::support::ScratchStateDir,
+) {
+    fixture_in(None, false, true, |_, dir| {
+        std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+        std::fs::write(
+            dir.join("agent-skills/foo.md"),
+            skill_text("foo", "name: foo\ndescription: Foo.\nversion: 1.0.0\n")
+                .replace("Steps.", "Run [it](../assets/skills/foo/run.sh)."),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("agent-skills/upper.md"),
+            skill_text("upper", "name: Foo\ndescription: Upper.\nversion: 1.0.0\n"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("assets/skills/foo")).unwrap();
+        std::fs::write(dir.join("assets/skills/foo/run.sh"), RUN).unwrap();
+    })
+    .await
+}
+
+#[tokio::test]
+async fn deleting_a_skill_named_foo_in_another_case_leaves_the_files_of_foo() {
+    let (_tmp, engine, dir, _scratch) = foo_and_upper_foo().await;
+    let receipt = engine.delete_engram(&delete("upper")).await.unwrap();
+    assert!(receipt.get("skill_files_deleted").is_none(), "{receipt}");
+    assert!(receipt.get("skill_notice").is_none(), "{receipt}");
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/foo/run.sh"]);
+    assert!(dir.join("assets/skills/foo/run.sh").exists());
+}
+
+#[tokio::test]
+async fn renaming_a_skill_named_foo_in_another_case_leaves_the_files_of_foo() {
+    let (_tmp, engine, dir, _scratch) = foo_and_upper_foo().await;
+    let receipt = engine
+        .edit_engram(&set_key("upper", "name", "bar"))
+        .await
+        .unwrap();
+    assert!(receipt.get("skill_files_moved").is_none(), "{receipt}");
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/foo/run.sh"]);
+    assert!(dir.join("assets/skills/foo/run.sh").exists());
+    assert!(!dir.join("assets/skills/bar").exists());
+}
+
+#[tokio::test]
+async fn a_cross_domain_move_of_a_skill_named_foo_in_another_case_carries_nothing_of_foo() {
+    let (_tmp, engine, dir, _scratch) = foo_and_upper_foo().await;
+    let receipt = engine
+        .move_engram(
+            &move_to("upper", "agent-skills/upper.md", Some("ops")),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["cross_domain"], true, "{receipt}");
+    assert!(receipt.get("files_carried").is_none(), "{receipt}");
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/foo/run.sh"]);
+    assert!(listed(&engine, "ops").await.is_empty());
+    assert!(dir.join("assets/skills/foo/run.sh").exists());
+}
+
+/// Two skill engrams named `n` (from a merge) and an unlinked file in
+/// their folder: a cross-domain move of one carries no file, since the
+/// folder is still the other's, and the receipt says so.
+#[tokio::test]
+async fn a_cross_domain_move_leaves_the_folder_while_another_skill_has_the_name() {
+    let (_tmp, engine, dir, _scratch) = fixture_in(None, false, true, |_, dir| {
+        std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+        for title in ["first", "second"] {
+            std::fs::write(
+                dir.join(format!("agent-skills/{title}.md")),
+                skill_text(title, "name: n\ndescription: The n skill.\nversion: 1.0.0\n"),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(dir.join("assets/skills/n")).unwrap();
+        std::fs::write(dir.join("assets/skills/n/run.sh"), RUN).unwrap();
+    })
+    .await;
+    let receipt = engine
+        .move_engram(
+            &move_to("first", "agent-skills/first.md", Some("ops")),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert!(receipt.get("files_carried").is_none(), "{receipt}");
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/n/run.sh"]);
+    assert!(listed(&engine, "ops").await.is_empty());
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+    let warnings = receipt["attachment_warnings"].to_string();
+    assert!(
+        warnings.contains("agent-skills/second.md") && warnings.contains("assets/skills/n/"),
+        "{receipt}"
+    );
+}
+
+/// An edit that turns a skill engram into another type leaves its folder
+/// where it is and says so.
+#[tokio::test]
+async fn a_retype_away_from_skill_says_the_files_stay() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    let receipt = engine
+        .edit_engram(&find_replace("n", "type: skill", "type: engram"))
+        .await
+        .unwrap();
+    assert_eq!(
+        receipt["skill_notice"],
+        "this engram is no skill any more: the files under assets/skills/n/ stay where they are and no longer belong to it"
+    );
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+}
+
+/// The delete cascade checks who owns the folder and deletes under the
+/// domain's skill name lock: a new skill of the name created inside that
+/// window waits, so the file it uploads is never deleted with the old ones.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_skill_created_during_a_delete_cascade_keeps_its_file() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    let (entered, release) = engine.hold_next_skill_check_until();
+    let deleted = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.delete_engram(&delete("n")).await }
+    });
+    entered.notified().await;
+    let created = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            engine.write_engram(&full("Again", "n")).await?;
+            engine
+                .attachment_write("eng", "assets/skills/n/new.sh", b"new\n".to_vec())
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    release.notify_one();
+    let receipt = deleted.await.unwrap().unwrap();
+    created.await.unwrap().unwrap();
+    assert!(
+        !paths_of(&receipt, "skill_files_deleted").contains(&"assets/skills/n/new.sh".to_string()),
+        "{receipt}"
+    );
+    assert!(dir.join("assets/skills/n/new.sh").exists());
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/n/new.sh"]);
+}

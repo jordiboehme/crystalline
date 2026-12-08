@@ -768,7 +768,7 @@ impl Engine {
             // renamed at the destination changes the very text being written:
             // the engram lands already pointing at the name its file took.
             (carried, attachment_warnings) = self
-                .plan_attachment_carry(&src, &dest_domain, &content)
+                .plan_attachment_carry(&view, &src, &dest_domain, &content, scope)
                 .await;
             let renames: BTreeMap<String, String> = carried
                 .iter()

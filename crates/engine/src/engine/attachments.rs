@@ -524,21 +524,35 @@ impl Engine {
     /// daemon's trace.
     pub(super) async fn plan_attachment_carry(
         &self,
+        view: &DomainView<'_>,
         src: &EngramDescriptor,
         dest_domain: &str,
         content: &str,
+        scope: &crate::scope::Scope,
     ) -> (Vec<AttachmentCarry>, Vec<String>) {
         let mut candidates = referenced_asset_paths(content);
+        let mut warnings: Vec<String> = Vec::new();
         // A skill engram owns its whole folder, so every file in it travels,
         // linked or not, and each keeps its exact path: the skill's links and
-        // its served files name them there.
-        let skill_files = self.skill_files_to_carry(src, content).await;
+        // its served files name them there. A folder the engram does not own
+        // (another skill keeps it, or the name is not a skill name) stays
+        // whole, even the files the engram links.
+        let skill_files = match self.skill_files_to_carry(view, src, content, scope).await {
+            SkillCarry::Folder(files) => files,
+            SkillCarry::Kept { folder, warning } => {
+                candidates.retain(|path| {
+                    crystalline_core::skill_engram::skill_name_of_asset(path).as_deref()
+                        != Some(folder.as_str())
+                });
+                warnings.push(warning);
+                Vec::new()
+            }
+        };
         candidates.retain(|path| !skill_files.contains(path));
         candidates.extend(skill_files.iter().cloned());
         if candidates.is_empty() {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), warnings);
         }
-        let mut warnings: Vec<String> = Vec::new();
 
         // The bytes are read and dropped here: what the plan needs is the
         // sha256, and the read is what makes the row's sha describe the file
@@ -599,32 +613,68 @@ impl Engine {
     /// Every file under the folder of the skill engram whose text is
     /// `content`, as the source domain holds them: empty for an engram that
     /// is not a named skill. A cross-domain move is refused in review mode,
-    /// so the folder is read as the domain holds it.
-    async fn skill_files_to_carry(&self, src: &EngramDescriptor, content: &str) -> Vec<String> {
+    /// so the folder is read as the domain holds it. The folder stays
+    /// ([`SkillCarry::Kept`]) when it is not the engram's: its name is not a
+    /// skill name (`Foo` would read the folder of skill `foo`), or another
+    /// skill in `view` keeps it ([`Engine::skill_folder_keeper`]), or that
+    /// could not be read.
+    async fn skill_files_to_carry(
+        &self,
+        view: &DomainView<'_>,
+        src: &EngramDescriptor,
+        content: &str,
+        scope: &crate::scope::Scope,
+    ) -> SkillCarry {
         let Some(name) =
             crystalline_core::skill_engram::SkillEngram::from_source(&src.path, content)
                 .and_then(|skill| skill.name)
                 .map(|name| name.trim().to_string())
                 .filter(|name| !name.is_empty())
         else {
-            return Vec::new();
+            return SkillCarry::Folder(Vec::new());
         };
-        match self.attachment_list(&src.domain).await {
-            Ok(rows) => rows
-                .into_iter()
-                .filter(|row| {
-                    crystalline_core::skill_engram::skill_name_of_asset(&row.path)
-                        .is_some_and(|owner| owner.eq_ignore_ascii_case(&name))
-                })
-                .map(|row| row.path)
-                .collect(),
+        let rows = match self.attachment_list(&src.domain).await {
+            Ok(rows) => rows,
             Err(e) => {
                 tracing::warn!(
                     "the files of skill '{name}' in '{}' could not be listed for the move: {e}",
                     src.domain
                 );
-                Vec::new()
+                return SkillCarry::Folder(Vec::new());
             }
+        };
+        let folder = name.to_ascii_lowercase();
+        let files: Vec<String> = rows
+            .into_iter()
+            .filter(|row| {
+                crystalline_core::skill_engram::skill_name_of_asset(&row.path).as_deref()
+                    == Some(folder.as_str())
+            })
+            .map(|row| row.path)
+            .collect();
+        if files.is_empty() {
+            return SkillCarry::Folder(files);
+        }
+        let dir = crystalline_core::skill_engram::skill_asset_dir(&folder);
+        let kept = |why: String| SkillCarry::Kept {
+            warning: format!(
+                "the files under {dir} stay in domain '{}': {why}",
+                src.domain
+            ),
+            folder: folder.clone(),
+        };
+        if !crystalline_core::served_skill::is_valid_skill_name(&name) {
+            return kept(format!(
+                "`{name}` is not a valid skill name, so the folder is not this skill's"
+            ));
+        }
+        match self
+            .skill_folder_keeper(view, &src.path, &name, scope)
+            .await
+        {
+            Ok(None) => SkillCarry::Folder(files),
+            Ok(Some(keeper)) => kept(format!("{keeper} still has the name `{name}`")),
+            Err(e) => kept(format!("who else keeps the folder could not be read ({e})")),
         }
     }
 

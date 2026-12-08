@@ -149,6 +149,14 @@ pub(crate) fn provisioned_skill_refusal(folder: &str) -> EngineError {
     ))
 }
 
+/// The refusal for a skill name that is not a valid skill name: a create, a
+/// rename and `set_frontmatter` all answer with it.
+pub(crate) fn invalid_skill_name(name: &str) -> EngineError {
+    EngineError::Invalid(format!(
+        "skill name `{name}` is not valid: use lowercase letters, digits and single hyphens, at most 64 characters"
+    ))
+}
+
 /// Whether `text` is a skill engram: it parses and its type is `skill`.
 pub(crate) fn is_skill_text(text: &str) -> bool {
     parse_engram(text).is_ok_and(|engram| engram.frontmatter.engram_type.trim() == SKILL_TYPE)
@@ -215,6 +223,15 @@ impl SkillWriteFacts {
                     "{}; {fix}, or write the engram with another type",
                     missing.join("; ")
                 )));
+            }
+            // A new skill's files live in the folder of its name, so a
+            // name that is not a skill name is refused, as a rename's is.
+            // An edit of a skill that has one (from a merge, a sync or a
+            // room) only notes it.
+            if let Some(name) = new_name
+                && !is_valid_skill_name(name)
+            {
+                return Err(invalid_skill_name(name));
             }
         }
         // A name is checked when the write gives it: a skill that came in
@@ -295,9 +312,7 @@ impl SkillWriteFacts {
             // The folder a rename moves the files into is named after the
             // skill, so a name that is not a skill name has no folder.
             if !is_valid_skill_name(new) {
-                return Err(EngineError::Invalid(format!(
-                    "skill name `{new}` is not valid: use lowercase letters, digits and single hyphens, at most 64 characters"
-                )));
+                return Err(invalid_skill_name(new));
             }
             // Files under the new name are refused only when they would mix
             // with the skill's own. A folder this engram links into holds its
@@ -325,7 +340,13 @@ impl SkillWriteFacts {
                     )));
                 }
             }
-            if let Some(parts) = crystalline_core::frontmatter::split_frontmatter(&prepared.text) {
+            // An old name that is not a skill name has no folder of its own
+            // (`Foo` would read the folder of skill `foo`), so its links stay
+            // and its rename moves no file.
+            if is_valid_skill_name(old)
+                && let Some(parts) =
+                    crystalline_core::frontmatter::split_frontmatter(&prepared.text)
+            {
                 let body = rewrite_skill_folder_links(parts.body, &self.rel, old, new);
                 prepared.text = format!("{}{}{}{body}", parts.open, parts.yaml, parts.close);
             }
@@ -354,6 +375,18 @@ pub(crate) fn note_skill_write(
     prepared: &PreparedSkillWrite,
 ) {
     let Some(skill) = SkillEngram::from_source("", after) else {
+        // A skill that stopped being one leaves its folder with no owner:
+        // the files stay, and the receipt says so.
+        if let Some(name) = before
+            .and_then(|b| SkillEngram::from_source("", b))
+            .and_then(|b| present(b.name.as_ref()).map(str::to_string))
+            .filter(|name| is_valid_skill_name(name))
+        {
+            receipt["skill_notice"] = json!(format!(
+                "this engram is no skill any more: the files under {} stay where they are and no longer belong to it",
+                skill_asset_dir(&name)
+            ));
+        }
         return;
     };
     let findings: Vec<Value> = skill
@@ -439,8 +472,8 @@ impl Engine {
     /// every skill write that can take a name or grow a skill folder: the
     /// create, the edit and the save of a skill engram (a rename moves the
     /// folder under it too), a restore by the verb, a cross-domain move of a
-    /// skill engram (the destination's lock) and an upload into
-    /// `assets/skills/`. Two writers then cannot both find a name free, and
+    /// skill engram (the destination's lock), an upload into
+    /// `assets/skills/` and the delete cascade of a skill's files. Two writers then cannot both find a name free, and
     /// two uploads cannot both find a skill under its limits. One lock per
     /// domain name, short: it is let go before the skill list is announced.
     ///
@@ -1131,6 +1164,12 @@ impl Engine {
                 "skill name `{new}` is not valid, so its files have no folder to move to"
             )));
         }
+        // `Foo` would read the folder of skill `foo`, which is not its own.
+        if !is_valid_skill_name(old) {
+            return Err(EngineError::Invalid(format!(
+                "skill name `{old}` is not valid, so it has no folder to move"
+            )));
+        }
         let to_dir = skill_asset_dir(new);
         let mut files = SkillFiles::default();
         let rows = view.attachments().await?;
@@ -1174,12 +1213,50 @@ impl Engine {
         Ok(files)
     }
 
+    /// Who else keeps the folder of the skill `name` in `view`, besides the
+    /// engram at `except_path`: another skill of the name, in any letter
+    /// case ([`Engine::skill_names_besides`]), or a skill engram that links
+    /// into the folder ([`Engine::skill_folder_linkers`]). Named as a
+    /// receipt names it: an engram's path in backticks, a folder skill in
+    /// words. `None` when nobody does.
+    pub(crate) async fn skill_folder_keeper(
+        &self,
+        view: &DomainView<'_>,
+        except_path: &str,
+        name: &str,
+        scope: &Scope,
+    ) -> Result<Option<String>> {
+        let named = self
+            .skill_names_besides(view, except_path, scope)
+            .await?
+            .into_iter()
+            .find(|(other, _)| other.eq_ignore_ascii_case(name))
+            .map(|(_, at)| at);
+        let keeper = match named {
+            Some(at) => Some(at),
+            None => self
+                .skill_folder_linkers(view, except_path)
+                .await?
+                .into_iter()
+                .find(|(folder, _)| folder.eq_ignore_ascii_case(name))
+                .map(|(_, at)| at),
+        };
+        Ok(keeper.map(|at| {
+            if at.ends_with(".md") {
+                format!("skill engram `{at}`")
+            } else {
+                at
+            }
+        }))
+    }
+
     /// After the delete of a skill engram whose text was `deleted_text` at
     /// `deleted_path`: delete every file `view` shows under its
-    /// `assets/skills/<name>/`, unless another skill `view` shows still has
-    /// the name ([`Engine::skill_names_besides`]) or another skill engram
-    /// links into the folder ([`Engine::skill_folder_linkers`]). `None` when the text is
-    /// not a named skill or the name is still held. In review mode each
+    /// `assets/skills/<name>/`, unless another skill `view` shows still keeps
+    /// the folder ([`Engine::skill_folder_keeper`]). `None` when the text is
+    /// not a named skill, its name is not a valid skill name (so no folder is
+    /// its own) or the folder is still kept. Call it under the domain's skill
+    /// name lock, as [`Engine::finish_skill_delete`] does. In review mode each
     /// deletion is a tombstone in the author's draft. No file tells the
     /// skill list subscribers; the caller does that once.
     pub(crate) async fn cascade_skill_files(
@@ -1196,17 +1273,19 @@ impl Engine {
         let Some(name) = present(skill.name.as_ref()).map(str::to_string) else {
             return Ok(None);
         };
+        // A name that is not a skill name owns no folder: `Foo` would read
+        // the folder of skill `foo`.
+        if !is_valid_skill_name(&name) {
+            return Ok(None);
+        }
         if self
-            .skill_names_besides(view, deleted_path, scope)
+            .skill_folder_keeper(view, deleted_path, &name, scope)
             .await?
-            .contains_key(&name)
-            || self
-                .skill_folder_linkers(view, deleted_path)
-                .await?
-                .contains_key(&name)
+            .is_some()
         {
             return Ok(None);
         }
+        self.take_skill_check_hold().await;
         let mut files = SkillFiles::default();
         let rows = view.attachments().await?;
         // The spelling of the folder serving reads; on a clash every
@@ -1294,10 +1373,22 @@ impl Engine {
         receipt: &mut Value,
         label: Option<String>,
     ) {
+        // A name that is not a skill name owns no folder: `Foo` would read
+        // the folder of skill `foo`, so nothing moves.
+        if !is_valid_skill_name(old) {
+            receipt["skill_notice"] = json!(format!(
+                "no file moved: `{old}` is not a valid skill name, so no folder under assets/skills/ was this skill's"
+            ));
+            return;
+        }
         let keeper = match self.skill_engrams_in(view).await {
             Ok(skills) => skills
                 .into_iter()
-                .find(|(desc, skill)| desc.path != rel && present(skill.name.as_ref()) == Some(old))
+                .find(|(desc, skill)| {
+                    desc.path != rel
+                        && present(skill.name.as_ref())
+                            .is_some_and(|name| name.eq_ignore_ascii_case(old))
+                })
                 .map(|(desc, _)| desc.path),
             Err(e) => {
                 SkillFiles {
@@ -1327,7 +1418,9 @@ impl Engine {
     /// The tail of a landed delete of `desc`, whose stored text was
     /// `deleted_text`: [`Engine::cascade_skill_files`], said on `receipt`.
     /// Nothing for an engram the index does not call a skill. Best effort,
-    /// like [`Engine::finish_skill_write`], and called the same way.
+    /// like [`Engine::finish_skill_write`], and called the same way: with no
+    /// lock held, since it takes the domain's skill name lock around the
+    /// cascade and lets it go before the announcement.
     pub(crate) async fn finish_skill_delete(
         &self,
         view: &DomainView<'_>,
@@ -1343,10 +1436,16 @@ impl Engine {
         if !is_skill_text(text) {
             return;
         }
-        match self
+        // The cascade decides who owns the folder and then deletes, so it
+        // holds the domain's skill name lock across both: a new skill of the
+        // name, or an upload into its folder, waits until it is done. No
+        // file or draft lock is held here (lock order: this lock first).
+        let name_guard = self.skill_name_guard(view.domain()).await;
+        let cascaded = self
             .cascade_skill_files(view, text, &desc.path, label, scope)
-            .await
-        {
+            .await;
+        drop(name_guard);
+        match cascaded {
             Ok(Some((name, files))) => {
                 files.note(receipt);
                 if !files.deleted.is_empty() {
@@ -1403,7 +1502,8 @@ impl Engine {
         let named = self
             .skill_names_besides(dest, "", scope)
             .await?
-            .contains_key(name);
+            .keys()
+            .any(|other| other.eq_ignore_ascii_case(name));
         if named
             || dest
                 .attachments()
