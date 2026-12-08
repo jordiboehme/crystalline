@@ -2990,6 +2990,11 @@ pub trait ReadStore: Send + Sync {
     /// it and the files on disk decide what is pending.
     async fn has_engram_rows(&self, domain: DomainId) -> Result<bool>;
 
+    /// Whether the domain named `domain` has a base engram row of type
+    /// `engram_type`. One `LIMIT 1` probe that stops at the first row, for a
+    /// caller that only asks whether a domain holds such an engram at all.
+    async fn has_engram_of_type(&self, domain: &str, engram_type: &str) -> Result<bool>;
+
     /// Whether the domain's Reflection has any row: a page, the pact or a
     /// file under `reflections/assets/`. Two `LIMIT 1` seeks, never a
     /// listing, so the check after every change under `reflections/` costs

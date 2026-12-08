@@ -3011,9 +3011,9 @@ pub async fn provision(
     // C). A take or skip that names a skill the domain's folders do not ship
     // may name a skill engram, which only the index knows, so it asks the
     // engine too.
-    if (loaded.mode == overlay::ConfigMode::Document && action != "status")
-        || names_a_skill_beyond_the_folders(&loaded, action, domain, artifacts)
-    {
+    let in_document = loaded.mode == overlay::ConfigMode::Document && action != "status";
+    let beyond_folders = names_a_skill_beyond_the_folders(&loaded, action, domain, artifacts);
+    if in_document || beyond_folders {
         let action = match action {
             "apply" => crate::engine::ProvisionAction::Apply,
             "allow" | "deny" | "take" | "skip" => {
@@ -3032,14 +3032,32 @@ pub async fn provision(
                 "unknown provision action '{other}'; expected status, allow, deny, take, skip or apply"
             ),
         };
-        let db_path = resolve_db(None)?;
-        let (engine, _) =
-            open_standalone_noting(loaded, &db_path, false, None, config_path, false).await?;
-        // A decision is a settings write, so a read-only instance takes it
-        // from the operator.
-        return Ok(engine
-            .provision_as_operator(&action, &crate::scope::Scope::Unrestricted)
-            .await?);
+        let opened = match resolve_db(None) {
+            Ok(db_path) => {
+                open_standalone_noting(loaded, &db_path, false, None, config_path, false).await
+            }
+            Err(e) => Err(e),
+        };
+        match opened {
+            // A decision is a settings write, so a read-only instance takes it
+            // from the operator.
+            Ok((engine, _)) => {
+                return Ok(engine
+                    .provision_as_operator(&action, &crate::scope::Scope::Unrestricted)
+                    .await?);
+            }
+            Err(e) if in_document => return Err(e),
+            // The index cannot be asked here (a daemon holds it, an app
+            // package, no index yet): the file path answers, so a misspelt
+            // name is still refused with what the folders ship rather than
+            // an index error.
+            Err(e) => {
+                tracing::debug!(
+                    "provision: the index could not be asked about skill engrams: {e:#}"
+                );
+                loaded = overlay::load(config_path)?;
+            }
+        }
     }
     // `provision` opens no engine at all (see the doc comment above), so it
     // has no [`localize_standalone`] to call: a canonical name or alias is
@@ -3063,12 +3081,15 @@ pub async fn provision(
 
     match action {
         "status" => {
-            let report = crystalline_core::provision::status(
+            let mut report = crystalline_core::provision::status(
                 &loaded.effective,
                 &receipt_path,
                 &harnesses,
                 &env_domains,
             )?;
+            // No index is read here, so a taken skill engram must not read
+            // as stale.
+            crystalline_core::provision::without_stale_skill_names(&mut report);
             Ok(crate::engine::status_report_json(&report))
         }
         "allow" | "deny" | "take" | "skip" => {

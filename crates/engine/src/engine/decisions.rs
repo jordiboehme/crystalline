@@ -100,20 +100,29 @@ impl Engine {
         }
     }
 
-    /// Whether `provision` has anything to decide about here: a domain
-    /// declares a `## Provisioning` section ([`Engine::provisioning_declared`])
-    /// or a registered domain holds a skill engram. One indexed query per
-    /// domain at most, no file read.
-    pub async fn provisioning_offered(&self) -> bool {
+    /// Whether `provision` has anything to decide about for `scope`: a
+    /// domain declares a `## Provisioning` section
+    /// ([`Engine::provisioning_declared`]) or a domain `scope` may see, and
+    /// that is not virtual (no decision can be recorded there), holds a skill
+    /// engram. One `LIMIT 1` probe per such domain at most, stopped at the
+    /// first that answers yes, and no file read. When the caller's hidden set
+    /// cannot be read, only the declaration counts.
+    pub async fn provisioning_offered(&self, scope: &Scope) -> bool {
         if self.provisioning_declared() {
             return true;
         }
+        let Ok(hidden) = self.hidden_for(scope).await else {
+            return false;
+        };
         let store = self.reader();
-        for domain in self.registered_domain_entries().into_keys() {
+        for (domain, entry) in self.registered_domain_entries() {
+            if entry.is_virtual() || hidden.contains(&domain) {
+                continue;
+            }
             if store
-                .list_engrams(&domain, None, Some(SKILL_TYPE))
+                .has_engram_of_type(&domain, SKILL_TYPE)
                 .await
-                .is_ok_and(|rows| !rows.is_empty())
+                .unwrap_or(false)
             {
                 return true;
             }
@@ -129,6 +138,12 @@ impl Engine {
     /// by key. Only the engram texts are read, never a file of a skill, so
     /// it is cheap enough for a session start. A domain `scope` may not see,
     /// or one that is not registered, lists nothing.
+    ///
+    /// Because no file is read, an engram that serving drops later for its
+    /// files (over the skill limits, or a file that cannot be read) is still
+    /// listed: a take of it succeeds and serves nothing until its files are
+    /// fixed. This listing promises the names a decision may carry, not that
+    /// each one is served.
     pub async fn skill_engram_listing(
         &self,
         domain: &str,
@@ -183,9 +198,13 @@ impl Engine {
 
     /// What a decision about `domain` can name: the folder listing
     /// ([`decision_listing`]) and the domain's skill engrams
-    /// ([`Engine::skill_engram_listing`]). A folder row wins a key both
-    /// carry (a write refuses such a collision). `deny` reads no listing and
-    /// a virtual domain is refused before its listing matters.
+    /// ([`Engine::skill_engram_listing`]). A skill engram's row wins a key
+    /// both carry, as serving gives the skill engram the name
+    /// (`domain_skills`), so what a person can take and the optional mark it
+    /// is weighed by are those of the skill they are served. A write refuses
+    /// such a collision, but one can still arrive through a folder skill
+    /// added on disk or a sync. `deny` reads no listing and a virtual domain
+    /// is refused before its listing matters.
     pub(super) async fn decision_listing_with_engrams(
         &self,
         domain: &str,
@@ -209,6 +228,15 @@ impl Engine {
     /// machine. The answer has the shape of a decision on the machine, with
     /// no harness and one notice that says where the decision is kept. The
     /// caller has checked that the instance takes writes.
+    ///
+    /// Unlike the machine, a member may decide on a domain defined by an
+    /// environment variable: the machine is refused there only because
+    /// `config.yaml` cannot keep the decision, and an account row can, so
+    /// the member is then served that domain's skills.
+    ///
+    /// The read of the current decision and the write of the new one run
+    /// under one lock per account, so two decisions of one account on this
+    /// server cannot lose one another.
     pub(super) async fn provision_for_account(
         &self,
         action: &ProvisionAction,
@@ -225,12 +253,21 @@ impl Engine {
         if entry.is_virtual() {
             return Err(virtual_decision_refusal(domain));
         }
-        let Some(access) = self.domain_access.get() else {
-            return Err(EngineError::Forbidden(NOBODY_HOLDS_A_DECISION.to_string()));
-        };
+        let access = self
+            .domain_access
+            .get()
+            .expect("an account holds a decision only where an accounts store is installed");
         let listing = self
             .decision_listing_with_engrams(domain, &entry, change, scope, hidden)
             .await?;
+        // A key no file path takes, in the map of the per-file write locks,
+        // so an unused entry is pruned like theirs.
+        let lock = self
+            .write_locks
+            .lock()
+            .unwrap()
+            .get(&format!("\0provision\0{account}"));
+        let guard = lock.lock_owned().await;
         let current = access
             .provision_decision(account, domain)
             .await
@@ -248,6 +285,7 @@ impl Engine {
             .set_provision_decision(account, domain, &outcome.decision)
             .await
             .map_err(|e| EngineError::Internal(e.to_string()))?;
+        drop(guard);
         self.announce_skills_changed().await;
         let mut value = json!({
             "pending": [],
@@ -264,6 +302,7 @@ impl Engine {
     /// decisions install nothing here.
     pub(super) async fn provision_status_for(
         &self,
+        scope: &Scope,
         holder: &DecisionHolder,
         hidden: &HashSet<String>,
         receipt_path: &Path,
@@ -275,43 +314,67 @@ impl Engine {
         for (name, entry) in config.domains.iter_mut() {
             entry.provision = decisions.get(name).cloned();
         }
-        let report = crystalline_core::provision::status(&config, receipt_path, &[], env_domains)
-            .map_err(|e| EngineError::Internal(e.to_string()))?;
+        let mut report =
+            crystalline_core::provision::status(&config, receipt_path, &[], env_domains)
+                .map_err(|e| EngineError::Internal(e.to_string()))?;
+        self.keep_skill_engrams_fresh(&mut report, scope, hidden)
+            .await?;
         Ok(status_report_json(&report))
     }
 
-    /// The refusal of a decision from `scope`, before anything else is
-    /// looked at: an agent never changes one, and a caller no decision
-    /// applies to has nowhere to keep it.
-    pub(super) fn decision_refusal(scope: &Scope, holder: &DecisionHolder) -> Option<EngineError> {
-        if matches!(scope, Scope::Agent { .. }) {
-            return Some(EngineError::Forbidden(AGENT_DECIDES_NOTHING.to_string()));
+    /// Take every skill engram key out of the `stale` lists of `report`. The
+    /// status scan sees folders only, so a taken skill engram would read as
+    /// a name the domain no longer ships, with advice to drop it. Only a
+    /// domain with a stale `skills/` name is asked, through
+    /// [`Engine::skill_engram_listing`], which reads no skill file.
+    pub(super) async fn keep_skill_engrams_fresh(
+        &self,
+        report: &mut crystalline_core::provision::StatusReport,
+        scope: &Scope,
+        hidden: &HashSet<String>,
+    ) -> Result<()> {
+        for status in &mut report.domains {
+            if !status.stale.iter().any(|name| name.starts_with("skills/")) {
+                continue;
+            }
+            let engrams = self
+                .skill_engram_listing_among(&status.domain, scope, hidden)
+                .await?;
+            status
+                .stale
+                .retain(|name| !engrams.iter().any(|row| &row.key == name));
         }
-        if *holder == DecisionHolder::Nobody {
-            return Some(EngineError::Forbidden(NOBODY_HOLDS_A_DECISION.to_string()));
-        }
-        None
+        Ok(())
+    }
+
+    /// The refusal of a decision from an agent: it never changes one.
+    pub(super) fn agent_decision_refusal() -> EngineError {
+        EngineError::Forbidden(AGENT_DECIDES_NOTHING.to_string())
+    }
+
+    /// The refusal of a decision from a caller no decision applies to: there
+    /// is nowhere to keep it.
+    pub(super) fn nobody_decision_refusal() -> EngineError {
+        EngineError::Forbidden(NOBODY_HOLDS_A_DECISION.to_string())
     }
 }
 
-/// `listing` with the skill engram rows it does not carry yet, the skills
-/// first and sorted by key as [`crystalline_core::provision::list_artifacts`]
-/// sorts them; [`ArtifactType::Skills`] joins `present_kinds` when a row
-/// was added.
+/// `listing` with the skill engram rows, the skills first and sorted by key
+/// as [`crystalline_core::provision::list_artifacts`] sorts them. A skill
+/// engram's row replaces a folder row of the same key, as serving gives the
+/// skill engram the name. [`ArtifactType::Skills`] joins `present_kinds`
+/// when a row was added.
 fn with_skill_engrams(
     mut listing: ArtifactListingReport,
     engrams: Vec<ArtifactListing>,
 ) -> ArtifactListingReport {
-    let mut added = false;
-    for row in engrams {
-        if !listing.artifacts.iter().any(|a| a.key == row.key) {
-            listing.artifacts.push(row);
-            added = true;
-        }
-    }
-    if !added {
+    if engrams.is_empty() {
         return listing;
     }
+    listing
+        .artifacts
+        .retain(|a| !engrams.iter().any(|row| row.key == a.key));
+    listing.artifacts.extend(engrams);
     // Skills come first in kind order, so the skill rows sort to the front.
     let (mut skills, others): (Vec<_>, Vec<_>) = listing
         .artifacts

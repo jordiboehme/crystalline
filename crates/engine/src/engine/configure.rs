@@ -603,7 +603,9 @@ impl Engine {
     /// and an admin write `config.yaml` and reconcile as described above. A
     /// member's decision is kept on their own account and nothing is written
     /// to `config.yaml` or installed on this machine; their `Status` reports
-    /// their own decisions and no harness. An agent never changes a decision
+    /// their own decisions and no harness. A member may also decide on a
+    /// domain defined by an environment variable, which the machine cannot,
+    /// because `config.yaml` cannot keep that decision and an account row can. An agent never changes a decision
     /// (`EngineError::Forbidden`), and neither does a caller no decision
     /// applies to.
     pub async fn provision(
@@ -650,10 +652,6 @@ impl Engine {
         // computing the harness rows over a config the caller may not see,
         // which trades a count nobody acts on for the disclosure this closes.
         let hidden = self.hidden_for(scope).await?;
-        // Whose decision this caller goes by: the machine's `config.yaml`, an
-        // account's own rows, or nobody's. `Apply` reconciles this machine and
-        // ignores it.
-        let holder = self.decision_holder(scope).await?;
         let install_receipt = crystalline_core::provision::install_receipt_path()
             .map_err(|e| EngineError::Internal(e.to_string()))?;
         let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
@@ -667,11 +665,15 @@ impl Engine {
             .collect();
 
         match action {
-            ProvisionAction::Status if holder != DecisionHolder::Machine => {
-                self.provision_status_for(&holder, &hidden, &receipt_path, &env_domains)
-                    .await
-            }
             ProvisionAction::Status => {
+                // Whose decisions the report shows: the machine's
+                // `config.yaml`, an account's own rows, or nobody's.
+                let holder = self.decision_holder(scope).await?;
+                if holder != DecisionHolder::Machine {
+                    return self
+                        .provision_status_for(scope, &holder, &hidden, &receipt_path, &env_domains)
+                        .await;
+                }
                 let mut config = self.config.read().unwrap().clone();
                 // The whole of the scoping for this arm: `provision::status`
                 // walks `config.domains` and pushes one entry per registered
@@ -681,13 +683,15 @@ impl Engine {
                 // `virtual_with_decision` at once, and out of the counts that
                 // are derived from them.
                 config.domains.retain(|name, _| !hidden.contains(name));
-                let report = crystalline_core::provision::status(
+                let mut report = crystalline_core::provision::status(
                     &config,
                     &receipt_path,
                     &harnesses,
                     &env_domains,
                 )
                 .map_err(|e| EngineError::Internal(e.to_string()))?;
+                self.keep_skill_engrams_fresh(&mut report, scope, &hidden)
+                    .await?;
                 Ok(status_report_json(&report))
             }
             ProvisionAction::Allow { .. }
@@ -696,9 +700,16 @@ impl Engine {
             | ProvisionAction::Skip { .. } => {
                 // An agent never changes a decision, not even one an admin
                 // made and that goes by `config.yaml`: refused by its scope
-                // before its holder is looked at.
-                if let Some(refusal) = Self::decision_refusal(scope, &holder) {
-                    return Err(refusal);
+                // before its holder is looked at, so a store error never
+                // hides that answer.
+                if matches!(scope, crate::scope::Scope::Agent { .. }) {
+                    return Err(Self::agent_decision_refusal());
+                }
+                // Whose decision this is: the machine's `config.yaml`, an
+                // account's own rows, or nobody's.
+                let holder = self.decision_holder(scope).await?;
+                if holder == DecisionHolder::Nobody {
+                    return Err(Self::nobody_decision_refusal());
                 }
                 let (domain, change, names) = action
                     .decision()

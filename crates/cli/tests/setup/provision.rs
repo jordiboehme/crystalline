@@ -1659,31 +1659,34 @@ fn status_text_names_a_stale_name_with_the_command_to_drop_it() {
     write_config(
         &home,
         &harbor_dir,
-        "    provision:\n      except:\n      - skills/old-charts\n      - skills\n      also:\n      - skills/gone-lookout\n",
+        "    provision:\n      except:\n      - agents/old-mate\n      - skills\n      also:\n      - agents/gone-lookout\n      - skills/knot-tying\n",
     );
 
     let out = provision_ok(&home, &bin_dir, &["status"]);
     assert!(
         out.contains(
-            "  stale: skills/old-charts is in the decision, but harbor no longer ships it - run `crystalline provision take harbor skills/old-charts` to drop it."
+            "  stale: agents/old-mate is in the decision, but harbor no longer ships it - run `crystalline provision take harbor agents/old-mate` to drop it."
         ),
         "an except name is dropped with take: {out}"
     );
     assert!(
         out.contains(
-            "  stale: skills/gone-lookout is in the decision, but harbor no longer ships it - run `crystalline provision skip harbor skills/gone-lookout` to drop it."
+            "  stale: agents/gone-lookout is in the decision, but harbor no longer ships it - run `crystalline provision skip harbor agents/gone-lookout` to drop it."
         ),
         "an also name is dropped with skip: {out}"
     );
+    // With no daemon nothing reads the index, so a `skills/` name the
+    // folders do not ship may be a skill engram and is not called stale.
+    assert!(!out.contains("stale: skills/knot-tying"), "{out}");
     assert!(
         out.contains("  malformed: skills is not an artifact name; edit `config.yaml` to fix it."),
         "{out}"
     );
 
     // The command the line names really does drop it.
-    provision_ok(&home, &bin_dir, &["take", "harbor", "skills/old-charts"]);
+    provision_ok(&home, &bin_dir, &["take", "harbor", "agents/old-mate"]);
     let out = provision_ok(&home, &bin_dir, &["status"]);
-    assert!(!out.contains("skills/old-charts"), "{out}");
+    assert!(!out.contains("agents/old-mate"), "{out}");
 }
 
 #[test]
@@ -1907,4 +1910,27 @@ fn the_fallback_takes_a_skill_engram_the_index_knows() {
     provision_ok(&home, &bin_dir, &["take", "harbor", "skills/knot-tying"]);
     let yaml = std::fs::read_to_string(config_file(&home)).unwrap();
     assert!(yaml.contains("- skills/knot-tying"), "{yaml}");
+}
+
+/// When the index cannot be asked (here: its path is a folder, so it does
+/// not open), a misspelt skill name is still refused with what the folders
+/// ship, not with an index error.
+#[test]
+fn a_misspelt_skill_is_refused_by_name_when_the_index_cannot_be_asked() {
+    let (work, home, bin_dir, harbor_dir) = setup("take-no-index");
+    let log = work.path().join("claude.log");
+    write_shim(&bin_dir, "claude", &log);
+    register_harbor(&home, &bin_dir, &harbor_dir);
+    let index = home.join("state/crystalline/index.db");
+    let _ = std::fs::remove_file(&index);
+    std::fs::create_dir_all(&index).unwrap();
+
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["provision", "take", "harbor", "skills/tide-tabels"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("does not ship `skills/tide-tabels`"), "{err}");
+    assert!(err.contains("`skills/tide-tables`"), "{err}");
 }

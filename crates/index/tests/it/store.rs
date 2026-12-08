@@ -9179,6 +9179,40 @@ parity!(
     rows_under_reflections
 );
 
+/// The skill probe: a base row of the type in the named domain, never a
+/// draft, never another domain's row.
+async fn engram_of_type(store: &dyn Store) {
+    let eng = store
+        .upsert_domain("eng", Some("/k/eng"), DomainKind::File)
+        .await
+        .unwrap();
+    let ops = store
+        .upsert_domain("ops", Some("/k/ops"), DomainKind::File)
+        .await
+        .unwrap();
+    store
+        .upsert_engram(eng, &record("notes/a.md", "a", "x", "sha"))
+        .await
+        .unwrap();
+    let mut skill = record("agent-skills/k.md", "k", "x", "sha");
+    skill.engram_type = "skill".to_string();
+    store.upsert_overlay(ops, "ada", &skill).await.unwrap();
+    assert!(!store.has_engram_of_type("eng", "skill").await.unwrap());
+    assert!(
+        !store.has_engram_of_type("ops", "skill").await.unwrap(),
+        "a draft is no base row"
+    );
+    store.upsert_engram(eng, &skill).await.unwrap();
+    assert!(store.has_engram_of_type("eng", "skill").await.unwrap());
+    assert!(store.has_engram_of_type("eng", "engram").await.unwrap());
+    assert!(!store.has_engram_of_type("ops", "skill").await.unwrap());
+    assert!(!store.has_engram_of_type("nowhere", "skill").await.unwrap());
+}
+parity!(
+    has_engram_of_type_finds_a_base_row_of_the_type,
+    engram_of_type
+);
+
 /// The stamps the sync's stat prefilter and the move screens read: every
 /// field of `list_reflections` but the page text.
 async fn reflection_stamps(store: &dyn Store) {
@@ -12814,9 +12848,9 @@ fn every_engram_reading_sql_carries_an_actor_predicate() {
         census.failures.join("\n")
     );
     assert_eq!(
-        census.sites, 191,
+        census.sites, 193,
         "the engram statement census moved; every new one needs a predicate or a waiver. \
-         78 per backend in mod.rs (`BASE_PATH_SQL`, the folder counts' existence probe of one path, is the newest, on the base rows; before it `CITED_ENGRAM_SQL`, one cited engram by permalink, on the base rows; before it `ENGRAM_COVERAGE_SQL`, the coverage of one domain's engram chunks, waived below; before it the Reflection gate's two probes, \
+         79 per backend in mod.rs (`HAS_ENGRAM_OF_TYPE_SQL`, whether a domain holds a base engram of one type, is the newest, on the base rows; before it `BASE_PATH_SQL`, the folder counts' existence probe of one path, on the base rows; before it `CITED_ENGRAM_SQL`, one cited engram by permalink, on the base rows; before it `ENGRAM_COVERAGE_SQL`, the coverage of one domain's engram chunks, waived below; before it the Reflection gate's two probes, \
          `ENGRAM_ROWS_UNDER_REFLECTIONS_SQL` and `HAS_ENGRAM_ROWS_SQL`, are the newest, \
          both on the base rows; before them the `LIMIT 1` probe of `folder_holds_other`, \
          on the base rows; before it the path listing of `overlay_paths`, on \

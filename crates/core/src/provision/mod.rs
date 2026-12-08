@@ -1328,6 +1328,19 @@ fn artifact_states(
         .collect()
 }
 
+/// Take every `skills/` name out of each domain's `stale` list in `report`,
+/// for a caller that reads no index. A decision may name a skill engram,
+/// which lives in the index and not in a skills folder, so the folder scan
+/// alone cannot tell a skill engram from a skill that is gone. Saying
+/// nothing is better than advising to drop a skill that is served. A caller
+/// with an engine takes out only the skill engrams it finds.
+pub fn without_stale_skill_names(report: &mut StatusReport) {
+    let skills = format!("{}/", ArtifactType::Skills.id());
+    for status in &mut report.domains {
+        status.stale.retain(|name| !name.starts_with(&skills));
+    }
+}
+
 /// The names in `decision`'s lists that are stale (well formed, of a kind
 /// whose root exists on disk, but not shipped now) and those that are
 /// malformed (not `<kind>/<name>`), each in list order without repeats.
