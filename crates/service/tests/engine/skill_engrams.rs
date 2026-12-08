@@ -2432,3 +2432,114 @@ async fn a_cascade_that_cannot_delete_the_files_names_them_as_left() {
     assert!(receipt.get("skill_files_deleted").is_none(), "{receipt}");
     assert!(folder.join("run.sh").exists());
 }
+
+// --- the room save path calls the skill rules ------------------------------
+
+/// Join a room on `identifier` (as `author`'s draft when given), replace its
+/// text with what `edit` makes of it, flush and save, and return the control
+/// the save sent.
+async fn room_save(
+    engine: &Arc<Engine>,
+    identifier: &str,
+    author: Option<&str>,
+    edit: impl FnOnce(String) -> String,
+) -> Control {
+    let sessions = CollabSessions::new(engine.clone());
+    engine.set_collab_sessions(&sessions);
+    let mut joined = sessions.join("eng", identifier, author).await.unwrap();
+    let doc = sync_client(&joined).await;
+    let text = doc.get_or_insert_text("content");
+    let typed = edit(text.get_string(&doc.transact()));
+    replace_all(&joined, &doc, &typed).await;
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    next_control(&mut joined.rx).await
+}
+
+/// A room's save goes through the skill rules: a plain engram in a folder
+/// the MANIFEST provisions, turned into a skill engram in a room, is not
+/// saved, and the room is told why. Typing is otherwise never refused.
+#[tokio::test]
+async fn a_room_save_that_makes_a_skill_in_a_provisioned_folder_is_refused() {
+    let (_tmp, engine, dir, _scratch) =
+        fixture_with(Some("- skills: skills"), false, |_, _| {}).await;
+    engine
+        .write_engram(&WriteParams {
+            folder: Some("skills".to_string()),
+            engram_type: Some("engram".to_string()),
+            ..full("Plain", "plain")
+        })
+        .await
+        .unwrap();
+    let before = read_file(&dir, "skills/plain.md");
+    let control = room_save(&engine, "plain", None, |text| {
+        text.replace("type: engram", "type: skill")
+    })
+    .await;
+    let Control::SaveFailed { detail } = &control else {
+        panic!("the save is refused: {control:?}");
+    };
+    assert!(
+        detail.contains("`skills/`") && detail.contains("agent-skills/"),
+        "{detail}"
+    );
+    assert_eq!(read_file(&dir, "skills/plain.md"), before);
+}
+
+/// The same refusal for a room on the author's own draft (review mode, the
+/// overlay): the draft is not saved and the base never changes.
+#[tokio::test]
+async fn a_draft_room_save_that_makes_a_skill_in_a_provisioned_folder_is_refused() {
+    let (_tmp, engine, dir, _scratch) =
+        fixture_with(Some("- skills: skills"), true, |_, _| {}).await;
+    let ada = Scope::User {
+        account: "ada".into(),
+        admin: false,
+    };
+    engine
+        .write_engram_as(
+            &WriteParams {
+                folder: Some("skills".to_string()),
+                engram_type: Some("engram".to_string()),
+                ..full("Plain", "plain")
+            },
+            None,
+            &ada,
+        )
+        .await
+        .unwrap();
+    let draft = draft_text(&engine, &ada).await;
+    let control = room_save(&engine, "skills/plain", Some("ada"), |text| {
+        text.replace("type: engram", "type: skill")
+    })
+    .await;
+    let Control::SaveFailed { detail } = &control else {
+        panic!("the draft save is refused: {control:?}");
+    };
+    assert!(detail.contains("`skills/`"), "{detail}");
+    assert_eq!(
+        draft_text(&engine, &ada).await,
+        draft,
+        "the draft keeps its text"
+    );
+    assert!(!dir.join("skills/plain.md").exists());
+}
+
+/// What `scope` reads of `skills/plain` in `eng`: its draft when it has one.
+async fn draft_text(engine: &Engine, scope: &Scope) -> String {
+    let read = engine
+        .read_engram(
+            &ReadParams {
+                identifier: "skills/plain".to_string(),
+                domain: Some("eng".to_string()),
+                ..ReadParams::default()
+            },
+            scope,
+        )
+        .await
+        .unwrap();
+    read.to_string()
+}
