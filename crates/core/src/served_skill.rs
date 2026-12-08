@@ -442,8 +442,9 @@ impl FolderSkillHead {
 /// left out there.
 ///
 /// Unlike serving, a read error fails the whole listing: a root that exists
-/// but cannot be read, or a `SKILL.md` that cannot be read. A skill the
-/// rules refuse is left out, as serving leaves it out.
+/// but cannot be read, a skill folder that cannot be listed, or a
+/// `SKILL.md` that cannot be read. A skill the rules refuse is left out, as
+/// serving leaves it out.
 pub fn folder_skill_heads_in(
     domain: &str,
     roots: &[PathBuf],
@@ -459,8 +460,9 @@ pub fn folder_skill_heads_in(
 }
 
 /// [`folder_skills_in`] reading `bytes`. With [`FolderBytes::SkillMdOnly`]
-/// a root that exists but cannot be listed, or a `SKILL.md` that cannot be
-/// read, is an error; with [`FolderBytes::All`] nothing is.
+/// a root that exists but cannot be listed, a skill folder that cannot be
+/// listed, or a `SKILL.md` that cannot be read, is an error; with
+/// [`FolderBytes::All`] nothing is.
 fn folder_skills_in_as(
     domain: &str,
     roots: &[PathBuf],
@@ -478,6 +480,9 @@ fn folder_skills_in_as(
                 "domain `{domain}`: the skills folder {} cannot be read ({e})",
                 root.display()
             ));
+        }
+        if bytes == FolderBytes::SkillMdOnly {
+            skill_folders_readable(domain, root, only)?;
         }
         for (folder, files) in skill_folders(root, only, &mut notices) {
             if skills.contains_key(&folder) {
@@ -502,6 +507,44 @@ fn folder_skills_in_as(
         }
     }
     Ok((skills.into_values().collect(), notices))
+}
+
+/// For a listing that must be whole ([`FolderBytes::SkillMdOnly`]): an
+/// error when a skill folder under `root` cannot be listed or its
+/// `SKILL.md` cannot be looked at. [`skill_folders`] passes over such a
+/// folder as if it held no skill, which a listing of what was seen would
+/// record as absent. A root that cannot be listed is the caller's check.
+fn skill_folders_readable(
+    domain: &str,
+    root: &Path,
+    only: Option<&[String]>,
+) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Ok(());
+    };
+    let unreadable =
+        |what: &str, e: std::io::Error| format!("domain `{domain}`: {what} cannot be read ({e})");
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| unreadable(&format!("the skills folder {}", root.display()), e))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || only.is_some_and(|only| !only.contains(&name)) {
+            continue;
+        }
+        let folder = format!("skill folder `{name}`");
+        let file_type = entry.file_type().map_err(|e| unreadable(&folder, e))?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        std::fs::read_dir(entry.path()).map_err(|e| unreadable(&folder, e))?;
+        match std::fs::metadata(entry.path().join(SKILL_MD)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(unreadable(&folder, e));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Which files of a skill folder [`read_folder_skill`] reads.
@@ -1118,6 +1161,19 @@ mod tests {
         let unreadable_skill_md = folder_skill_heads_in("eng", &roots);
         mode(&skill_md_path, 0o644);
         let err = unreadable_skill_md.unwrap_err();
+        assert!(
+            err.contains("`good`") && err.contains("cannot be read"),
+            "{err}"
+        );
+
+        // A skill folder that cannot be looked into is not a folder without
+        // a skill: read as absent, it would be named as new once it reads
+        // again.
+        let good_dir = skills_dir.join("good");
+        mode(&good_dir, 0o000);
+        let unreadable_folder = folder_skill_heads_in("eng", &roots);
+        mode(&good_dir, 0o755);
+        let err = unreadable_folder.unwrap_err();
         assert!(
             err.contains("`good`") && err.contains("cannot be read"),
             "{err}"

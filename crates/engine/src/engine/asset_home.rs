@@ -1271,13 +1271,9 @@ mod tests {
         assert_eq!(probe(&view).await.unwrap(), draft.len() as u64);
         assert_eq!(probe(&base).await.unwrap(), PNG.len() as u64);
 
-        let held = crate::overlay_files::file(
-            &tmp.path().join("state"),
-            "eng",
-            "ada",
-            "assets/flow.png",
-        )
-        .unwrap();
+        let held =
+            crate::overlay_files::file(&tmp.path().join("state"), "eng", "ada", "assets/flow.png")
+                .unwrap();
         std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
         let unreadable = probe(&view).await;
         std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o644)).unwrap();

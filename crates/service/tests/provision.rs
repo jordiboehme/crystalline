@@ -3077,11 +3077,37 @@ async fn a_skill_seen_while_its_domain_was_denied_is_not_new_once_allowed() {
     sandbox.finish();
 }
 
+/// The messages of the `WARN` events logged while it is installed.
+#[derive(Clone, Default)]
+struct WarnLines(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnLines {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        struct Message<'a>(&'a mut String);
+        impl tracing::field::Visit for Message<'_> {
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" {
+                    self.0.push_str(&format!("{value:?}"));
+                }
+            }
+        }
+        if *event.metadata().level() == tracing::Level::WARN {
+            let mut line = String::new();
+            event.record(&mut Message(&mut line));
+            self.0.lock().unwrap().push(line);
+        }
+    }
+}
+
 /// A domain whose skills cannot all be listed is left out of the sightings
 /// whole (in neither `domains` nor `skills`), and every other domain is
 /// still listed, so one broken folder never turns the notice off for the
-/// rest. Once the folder reads again, the domain is new to the harness and
-/// is seeded silently.
+/// rest, and a warning names it. Once the folder reads again, the domain is
+/// new to the harness and is seeded silently.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreadable_skills_folder_leaves_only_its_domain_out_of_the_sightings() {
     use crystalline_core::harness::HarnessKind;
@@ -3104,7 +3130,13 @@ async fn an_unreadable_skills_folder_leaves_only_its_domain_out_of_the_sightings
 
     let skills = sandbox.harbor_dir.join("skills");
     std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let listed = engine.skill_sightings().await;
+    let logs = WarnLines::default();
+    let listed = {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let _logs =
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(logs.clone()));
+        engine.skill_sightings().await
+    };
     let answer = crystalline_service::control::answer_for_test(
         engine.clone(),
         &serde_json::json!({ "v": 1, "cmd": "skill_sightings" }),
@@ -3121,6 +3153,13 @@ async fn an_unreadable_skills_folder_leaves_only_its_domain_out_of_the_sightings
         "{listed:?}"
     );
     assert_eq!(listed.skills.len(), 1, "{listed:?}");
+    let warned = logs.0.lock().unwrap().clone();
+    assert!(
+        warned
+            .iter()
+            .any(|line| line.contains("leaves out domain `harbor`")),
+        "the domain left out is named in a warning: {warned:?}"
+    );
     assert_eq!(answer["ok"], true, "{answer}");
     assert!(say(listed).is_empty(), "the first session seeds silently");
 
