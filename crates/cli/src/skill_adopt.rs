@@ -414,8 +414,9 @@ fn unchanged_since(plan: &AdoptPlan, dir: &Path) -> anyhow::Result<()> {
 
 /// The bytes of the plain file at `path`, read from one handle that does
 /// not follow a link: on unix the open itself refuses a link
-/// (`O_NOFOLLOW`), elsewhere the path is checked first. The handle's own
-/// metadata must show a plain file.
+/// (`O_NOFOLLOW`) and does not wait on a named pipe (`O_NONBLOCK`),
+/// elsewhere the path is checked first. The handle's own metadata must show
+/// a plain file.
 fn read_plain_file(path: &Path) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
     let mut options = std::fs::OpenOptions::new();
@@ -423,7 +424,10 @@ fn read_plain_file(path: &Path) -> anyhow::Result<Vec<u8>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        // A file swapped for a named pipe would block the open until a
+        // writer came; non-blocking, it opens at once and is refused below
+        // as no plain file. A plain file reads the same either way.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(not(unix))]
     if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
@@ -586,6 +590,26 @@ mod tests {
                 .to_string();
             assert!(err.contains("plain file"), "{err}");
         }
+    }
+
+    /// A file swapped for a named pipe is refused at once instead of
+    /// waiting for a writer that never comes.
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_without_waiting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let fifo = tmp.path().join("pipe.sh");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(read_plain_file(&fifo).map_err(|e| e.to_string()));
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the read of a named pipe hung");
+        let err = result.unwrap_err();
+        assert!(err.contains("plain file"), "{err}");
     }
 
     #[test]
