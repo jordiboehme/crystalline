@@ -1534,6 +1534,17 @@ async fn lab_harness_built(escaping: bool) -> LabHarness {
             b"---\nname: lab-only\ndescription: A skill only lab readers see.\n---\n\n# lab-only\n",
         )],
     );
+    // And a skill engram beside it, which only lab readers see too.
+    let lab_engram = root.join("lab/agent-skills/lab-checks.md");
+    std::fs::create_dir_all(lab_engram.parent().unwrap()).unwrap();
+    std::fs::write(
+        &lab_engram,
+        skill_engram_md(
+            "lab-checks",
+            "description: A skill engram only lab readers see.\n",
+        ),
+    )
+    .unwrap();
     cfg.domains.get_mut("lab").unwrap().provision =
         Some(crystalline_core::config::Provision::all());
     if escaping {
@@ -1791,5 +1802,274 @@ async fn a_skills_root_outside_its_domain_serves_nothing_over_http() {
                 );
             }
         }
+    }
+}
+
+// --- skill engrams, served beside folder skills ------------------------------
+
+/// The skill engram `release-checks` at version 1.2.0: its body links its own
+/// script, another engram by title and a picture outside its folder.
+const RELEASE_CHECKS_MD: &str = "---\ntype: skill\ntitle: Release checks\npermalink: agent-skills/release-checks\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-12-01\nname: release-checks\ndescription: Runs the release checks before a tag.\nversion: 1.2.0\n---\n\n# Release checks\n\nRun [check](../assets/skills/release-checks/scripts/check.sh).\n\nSee [[Other Engram]] and ![pic](../assets/pic.png).\n";
+
+/// The engram the skill links by title.
+const OTHER_ENGRAM_MD: &str = "---\ntype: engram\ntitle: Other Engram\npermalink: other-engram\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-12-01\n---\n\n# Other Engram\n\nSome text.\n";
+
+const CHECK_SH: &[u8] = b"#!/bin/sh\necho checking\n";
+
+/// A skill engram named `name` with `extra` frontmatter lines, in the
+/// default folder.
+fn skill_engram_md(name: &str, extra: &str) -> String {
+    format!(
+        "---\ntype: skill\ntitle: {name}\npermalink: agent-skills/{name}\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-12-01\nname: {name}\nversion: 1.0.0\n{extra}---\n\n# {name}\n\nDo it.\n"
+    )
+}
+
+impl Harness {
+    /// A harness whose domain `eng` holds `files` (domain-relative path,
+    /// bytes) before the first sync, decided "serve everything".
+    async fn with_eng_files(files: &[(&str, &[u8])]) -> Harness {
+        Harness::build_with(&["eng"], false, None, |root, cfg| {
+            let dir = root.join("eng");
+            for (path, bytes) in files {
+                let abs = dir.join(path);
+                std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+                std::fs::write(abs, bytes).unwrap();
+            }
+            cfg.domains.get_mut("eng").unwrap().provision =
+                Some(crystalline_core::config::Provision::all());
+        })
+        .await
+    }
+
+    /// `eng` with the skill engram `release-checks`, its script, the engram it
+    /// links and the picture it shows.
+    async fn with_release_checks() -> Harness {
+        Harness::with_eng_files(&[
+            (
+                "agent-skills/release-checks.md",
+                RELEASE_CHECKS_MD.as_bytes(),
+            ),
+            ("assets/skills/release-checks/scripts/check.sh", CHECK_SH),
+            ("other.md", OTHER_ENGRAM_MD.as_bytes()),
+            ("assets/pic.png", &[0x89, b'P', b'N', b'G', 0, 1]),
+        ])
+        .await
+    }
+}
+
+/// The bytes `resources/read` returns for `uri`.
+async fn read_bytes(peer: &Peer<RoleClient>, uri: &str) -> Vec<u8> {
+    let read = peer
+        .read_resource(ReadResourceRequestParams::new(uri.to_string()))
+        .await
+        .unwrap();
+    match &read.contents[0] {
+        ResourceContents::TextResourceContents { text, .. } => text.as_bytes().to_vec(),
+        ResourceContents::BlobResourceContents { blob, .. } => BASE64.decode(blob).unwrap(),
+        other => panic!("unexpected contents for {uri}: {other:?}"),
+    }
+}
+
+/// The URIs of the domain skills `skills/list` serves.
+async fn domain_skill_uris(peer: &Peer<RoleClient>) -> Vec<String> {
+    peer.list_all_skills()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|s| s.uri)
+        .filter(|uri| uri.starts_with("skill://domain/"))
+        .collect()
+}
+
+/// A skill engram is listed under its domain with its version, its generated
+/// `SKILL.md` and its files, and every digest is the sha256 of the bytes a
+/// read returns; a file's digest is the one its attachment row records.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skills_list_serves_a_skill_engram_with_matching_digests() {
+    let h = Harness::with_release_checks().await;
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    let skills = peer.list_all_skills().await.unwrap();
+    rmcp::model::validate_skills(&skills).unwrap();
+    let skill = skills
+        .iter()
+        .find(|s| s.uri == "skill://domain/eng/release-checks/SKILL.md")
+        .unwrap_or_else(|| panic!("the skill engram is listed: {skills:?}"));
+    let front = serde_json::to_value(&skill.frontmatter).unwrap();
+    assert_eq!(front["metadata"]["version"], "1.2.0", "{front}");
+    let SkillResources::Files(files) = &skill.resources else {
+        panic!("a skill engram lists its files: {skill:?}")
+    };
+    assert_eq!(
+        files.iter().map(|f| f.uri.as_str()).collect::<Vec<_>>(),
+        [
+            "skill://domain/eng/release-checks/SKILL.md",
+            "skill://domain/eng/release-checks/scripts/check.sh"
+        ]
+    );
+    for file in files {
+        let bytes = read_bytes(peer, &file.uri).await;
+        let digest = format!("sha256:{}", crystalline_core::provision::sha256_hex(&bytes));
+        assert_eq!(file.digest, digest, "{}", file.uri);
+        file.verify(&bytes)
+            .unwrap_or_else(|e| panic!("{}: {e}", file.uri));
+    }
+    let row = h
+        .engine
+        .attachment_list("eng")
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.path == "assets/skills/release-checks/scripts/check.sh")
+        .unwrap();
+    assert_eq!(files[1].digest, format!("sha256:{}", row.sha256));
+}
+
+/// The served `SKILL.md` carries only the skill keys, its own-folder link is
+/// relative to the skill, an engram link is that engram's address and a link
+/// to another asset is that asset's address.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_served_skill_md_has_rewritten_links_and_no_engram_keys() {
+    let h = Harness::with_release_checks().await;
+    let (client, _s) = h.connect().await;
+    let md = String::from_utf8(
+        read_bytes(client.peer(), "skill://domain/eng/release-checks/SKILL.md").await,
+    )
+    .unwrap();
+    assert!(md.contains("[check](scripts/check.sh)"), "{md}");
+    assert!(md.contains("crystalline://eng/other-engram"), "{md}");
+    assert!(md.contains("crystalline://eng/assets/pic.png"), "{md}");
+    let front = crystalline_core::served_skill::skill_frontmatter(&md).unwrap();
+    let keys: Vec<&str> = front.keys().map(String::as_str).collect();
+    for engram_key in [
+        "type",
+        "title",
+        "permalink",
+        "tags",
+        "status",
+        "recorded_at",
+    ] {
+        assert!(!keys.contains(&engram_key), "{engram_key} in {md}");
+    }
+    assert_eq!(front["name"], "release-checks");
+}
+
+/// A skill engram with no description, one retired and one whose `valid_to`
+/// has passed are not served; a finished one beside them is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unfinished_or_retired_skill_engram_is_not_listed() {
+    let unfinished = skill_engram_md("unfinished", "");
+    let retired = skill_engram_md("retired", "description: Old.\n")
+        .replace("status: stable", "status: retired");
+    let expired = skill_engram_md("expired", "description: Gone.\nvalid_to: 2000-01-01\n");
+    let fine = skill_engram_md("fine", "description: Still here.\n");
+    let h = Harness::with_eng_files(&[
+        ("agent-skills/unfinished.md", unfinished.as_bytes()),
+        ("agent-skills/retired.md", retired.as_bytes()),
+        ("agent-skills/expired.md", expired.as_bytes()),
+        ("agent-skills/fine.md", fine.as_bytes()),
+    ])
+    .await;
+    let (client, _s) = h.connect().await;
+    assert_eq!(
+        domain_skill_uris(client.peer()).await,
+        ["skill://domain/eng/fine/SKILL.md"]
+    );
+}
+
+/// A renamed skill engram is served under its new name with the files that
+/// moved along, and the old name is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renamed_skill_is_served_under_its_new_name_with_its_files() {
+    let h = Harness::with_release_checks().await;
+    h.engine
+        .edit_engram(&crystalline_service::params::EditParams {
+            identifier: "agent-skills/release-checks".to_string(),
+            domain: "eng".to_string(),
+            operation: "set_frontmatter".to_string(),
+            key: Some("name".to_string()),
+            value: Some("tag-checks".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    assert_eq!(
+        domain_skill_uris(peer).await,
+        ["skill://domain/eng/tag-checks/SKILL.md"]
+    );
+    assert_eq!(
+        read_bytes(peer, "skill://domain/eng/tag-checks/scripts/check.sh").await,
+        CHECK_SH
+    );
+}
+
+/// A skill engram moved to another folder of its domain keeps its name, so it
+/// is served as before, its files with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_engram_moved_within_its_domain_is_still_served_with_its_files() {
+    let h = Harness::with_release_checks().await;
+    h.engine
+        .move_engram(
+            &crystalline_service::params::MoveParams {
+                identifier: "agent-skills/release-checks".to_string(),
+                domain: "eng".to_string(),
+                destination: "ops/release-checks.md".to_string(),
+                destination_domain: None,
+                permalink: None,
+                update_links: None,
+            },
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    let (client, _s) = h.connect().await;
+    let peer = client.peer();
+    assert_eq!(
+        domain_skill_uris(peer).await,
+        ["skill://domain/eng/release-checks/SKILL.md"]
+    );
+    assert_eq!(
+        read_bytes(peer, "skill://domain/eng/release-checks/scripts/check.sh").await,
+        CHECK_SH
+    );
+}
+
+/// A skill engram in a domain the caller may not read is not listed and does
+/// not read, exactly like a folder skill there; its reader is served it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_engram_in_a_domain_the_caller_cannot_read_is_not_listed() {
+    let h = lab_harness().await;
+    let keeper = crate::support::McpTestSession::open(
+        &h.addr,
+        Some(&h.auth.issue_mcp_token("keeper", "t").await.unwrap().token),
+    )
+    .await;
+    let stranger = crate::support::McpTestSession::open(
+        &h.addr,
+        Some(&h.auth.issue_mcp_token("out", "t").await.unwrap().token),
+    )
+    .await;
+    let uri = "skill://domain/lab/lab-checks/SKILL.md";
+    let kept = payload(&keeper.request("skills/list", json!({})).await);
+    assert!(kept.to_string().contains(uri), "{kept}");
+    let read = payload(
+        &keeper
+            .request("resources/read", json!({ "uri": uri }))
+            .await,
+    );
+    assert!(read["result"]["contents"].is_array(), "{read}");
+
+    let listed = payload(&stranger.request("skills/list", json!({})).await);
+    assert!(listed["result"]["skills"].is_array(), "{listed}");
+    assert!(!listed.to_string().contains("lab-checks"), "{listed}");
+    for method in ["skills/get", "resources/read"] {
+        let answer = payload(&stranger.request(method, json!({ "uri": uri })).await);
+        assert_eq!(
+            answer["error"]["code"].as_i64(),
+            Some(-32602),
+            "{method}: {answer}"
+        );
     }
 }

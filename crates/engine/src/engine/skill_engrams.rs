@@ -21,7 +21,7 @@
 //!
 //! The files under `assets/skills/<name>/` belong to the skill engram of
 //! that name as a whole. A landed rename moves them to the new name's folder
-//! ([`Engine::finish_skill_rename`]), a delete takes them along
+//! ([`Engine::finish_skill_write`]), a delete takes them along
 //! ([`Engine::cascade_skill_files`]), and both leave them where they are
 //! while another skill engram still has the name. A move inside a domain
 //! leaves them alone: the folder follows the name, not the path.
@@ -30,12 +30,13 @@ use std::collections::BTreeMap;
 
 use crystalline_core::provision::skill_folders;
 use crystalline_core::served_skill::{
-    contained_skills_root, is_valid_skill_name, over_skill_limits, skills_roots,
+    ServedSkill, SkillFile, contained_skills_root, is_valid_skill_name, over_skill_limits,
+    skills_roots,
 };
 use crystalline_core::skill_engram::{
-    FIRST_SKILL_VERSION, SKILL_TYPE, SkillEngram, SkillVersion, linked_skill_folders,
-    links_into_skill_folder, rewrite_skill_folder_links, skill_asset_dir, skill_name_of_asset,
-    version_hint,
+    FIRST_SKILL_VERSION, LinkAddresses, SKILL_TYPE, SkillEngram, SkillVersion, engram_link_targets,
+    linked_skill_folders, links_into_skill_folder, rewrite_skill_folder_links, served_from_engram,
+    skill_asset_dir, skill_name_of_asset, version_hint,
 };
 
 use super::attachments::FileOf;
@@ -311,6 +312,188 @@ impl Engine {
                 SkillEngram::from_source(&desc.path, &text).map(|skill| (desc, skill))
             })
             .collect())
+    }
+
+    /// The skill engrams this view serves, sorted by name: each one
+    /// [`SkillEngram::is_servable`] today, and only the names `only` lists
+    /// when it is given (checked before any file is read). Two engrams with
+    /// one name serve the one at the smaller path, with a warning naming
+    /// both. Each skill is served as [`served_from_engram`] builds it: the
+    /// generated `SKILL.md` with its engram links turned into
+    /// `crystalline://` addresses (a link that does not resolve here stays as
+    /// written), then the files under its folder, each with the digest its
+    /// attachment row records. A skill over [`over_skill_limits`], or one
+    /// whose files cannot be read, is left out with a warning. A listing that
+    /// fails serves none, with a warning: this is a read for a skill list,
+    /// never a refusal.
+    ///
+    /// The view decides the version: in review mode the author is served
+    /// her own drafts (text and files), everybody else the team's.
+    pub(crate) async fn engram_skills(
+        &self,
+        view: &DomainView<'_>,
+        only: Option<&[String]>,
+    ) -> Vec<ServedSkill> {
+        let domain = view.domain().to_string();
+        let found = match self.skill_engrams_in(view).await {
+            Ok(found) => found,
+            Err(e) => {
+                tracing::warn!(domain, "reading the domain's skill engrams failed: {e}");
+                return Vec::new();
+            }
+        };
+        let today = crystalline_core::time::today_utc();
+        let mut chosen: BTreeMap<String, (EngramDescriptor, SkillEngram)> = BTreeMap::new();
+        for (desc, skill) in found {
+            if !skill.is_servable(today) {
+                tracing::debug!(
+                    domain,
+                    path = desc.path.as_str(),
+                    "a skill engram that is unfinished, retired or past its valid_to is not served"
+                );
+                continue;
+            }
+            let name = skill.name.clone().unwrap_or_default();
+            if only.is_some_and(|only| !only.contains(&name)) {
+                tracing::debug!(
+                    domain,
+                    name,
+                    "a skill engram the decision does not pick is not read"
+                );
+                continue;
+            }
+            match chosen.entry(name) {
+                std::collections::btree_map::Entry::Vacant(slot) => {
+                    slot.insert((desc, skill));
+                }
+                std::collections::btree_map::Entry::Occupied(mut slot) => {
+                    let (kept, left) = if desc.path < slot.get().0.path {
+                        let left = slot.get().0.path.clone();
+                        slot.insert((desc, skill));
+                        (slot.get().0.path.clone(), left)
+                    } else {
+                        (slot.get().0.path.clone(), desc.path)
+                    };
+                    crate::warn_once::warn_once(&format!(
+                        "domain `{domain}`: skill engrams {kept} and {left} share the name `{}`, so only {kept} is served",
+                        slot.key()
+                    ));
+                }
+            }
+        }
+        if chosen.is_empty() {
+            return Vec::new();
+        }
+        let rows = match view.attachments().await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(
+                    domain,
+                    "listing the domain's files for its skill engrams failed: {e}"
+                );
+                return Vec::new();
+            }
+        };
+        let mut served = Vec::with_capacity(chosen.len());
+        for (name, (desc, skill)) in chosen {
+            match self.engram_skill(view, &desc, &skill, &name, &rows).await {
+                Ok(skill) => served.push(skill),
+                Err(reason) => crate::warn_once::warn_once(&format!(
+                    "domain `{domain}`: skill engram {} (`{name}`) is not served: it {reason}",
+                    desc.path
+                )),
+            }
+        }
+        served
+    }
+
+    /// One servable skill engram as it goes over the wire, or why it is not
+    /// served. `rows` are the attachments this view lists.
+    async fn engram_skill(
+        &self,
+        view: &DomainView<'_>,
+        desc: &EngramDescriptor,
+        skill: &SkillEngram,
+        name: &str,
+        rows: &[crystalline_index::AttachmentRow],
+    ) -> std::result::Result<ServedSkill, String> {
+        let domain = view.domain();
+        let own: Vec<(&str, &str, u64)> = rows
+            .iter()
+            .filter_map(|row| {
+                file_in_skill(&row.path, name).map(|rel| (row.path.as_str(), rel, row.size))
+            })
+            .collect();
+        // Counted as an upload into the folder counts them: the files alone,
+        // the generated SKILL.md not among them.
+        let listed: u64 = own.iter().map(|(_, _, size)| size).sum();
+        let count = own.len();
+        if let Some(reason) = over_skill_limits(count, listed) {
+            return Err(reason);
+        }
+        let mut files = Vec::with_capacity(count);
+        let mut total: u64 = 0;
+        for (path, rel, _) in own {
+            // The row that comes with the bytes describes those bytes, so the
+            // digest is the one of what is served.
+            let (bytes, row) = view
+                .attachment_bytes(path)
+                .await
+                .map_err(|e| format!("has a file {path} that cannot be read ({e})"))?;
+            total += bytes.len() as u64;
+            // Read again: a file can grow between the listing and the read.
+            if let Some(reason) = over_skill_limits(count, total) {
+                return Err(reason);
+            }
+            files.push(SkillFile {
+                path: rel.to_string(),
+                bytes,
+                sha256: Some(format!("sha256:{}", row.sha256)),
+            });
+        }
+        let addresses = self.link_addresses(view, &skill.body, &desc.path).await;
+        let skill_md = skill.skill_md(domain, &addresses);
+        Ok(served_from_engram(domain, skill, skill_md, files))
+    }
+
+    /// The `crystalline://` address of every engram link in `body` (of the
+    /// engram at `engram_path`) that resolves in this view. A target spelled
+    /// as a `.md` path is found by that path, exactly, as a read binds it;
+    /// any other by permalink or title. One that does not resolve is left
+    /// out, so it is served as written.
+    async fn link_addresses(
+        &self,
+        view: &DomainView<'_>,
+        body: &str,
+        engram_path: &str,
+    ) -> LinkAddresses {
+        let domain = view.domain();
+        let mut addresses = LinkAddresses::new();
+        for target in engram_link_targets(body, engram_path) {
+            let permalink = if target.ends_with(".md") {
+                let base = self
+                    .reader()
+                    .list_engrams(domain, Some(&target), None)
+                    .await
+                    .unwrap_or_default();
+                match view.list_over(base).await {
+                    Ok(rows) => rows
+                        .into_iter()
+                        .find(|row| row.path == target)
+                        .map(|row| row.permalink),
+                    Err(_) => None,
+                }
+            } else {
+                view.resolve(&target)
+                    .await
+                    .ok()
+                    .map(|(desc, _)| desc.permalink)
+            };
+            if let Some(permalink) = permalink {
+                addresses.insert(target, format!("crystalline://{domain}/{permalink}"));
+            }
+        }
+        addresses
     }
 
     /// Every engram this view shows whose index row says `type: skill`, with
@@ -734,31 +917,37 @@ impl Engine {
         Ok(Some((name, files)))
     }
 
-    /// The tail of a landed skill write at `rel` that renamed the skill: move
-    /// its files to the new name's folder and say so on `receipt`. Nothing
-    /// for a write that renamed nothing (a room save never does). The files
-    /// stay while another skill engram in `view` still has the old name,
-    /// since the folder is then that one's. Best effort: the write has
-    /// landed, so a failure is named on the receipt, never returned. Call it
-    /// with no file, draft or store lock held.
-    pub(crate) async fn finish_skill_rename(
+    /// The tail of a landed write at `rel`. One that renamed the skill moves
+    /// its files to the new name's folder and says so on `receipt` (a room
+    /// save never renames). The files stay while another skill engram in
+    /// `view` still has the old name, since the folder is then that one's.
+    /// Then the skill list subscribers are told
+    /// ([`Engine::announce_skills_changed`]) when the write `touched` a skill
+    /// (its text before or after is `type: skill`) or renamed one. Best
+    /// effort: the write has landed, so a failure is named on the receipt,
+    /// never returned. Call it with no file, draft or store lock held: the
+    /// announcement reads every skill.
+    pub(crate) async fn finish_skill_write(
         &self,
         view: &DomainView<'_>,
         rel: &str,
         prepared: Option<&PreparedSkillWrite>,
+        touched: bool,
         receipt: &mut Value,
         label: Option<String>,
     ) {
-        let Some((old, new)) = prepared.and_then(|p| p.rename.as_ref()) else {
-            return;
-        };
-        self.move_renamed_skill_files(view, rel, old, new, receipt, label)
-            .await;
-        // The skill list changed its name, whether or not a file moved.
-        self.announce_skills_changed().await;
+        let rename = prepared.and_then(|p| p.rename.as_ref());
+        if let Some((old, new)) = rename {
+            self.move_renamed_skill_files(view, rel, old, new, receipt, label)
+                .await;
+        }
+        // A rename changed the list's names, whether or not a file moved.
+        if touched || rename.is_some() {
+            boxed(|| self.announce_skills_changed()).await;
+        }
     }
 
-    /// The body of [`Engine::finish_skill_rename`].
+    /// The rename half of [`Engine::finish_skill_write`].
     async fn move_renamed_skill_files(
         &self,
         view: &DomainView<'_>,
@@ -801,7 +990,7 @@ impl Engine {
     /// The tail of a landed delete of `desc`, whose stored text was
     /// `deleted_text`: [`Engine::cascade_skill_files`], said on `receipt`.
     /// Nothing for an engram the index does not call a skill. Best effort,
-    /// like [`Engine::finish_skill_rename`], and called the same way.
+    /// like [`Engine::finish_skill_write`], and called the same way.
     pub(crate) async fn finish_skill_delete(
         &self,
         view: &DomainView<'_>,

@@ -404,3 +404,118 @@ async fn a_targeted_pass_announces_only_for_a_skill_path() {
         .unwrap();
     assert_eq!(sink.resources(), 1);
 }
+
+/// A virtual domain has no skills folder, but its skill engrams are served,
+/// with their files, under its name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_virtual_domain_serves_its_skill_engrams() {
+    let (_tmp, engine) = build(&[], ENG_AND_OPS, true).await;
+    engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: "notes".to_string(),
+            title: "Harbour tides".to_string(),
+            content: Some(
+                "## Steps\n\nRead the [table](../assets/skills/harbour-tides/table.txt)."
+                    .to_string(),
+            ),
+            folder: Some("agent-skills".to_string()),
+            engram_type: Some("skill".to_string()),
+            tags: vec!["notes".to_string()],
+            status: None,
+            metadata: Some(serde_json::json!({
+                "name": "harbour-tides",
+                "description": "Reads the harbour tide table.",
+                "version": "1.0.0"
+            })),
+            overwrite: false,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    engine
+        .attachment_write(
+            "notes",
+            "assets/skills/harbour-tides/table.txt",
+            b"high water 06:12\n".to_vec(),
+        )
+        .await
+        .unwrap();
+    let skill = engine
+        .served_skill(&Scope::Unrestricted, "domain/notes", "harbour-tides")
+        .await
+        .unwrap()
+        .expect("the virtual domain's skill engram is served");
+    assert!(matches!(skill.origin, SkillOrigin::Engram { .. }));
+    assert_eq!(
+        skill
+            .files
+            .iter()
+            .map(|f| f.path.as_str())
+            .collect::<Vec<_>>(),
+        ["SKILL.md", "table.txt"]
+    );
+    let listed: Vec<String> = engine
+        .served_skills(&Scope::Unrestricted)
+        .await
+        .unwrap()
+        .iter()
+        .map(ServedSkill::uri)
+        .collect();
+    assert!(
+        listed.contains(&"skill://domain/notes/harbour-tides/SKILL.md".to_string()),
+        "{listed:?}"
+    );
+}
+
+/// A finished skill engram named `name` at `permalink`.
+fn skill_engram_md(name: &str, permalink: &str) -> String {
+    format!(
+        "---\ntype: skill\ntitle: {permalink}\npermalink: {permalink}\nstatus: stable\nname: {name}\ndescription: The {name} skill engram.\nversion: 1.0.0\n---\n\n# {name}\n\nDo it.\n"
+    )
+}
+
+/// A skill engram wins the name it shares with a folder skill, and of two
+/// skill engrams with one name (a merge can bring that in) the one at the
+/// smaller path is served. Each name is served once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_engram_wins_its_name_and_the_smaller_path_wins_between_engrams() {
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let eng = tmp.path().join("eng");
+    for (rel, name, permalink) in [
+        ("agent-skills/alpha.md", "alpha", "agent-skills/alpha"),
+        ("b/dup.md", "dup", "b/dup"),
+        ("a/dup.md", "dup", "a/dup"),
+    ] {
+        let abs = eng.join(rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(abs, skill_engram_md(name, permalink)).unwrap();
+    }
+    engine.sync(Some("eng")).await.unwrap();
+    let skills = engine.served_skills(&Scope::Unrestricted).await.unwrap();
+    let eng_skills: Vec<(&str, &SkillOrigin)> = skills
+        .iter()
+        .filter(|s| s.prefix == "domain/eng")
+        .map(|s| (s.name.as_str(), &s.origin))
+        .collect();
+    assert_eq!(
+        eng_skills.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+        ["alpha", "dup", "zeta"],
+        "engrams first by name, then the folder skills left: {eng_skills:?}"
+    );
+    assert!(
+        matches!(eng_skills[0].1, SkillOrigin::Engram { permalink, .. } if permalink == "agent-skills/alpha")
+    );
+    assert!(
+        matches!(eng_skills[1].1, SkillOrigin::Engram { permalink, .. } if permalink == "a/dup")
+    );
+    let alpha = engine
+        .served_skill(&Scope::Unrestricted, "domain/eng", "alpha")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(alpha.origin, SkillOrigin::Engram { .. }));
+}

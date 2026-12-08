@@ -1018,3 +1018,187 @@ async fn a_legacy_peer_is_never_pushed_a_skill_change() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert!(recorder.unsolicited.lock().unwrap().is_empty());
 }
+
+// --- skill engrams, announced the same way -----------------------------------
+
+/// A finished skill engram named `name` whose body says `body`.
+fn skill_engram(name: &str, body: &str) -> String {
+    format!(
+        "---\ntype: skill\ntitle: {name}\npermalink: agent-skills/{name}\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-12-01\nname: {name}\ndescription: The {name} skill.\nversion: 1.0.0\n---\n\n# {name}\n\n{body}\n"
+    )
+}
+
+/// A plain engram at `plain.md` whose body says `body`.
+fn plain_engram(body: &str) -> String {
+    format!(
+        "---\ntype: engram\ntitle: Plain\npermalink: plain\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-12-01\n---\n\n# Plain\n\n{body}\n"
+    )
+}
+
+/// Open a resources subscription on a fresh modern connection and wait until
+/// its sink is registered.
+async fn subscribe_resources(
+    h: &Harness,
+) -> (
+    RunningService<RoleClient, Recorder>,
+    ServedSession<McpServer>,
+    Subscription,
+) {
+    let (client, server, _recorder) = h.connect_modern().await;
+    let sub = client
+        .peer()
+        .listen(
+            SubscriptionFilter::builder()
+                .resources_list_changed()
+                .build(),
+        )
+        .await
+        .unwrap();
+    wait_for_subscribers(h, 1, "the stream").await;
+    (client, server, sub)
+}
+
+/// `notifications/resources/list_changed` arrives on `sub`, else panic with
+/// `what`.
+async fn expect_list_changed(sub: &mut Subscription, what: &str) {
+    let announced = next_within(sub)
+        .await
+        .unwrap_or_else(|| panic!("{what}: one notification"));
+    assert!(
+        matches!(
+            announced,
+            ServerNotification::ResourceListChangedNotification(_)
+        ),
+        "{what}: {announced:?}"
+    );
+}
+
+/// A skill engram written, edited, given a file and overwritten with a plain
+/// engram through the engine moves a subscriber's skill list each time, and
+/// it is told each time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engram_change_sends_list_changed_to_a_subscriber() {
+    let h = Harness::new().await;
+    let (_client, _server, mut sub) = subscribe_resources(&h).await;
+
+    h.engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: "eng".to_string(),
+            title: "Release checks".to_string(),
+            content: Some("## Steps\n\nRun the checks.".to_string()),
+            folder: Some("agent-skills".to_string()),
+            engram_type: Some("skill".to_string()),
+            tags: vec!["eng".to_string()],
+            status: None,
+            metadata: Some(json!({
+                "name": "release-checks",
+                "description": "Runs the release checks.",
+                "version": "1.0.0"
+            })),
+            overwrite: false,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "a new skill engram").await;
+
+    h.engine
+        .edit_engram(&crystalline_service::params::EditParams {
+            identifier: "Release checks".to_string(),
+            domain: "eng".to_string(),
+            operation: "find_replace".to_string(),
+            find_text: Some("Run the checks.".to_string()),
+            content: Some("Run every check.".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "a body edit").await;
+
+    h.engine
+        .attachment_write_as(
+            "eng",
+            "assets/skills/release-checks/check.sh",
+            b"echo check\n".to_vec(),
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "a skill file upload").await;
+
+    h.engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: "eng".to_string(),
+            title: "Release checks".to_string(),
+            content: Some("Not a skill any more.".to_string()),
+            folder: Some("agent-skills".to_string()),
+            engram_type: Some("engram".to_string()),
+            tags: vec!["eng".to_string()],
+            status: None,
+            metadata: None,
+            overwrite: true,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "an overwrite that unmakes the skill").await;
+    assert!(next_within(&mut sub).await.is_none(), "one each");
+}
+
+/// A skill engram edited by hand on disk is announced by the targeted pass
+/// that picks it up, and so is a plain engram turned into a skill by hand; a
+/// plain engram edited by hand is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_edit_of_a_skill_engram_is_announced() {
+    let h = Harness::new().await;
+    let eng = h.root().join("eng");
+    std::fs::create_dir_all(eng.join("agent-skills")).unwrap();
+    std::fs::write(
+        eng.join("agent-skills/tide.md"),
+        skill_engram("tide", "Read the table."),
+    )
+    .unwrap();
+    std::fs::write(eng.join("plain.md"), plain_engram("Nothing.")).unwrap();
+    h.engine.sync(Some("eng")).await.unwrap();
+    let (_client, _server, mut sub) = subscribe_resources(&h).await;
+
+    std::fs::write(
+        eng.join("agent-skills/tide.md"),
+        skill_engram("tide", "Read the table twice."),
+    )
+    .unwrap();
+    h.engine
+        .sync_paths("eng", vec!["agent-skills/tide.md".to_string()])
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "a hand edit of a skill engram").await;
+
+    std::fs::write(eng.join("plain.md"), plain_engram("Still nothing.")).unwrap();
+    h.engine
+        .sync_paths("eng", vec!["plain.md".to_string()])
+        .await
+        .unwrap();
+    assert!(
+        next_within(&mut sub).await.is_none(),
+        "a plain engram edited by hand moves no skill"
+    );
+
+    std::fs::write(
+        eng.join("plain.md"),
+        skill_engram("plain", "Now a skill.").replace("agent-skills/plain", "plain"),
+    )
+    .unwrap();
+    h.engine
+        .sync_paths("eng", vec!["plain.md".to_string()])
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "an engram made a skill by hand").await;
+}

@@ -357,7 +357,10 @@ impl Engine {
         // engram there holds the switch pending) can move the Reflection's
         // mode.
         let may_move_mode = paths.iter().any(|p| may_move_reflection_mode(p));
-        let may_move_skills = self.may_move_skills(name, &paths);
+        let may_move_skills = self.may_move_skills(name, &paths).await;
+        // Asked again after the walk only when the first answer was no: a
+        // hand edit can make an engram a skill, and only the walk's row says so.
+        let asked_after = (!may_move_skills).then(|| paths.clone());
         let walked = self.sync_paths_walk(name, paths, actor).await;
         // A pass that changed the Reflection's mode (a MANIFEST edited by
         // hand, the last engram under `reflections/` given a page marker, a
@@ -368,24 +371,36 @@ impl Engine {
         }
         // A one-shot command gives back the lock it took, success or not.
         self.release_taken_hosts().await;
-        if may_move_skills {
+        let moved = match asked_after {
+            None => true,
+            Some(paths) => self.names_a_skill_engram(name, &paths).await,
+        };
+        if moved {
             self.announce_skills_changed().await;
         }
         walked.map(|(report, _)| report)
     }
 
     /// Whether a targeted pass over `paths` of domain `name` may move the
-    /// skills a subscriber is served: one of them is the MANIFEST or lies
+    /// skills a subscriber is served: one of them is the MANIFEST, lies
     /// under one of the domain's `skills` source roots inside the domain
-    /// folder. An ordinary engram write then does not re-read every skill's
-    /// bytes. A root outside the domain folder (`../tools/skills`, an
-    /// origin's artifact mirror) is not watched and is announced at the
-    /// domain's next full sync. `false` while nobody listens.
-    fn may_move_skills(&self, name: &str, paths: &[String]) -> bool {
+    /// folder, lies under `assets/skills/` (a skill engram's files), or is an
+    /// engram whose index row says `type: skill`. An ordinary engram write
+    /// then does not re-read every skill's bytes. A root outside the domain
+    /// folder (`../tools/skills`, an origin's artifact mirror) is not watched
+    /// and is announced at the domain's next full sync. `false` while nobody
+    /// listens.
+    async fn may_move_skills(&self, name: &str, paths: &[String]) -> bool {
         if self.list_subscribers().scoped().is_empty() {
             return false;
         }
-        if paths.iter().any(|p| p == "MANIFEST.md") {
+        if paths
+            .iter()
+            .any(|p| p == "MANIFEST.md" || crystalline_core::skill_engram::is_skill_path(p))
+        {
+            return true;
+        }
+        if self.names_a_skill_engram(name, paths).await {
             return true;
         }
         let Ok(entry) = self.domain_entry(name) else {
@@ -403,6 +418,31 @@ impl Engine {
         paths
             .iter()
             .any(|p| skill_roots.iter().any(|dir| Path::new(p).starts_with(dir)))
+    }
+
+    /// Whether one of the `.md` paths among `paths` of domain `name` is an
+    /// engram whose index row says `type: skill`, matched by exact path.
+    /// `false` while nobody listens, and when the index cannot be read (the
+    /// next full sync announces).
+    async fn names_a_skill_engram(&self, name: &str, paths: &[String]) -> bool {
+        if self.list_subscribers().scoped().is_empty() {
+            return false;
+        }
+        let store = self.reader();
+        for path in paths.iter().filter(|p| p.ends_with(".md")) {
+            let rows = store
+                .list_engrams(
+                    name,
+                    Some(path),
+                    Some(crystalline_core::skill_engram::SKILL_TYPE),
+                )
+                .await
+                .unwrap_or_default();
+            if rows.iter().any(|row| &row.path == path) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Walk file domain `name` whole when its index rows disagree with the

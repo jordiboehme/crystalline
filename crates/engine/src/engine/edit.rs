@@ -418,13 +418,16 @@ impl Engine {
             note_skill_write(&mut response, Some(before), after, prepared);
         }
         // A rename moves the skill's files once the text has landed, into a
-        // room too: the room's text links into the new folder already. No
-        // lock of the edit is held here.
+        // room too: the room's text links into the new folder already. An
+        // edit of a skill (its text before or after is one) that landed tells
+        // the skill list subscribers; one that went into a room leaves that to
+        // the room's save. No lock of the edit is held here.
         if !edited.unchanged {
-            self.finish_skill_rename(
+            self.finish_skill_write(
                 &view,
                 &desc.path,
                 skill_note.as_ref().map(|(_, _, prepared)| prepared),
+                skill_note.is_some() && edited.live.is_none(),
                 &mut response,
                 change_label(scope),
             )

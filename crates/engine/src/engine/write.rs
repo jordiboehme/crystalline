@@ -540,6 +540,16 @@ impl Engine {
         } else {
             None
         };
+        // Whether this write moves the skill list: it leaves a skill behind,
+        // or it overwrites one with something that is not one any more. The
+        // text it replaces is read only while somebody listens.
+        let skill_touched = skill_write.is_some()
+            || (p.overwrite
+                && !self.list_subscribers().scoped().is_empty()
+                && matches!(
+                    view.own_text_at_path(domain_id, &path).await,
+                    Ok(Some(text)) if is_skill_text(&text)
+                ));
         // A capture that lands on a virtual domain's MANIFEST replaces it
         // (Ruling I2), so it meets the switch-on rule every MANIFEST writer
         // meets (decision D10): here, ahead of all three arms below and with
@@ -871,10 +881,11 @@ impl Engine {
             }
             note_unmirrored(&mut receipt, warning);
             drop(_guard);
-            self.finish_skill_rename(
+            self.finish_skill_write(
                 &view,
                 &path,
                 skill_write.as_ref().map(|(_, prepared)| prepared),
+                skill_touched,
                 &mut receipt,
                 change_label(scope),
             )
@@ -1009,10 +1020,11 @@ impl Engine {
             .await;
         self.nudge_embed();
         drop(_guard);
-        self.finish_skill_rename(
+        self.finish_skill_write(
             &view,
             &path,
             skill_write.as_ref().map(|(_, prepared)| prepared),
+            skill_touched,
             &mut receipt,
             change_label(scope),
         )
@@ -1316,6 +1328,14 @@ impl Engine {
             }
         };
         let renamed = skill_save.as_ref().map(|(_, prepared, _)| prepared);
+        // Whether this save moves the skill list: its text is a skill before
+        // (the index row says so) or after. A room's debounced save tells
+        // nobody: it saves while somebody types. The daemon's watcher sees the
+        // file such a save writes and announces it; a room save into a draft
+        // waits for the next announcement.
+        let skill_touched = skill_rules == SkillRules::Write
+            && (skill_save.is_some()
+                || desc.engram_type.trim() == crystalline_core::skill_engram::SKILL_TYPE);
 
         // The third place a save can land: this actor's own draft.
         if overlay.is_some() {
@@ -1323,10 +1343,11 @@ impl Engine {
                 .save_into_overlay(&view, p, &desc, &source, scope)
                 .await?;
             note(&mut receipt);
-            self.finish_skill_rename(
+            self.finish_skill_write(
                 &view,
                 &desc.path,
                 renamed,
+                skill_touched,
                 &mut receipt,
                 change_label(scope),
             )
@@ -1490,10 +1511,11 @@ impl Engine {
         });
         note_domain_names_normalized(&mut receipt, domain_names_normalized);
         note(&mut receipt);
-        self.finish_skill_rename(
+        self.finish_skill_write(
             &view,
             &desc.path,
             renamed,
+            skill_touched,
             &mut receipt,
             change_label(scope),
         )

@@ -1,12 +1,13 @@
 //! The skills a caller may be served: the built-ins, then the skills of every
 //! domain the caller may read, in registration order.
 //!
-//! Two seams are left open on purpose. `domain_skills` is where Part 2 puts a
-//! domain's skill engrams ahead of its folder skills; Part 1 has none. And
-//! `selected_by` is the decision filter: Part 1 reads the domain's own
-//! config.yaml decision (`DomainEntry::provision`), Part 3 replaces what it
-//! reads with a decision store chosen per caller inside
-//! [`Engine::served_skills`]. The filter is here already, before Part 3, so
+//! A domain serves its skill engrams ([`Engine::engram_skills`]) ahead of
+//! its folder skills, in `domain_skills`; a skill engram wins a name it
+//! shares with a folder skill. A virtual domain has no skills folder, so it
+//! serves its skill engrams alone. `selected_by` is the decision filter:
+//! Part 1 reads the domain's own config.yaml decision
+//! (`DomainEntry::provision`), Part 3 replaces what it reads with a decision
+//! store chosen per caller inside [`Engine::served_skills`]. The filter is here already, before Part 3, so
 //! that a shared instance never serves the skills of a domain nobody decided
 //! on, even if Part 3 slips to a later release: undecided serves none, for
 //! every caller, the machine owner included.
@@ -31,9 +32,9 @@
 //! and a single skill read looks only at the folder of that name.
 //!
 //! Folder skills are read from disk, which is the main version of a domain,
-//! so review mode does not apply to them. The design's rule that the caller's
-//! own domain view decides which version is served (5.2) applies to skill
-//! engrams and lands with them in Part 2.
+//! so review mode does not apply to them. Skill engrams are read through the
+//! caller's own view of the domain (design 5.2): in review mode an author is
+//! served her drafts, text and files, and everybody else the team's version.
 //!
 //! Read access goes through [`Engine::hidden_for`], which covers the caller's
 //! screens, shadowed connected-server domains, unregistered rows and the read
@@ -67,8 +68,9 @@
 use crystalline_core::config::{DomainEntry, Provision};
 use crystalline_core::manifest::ArtifactType;
 use crystalline_core::served_skill::{
-    BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, contained_skills_root, folder_skills_in,
-    is_valid_skill_name, skill_prefix_for_domain, skills_fingerprint, skills_roots,
+    BUILT_IN_SKILL_PREFIX, ServedSkill, SkillOrigin, built_in_skills, contained_skills_root,
+    folder_skills_in, is_valid_skill_name, skill_prefix_for_domain, skills_fingerprint,
+    skills_roots,
 };
 
 use super::*;
@@ -82,7 +84,8 @@ impl Engine {
     /// per caller inside this function.
     pub async fn served_skills(&self, scope: &Scope) -> Result<Vec<ServedSkill>> {
         let mut served = built_in_skills();
-        for (domain, entry) in self.skill_domains(scope).await? {
+        let (hidden, domains) = self.skill_domains(scope).await?;
+        for (domain, entry) in domains {
             let decision = entry.provision.as_ref();
             // The decision first: a domain it serves nothing from is never
             // read, and a pick reads only the folders it names.
@@ -92,7 +95,7 @@ impl Engine {
                 Reach::Everything => None,
             };
             served.extend(
-                self.domain_skills(&domain, &entry, scope, only)
+                self.domain_skills(&domain, &entry, scope, &hidden, only)
                     .await
                     .into_iter()
                     .filter(|skill| selected_by(decision, skill)),
@@ -104,9 +107,11 @@ impl Engine {
     /// One skill by URI prefix and name, under the same rules as
     /// [`Engine::served_skills`]; `None` for an unknown, unreadable or
     /// unselected one. A built-in is answered without touching a domain, and
-    /// a domain skill reads only the folder of that name in its own domain,
-    /// after the same visibility check and the decision, so a single read
-    /// never scans a whole skills folder, let alone every domain.
+    /// a domain skill reads only its own domain, after the same visibility
+    /// check and the decision: the skill engram texts (the name is in the
+    /// text) but only the files of the one of that name, and only the folder
+    /// of that name, so a single read never scans a whole skills folder, let
+    /// alone every domain.
     pub async fn served_skill(
         &self,
         scope: &Scope,
@@ -122,22 +127,20 @@ impl Engine {
         if !is_valid_skill_name(name) {
             return Ok(None);
         }
-        if self.hidden_for(scope).await?.contains(domain) {
+        let hidden = self.hidden_for(scope).await?;
+        if hidden.contains(domain) {
             return Ok(None);
         }
         let Some(entry) = self.registered_domain_entries().shift_remove(domain) else {
             return Ok(None);
         };
-        if entry.is_virtual() {
-            return Ok(None);
-        }
         match decision_reach(entry.provision.as_ref()) {
             Reach::Nothing => return Ok(None),
             Reach::Names(names) if !names.iter().any(|n| n == name) => return Ok(None),
             Reach::Names(_) | Reach::Everything => {}
         }
         Ok(self
-            .domain_skills(domain, &entry, scope, Some(vec![name.to_string()]))
+            .domain_skills(domain, &entry, scope, &hidden, Some(vec![name.to_string()]))
             .await
             .into_iter()
             .find(|s| s.name == name && selected_by(entry.provision.as_ref(), s)))
@@ -149,8 +152,12 @@ impl Engine {
     /// or skip and for the new-skill notice.
     pub async fn all_domain_skills(&self, scope: &Scope) -> Result<Vec<ServedSkill>> {
         let mut skills = Vec::new();
-        for (domain, entry) in self.skill_domains(scope).await? {
-            skills.extend(self.domain_skills(&domain, &entry, scope, None).await);
+        let (hidden, domains) = self.skill_domains(scope).await?;
+        for (domain, entry) in domains {
+            skills.extend(
+                self.domain_skills(&domain, &entry, scope, &hidden, None)
+                    .await,
+            );
         }
         Ok(skills)
     }
@@ -190,11 +197,14 @@ impl Engine {
     /// never narrows another subscriber's list. A scope whose list cannot be
     /// read is logged and left as it was, so it is compared again next time.
     ///
-    /// Called at the end of a sync, of a domain removal and of a provisioning
-    /// decision. Part 2 calls it after a skill engram write and after a skill
-    /// file upload or delete under `assets/skills/`, Part 3 after a
-    /// decision change in the auth store. See the module doc for what it
-    /// does not see.
+    /// Called at the end of a sync (a targeted pass only when one of its
+    /// paths can move a skill), of a domain removal, of a provisioning
+    /// decision, of a landed write, edit or save whose text before or after
+    /// is a skill engram (`Engine::finish_skill_write`), of a skill
+    /// engram's delete or move, and of a skill file upload or delete under
+    /// `assets/skills/`. A review fold announces through its sync. Part 3
+    /// calls it after a decision change in the auth store. See the module doc
+    /// for what it does not see.
     pub async fn announce_skills_changed(&self) {
         let subscribers = self.list_subscribers();
         let scoped = subscribers.scoped();
@@ -231,7 +241,9 @@ impl Engine {
     /// The fingerprint of the skills `scope` is served, or `None` (logged)
     /// when they cannot be read.
     async fn skills_fingerprint_of(&self, scope: &Scope) -> Option<String> {
-        match self.served_skills(scope).await {
+        // Boxed: every write path that announces would otherwise carry the
+        // whole skill read in its own future.
+        match boxed(|| self.served_skills(scope)).await {
             Ok(skills) => Some(skills_fingerprint(&skills)),
             Err(e) => {
                 tracing::warn!("reading the skills a subscriber is served failed: {e}");
@@ -241,14 +253,57 @@ impl Engine {
     }
 
     /// The skills one domain ships, unfiltered by the decision: its skill
-    /// engrams first (Part 2; none yet), then its folder skills, only the
-    /// folders `only` names when it is given. A skills root outside the
-    /// domain is left out unless the caller is the machine owner
-    /// ([`owner_reads_everywhere`]; see the module doc), and a root that does
-    /// not exist (yet) is skipped quietly. The folder read runs on the
-    /// blocking pool, since it reads every file; a skill left out is logged
-    /// once with its domain, not returned.
+    /// engrams first, sorted by name, then its folder skills, only the
+    /// skills `only` names when it is given. The engrams are read through
+    /// `scope`'s own view of the domain ([`DomainView::for_read`] with
+    /// `hidden`, the caller's [`Engine::hidden_for`]), so in review mode the
+    /// author is served her drafts and everybody else the team's text
+    /// ([`Engine::engram_skills`]). A skill engram wins a name it shares with
+    /// a folder skill, logged once. A virtual domain has skill engrams but no
+    /// folder.
     async fn domain_skills(
+        &self,
+        domain: &str,
+        entry: &DomainEntry,
+        scope: &Scope,
+        hidden: &HashSet<String>,
+        only: Option<Vec<String>>,
+    ) -> Vec<ServedSkill> {
+        let mut skills = match DomainView::for_read(self, domain, hidden, scope) {
+            Ok(view) => boxed(|| self.engram_skills(&view, only.as_deref())).await,
+            Err(e) => {
+                tracing::warn!(domain, "reading the domain's skill engrams failed: {e}");
+                Vec::new()
+            }
+        };
+        if entry.is_virtual() {
+            return skills;
+        }
+        for folder in self.folder_skills(domain, entry, scope, only).await {
+            match skills.iter().find(|engram| engram.name == folder.name) {
+                Some(engram) => {
+                    let at = match &engram.origin {
+                        SkillOrigin::Engram { permalink, .. } => permalink.as_str(),
+                        _ => engram.name.as_str(),
+                    };
+                    crate::warn_once::warn_once(&format!(
+                        "domain `{domain}`: skill engram {at} and a folder skill share the name `{}`, so the skill engram is served",
+                        folder.name
+                    ));
+                }
+                None => skills.push(folder),
+            }
+        }
+        skills
+    }
+
+    /// A domain's folder skills, only the folders `only` names when it is
+    /// given. A skills root outside the domain is left out unless the caller
+    /// is the machine owner ([`owner_reads_everywhere`]; see the module
+    /// doc), and a root that does not exist (yet) is skipped quietly. The
+    /// folder read runs on the blocking pool, since it reads every file; a
+    /// skill left out is logged once with its domain, not returned.
+    async fn folder_skills(
         &self,
         domain: &str,
         entry: &DomainEntry,
@@ -306,15 +361,20 @@ impl Engine {
         }
     }
 
-    /// The domains `scope` may read that can ship skills (every one but a
-    /// virtual domain), in registration order.
-    async fn skill_domains(&self, scope: &Scope) -> Result<Vec<(String, DomainEntry)>> {
+    /// The domains `scope` may read, in registration order, with the set it
+    /// may not read ([`Engine::hidden_for`]), which every view of them is
+    /// built with.
+    async fn skill_domains(
+        &self,
+        scope: &Scope,
+    ) -> Result<(HashSet<String>, Vec<(String, DomainEntry)>)> {
         let hidden = self.hidden_for(scope).await?;
-        Ok(self
+        let domains = self
             .registered_domain_entries()
             .into_iter()
-            .filter(|(name, entry)| !hidden.contains(name) && !entry.is_virtual())
-            .collect())
+            .filter(|(name, _)| !hidden.contains(name))
+            .collect();
+        Ok((hidden, domains))
     }
 }
 

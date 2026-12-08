@@ -1230,6 +1230,10 @@ impl Engine {
         // and nothing else would ever refresh it, so a folded MANIFEST would go
         // on routing agents by what the domain said before the fold until the
         // daemon restarted.
+        // The sync also tells the skill list subscribers
+        // ([`Engine::announce_skills_changed`], whatever its result): a folded
+        // skill engram joins everybody's list, a discarded one leaves its
+        // author's, so the fold needs no announcement of its own.
         let synced = self.sync(Some(domain)).await;
         self.refresh_routing_cache().await;
         self.announce_switch_if_moved(domain, switch_before, change_label(scope));

@@ -180,6 +180,21 @@ async fn build_fixture(
     auth: bool,
     origin: bool,
 ) -> Fixture {
+    build_fixture_deciding(manifest, pinned, review, provider, auth, origin, false).await
+}
+
+/// [`build_fixture`], with the team domain decided "serve everything" in the
+/// config before the engine is built when `decided` is set, so its skills
+/// are served (an undecided domain serves none to anyone).
+async fn build_fixture_deciding(
+    manifest: &str,
+    pinned: bool,
+    review: bool,
+    provider: Option<Arc<dyn crystalline_index::EmbeddingProvider>>,
+    auth: bool,
+    origin: bool,
+    decided: bool,
+) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let dir = root.join("team");
@@ -194,6 +209,9 @@ async fn build_fixture(
     let mut entry = DomainEntry::file(dir);
     if review {
         entry.review = Some(ReviewMode::Overlay);
+    }
+    if decided {
+        entry.provision = Some(crystalline_core::config::Provision::all());
     }
     if origin {
         // A team domain: enabling review mode needs one, because review with
@@ -11075,4 +11093,185 @@ async fn a_draft_delete_of_a_skill_tombstones_its_files_for_the_author_only() {
     );
     assert!(dir.join("assets/skills/n/run.sh").exists());
     assert!(dir.join("assets/skills/n/notes.txt").exists());
+}
+
+// --- skill engrams in review mode -------------------------------------------
+
+/// A finished skill engram named `name` whose body says `body`.
+fn team_skill(name: &str, body: &str) -> String {
+    format!(
+        "---\ntype: skill\ntitle: {name}\npermalink: agent-skills/{name}\ntags:\n  - team\nstatus: stable\nrecorded_at: 2026-12-01\nname: {name}\ndescription: The {name} skill.\nversion: 1.0.0\n---\n\n# {name}\n\n{body}\n"
+    )
+}
+
+/// A `write_engram` of the skill engram `name` into `agent-skills/`.
+fn team_skill_write(name: &str, body: &str) -> WriteParams {
+    WriteParams {
+        path: None,
+        base64: None,
+        domain: "team".to_string(),
+        title: name.to_string(),
+        content: Some(body.to_string()),
+        folder: Some("agent-skills".to_string()),
+        engram_type: Some("skill".to_string()),
+        tags: vec!["team".to_string()],
+        status: Some("stable".to_string()),
+        metadata: Some(serde_json::json!({
+            "name": name,
+            "description": format!("The {name} skill."),
+            "version": "1.0.0"
+        })),
+        overwrite: false,
+        share_link: None,
+        model: None,
+        expected_checksum: None,
+    }
+}
+
+/// The served `SKILL.md` of the team skill `name` for `scope`, or `None`.
+async fn served_skill_md(f: &Fixture, scope: &Scope, name: &str) -> Option<String> {
+    let skill = f
+        .engine
+        .served_skill(scope, "domain/team", name)
+        .await
+        .unwrap()?;
+    Some(String::from_utf8(skill.files[0].bytes.clone()).unwrap())
+}
+
+/// Folding a draft skill engram off review mode moves the skill list of a
+/// subscriber who could not see the draft, and the fold tells it.
+#[tokio::test]
+async fn a_review_fold_of_a_skill_engram_is_announced() {
+    let f = build_fixture_deciding(MANIFEST, true, true, None, false, false, true).await;
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = f
+        .engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    f.engine
+        .write_engram_as(
+            &team_skill_write("fold-checks", "Check it."),
+            None,
+            &account("alice"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sink.resources(), 0, "her draft is not in the owner's list");
+
+    f.engine
+        .set_review_mode(
+            "team",
+            None,
+            folds(&[("alice", FoldChoice::Fold)]),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sink.resources(), 1, "the fold put it in the owner's list");
+    assert!(
+        served_skill_md(&f, &Scope::Unrestricted, "fold-checks")
+            .await
+            .is_some()
+    );
+}
+
+/// A draft skill engram, with a draft file, is served to its author and to
+/// nobody else; a draft edit of a skill the team holds is served to its
+/// author, while every other reader keeps the team's text.
+#[tokio::test]
+async fn a_draft_skill_is_served_to_its_author_only() {
+    let f = build_fixture_deciding(MANIFEST, true, true, None, false, false, true).await;
+    // The author is an admin, who keeps the config.yaml decision; the other
+    // reader is a plain account.
+    let author = Scope::User {
+        account: "alice".to_string(),
+        admin: true,
+    };
+    let other = account("bob");
+    assert!(
+        f.engine.hidden_for(&other).await.unwrap().is_empty(),
+        "bob reads the team domain, so what he is not served is the draft"
+    );
+
+    f.engine
+        .write_engram_as(
+            &team_skill_write("draft-checks", "Check the draft."),
+            None,
+            &author,
+        )
+        .await
+        .unwrap();
+    f.engine
+        .attachment_write_as(
+            "team",
+            "assets/skills/draft-checks/run.sh",
+            b"echo draft\n".to_vec(),
+            &author,
+        )
+        .await
+        .unwrap();
+    let theirs = f
+        .engine
+        .served_skill(&author, "domain/team", "draft-checks")
+        .await
+        .unwrap()
+        .expect("the author is served her draft skill");
+    assert_eq!(
+        theirs
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["SKILL.md", "run.sh"]
+    );
+    assert!(
+        String::from_utf8_lossy(&theirs.files[0].bytes).contains("Check the draft."),
+        "with her draft text"
+    );
+    assert!(
+        f.engine
+            .served_skills(&author)
+            .await
+            .unwrap()
+            .iter()
+            .any(|skill| skill.name == "draft-checks")
+    );
+    assert!(served_skill_md(&f, &other, "draft-checks").await.is_none());
+    assert!(
+        !f.engine
+            .served_skills(&other)
+            .await
+            .unwrap()
+            .iter()
+            .any(|skill| skill.name == "draft-checks"),
+        "nor listed for anybody else"
+    );
+
+    let dir = f.domain_root("team").join("agent-skills");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("merged-checks.md"),
+        team_skill("merged-checks", "The team's text."),
+    )
+    .unwrap();
+    f.engine.sync(None).await.unwrap();
+    f.engine
+        .edit_engram_as(
+            &EditParams {
+                identifier: "agent-skills/merged-checks".to_string(),
+                domain: "team".to_string(),
+                operation: "find_replace".to_string(),
+                find_text: Some("The team's text.".to_string()),
+                content: Some("Her draft text.".to_string()),
+                ..EditParams::default()
+            },
+            None,
+            &author,
+        )
+        .await
+        .unwrap();
+    let hers = served_skill_md(&f, &author, "merged-checks").await.unwrap();
+    assert!(hers.contains("Her draft text."), "{hers}");
+    let his = served_skill_md(&f, &other, "merged-checks").await.unwrap();
+    assert!(his.contains("The team's text."), "{his}");
 }
