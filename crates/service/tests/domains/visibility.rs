@@ -1642,10 +1642,15 @@ async fn a_skills_root_outside_its_domain_is_served_to_the_machine_owner_only() 
     );
 
     // The fingerprint of the stranger's list does not see a change in the
-    // folder `open` points at, so the stranger is told nothing.
+    // folder `open` points at, so the stranger is told nothing. The keeper,
+    // who reads `lab`, is told: the same syncs did move a list.
     let stranger_sink = Arc::new(crate::support::Recording::default());
     let _stranger = engine
         .register_list_sink(stranger_sink.clone(), user("out"))
+        .await;
+    let keeper_sink = Arc::new(crate::support::Recording::default());
+    let _keeper = engine
+        .register_list_sink(keeper_sink.clone(), user("keeper"))
         .await;
     crate::support::write_provisioned_skill(
         &tmp.path().join("lab"),
@@ -1654,5 +1659,64 @@ async fn a_skills_root_outside_its_domain_is_served_to_the_machine_owner_only() 
     );
     engine.sync(Some("lab")).await.unwrap();
     engine.sync(Some("open")).await.unwrap();
+    assert!(
+        keeper_sink.resources() >= 1,
+        "the syncs moved the keeper's list"
+    );
     assert_eq!(stranger_sink.resources(), 0);
+}
+
+/// A local unattended run is the machine owner under a read limit. When
+/// the limit hides a domain (here `lab`), the run is served like any other
+/// reader: no skill from a root outside its domain, so not `lab`'s skills
+/// through `open`'s escaping root, on the list, on a single read or in the
+/// fingerprint of what it is served. The empty limit an announcement runs
+/// under (`read_limit::lifted`) is still the owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_run_whose_limit_hides_a_domain_gets_no_skill_from_its_folder() {
+    use crystalline_core::served_skill::skills_fingerprint;
+    use crystalline_service::read_limit;
+    let (_tmp, engine) = fixture_with_escaping_skills().await;
+    let escaped = "skill://domain/open/lab-only/SKILL.md";
+    let hides_lab = || {
+        Some(read_limit::Limit {
+            hidden: ["lab".to_string()].into(),
+            unattended: true,
+            ..Default::default()
+        })
+    };
+    let limited = read_limit::within(hides_lab(), engine.served_skills(&Scope::Unrestricted))
+        .await
+        .unwrap();
+    let uris: Vec<String> = limited.iter().map(ServedSkill::uri).collect();
+    assert!(!uris.iter().any(|u| u == escaped), "{uris:?}");
+    // A limited run is served like any other reader: no root outside its
+    // domain at all, so `side`'s folder, which no limit can name, is out too.
+    assert!(
+        !uris
+            .iter()
+            .any(|u| u == "skill://domain/side/stray/SKILL.md"),
+        "{uris:?}"
+    );
+    assert!(
+        read_limit::within(
+            hides_lab(),
+            engine.served_skill(&Scope::Unrestricted, "domain/open", "lab-only"),
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    let unlimited = engine.served_skills(&Scope::Unrestricted).await.unwrap();
+    assert!(unlimited.iter().any(|s| s.uri() == escaped));
+    assert_ne!(skills_fingerprint(&limited), skills_fingerprint(&unlimited));
+    // Inside `lifted` the empty limit is the owner again, even when the
+    // task that announces runs under a limit.
+    let lifted = read_limit::within(
+        hides_lab(),
+        read_limit::lifted(engine.served_skills(&Scope::Unrestricted)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(skills_fingerprint(&lifted), skills_fingerprint(&unlimited));
 }

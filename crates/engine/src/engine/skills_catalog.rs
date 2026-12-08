@@ -15,9 +15,10 @@
 //! may point `- skills:` anywhere (`../tools/skills` is a valid way for a
 //! local domain to ship tools that live beside it), but its readers were
 //! given that domain and nothing else. So for every caller but the machine
-//! owner (`Scope::Unrestricted`), a root that does not canonicalize to a
-//! path inside the domain's own folder, or inside its origin's artifact
-//! mirror, is not served at all: no skill from it on any path (`skills/list`,
+//! owner (`Scope::Unrestricted` with no read limit that hides a domain), a
+//! root that does not canonicalize to a path inside the domain's own folder,
+//! or inside its origin's artifact mirror, is not served at all: no skill
+//! from it on any path (`skills/list`,
 //! `skills/get`, `resources/read`, `resources/directory/read`, the `skills`
 //! tool, the fingerprint). Otherwise an editor of one domain could serve
 //! another domain's skills, or any folder near the server with a skill
@@ -36,8 +37,12 @@
 //!
 //! Read access goes through [`Engine::hidden_for`], which covers the caller's
 //! screens, shadowed connected-server domains, unregistered rows and the read
-//! limit of the current task, so an unattended caller is served no skill of a
-//! domain its limit hides.
+//! limit of the current task, so an unattended caller is served no skill
+//! under the prefix of a domain its limit hides. The limit also takes away
+//! the owner's exemption from the root rule above: a local unattended run is
+//! `Scope::Unrestricted` under a limit, and while that limit hides any
+//! domain it is served no root outside its domain, so no other domain's
+//! folder (hidden or not) reaches it through a declaring domain it may read.
 //!
 //! A subscriber is told when its own skill list moves
 //! ([`Engine::announce_skills_changed`]), with these known limits:
@@ -62,8 +67,8 @@
 use crystalline_core::config::{DomainEntry, Provision};
 use crystalline_core::manifest::ArtifactType;
 use crystalline_core::served_skill::{
-    BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, folder_skills_in, is_valid_skill_name,
-    skill_prefix_for_domain, skills_fingerprint, skills_root_inside_domain, skills_roots,
+    BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, contained_skills_root, folder_skills_in,
+    is_valid_skill_name, skill_prefix_for_domain, skills_fingerprint, skills_roots,
 };
 
 use super::*;
@@ -237,10 +242,11 @@ impl Engine {
     /// The skills one domain ships, unfiltered by the decision: its skill
     /// engrams first (Part 2; none yet), then its folder skills, only the
     /// folders `only` names when it is given. A skills root outside the
-    /// domain is left out for every scope but [`Scope::Unrestricted`] (see
-    /// the module doc). The folder read runs on the blocking pool, since it
-    /// reads every file; a skill left out is logged once with its domain,
-    /// not returned.
+    /// domain is left out unless the caller is the machine owner
+    /// ([`owner_reads_everywhere`]; see the module doc), and a root that does
+    /// not exist (yet) is skipped quietly. The folder read runs on the
+    /// blocking pool, since it reads every file; a skill left out is logged
+    /// once with its domain, not returned.
     async fn domain_skills(
         &self,
         domain: &str,
@@ -249,13 +255,26 @@ impl Engine {
         only: Option<Vec<String>>,
     ) -> Vec<ServedSkill> {
         let (owned_domain, owned_entry) = (domain.to_string(), entry.clone());
-        let owner = matches!(scope, Scope::Unrestricted);
+        // Read here: the task-local limit does not reach the blocking pool.
+        let owner = owner_reads_everywhere(scope, crate::read_limit::current().as_deref());
         let read = tokio::task::spawn_blocking(move || {
-            let (inside, outside): (Vec<_>, Vec<_>) = skills_roots(&owned_domain, &owned_entry)
-                .into_iter()
-                .partition(|root| {
-                    owner || skills_root_inside_domain(&owned_domain, &owned_entry, root)
-                });
+            let mut inside = Vec::new();
+            let mut outside = Vec::new();
+            for root in skills_roots(&owned_domain, &owned_entry) {
+                // Nothing to serve from a folder that is not there (a root
+                // not made yet, an origin mirror before its first pull).
+                if !root.exists() {
+                    continue;
+                }
+                if owner {
+                    inside.push(root);
+                } else {
+                    match contained_skills_root(&owned_domain, &owned_entry, &root) {
+                        Some(canonical) => inside.push(canonical),
+                        None => outside.push(root),
+                    }
+                }
+            }
             let (skills, notices) = folder_skills_in(&owned_domain, &inside, only.as_deref());
             (skills, notices, outside)
         })
@@ -296,6 +315,17 @@ impl Engine {
             .filter(|(name, entry)| !hidden.contains(name) && !entry.is_virtual())
             .collect())
     }
+}
+
+/// Whether `scope`, under the read limit of the current task, reads a skills
+/// root wherever it lies: only the machine owner ([`Scope::Unrestricted`])
+/// with no limit, or a limit that hides nothing (the empty limit
+/// [`crate::read_limit::lifted`] sets for an announcement). A local
+/// unattended run whose limit hides a domain is served like any other
+/// reader, or a root outside one domain could carry the hidden domain's
+/// skills into the run, and from there into its pull request.
+fn owner_reads_everywhere(scope: &Scope, limit: Option<&crate::read_limit::Limit>) -> bool {
+    matches!(scope, Scope::Unrestricted) && limit.is_none_or(|limit| limit.hidden.is_empty())
 }
 
 /// How far a domain's decision reaches before anything is read.
@@ -349,6 +379,20 @@ fn selected_by(decision: Option<&Provision>, skill: &ServedSkill) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_unlimited_owner_reads_a_root_outside_its_domain() {
+        use crate::read_limit::Limit;
+        let hides = Limit {
+            hidden: ["lab".to_string()].into(),
+            ..Limit::default()
+        };
+        let empty = Limit::default();
+        assert!(owner_reads_everywhere(&Scope::Unrestricted, None));
+        assert!(owner_reads_everywhere(&Scope::Unrestricted, Some(&empty)));
+        assert!(!owner_reads_everywhere(&Scope::Unrestricted, Some(&hides)));
+        assert!(!owner_reads_everywhere(&Scope::Anonymous, None));
+    }
 
     #[test]
     fn the_decision_decides_what_is_read_before_any_folder_is_opened() {

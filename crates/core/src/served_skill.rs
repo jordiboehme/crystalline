@@ -344,7 +344,7 @@ pub fn built_in_skills() -> Vec<ServedSkill> {
 ///
 /// Every declared root is read, wherever it lies: this is what the machine
 /// owner is served. A server answering anybody else keeps only the roots
-/// [`skills_root_inside_domain`] accepts and reads them with
+/// [`contained_skills_root`] accepts and reads them with
 /// [`folder_skills_in`].
 pub fn folder_skills(domain: &str, entry: &DomainEntry) -> (Vec<ServedSkill>, Vec<String>) {
     folder_skills_in(domain, &skills_roots(domain, entry), None)
@@ -361,20 +361,26 @@ pub fn skills_roots(domain: &str, entry: &DomainEntry) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether the skills `root` lies inside the domain that declares it: once
-/// both are canonicalized (symlinks followed, `..` resolved), `root` is the
-/// domain's own folder or below it, or below the artifact mirror of the
-/// domain's origin (`<origin state dir>/artifacts`), which is where a
-/// climbing declaration of a domain with an origin resolves. `false` for a
-/// root that does not exist or cannot be canonicalized.
-///
-/// A root that fails this check reaches into a folder the domain's readers
-/// were never given (another domain, or any folder near the server), so it
-/// is served to nobody but the machine owner.
+/// Whether the skills `root` lies inside the domain that declares it: see
+/// [`contained_skills_root`].
 pub fn skills_root_inside_domain(domain: &str, entry: &DomainEntry, root: &Path) -> bool {
-    let Ok(root) = std::fs::canonicalize(root) else {
-        return false;
-    };
+    contained_skills_root(domain, entry, root).is_some()
+}
+
+/// The canonical path of the skills `root` when it lies inside the domain
+/// that declares it: once both are canonicalized (symlinks followed, `..`
+/// resolved), `root` is the domain's own folder or below it, or below the
+/// artifact mirror of the domain's origin (`<origin state dir>/artifacts`),
+/// which is where a climbing declaration of a domain with an origin
+/// resolves. `None` for a root outside, and for one that does not exist or
+/// cannot be canonicalized. Read the returned path, not `root`, so the path
+/// checked is the path read.
+///
+/// A root outside reaches into a folder the domain's readers were never
+/// given (another domain, or any folder near the server), so it is served to
+/// nobody but the machine owner.
+pub fn contained_skills_root(domain: &str, entry: &DomainEntry, root: &Path) -> Option<PathBuf> {
+    let root = std::fs::canonicalize(root).ok()?;
     let mut bases = Vec::new();
     if let Some(dir) = entry.file_path() {
         bases.push(dir);
@@ -388,6 +394,7 @@ pub fn skills_root_inside_domain(domain: &str, entry: &DomainEntry, root: &Path)
         .iter()
         .filter_map(|base| std::fs::canonicalize(base).ok())
         .any(|base| root.starts_with(base))
+        .then_some(root)
 }
 
 /// The folder skills under `roots`, sorted by name, plus a notice for every
