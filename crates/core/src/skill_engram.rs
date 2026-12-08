@@ -1065,8 +1065,9 @@ pub fn adopt_plan(
 /// the folder.
 const SYSTEM_FILES: [&str; 2] = [".DS_Store", "Thumbs.db"];
 
-/// Every entry under `dir` at any depth, hidden ones too, except the
-/// [`SYSTEM_FILES`], which go into `skipped`: a plain file as
+/// Every entry under `dir` at any depth, hidden ones too, except a plain
+/// file named one of the [`SYSTEM_FILES`], which goes into `skipped`: a
+/// plain file as
 /// `(rel, path, size)` into `found`, anything else (a symbolic link, a
 /// name that is not UTF-8, an entry that cannot be read) as a reason into
 /// `refused`.
@@ -1105,12 +1106,12 @@ fn walk_skill_dir(
             continue;
         };
         let rel = format!("{prefix}{file_name}");
-        if SYSTEM_FILES.contains(&file_name) {
-            skipped.push(rel);
-            continue;
-        }
         let path = entry.path();
         match std::fs::symlink_metadata(&path) {
+            // Only a plain file of a system name is skipped: a folder or a
+            // link of that name is walked or refused like any other, since
+            // the folder is removed afterwards.
+            Ok(meta) if meta.is_file() && SYSTEM_FILES.contains(&file_name) => skipped.push(rel),
             Ok(meta) if meta.is_dir() => {
                 walk_skill_dir(&path, &format!("{rel}/"), found, refused, skipped);
             }
@@ -1872,5 +1873,39 @@ mod tests {
             "{:?}",
             plan.notes
         );
+    }
+
+    #[test]
+    fn an_adopt_plan_walks_a_folder_named_like_a_system_file() {
+        let dir = skill_dir(
+            "name: n\ndescription: d\n",
+            "\nBody.\n",
+            &[("Thumbs.db/x.txt", b"x")],
+        );
+        let plan = adopt_plan("n", dir.path(), "agent-skills").unwrap();
+        let files: Vec<&str> = plan.files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(files, ["assets/skills/n/Thumbs.db/x.txt"]);
+        assert!(
+            plan.notes.iter().all(|n| !n.contains("system file")),
+            "{:?}",
+            plan.notes
+        );
+
+        let dir = skill_dir(
+            "name: n\ndescription: d\n",
+            "\nBody.\n",
+            &[(".DS_Store/x.txt", b"x")],
+        );
+        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+        assert!(err.contains(".DS_Store/x.txt"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_adopt_plan_refuses_a_link_named_like_a_system_file() {
+        let dir = skill_dir("name: n\ndescription: d\n", "\nBody.\n", &[("a.txt", b"x")]);
+        std::os::unix::fs::symlink(dir.path().join("a.txt"), dir.path().join("Thumbs.db")).unwrap();
+        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+        assert!(err.contains("`Thumbs.db`: it is a symbolic link"), "{err}");
     }
 }
