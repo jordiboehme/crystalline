@@ -4,14 +4,14 @@
 //! A domain serves its skill engrams ([`Engine::engram_skills`]) ahead of
 //! its folder skills, in `domain_skills`; a skill engram wins a name it
 //! shares with a folder skill. A virtual domain has no skills folder, so it
-//! serves its skill engrams alone. `selected_by` is the decision filter:
-//! Part 1 reads the domain's own config.yaml decision
-//! (`DomainEntry::provision`), Part 3 replaces what it reads with a decision
-//! store chosen per caller inside [`Engine::served_skills`]. The filter is
-//! here already, before Part 3, so that a shared instance never serves the
-//! skills of a domain nobody decided on, even if Part 3 slips to a later
-//! release: undecided serves none, for every caller, the machine owner
-//! included.
+//! serves its skill engrams alone. `selected_by` is the decision filter, and
+//! the decision it reads follows the caller ([`crate::scope::DecisionHolder`],
+//! [`Engine::decision_holder`]): this machine's config.yaml
+//! (`DomainEntry::provision`) for the machine's own callers, an admin and the
+//! agents an admin made, the account's own rows for a member and the agents a
+//! member made, and nothing for a caller no decision applies to. Undecided
+//! serves none, for every caller, the machine owner included, so a member
+//! never inherits the operator's allow.
 //!
 //! A skills root must lie inside the domain that declares it. The MANIFEST
 //! may point `- skills:` anywhere (`../tools/skills` is a valid way for a
@@ -114,9 +114,10 @@ use crate::subscribers::{
 
 impl Engine {
     /// Built-ins, then the skills of every domain `scope` may read, in
-    /// registration order, each kept only when the domain's config.yaml
-    /// decision selects it (undecided: none). Part 3 picks the decision store
-    /// per caller inside this function.
+    /// registration order, each kept only when the caller's own decision for
+    /// the domain selects it (undecided: none). The decisions are read once
+    /// per call, from the store of the caller's [`Engine::decision_holder`]
+    /// (`Engine::decisions_among`).
     pub async fn served_skills(&self, scope: &Scope) -> Result<Vec<ServedSkill>> {
         self.served_skills_as(scope, SkillFileBytes::Read).await
     }
@@ -129,9 +130,13 @@ impl Engine {
         bytes: SkillFileBytes,
     ) -> Result<Vec<ServedSkill>> {
         let mut served = built_in_skills();
+        let holder = self.decision_holder(scope).await?;
         let (hidden, domains) = self.skill_domains(scope).await?;
+        let decisions = self
+            .decisions_among(&holder, domains.iter().map(|(d, e)| (d, e)))
+            .await?;
         for (domain, entry) in domains {
-            let decision = entry.provision.as_ref();
+            let decision = decisions.get(&domain);
             // The decision first: a domain it serves nothing from is never
             // read, and a pick reads only the folders it names.
             let only = match decision_reach(decision) {
@@ -150,8 +155,8 @@ impl Engine {
     }
 
     /// One skill by URI prefix and name, under the same rules as
-    /// [`Engine::served_skills`]; `None` for an unknown, unreadable or
-    /// unselected one. A built-in is answered without touching a domain, and
+    /// [`Engine::served_skills`] (the caller's own decision); `None` for an
+    /// unknown, unreadable or unselected one. A built-in is answered without touching a domain, and
     /// a domain skill reads only its own domain, after the same visibility
     /// check and the decision: the skill engram texts (the name is in the
     /// text) but only the files of the one of that name, and only the folder
@@ -179,7 +184,12 @@ impl Engine {
         let Some(entry) = self.registered_domain_entries().shift_remove(domain) else {
             return Ok(None);
         };
-        match decision_reach(entry.provision.as_ref()) {
+        let holder = self.decision_holder(scope).await?;
+        let decision = self
+            .decisions_among(&holder, [(&domain.to_string(), &entry)])
+            .await?
+            .remove(domain);
+        match decision_reach(decision.as_ref()) {
             Reach::Nothing => return Ok(None),
             Reach::Names(names) if !names.iter().any(|n| n == name) => return Ok(None),
             Reach::Names(_) | Reach::Everything => {}
@@ -192,7 +202,7 @@ impl Engine {
                 &hidden,
                 Some(vec![name.to_string()]),
                 SkillFileBytes::Read,
-                |s| selected_by(entry.provision.as_ref(), s),
+                |s| selected_by(decision.as_ref(), s),
             )
             .await
             .into_iter()
@@ -825,9 +835,9 @@ async fn resolved(audience: &SkillAudience) -> Option<SkillReader> {
     }
 }
 
-/// The Part 1 decision filter: an undecided domain serves none of its skills,
-/// a decided one the skills its decision selects. Kept apart so Part 3 can
-/// swap the decision it reads.
+/// The decision filter: an undecided domain serves none of its skills, a
+/// decided one the skills its decision selects. The decision is the caller's
+/// own ([`Engine::decisions_for`]).
 fn selected_by(decision: Option<&Provision>, skill: &ServedSkill) -> bool {
     decision.is_some_and(|p| p.selects(&skill.provision_key(), skill.is_optional()))
 }

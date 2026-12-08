@@ -9722,6 +9722,7 @@ mod content_frontmatter;
 mod context;
 mod contradictions;
 pub use contradictions::run_contradiction_worker;
+mod decisions;
 mod delete;
 mod disclosure;
 mod doc_file;
