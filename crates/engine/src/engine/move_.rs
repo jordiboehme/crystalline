@@ -1020,9 +1020,13 @@ impl Engine {
         // same-domain move carries nothing: an `assets/` reference is
         // domain-root relative, so a rename inside one domain leaves every one
         // of them valid as written.
+        let mut files_carried = Vec::new();
         if !carried.is_empty() {
-            self.carry_attachments(&src.domain, &dest_domain, &carried)
+            let (done, warnings) = self
+                .carry_attachments(&src.domain, &dest_domain, &carried)
                 .await;
+            files_carried = done;
+            attachment_warnings.extend(warnings);
         }
         drop(dest_name_guard);
 
@@ -1244,6 +1248,11 @@ impl Engine {
         });
         if !failed.is_empty() {
             receipt["links_failed"] = json!(failed);
+        }
+        // The files a move into another domain carried, present only when
+        // one was written or removed.
+        if !files_carried.is_empty() {
+            receipt["files_carried"] = json!(files_carried);
         }
         // A move into another domain names the moved engram's own links that
         // do not resolve where it landed, present only when there is one.

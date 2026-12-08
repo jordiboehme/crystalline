@@ -7875,9 +7875,10 @@ fn overlay_refusal(e: EngineError) -> Result<String, ErrorData> {
 }
 
 /// The engram paths a write receipt names, by domain: its own `path`, the
-/// `from` and `to` of a move, the `source` and `new` of a split, and every
-/// linker a move rewrote. Each object's own `domain` wins over the
-/// receipt's.
+/// `from` and `to` of a move, the `source` and `new` of a split, every
+/// linker a move rewrote, and the files a skill rename or delete and a move
+/// into another domain wrote or removed. Each object's own `domain` wins
+/// over the receipt's.
 fn written_paths(receipt: &Value) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let top = receipt["domain"].as_str();
@@ -7898,6 +7899,16 @@ fn written_paths(receipt: &Value) -> std::collections::BTreeMap<String, Vec<Stri
     for key in ["rewritten", "skill_files_deleted"] {
         for entry in receipt[key].as_array().into_iter().flatten() {
             note(entry);
+        }
+    }
+    // A move into another domain writes each file it carries there and
+    // removes it here, each side with its own domain.
+    for carried in receipt["files_carried"].as_array().into_iter().flatten() {
+        if carried["written"] == true {
+            note(&carried["to"]);
+        }
+        if carried["removed"] == true {
+            note(&carried["from"]);
         }
     }
     // A skill rename moves its files inside the receipt's own domain, each
@@ -8168,6 +8179,52 @@ mod tests {
                     "assets/skills/n/b.sh".to_string(),
                 ]
             )])
+        );
+    }
+
+    /// A move into another domain carries files: each written one is noted
+    /// in the destination, each removed one in the source, so a headless
+    /// run's pull request carries both.
+    #[test]
+    fn written_paths_notes_the_files_a_move_carried() {
+        let receipt = json!({
+            "from": { "domain": "a", "path": "agent-skills/n.md" },
+            "to": { "domain": "b", "path": "agent-skills/n.md" },
+            "files_carried": [
+                {
+                    "from": { "domain": "a", "path": "assets/skills/n/run.sh" },
+                    "to": { "domain": "b", "path": "assets/skills/n/run.sh" },
+                    "written": true,
+                    "removed": true,
+                },
+                {
+                    "from": { "domain": "a", "path": "assets/shared.png" },
+                    "to": { "domain": "b", "path": "assets/shared.png" },
+                    "written": true,
+                    "removed": false,
+                },
+            ],
+        });
+        let noted = written_paths(&receipt);
+        assert_eq!(
+            noted,
+            std::collections::BTreeMap::from([
+                (
+                    "a".to_string(),
+                    vec![
+                        "agent-skills/n.md".to_string(),
+                        "assets/skills/n/run.sh".to_string(),
+                    ]
+                ),
+                (
+                    "b".to_string(),
+                    vec![
+                        "agent-skills/n.md".to_string(),
+                        "assets/skills/n/run.sh".to_string(),
+                        "assets/shared.png".to_string(),
+                    ]
+                ),
+            ])
         );
     }
 

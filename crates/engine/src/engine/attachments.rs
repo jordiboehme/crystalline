@@ -863,13 +863,22 @@ impl Engine {
     /// consolidation sweep reports as a dangling attachment rather than
     /// something a move should have refused over. Both domains are marked
     /// pending by the writes and deletes themselves.
+    ///
+    /// Returns what changed, for the receipt's `files_carried` (so a run's
+    /// pull request carries the files too): one entry per file written at
+    /// the destination or removed at the source, `{from: {domain, path}, to:
+    /// {domain, path}, written, removed}`. And a warning for each file that
+    /// could not be carried, for `attachment_warnings`.
     pub(super) async fn carry_attachments(
         &self,
         src_domain: &str,
         dest_domain: &str,
         plan: &[AttachmentCarry],
-    ) {
+    ) -> (Vec<Value>, Vec<String>) {
+        let mut carried = Vec::new();
+        let mut warnings = Vec::new();
         for carry in plan {
+            let mut written = false;
             if !carry.reuse {
                 let bytes = match self.attachment_read(src_domain, &carry.from).await {
                     Ok((bytes, _)) => bytes,
@@ -878,6 +887,10 @@ impl Engine {
                             "attachment '{}' could not be read out of '{src_domain}' for the move: {e}",
                             carry.from
                         );
+                        warnings.push(format!(
+                            "{} was not carried: it could not be read ({e})",
+                            carry.from
+                        ));
                         continue;
                     }
                 };
@@ -887,20 +900,42 @@ impl Engine {
                         carry.from,
                         carry.to
                     );
+                    warnings.push(format!(
+                        "{} was not carried: it could not be written as {} ({e})",
+                        carry.from, carry.to
+                    ));
                     continue;
                 }
+                written = true;
             }
             // Only now, with the bytes proven to be at the destination, does
             // the source copy go - and only when nothing there still uses it.
-            if !carry.shared
-                && let Err(e) = self.attachment_delete(src_domain, &carry.from).await
-            {
-                tracing::warn!(
-                    "attachment '{}' was carried into '{dest_domain}' but could not be removed from '{src_domain}': {e}",
-                    carry.from
-                );
+            let mut removed = false;
+            if !carry.shared {
+                match self.attachment_delete(src_domain, &carry.from).await {
+                    Ok(_) => removed = true,
+                    Err(e) => {
+                        tracing::warn!(
+                            "attachment '{}' was carried into '{dest_domain}' but could not be removed from '{src_domain}': {e}",
+                            carry.from
+                        );
+                        warnings.push(format!(
+                            "{} was carried but stays in {src_domain} too: it could not be removed ({e})",
+                            carry.from
+                        ));
+                    }
+                }
+            }
+            if written || removed {
+                carried.push(json!({
+                    "from": { "domain": src_domain, "path": carry.from },
+                    "to": { "domain": dest_domain, "path": carry.to },
+                    "written": written,
+                    "removed": removed,
+                }));
             }
         }
+        (carried, warnings)
     }
 
     /// The retirement statuses [`Engine::retire_engram`] accepts. Any other

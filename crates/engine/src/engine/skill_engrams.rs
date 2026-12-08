@@ -794,9 +794,8 @@ impl Engine {
             }
             found
         })
-        .await
-        .unwrap_or_default();
-        for (name, at) in folders {
+        .await;
+        for (name, at) in joined_folders(view.domain(), folders)? {
             names.entry(name).or_insert(at);
         }
         Ok(names)
@@ -935,21 +934,49 @@ impl Engine {
     /// it. `None` for a path outside a skill folder or a folder no skill
     /// engram owns; a failed read is no hint either, since the change itself
     /// already landed.
+    ///
+    /// The skill is looked up by its name in the index (a filter-only search
+    /// on the `name` key, this view's own drafts folded in), so an upload
+    /// reads one engram, not every skill engram of the domain.
     pub(crate) async fn skill_file_hint(
         &self,
         view: &DomainView<'_>,
         path: &str,
     ) -> Option<String> {
         let name = skill_name_of_asset(path)?;
-        let skills = self.skill_engrams_in(view).await.ok()?;
-        let (desc, skill) = skills
-            .into_iter()
-            .find(|(_, skill)| present(skill.name.as_ref()) == Some(name.as_str()))?;
-        let version = present(skill.version.as_ref()).unwrap_or("not set");
-        Some(format!(
-            "a file of skill `{name}` changed: raise its version (now {version}) with edit_engram on `{}`",
-            desc.permalink
-        ))
+        let query = crystalline_index::SearchQuery {
+            domains: Some(vec![view.domain().to_string()]),
+            engram_type: Some(SKILL_TYPE.to_string()),
+            metadata_filters: crystalline_index::parse_metadata_filters(
+                &json!({ "name": { "$contains": name } }),
+            )
+            .ok()?,
+            actor: view.actor().map(str::to_string),
+            limit: 10,
+            page: 1,
+            ..crystalline_index::SearchQuery::default()
+        };
+        let hits = self.reader().search(&query).await.ok()?.items;
+        for hit in hits {
+            let Ok((desc, source)) = view.resolve(&hit.permalink).await else {
+                continue;
+            };
+            let Ok(Some(text)) = view.text_at(&source, &desc).await else {
+                continue;
+            };
+            let Some(skill) = SkillEngram::from_source(&desc.path, &text) else {
+                continue;
+            };
+            if present(skill.name.as_ref()) != Some(name.as_str()) {
+                continue;
+            }
+            let version = present(skill.version.as_ref()).unwrap_or("not set");
+            return Some(format!(
+                "a file of skill `{name}` changed: raise its version (now {version}) with edit_engram on `{}`",
+                desc.permalink
+            ));
+        }
+        None
     }
 
     /// What a skill write of `rel` does to `text` before it lands, with
@@ -969,6 +996,20 @@ impl Engine {
         facts.keys_in = SkillKeysIn::Metadata;
         facts.prepare(before, text, SkillRules::Write)
     }
+}
+
+/// The folder skills a blocking read of `domain`'s skills roots found, or
+/// an error when that read did not finish (it panicked): a name check that
+/// silently saw no folder skill would let a taken name through.
+fn joined_folders<T>(
+    domain: &str,
+    joined: std::result::Result<T, tokio::task::JoinError>,
+) -> Result<T> {
+    joined.map_err(|e| {
+        EngineError::Internal(format!(
+            "reading the folder skills of domain `{domain}` failed: {e}"
+        ))
+    })
 }
 
 /// The path of the attachment `path` inside the folder of the skill `name`
@@ -1337,6 +1378,18 @@ mod tests {
             rel: "agent-skills/one.md".to_string(),
             ..SkillWriteFacts::default()
         }
+    }
+
+    #[tokio::test]
+    async fn a_folder_skill_read_that_panics_is_an_error() {
+        let panicked =
+            tokio::task::spawn_blocking(|| -> Vec<(String, String)> { panic!("the walk broke") })
+                .await;
+        let refused = joined_folders("eng", panicked).unwrap_err();
+        assert!(matches!(refused, EngineError::Internal(_)), "{refused:?}");
+        assert!(refused.to_string().contains("domain `eng`"), "{refused}");
+        let fine = tokio::task::spawn_blocking(Vec::<(String, String)>::new).await;
+        assert!(joined_folders("eng", fine).unwrap().is_empty());
     }
 
     #[test]

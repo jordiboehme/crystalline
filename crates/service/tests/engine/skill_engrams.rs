@@ -1516,6 +1516,18 @@ async fn a_cross_domain_move_of_a_skill_carries_its_whole_folder_at_the_same_pat
         .await
         .unwrap();
     assert_eq!(receipt["cross_domain"], true, "{receipt}");
+    // The receipt names each file the move carried, in both domains.
+    let carried = receipt["files_carried"].as_array().unwrap();
+    assert_eq!(carried.len(), 2, "{receipt}");
+    assert!(
+        carried.contains(&json!({
+            "from": { "domain": "eng", "path": "assets/skills/n/notes.txt" },
+            "to": { "domain": "ops", "path": "assets/skills/n/notes.txt" },
+            "written": true,
+            "removed": true,
+        })),
+        "{receipt}"
+    );
     assert_eq!(
         listed(&engine, "ops").await,
         ["assets/skills/n/notes.txt", "assets/skills/n/run.sh"]
@@ -2358,4 +2370,65 @@ async fn the_upload_limit_counts_only_the_files_the_index_holds() {
         .unwrap_err();
     assert!(message(&refused).contains("512 files"), "{refused}");
     assert!(dir.join("assets/skills/many/.hidden.txt").exists());
+}
+
+/// The hint finds the skill by its name, the author's own draft included:
+/// in review mode alice's draft skill names its version on her upload, and
+/// bob, who does not see her draft, gets no hint.
+#[tokio::test]
+async fn an_upload_hint_finds_the_authors_draft_skill_by_name() {
+    let (_tmp, engine, _dir, _scratch) = fixture_with(None, true, |_, _| {}).await;
+    engine
+        .write_engram_as(&full("Release checks", "release-checks"), None, &alice())
+        .await
+        .unwrap();
+    let file = upload("assets/skills/release-checks/run.sh", "echo hi\n", false);
+    let mine = engine
+        .upload_attachment(&file, &alice(), None)
+        .await
+        .unwrap();
+    let hint = mine["skill_hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.contains("`release-checks`") && hint.contains("1.0.0"),
+        "{mine}"
+    );
+    let his = engine.upload_attachment(&file, &bob(), None).await.unwrap();
+    assert!(his.get("skill_hint").is_none(), "{his}");
+}
+
+/// A delete of a skill engram whose files cannot be deleted (their folder
+/// is read-only) lands, and the receipt names each file left behind with
+/// why. The files stay.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_cascade_that_cannot_delete_the_files_names_them_as_left() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    let folder = dir.join("assets/skills/n");
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(folder.join("probe.txt"), "x").is_ok() {
+        // Running as a user the mode does not stop: nothing to show.
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let receipt = engine.delete_engram(&delete("n")).await;
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let receipt = receipt.unwrap();
+    assert!(!dir.join("agent-skills/n.md").exists());
+    assert_eq!(
+        paths_of(&receipt, "skill_files_left"),
+        ["assets/skills/n/notes.txt", "assets/skills/n/run.sh"],
+        "{receipt}"
+    );
+    assert!(
+        receipt["skill_files_left"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|left| !left["error"].as_str().unwrap_or_default().is_empty()),
+        "{receipt}"
+    );
+    assert!(receipt.get("skill_files_deleted").is_none(), "{receipt}");
+    assert!(folder.join("run.sh").exists());
 }
