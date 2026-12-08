@@ -71,6 +71,11 @@
 //!   happens. A fixed reader registered with a read limit is pinned to the
 //!   domains it could read when it subscribed: a domain registered or
 //!   renamed later stays hidden from it.
+//! - A `listen` keeps the identity its scope had at subscribe time: the
+//!   account, its admin flag and an agent's loop binding come from the
+//!   request that subscribed and are not read again. An account made admin
+//!   or demoted while it listens keeps its old list until it subscribes
+//!   again.
 //! - A grant or revoke of domain access (membership, visibility) is not
 //!   announced: the auth store has no hook into the engine. A subscriber
 //!   whose access changed is told at the next announce for another reason,
