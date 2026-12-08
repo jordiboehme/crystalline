@@ -17,7 +17,8 @@ use crate::layout::slash_rel;
 use crate::provision::skill_folders;
 use crate::served_skill::{over_skill_limits, skills_roots};
 use crate::skill_engram::{
-    DEFAULT_SKILL_ENGRAM_FOLDER, SkillEngram, is_served_status, skill_asset_dir,
+    DEFAULT_SKILL_ENGRAM_FOLDER, SkillEngram, SkillFolder, is_served_status, skill_file_of_asset,
+    skill_folder_spelling,
 };
 use crate::time::{Day, today_utc};
 
@@ -327,10 +328,10 @@ fn check_provisioned_folders(root: &Path, sink: &mut Sink) -> BTreeSet<String> {
 /// engram of its name owns, and a skill over the file or byte limit. A
 /// folder whose only owner is a skill engram `unindexed` names (one `K008`
 /// reports) draws no `K004`. `K005` counts a skill as serving and the
-/// engine's upload limit count it: the folder of its exact spelling, or its
-/// only spelling, or every spelling in a clash (none exact), and only the
-/// files the index holds ([`indexed_asset_path`]), so a hidden file, a
-/// disallowed extension or a file over the cap counts in none of them.
+/// engine's upload limit count it ([`over_limit_skills`]): over the files
+/// the index holds ([`indexed_asset_path`]), so a hidden file, a disallowed
+/// extension or a file over the cap counts in none of them, the folder of
+/// its exact spelling, or its only spelling, or every spelling in a clash.
 fn check_asset_folders(
     root: &Path,
     owners: &BTreeSet<&str>,
@@ -367,11 +368,8 @@ fn check_asset_folders(
         })
         .map(|e| e.path())
         .collect();
-    // Folded name -> every spelling of its folder: (exact, files, bytes,
-    // path).
-    let mut sizes: BTreeMap<String, Vec<(bool, usize, u64, PathBuf)>> = BTreeMap::new();
-    for skills in skills_dirs {
-        let Ok(entries) = std::fs::read_dir(&skills) else {
+    for skills in &skills_dirs {
+        let Ok(entries) = std::fs::read_dir(skills) else {
             continue;
         };
         let mut folders: Vec<_> = entries
@@ -397,52 +395,74 @@ fn check_asset_folders(
                     )),
                 );
             }
-            let (files, bytes) = indexed_size(root, &path);
-            let folded = name.to_ascii_lowercase();
-            let exact = format!("{}/", slash_rel(root, &path)) == skill_asset_dir(&folded);
-            sizes
-                .entry(folded)
-                .or_default()
-                .push((exact, files, bytes, path));
         }
     }
-    // A skill is counted by the folder serving reads (`SkillFolder`): its
-    // exact spelling, or its only one, or, in a clash, every spelling.
-    for (name, spellings) in sizes {
-        let counted: Vec<_> = match spellings.iter().find(|s| s.0) {
-            Some(exact) => vec![exact],
-            None => spellings.iter().collect(),
-        };
-        let files = counted.iter().map(|s| s.1).sum();
-        let bytes = counted.iter().map(|s| s.2).sum();
-        let path = &counted[0].3;
-        if let Some(reason) = over_skill_limits(files, bytes) {
-            sink.emit(
-                path,
-                None,
-                "K005",
-                Severity::Error,
-                format!("skill `{name}` {reason}"),
-                None,
-            );
-        }
+    let indexed = indexed_skill_files(root, &skills_dirs);
+    for (name, folder, reason) in over_limit_skills(&indexed) {
+        sink.emit(
+            &root.join(folder.trim_end_matches('/')),
+            None,
+            "K005",
+            Severity::Error,
+            format!("skill `{name}` {reason}"),
+            None,
+        );
     }
 }
 
-/// The files below `dir` (inside the domain folder `root`) the index holds,
-/// counted and summed, without following links.
-fn indexed_size(root: &Path, dir: &Path) -> (usize, u64) {
-    WalkDir::new(dir)
-        .into_iter()
-        .filter_entry(|e| !hidden(e))
-        .filter_map(Result::ok)
+/// Every file below the `skills_dirs` (inside the domain folder `root`)
+/// the index holds, as `(domain-relative path, bytes)`, without following
+/// links.
+fn indexed_skill_files(root: &Path, skills_dirs: &[PathBuf]) -> Vec<(String, u64)> {
+    skills_dirs
+        .iter()
+        .flat_map(|dir| {
+            WalkDir::new(dir)
+                .into_iter()
+                .filter_entry(|e| !hidden(e))
+                .filter_map(Result::ok)
+        })
         .filter(|e| e.file_type().is_file())
         .filter_map(|e| {
             let len = e.metadata().map(|m| m.len()).unwrap_or(0);
             let rel = slash_rel(root, e.path());
-            indexed_asset_path(root, &rel, len).ok().map(|_| len)
+            indexed_asset_path(root, &rel, len).ok().map(|_| (rel, len))
         })
-        .fold((0, 0), |(files, bytes), len| (files + 1, bytes + len))
+        .collect()
+}
+
+/// The skills over a limit among the indexed files `files`: `(name,
+/// folder, reason)`, by name. Each skill is counted by
+/// [`skill_folder_spelling`]'s [`counts`](crate::skill_engram::SkillFolder::counts),
+/// the rule serving and the upload limit use, over the same indexed paths,
+/// so a spelling of the folder that holds no indexed file cannot steer it.
+/// The folder named is the skill's, or the first one of a clash.
+fn over_limit_skills(files: &[(String, u64)]) -> Vec<(String, String, String)> {
+    let names: BTreeSet<String> = files
+        .iter()
+        .filter_map(|(rel, _)| skill_file_of_asset(rel).map(|(name, _)| name))
+        .collect();
+    let mut over = Vec::new();
+    for name in names {
+        let spelling = skill_folder_spelling(&name, files.iter().map(|(rel, _)| rel.as_str()));
+        let (count, bytes) = files
+            .iter()
+            .filter(|(rel, _)| {
+                skill_file_of_asset(rel).is_some_and(|(owner, _)| owner == name)
+                    && spelling.counts(rel)
+            })
+            .fold((0, 0), |(count, bytes), (_, len)| (count + 1, bytes + len));
+        let Some(reason) = over_skill_limits(count, bytes) else {
+            continue;
+        };
+        let folder = match &spelling {
+            SkillFolder::One(folder) => folder.clone(),
+            SkillFolder::Clash(folders) => folders[0].clone(),
+            SkillFolder::Empty => continue,
+        };
+        over.push((name, folder, reason));
+    }
+    over
 }
 
 #[cfg(test)]
@@ -623,6 +643,61 @@ mod tests {
         let k005: Vec<_> = issues.iter().filter(|i| i.rule == "K005").collect();
         assert_eq!(k005.len(), 1, "{issues:#?}");
         assert!(k005[0].message.contains("`bar`"), "{issues:#?}");
+        assert!(k005[0].message.contains("600"), "{issues:#?}");
+    }
+
+    /// K005 counts by `skill_folder_spelling` over the indexed paths, as
+    /// serving does: a skill whose files sit in `Foo/` alone is counted
+    /// there, and a clash counts every spelling.
+    #[test]
+    fn k005_counts_by_the_spelling_of_the_indexed_paths() {
+        let mut files = Vec::new();
+        for i in 0..300 {
+            for folder in ["Foo", "Foo", "Bar", "BAR", "baz", "Baz"] {
+                files.push((format!("assets/skills/{folder}/f{i}-{folder}.txt"), 1));
+            }
+        }
+        files.sort();
+        files.dedup();
+        let over = super::over_limit_skills(&files);
+        let named: Vec<(&str, &str)> = over
+            .iter()
+            .map(|(name, folder, _)| (name.as_str(), folder.as_str()))
+            .collect();
+        assert_eq!(named, [("bar", "assets/skills/BAR/")], "{over:?}");
+        // Foo/ alone holds 300 files; one more file there passes the limit.
+        for i in 300..600 {
+            files.push((format!("assets/skills/Foo/g{i}.txt"), 1));
+        }
+        let over = super::over_limit_skills(&files);
+        assert!(
+            over.iter().any(|(name, folder, reason)| name == "foo"
+                && folder == "assets/skills/Foo/"
+                && reason.contains("600")),
+            "{over:?}"
+        );
+    }
+
+    /// An exact spelling of the folder that holds no indexed file does not
+    /// hide the files of the spelling that does: serving reads only the
+    /// indexed paths, so K005 does too.
+    #[test]
+    fn k005_is_not_steered_by_an_empty_exact_spelling() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("probe"), "").unwrap();
+        if tmp.path().join("PROBE").exists() {
+            // This disk folds case: the two spellings are one folder.
+            return;
+        }
+        let root = domain(tmp.path(), "eng", "");
+        write(&root, "agent-skills/foo.md", &good_skill("foo"));
+        write(&root, "assets/skills/foo/.hidden.txt", "x");
+        for i in 0..600 {
+            write(&root, &format!("assets/skills/Foo/f{i}.txt"), "x");
+        }
+        let issues = k_issues(&[&root]);
+        let k005: Vec<_> = issues.iter().filter(|i| i.rule == "K005").collect();
+        assert_eq!(k005.len(), 1, "{issues:#?}");
         assert!(k005[0].message.contains("600"), "{issues:#?}");
     }
 

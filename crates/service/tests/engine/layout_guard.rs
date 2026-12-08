@@ -202,11 +202,10 @@ fn every_domain_walk_asks_the_layout() {
             "core/src/verify/skill_rules.rs",
             "check_provisioned_folders",
         ),
-        // Counts and sizes the files of one skill folder under
-        // `assets/skills/` that the index holds, for verify's K005: it asks
-        // `indexed_asset_path`, the rule sync walks `assets/` by, so it
-        // counts what the engine's skill limits count.
-        ("core/src/verify/skill_rules.rs", "indexed_size"),
+        // Lists the files under `assets/skills/` that the index holds, for
+        // verify's K005: it asks `indexed_asset_path`, the rule sync walks
+        // `assets/` by, so it counts what the engine's skill limits count.
+        ("core/src/verify/skill_rules.rs", "indexed_skill_files"),
         // A `#[cfg(test)]` unit test of the walk error a missing folder gives.
         (
             "remote/src/changes.rs",
