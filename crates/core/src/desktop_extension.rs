@@ -154,7 +154,7 @@ pub const TOOLS: &[(&str, &str)] = &[
     ),
     (
         "skills",
-        "List the agent skills this server ships and read any skill's full playbook before its kind of task.",
+        "List and read the agent skills this server serves you, Crystalline's own and the ones your domains ship, before their kind of task.",
     ),
 ];
 

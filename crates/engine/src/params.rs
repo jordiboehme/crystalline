@@ -1206,10 +1206,15 @@ pub struct WithdrawProposalParams {
 /// Parameters for `skills`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SkillsParams {
-    /// The skill to read in full. Omit for the index of every shipped skill
-    /// with its description.
+    /// The skill to read: its name, or `<domain>/<name>` when two skills
+    /// share the name (a built-in keeps its bare name). Omit for the index
+    /// of every skill this server serves you.
     #[serde(default)]
     pub name: Option<String>,
+    /// One file of that skill, by its path inside the skill (for example
+    /// `scripts/check.sh`). Needs name.
+    #[serde(default)]
+    pub file: Option<String>,
 }
 
 /// Parameters for `provision`.

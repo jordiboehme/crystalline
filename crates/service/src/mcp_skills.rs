@@ -6,7 +6,7 @@
 //! beside the other `ServerHandler` methods; this module holds what they
 //! share and what can be tested without a session.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -19,7 +19,7 @@ use rmcp::model::{
     CacheScope, DIRECTORY_MIME_TYPE, Resource, ResourceContents, Skill, SkillFrontmatter,
     SkillResource, SkillResources,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::instance::HarnessGate;
 
@@ -84,16 +84,144 @@ pub(crate) fn servable(s: &ServedSkill) -> Option<Skill> {
 /// warning), so a broken folder skill never reaches rmcp's check of the
 /// whole list.
 pub(crate) fn listable(skills: &[ServedSkill]) -> Vec<Skill> {
+    listed(skills).into_iter().map(|(_, skill)| skill).collect()
+}
+
+/// The skills of `skills` that [`listable`] keeps, in order, as they are:
+/// the set the `skills` tool indexes and reads, so the tool and
+/// `skills/list` never disagree about what a caller is served.
+pub(crate) fn listed_skills(skills: Vec<ServedSkill>) -> Vec<ServedSkill> {
+    let keep: HashSet<usize> = listed(&skills).into_iter().map(|(i, _)| i).collect();
+    skills
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| keep.contains(i))
+        .map(|(_, skill)| skill)
+        .collect()
+}
+
+/// The one rule behind [`listable`] and [`listed_skills`]: the position and
+/// wire form of every entry [`servable`] accepts, a repeated uri kept once
+/// (the first wins, with a warning).
+fn listed(skills: &[ServedSkill]) -> Vec<(usize, Skill)> {
     let mut seen = HashSet::new();
     let mut listed = Vec::with_capacity(skills.len());
-    for skill in skills.iter().filter_map(servable) {
+    for (i, skill) in skills.iter().enumerate() {
+        let Some(skill) = servable(skill) else {
+            continue;
+        };
         if !seen.insert(skill.uri.clone()) {
             tracing::warn!(uri = %skill.uri, "skill listed twice; the first one is kept");
             continue;
         }
-        listed.push(skill);
+        listed.push((i, skill));
     }
     listed
+}
+
+/// The name each skill is shown under by the `skills` tool: bare, or
+/// [`ServedSkill::qualified_name`] (`<domain>/<name>`) for every domain
+/// skill whose bare name another served skill also has, or a built-in has
+/// (the consolidated `crystalline-intelligence` is not served but still
+/// reads by its bare name until 0.39.0). A built-in is always bare.
+pub(crate) fn display_names(skills: &[ServedSkill]) -> Vec<String> {
+    let mut count: HashMap<&str, usize> = HashMap::new();
+    for skill in skills {
+        *count.entry(skill.name.as_str()).or_default() += 1;
+    }
+    skills
+        .iter()
+        .map(|skill| {
+            let shared = count.get(skill.name.as_str()).copied().unwrap_or(0) > 1
+                || crystalline_core::skill(&skill.name).is_some();
+            match skill.origin {
+                SkillOrigin::BuiltIn => skill.name.clone(),
+                SkillOrigin::Folder { .. } | SkillOrigin::Engram { .. } if shared => {
+                    skill.qualified_name()
+                }
+                SkillOrigin::Folder { .. } | SkillOrigin::Engram { .. } => skill.name.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The `skills` tool's index row for `skill` shown as `display`: name,
+/// description, domain (`null` for a built-in), version (`null` when it has
+/// none) and source (`built-in`, `folder` or `engram`).
+pub(crate) fn index_row(skill: &ServedSkill, display: &str) -> Value {
+    let (domain, source) = match &skill.origin {
+        SkillOrigin::BuiltIn => (None, "built-in"),
+        SkillOrigin::Folder { domain } => (Some(domain.as_str()), "folder"),
+        SkillOrigin::Engram { domain, .. } => (Some(domain.as_str()), "engram"),
+    };
+    json!({
+        "name": display,
+        "description": skill.description,
+        "domain": domain,
+        "version": skill.version(),
+        "source": source,
+    })
+}
+
+/// The skill the `skills` tool was asked for by `asked`: its shown name, or
+/// its `<domain>/<name>` even where the bare name is shown. The error text
+/// (without the tool's `skills: ` prefix) names every shown name for a name
+/// nothing has, and the qualified choices for a bare name only domain
+/// skills share.
+pub(crate) fn resolve_skill<'a>(
+    skills: &'a [ServedSkill],
+    asked: &str,
+) -> Result<&'a ServedSkill, String> {
+    let shown = display_names(skills);
+    if let Some(i) = shown.iter().position(|name| name == asked) {
+        return Ok(&skills[i]);
+    }
+    if let Some(skill) = skills.iter().find(|s| s.qualified_name() == asked) {
+        return Ok(skill);
+    }
+    let choices: Vec<&str> = skills
+        .iter()
+        .zip(&shown)
+        .filter(|(skill, _)| skill.name == asked)
+        .map(|(_, name)| name.as_str())
+        .collect();
+    if choices.is_empty() {
+        Err(format!(
+            "no skill named '{asked}'; this server serves you {}",
+            shown.join(", ")
+        ))
+    } else {
+        Err(format!(
+            "'{asked}' names a skill in more than one place; ask for one of {}",
+            choices.join(", ")
+        ))
+    }
+}
+
+/// What the `skills` tool answers for the file `path` of `skill` shown as
+/// `display`: its text verbatim when it is UTF-8, else one sentence that
+/// points at its resource uri. The error (without the tool's prefix) names
+/// every file of the skill.
+pub(crate) fn skill_file_text(
+    skill: &ServedSkill,
+    display: &str,
+    path: &str,
+) -> Result<String, String> {
+    let Some(file) = skill.file(path) else {
+        let paths: Vec<&str> = skill.files.iter().map(|f| f.path.as_str()).collect();
+        return Err(format!(
+            "skill '{display}' has no file '{path}'; its files are {}",
+            paths.join(", ")
+        ));
+    };
+    Ok(match std::str::from_utf8(&file.bytes) {
+        Ok(text) => text.to_string(),
+        Err(_) => format!(
+            "'{path}' in skill '{display}' is a binary file of {} bytes; read it with resources/read at {}",
+            file.bytes.len(),
+            skill.file_uri(path)
+        ),
+    })
 }
 
 /// The cache scope of a read of one skill file or folder: public for a
@@ -211,6 +339,133 @@ mod tests {
                 sha256: None,
             }],
         }
+    }
+
+    /// A folder skill `name` in `domain`, its SKILL.md valid.
+    fn in_domain(domain: &str, name: &str) -> ServedSkill {
+        let mut skill = folder_skill(
+            name,
+            &format!("---\nname: {name}\ndescription: Use when {domain} needs it.\n---\n"),
+        );
+        skill.prefix = format!("domain/{domain}");
+        skill.origin = SkillOrigin::Folder {
+            domain: domain.to_string(),
+        };
+        skill
+    }
+
+    #[test]
+    fn a_shared_or_built_in_name_is_shown_with_its_domain() {
+        let mut skills = built_in_skills();
+        skills.extend([
+            in_domain("eng", "tide"),
+            in_domain("eng", "shared"),
+            in_domain("ops", "shared"),
+            in_domain("eng", "crystalline-routing"),
+            // Not served, but its bare name still reads the built-in.
+            in_domain("eng", "crystalline-intelligence"),
+        ]);
+        let shown = display_names(&skills);
+        assert_eq!(shown[0], "crystalline-routing");
+        assert_eq!(
+            &shown[skills.len() - 5..],
+            [
+                "tide",
+                "eng/shared",
+                "ops/shared",
+                "eng/crystalline-routing",
+                "eng/crystalline-intelligence"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_skill_resolves_by_its_shown_or_its_qualified_name() {
+        let mut skills = built_in_skills();
+        skills.extend([
+            in_domain("eng", "tide"),
+            in_domain("eng", "shared"),
+            in_domain("ops", "shared"),
+        ]);
+        assert_eq!(resolve_skill(&skills, "tide").unwrap().name, "tide");
+        assert_eq!(resolve_skill(&skills, "eng/tide").unwrap().name, "tide");
+        let ops = resolve_skill(&skills, "ops/shared").unwrap();
+        assert_eq!(ops.prefix, "domain/ops");
+        let routing = resolve_skill(&skills, "crystalline-routing").unwrap();
+        assert_eq!(routing.origin, SkillOrigin::BuiltIn);
+        let shared = resolve_skill(&skills, "shared").unwrap_err();
+        assert!(
+            shared.contains("ask for one of eng/shared, ops/shared"),
+            "{shared}"
+        );
+        let missing = resolve_skill(&skills, "nope").unwrap_err();
+        assert!(
+            missing.starts_with("no skill named 'nope'")
+                && missing.contains("crystalline-routing")
+                && missing.contains("eng/shared"),
+            "{missing}"
+        );
+    }
+
+    #[test]
+    fn an_index_row_names_domain_version_and_source() {
+        let built_in = built_in_skills().remove(0);
+        assert_eq!(
+            index_row(&built_in, "crystalline-routing"),
+            json!({
+                "name": "crystalline-routing",
+                "description": built_in.description,
+                "domain": null,
+                "version": crystalline_core::VERSION,
+                "source": "built-in",
+            })
+        );
+        let row = index_row(&in_domain("eng", "tide"), "eng/tide");
+        assert_eq!(
+            (
+                &row["name"],
+                &row["domain"],
+                &row["version"],
+                &row["source"]
+            ),
+            (
+                &json!("eng/tide"),
+                &json!("eng"),
+                &Value::Null,
+                &json!("folder")
+            )
+        );
+    }
+
+    #[test]
+    fn a_skill_file_reads_as_text_or_points_at_its_uri() {
+        let mut skill = in_domain("eng", "tide");
+        skill.files.push(SkillFile {
+            path: "logo.png".to_string(),
+            bytes: vec![0x89, b'P', 0, 0xff],
+            sha256: None,
+        });
+        assert!(
+            skill_file_text(&skill, "tide", "SKILL.md")
+                .unwrap()
+                .starts_with("---\nname: tide")
+        );
+        assert_eq!(
+            skill_file_text(&skill, "tide", "logo.png").unwrap(),
+            "'logo.png' in skill 'tide' is a binary file of 4 bytes; read it with resources/read at skill://domain/eng/tide/logo.png"
+        );
+        assert_eq!(
+            skill_file_text(&skill, "tide", "nope").unwrap_err(),
+            "skill 'tide' has no file 'nope'; its files are SKILL.md, logo.png"
+        );
+    }
+
+    #[test]
+    fn listed_skills_keep_what_skills_list_keeps() {
+        let good = in_domain("eng", "good");
+        let mismatch = folder_skill("mismatch", "---\nname: other\ndescription: Other.\n---\n");
+        let kept = listed_skills(vec![good.clone(), mismatch, good.clone()]);
+        assert_eq!(kept, [good]);
     }
 
     #[test]

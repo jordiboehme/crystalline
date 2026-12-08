@@ -28,17 +28,6 @@ use rmcp::service::{Peer, RunningService};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-/// Every skill this binary ships, in served order.
-const SKILL_NAMES: [&str; 7] = [
-    "crystalline-routing",
-    "crystalline-capture",
-    "crystalline-schema",
-    "crystalline-collaboration",
-    "crystalline-provisioning",
-    "crystalline-presentation",
-    "crystalline-intelligence",
-];
-
 /// The skills served through the skills extension, in served order: the
 /// shipped ones without `crystalline-intelligence`, which ships only as the
 /// Claude Desktop zip.
@@ -301,7 +290,7 @@ async fn the_skills_tool_indexes_every_shipped_skill_and_serves_one_in_full() {
         .iter()
         .filter_map(|s| s["name"].as_str())
         .collect::<Vec<_>>();
-    assert_eq!(names, SKILL_NAMES, "every shipped skill is indexed");
+    assert_eq!(names, SERVED_SKILL_NAMES, "every served skill is indexed");
     for entry in listed {
         let description = entry["description"].as_str().unwrap_or_default();
         assert!(
@@ -334,9 +323,238 @@ async fn an_unknown_skill_name_names_the_ones_that_ship() {
     )
     .await
     .unwrap_err();
-    for name in SKILL_NAMES {
+    for name in SERVED_SKILL_NAMES {
         assert!(err.contains(name), "{name} missing from: {err}");
     }
+}
+
+/// `eng` ships `tide-tables` (with a script and a picture), a `shared` that
+/// `ops` ships too, and a `crystalline-routing` of its own; both domains are
+/// decided "serve everything".
+async fn two_domain_harness() -> Harness {
+    Harness::with_folder_skills(&[
+        (
+            "eng",
+            &[
+                (
+                    "tide-tables",
+                    &[
+                        ("SKILL.md", TIDE_SKILL_MD.as_bytes()),
+                        ("scripts/chart.sh", b"echo hi\n"),
+                        ("logo.png", &[0x89, b'P', b'N', b'G', 0, 0xff]),
+                    ],
+                ),
+                (
+                    "shared",
+                    &[(
+                        "SKILL.md",
+                        b"---\nname: shared\ndescription: Use when eng shares a habit.\n---\n\n# Eng shared\n",
+                    )],
+                ),
+                (
+                    "crystalline-routing",
+                    &[(
+                        "SKILL.md",
+                        b"---\nname: crystalline-routing\ndescription: Use when eng routes its own way.\n---\n\n# Eng routing\n",
+                    )],
+                ),
+            ],
+        ),
+        (
+            "ops",
+            &[(
+                "shared",
+                &[(
+                    "SKILL.md",
+                    b"---\nname: shared\ndescription: Use when ops shares a habit.\n---\n\n# Ops shared\n",
+                )],
+            )],
+        ),
+    ])
+    .await
+}
+
+/// The index carries every served skill with its domain, version and
+/// source; a name two skills share is shown as `<domain>/<name>`, a
+/// built-in always keeps its bare name, and the consolidated skill is left
+/// out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_skills_tool_lists_domain_skills_with_domain_version_and_source() {
+    let h = two_domain_harness().await;
+    let (client, _server) = h.connect().await;
+    let peer = client.peer();
+
+    let index: Value =
+        serde_json::from_str(&call_text(peer, "skills", json!({})).await.unwrap()).unwrap();
+    let rows = index["skills"].as_array().unwrap();
+    let tide = rows
+        .iter()
+        .find(|r| r["name"] == json!("tide-tables"))
+        .unwrap();
+    assert_eq!(
+        (
+            tide["domain"].clone(),
+            tide["version"].clone(),
+            tide["source"].clone()
+        ),
+        (json!("eng"), json!("1.2.0"), json!("folder"))
+    );
+    let names: Vec<&str> = rows.iter().filter_map(|r| r["name"].as_str()).collect();
+    assert!(
+        names.contains(&"eng/shared")
+            && names.contains(&"ops/shared")
+            && !names.contains(&"shared"),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"crystalline-routing") && names.contains(&"eng/crystalline-routing"),
+        "{names:?}"
+    );
+    assert!(
+        !names
+            .iter()
+            .any(|n| n.ends_with("crystalline-intelligence")),
+        "{names:?}"
+    );
+    assert_eq!(&names[..SERVED_SKILL_NAMES.len()], SERVED_SKILL_NAMES);
+    let routing = rows
+        .iter()
+        .find(|r| r["name"] == json!("crystalline-routing"))
+        .unwrap();
+    assert_eq!(
+        (routing["domain"].clone(), routing["source"].clone()),
+        (Value::Null, json!("built-in"))
+    );
+    assert_eq!(routing["version"], json!(crystalline_core::VERSION));
+}
+
+/// A skill reads by name as its SKILL.md verbatim, one of its files by name
+/// and path; a binary file is pointed at its resource uri, an unknown file
+/// names the skill's files, and a file without a name is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_skills_tool_reads_a_skill_and_one_of_its_files() {
+    let h = two_domain_harness().await;
+    let (client, _server) = h.connect().await;
+    let peer = client.peer();
+
+    assert_eq!(
+        call_text(peer, "skills", json!({ "name": "tide-tables" }))
+            .await
+            .unwrap(),
+        TIDE_SKILL_MD
+    );
+    assert_eq!(
+        call_text(
+            peer,
+            "skills",
+            json!({ "name": "tide-tables", "file": "scripts/chart.sh" })
+        )
+        .await
+        .unwrap(),
+        "echo hi\n"
+    );
+    let binary = call_text(
+        peer,
+        "skills",
+        json!({ "name": "tide-tables", "file": "logo.png" }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        binary.contains("skill://domain/eng/tide-tables/logo.png") && binary.contains("6 bytes"),
+        "{binary}"
+    );
+    let err = call_text(
+        peer,
+        "skills",
+        json!({ "name": "tide-tables", "file": "nope.sh" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        err.contains("scripts/chart.sh") && err.contains("skills: "),
+        "{err}"
+    );
+    let err = call_text(peer, "skills", json!({ "file": "scripts/chart.sh" }))
+        .await
+        .unwrap_err();
+    assert!(err.contains("name"), "{err}");
+}
+
+/// A bare name only domain skills share is refused with the qualified
+/// choices; a built-in keeps the bare name beside a domain skill of the same
+/// name; the consolidated skill is no longer indexed but still reads by name
+/// until 0.39.0.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_two_domains_share_is_read_by_domain_and_name() {
+    let h = two_domain_harness().await;
+    let (client, _server) = h.connect().await;
+    let peer = client.peer();
+
+    let err = call_text(peer, "skills", json!({ "name": "shared" }))
+        .await
+        .unwrap_err();
+    assert!(
+        err.contains("eng/shared") && err.contains("ops/shared"),
+        "{err}"
+    );
+    let ops = call_text(peer, "skills", json!({ "name": "ops/shared" }))
+        .await
+        .unwrap();
+    assert!(
+        ops.contains("name: shared") && ops.contains("# Ops shared"),
+        "{ops}"
+    );
+    let builtin = crystalline_core::skill("crystalline-routing")
+        .unwrap()
+        .content;
+    assert_eq!(
+        call_text(peer, "skills", json!({ "name": "crystalline-routing" }))
+            .await
+            .unwrap(),
+        builtin
+    );
+    assert_ne!(
+        call_text(peer, "skills", json!({ "name": "eng/crystalline-routing" }))
+            .await
+            .unwrap(),
+        builtin
+    );
+    assert_eq!(
+        call_text(
+            peer,
+            "skills",
+            json!({ "name": "crystalline-intelligence" })
+        )
+        .await
+        .unwrap(),
+        crystalline_core::skill("crystalline-intelligence")
+            .unwrap()
+            .content
+    );
+}
+
+/// With `skills.serve` off the tool serves the built-ins only, so a domain
+/// skill's name is unknown to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_skills_serve_off_the_tool_knows_only_the_built_ins() {
+    let h = Harness::with_folder_skills_serving(
+        &[(
+            "eng",
+            &[("tide-tables", &[("SKILL.md", TIDE_SKILL_MD.as_bytes())])],
+        )],
+        Some("false"),
+    )
+    .await;
+    let (client, _server) = h.connect().await;
+    let peer = client.peer();
+
+    let index = call_text(peer, "skills", json!({})).await.unwrap();
+    assert!(!index.contains("tide-tables"), "{index}");
+    let err = call_text(peer, "skills", json!({ "name": "tide-tables" }))
+        .await
+        .unwrap_err();
+    assert!(err.contains("no skill named 'tide-tables'"), "{err}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

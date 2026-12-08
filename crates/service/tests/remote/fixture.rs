@@ -82,6 +82,9 @@ pub struct Options {
     pub prefix: Option<&'static str>,
     /// How the front forwards a prefixed request.
     pub proxy: Proxy,
+    /// `open` ships the folder skill `open-skill`, decided "serve
+    /// everything" before the engine is built.
+    pub open_skill: bool,
 }
 
 impl Options {
@@ -91,6 +94,7 @@ impl Options {
         oauth: false,
         prefix: None,
         proxy: Proxy::PassesThrough,
+        open_skill: false,
     };
     /// Agents authenticate, and OAuth is served.
     pub const OAUTH: Options = Options {
@@ -98,6 +102,7 @@ impl Options {
         oauth: true,
         prefix: None,
         proxy: Proxy::PassesThrough,
+        open_skill: false,
     };
     /// The legacy open tier.
     pub const OPEN: Options = Options {
@@ -105,6 +110,7 @@ impl Options {
         oauth: false,
         prefix: None,
         proxy: Proxy::PassesThrough,
+        open_skill: false,
     };
 
     /// The same doors, under `prefix`, behind a front that forwards `proxy`.
@@ -112,6 +118,14 @@ impl Options {
         Options {
             prefix: Some(prefix),
             proxy,
+            ..self
+        }
+    }
+
+    /// The same doors, with `open` shipping the folder skill `open-skill`.
+    pub const fn with_open_skill(self) -> Options {
+        Options {
+            open_skill: true,
             ..self
         }
     }
@@ -467,6 +481,18 @@ impl RemoteServer {
                 entry.review = Some(ReviewMode::Overlay);
             }
             cfg.domains.insert(name.clone(), entry);
+        }
+        if options.open_skill {
+            crate::support::write_provisioned_skill(
+                &root.join("open"),
+                "open-skill",
+                &[(
+                    "SKILL.md",
+                    b"---\nname: open-skill\ndescription: Use when a test needs a domain skill in open.\n---\n\n# Open skill\n",
+                )],
+            );
+            cfg.domains.get_mut("open").unwrap().provision =
+                Some(crystalline_core::config::Provision::all());
         }
         std::fs::write(
             root.join("open").join("open-note.md"),

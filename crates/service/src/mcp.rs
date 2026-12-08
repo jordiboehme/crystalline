@@ -846,16 +846,6 @@ fn is_built_in_skill_uri(uri: &str) -> bool {
         || parse_skill_uri(uri).is_some_and(|(prefix, _, _)| prefix == BUILT_IN_SKILL_PREFIX)
 }
 
-/// Every shipped skill name, comma separated, for an error that names
-/// what the caller could have asked for instead.
-fn skill_names() -> String {
-    SKILL_ASSETS
-        .iter()
-        .map(|s| s.name)
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// Every built-in skill resource uri, comma separated, for the same reason.
 fn skill_uris() -> String {
     built_in_skills()
@@ -1080,8 +1070,9 @@ use crate::engine::{
 /// re-exported here because [`McpServer::with_harness_gate`] takes one.
 pub use crate::instance::HarnessGate;
 use crate::mcp_skills::{
-    directory_listing, listable, not_a_skill_directory, refused_while_off, servable,
-    skill_cache_scope, skill_contents, skills_extension_on, unknown_skill,
+    directory_listing, display_names, index_row, listable, listed_skills, not_a_skill_directory,
+    refused_while_off, resolve_skill, servable, skill_cache_scope, skill_contents, skill_file_text,
+    skills_extension_on, unknown_skill,
 };
 use crate::params::*;
 use crate::scope::Scope;
@@ -5150,7 +5141,7 @@ impl McpServer {
     #[tool(
         name = "skills",
         title = "Skills",
-        description = "List the agent skills this server ships and read any skill's full SKILL.md playbook: how to route, capture, model schemas, collaborate, provision tools and present reflections (callouts, status labels, diagrams, tables, math) well with Crystalline. Call with no arguments for the index of names and descriptions; pass name to read one skill before its kind of task.",
+        description = "List and read every agent skill this server serves you: Crystalline's own playbooks (route, capture, model schemas, collaborate, provision tools and present reflections well: callouts, status labels, diagrams, tables, math) and the skills your domains ship in their skills folders, with their scripts, templates and references. Call with no arguments for the index (name, description, domain, version, source); pass name to read a skill's SKILL.md before its kind of task; pass name and file to read one of its files. A name two domains share is written domain/name.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -5165,26 +5156,54 @@ impl McpServer {
         if let Some(answer) = self.mounted("skills", &p, &ctx).await {
             return answer;
         }
+        let refused =
+            |message: String| ErrorData::invalid_params(format!("skills: {message}"), None);
+        // Markdown and scripts a model reads directly, so a read is the
+        // single text block verbatim rather than a JSON-wrapped string.
+        let text = |text: String| Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
+        // The same served set as `skills/list` for this caller: built-ins
+        // only while the extension is off or for an agent outside its run.
+        let skills = listed_skills(self.caller_skills(&ctx).await?);
         let Some(name) = p.name.as_deref() else {
-            let index: Vec<Value> = SKILL_ASSETS
+            if p.file.is_some() {
+                return Err(refused(
+                    "file needs name: pass the skill's name with the file".to_string(),
+                ));
+            }
+            let index: Vec<Value> = skills
                 .iter()
-                .map(|s| json!({ "name": s.name, "description": s.description() }))
+                .zip(display_names(&skills))
+                .map(|(skill, shown)| index_row(skill, &shown))
                 .collect();
             return self.ok_list(json!({ "skills": index }));
         };
-        match crystalline_core::skill(name) {
-            // The playbook is markdown a model reads directly, so it is the
-            // single text block verbatim rather than a JSON-wrapped string.
-            Some(asset) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                asset.content,
-            )])),
-            None => Err(ErrorData::invalid_params(
-                format!(
-                    "skills: no skill named '{name}'; this server ships {}",
-                    skill_names()
-                ),
-                None,
-            )),
+        let skill = match resolve_skill(&skills, name) {
+            Ok(skill) => skill,
+            // The consolidated skill is no longer served, but its bare name
+            // still reads its SKILL.md, like the legacy uri.
+            // Remove in 0.39.0.
+            Err(message) => match crystalline_core::skill(name) {
+                Some(asset) => {
+                    return match p.file.as_deref() {
+                        None | Some("SKILL.md") => text(asset.content.to_string()),
+                        Some(file) => Err(refused(format!(
+                            "skill '{name}' has no file '{file}'; its files are SKILL.md"
+                        ))),
+                    };
+                }
+                None => return Err(refused(message)),
+            },
+        };
+        let shown = display_names(&skills)
+            .into_iter()
+            .zip(&skills)
+            .find(|(_, s)| std::ptr::eq(*s, skill))
+            .map_or_else(|| skill.name.clone(), |(shown, _)| shown);
+        match p.file.as_deref() {
+            None => text(skill.skill_md().to_string()),
+            Some(file) => skill_file_text(skill, &shown, file)
+                .map_err(refused)
+                .and_then(text),
         }
     }
 }
@@ -6797,7 +6816,7 @@ impl ServerHandler for McpServer {
 
     /// `resources/directory/read`: the direct children of a skill folder,
     /// one page. The same agent gate, extension-off refusal and read limit as
-    /// `skills/get`; every refusal, a skill [`servable`] leaves out included,
+    /// `skills/get`; every refusal, a skill `servable` leaves out included,
     /// is the one unknown-skill error, and a uri that is no folder of the
     /// skill is "not a skill directory", built from the uri alone. A built-in
     /// folder is cached public, a domain skill's private.

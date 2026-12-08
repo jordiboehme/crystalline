@@ -145,6 +145,18 @@ mod tests {
         }
     }
 
+    /// The routing skill names the `skills` tool for the skills a domain
+    /// ships: skill text, not a tool description, is what makes an agent
+    /// call it.
+    #[test]
+    fn the_routing_skill_teaches_reading_domain_skills_with_the_skills_tool() {
+        let routing = skill("crystalline-routing").unwrap().content;
+        assert!(
+            routing.contains("Domains can ship skills of their own. The `skills` tool lists them next to Crystalline's (no arguments), reads one by name, and reads one of its files with name and file."),
+            "the routing skill is what makes an agent find domain skills"
+        );
+    }
+
     /// The collaboration skill says what to offer after a refused direct
     /// share, and what to tell the user once shares fall back on their own.
     #[test]
