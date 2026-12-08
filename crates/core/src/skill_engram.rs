@@ -100,6 +100,72 @@ pub fn skill_file_of_asset(rel: &str) -> Option<(String, &str)> {
     (is_valid_skill_name(&name) && !below.is_empty()).then_some((name, below))
 }
 
+/// The folder of the skill `name` that the asset paths `paths` hold files
+/// in, spelled as the paths spell it (`assets/Skills/Foo/`). On a disk that
+/// tells letter case apart, `foo/` and `Foo/` are two folders that both read
+/// as the skill `foo` ([`skill_file_of_asset`]). One spelling is the skill's;
+/// of several, the exact one ([`skill_asset_dir`]) is. Several spellings and
+/// none of them exact is a clash: they are all named, sorted, and no folder
+/// is the skill's.
+pub fn skill_folder_spelling<'a>(
+    name: &str,
+    paths: impl IntoIterator<Item = &'a str>,
+) -> SkillFolder {
+    let mut spellings: Vec<String> = Vec::new();
+    for path in paths {
+        let Some((owner, below)) = skill_file_of_asset(path) else {
+            continue;
+        };
+        if !owner.eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let folder = &path[..path.len() - below.len()];
+        if !spellings.iter().any(|seen| seen == folder) {
+            spellings.push(folder.to_string());
+        }
+    }
+    spellings.sort();
+    let exact = skill_asset_dir(name);
+    match spellings.len() {
+        0 => SkillFolder::Empty,
+        1 => SkillFolder::One(spellings.remove(0)),
+        _ if spellings.contains(&exact) => SkillFolder::One(exact),
+        _ => SkillFolder::Clash(spellings),
+    }
+}
+
+/// What [`skill_folder_spelling`] finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkillFolder {
+    /// No file of the skill.
+    Empty,
+    /// The folder the skill's files are in, with its trailing `/`.
+    One(String),
+    /// Folders that differ only in letter case, none of them exact.
+    Clash(Vec<String>),
+}
+
+impl SkillFolder {
+    /// Whether `path` lies in the folder this names; `false` for a clash.
+    pub fn holds(&self, path: &str) -> bool {
+        matches!(self, SkillFolder::One(folder) if path.starts_with(folder.as_str()))
+    }
+
+    /// The sentence for a clash: the folders, each in backticks.
+    pub fn clash_text(&self) -> Option<String> {
+        match self {
+            SkillFolder::Clash(folders) => Some(
+                folders
+                    .iter()
+                    .map(|f| format!("`{f}`"))
+                    .collect::<Vec<_>>()
+                    .join(" and "),
+            ),
+            _ => None,
+        }
+    }
+}
+
 /// The skill name an asset path belongs to, as [`skill_file_of_asset`]
 /// reads it: `assets/skills/x/a.sh` gives `x`.
 pub fn skill_name_of_asset(rel: &str) -> Option<String> {
@@ -1335,6 +1401,35 @@ fn first_h1(body: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_skill_folder_in_two_letter_cases_serves_the_exact_one_or_clashes() {
+        use super::{SkillFolder, skill_folder_spelling};
+        assert_eq!(
+            skill_folder_spelling("foo", ["assets/other/x.png"]),
+            SkillFolder::Empty
+        );
+        assert_eq!(
+            skill_folder_spelling("foo", ["assets/Skills/Foo/a.sh", "assets/Skills/Foo/b.sh"]),
+            SkillFolder::One("assets/Skills/Foo/".to_string())
+        );
+        let both = [
+            "assets/skills/Foo/a.sh",
+            "assets/skills/foo/a.sh",
+            "assets/skills/food/x",
+        ];
+        let picked = skill_folder_spelling("foo", both);
+        assert_eq!(picked, SkillFolder::One("assets/skills/foo/".to_string()));
+        assert!(picked.holds("assets/skills/foo/a.sh"));
+        assert!(!picked.holds("assets/skills/Foo/a.sh"));
+        let clash =
+            skill_folder_spelling("foo", ["assets/skills/FOO/a.sh", "assets/skills/Foo/a.sh"]);
+        assert_eq!(
+            clash.clash_text().as_deref(),
+            Some("`assets/skills/FOO/` and `assets/skills/Foo/`")
+        );
+        assert!(!clash.holds("assets/skills/Foo/a.sh"));
+    }
+
     use super::*;
     use crate::served_skill::{SkillFile, SkillOrigin};
     use crate::time::Day;

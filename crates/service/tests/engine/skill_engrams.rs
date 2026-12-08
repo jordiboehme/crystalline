@@ -2314,3 +2314,48 @@ async fn two_uploads_at_once_cannot_both_pass_the_skill_limit() {
     assert!(message(&refused).contains("512 files"), "{refused}");
     assert!(!dir.join("assets/skills/full/b.txt").exists());
 }
+
+/// The upload limit counts what the index holds, as serving and verify's
+/// K005 do: a hidden file, a disallowed extension and a reserved name put
+/// into the folder on disk count in none of them, so the 512th indexed
+/// file still lands.
+#[tokio::test]
+async fn the_upload_limit_counts_only_the_files_the_index_holds() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, false, |_, dir| {
+        let folder = dir.join("assets/skills/many");
+        std::fs::create_dir_all(&folder).unwrap();
+        for i in 0..511 {
+            std::fs::write(folder.join(format!("f{i}.txt")), "x").unwrap();
+        }
+        for extra in [".hidden.txt", "tool.exe", "SKILL.md"] {
+            std::fs::write(folder.join(extra), "x").unwrap();
+        }
+    })
+    .await;
+    assert_eq!(
+        listed(&engine, "eng")
+            .await
+            .iter()
+            .filter(|p| p.starts_with("assets/skills/many/"))
+            .count(),
+        511
+    );
+    engine
+        .upload_attachment(
+            &upload("assets/skills/many/last.txt", "x", false),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap();
+    let refused = engine
+        .upload_attachment(
+            &upload("assets/skills/many/over.txt", "x", false),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(message(&refused).contains("512 files"), "{refused}");
+    assert!(dir.join("assets/skills/many/.hidden.txt").exists());
+}

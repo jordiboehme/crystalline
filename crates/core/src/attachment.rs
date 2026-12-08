@@ -172,6 +172,52 @@ pub fn canonical_asset_path(rel: &str) -> Option<String> {
     })
 }
 
+/// Why a file under `assets/` gets no attachment row ([`indexed_asset_path`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetSkip {
+    /// The `assets` folder is spelled in another letter case, and on this
+    /// disk that is a folder of its own.
+    OtherCase,
+    /// A path rule refused it.
+    Path(AssetPathError),
+    /// The extension is not on the allowlist.
+    Extension,
+    /// The file is over [`MAX_ATTACHMENT_BYTES`].
+    OverCap,
+}
+
+/// The attachment path a file of `size` bytes at the domain-relative `rel`
+/// under the domain folder `root` is indexed as, or why it is not: the one
+/// rule sync walks `assets/` by, so a count from the disk (verify's skill
+/// limits) counts the files the index counts. A folder spelled `Assets` is
+/// read as `assets` where the disk folds case (the canonical path then
+/// exists) and skipped where it does not. A hidden file, a disallowed
+/// extension, a reserved skill file name and a file over the cap are
+/// skipped.
+pub fn indexed_asset_path(
+    root: &std::path::Path,
+    rel: &str,
+    size: u64,
+) -> Result<String, AssetSkip> {
+    let rel = match canonical_asset_path(rel) {
+        Some(canonical) if canonical != rel => {
+            if !root.join(&canonical).exists() {
+                return Err(AssetSkip::OtherCase);
+            }
+            canonical
+        }
+        _ => rel.to_string(),
+    };
+    validate_asset_path(&rel).map_err(AssetSkip::Path)?;
+    if asset_mime(&rel).is_none() {
+        return Err(AssetSkip::Extension);
+    }
+    if size > MAX_ATTACHMENT_BYTES {
+        return Err(AssetSkip::OverCap);
+    }
+    Ok(rel)
+}
+
 /// Why an asset path was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AssetPathError {

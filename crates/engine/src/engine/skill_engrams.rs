@@ -41,7 +41,7 @@ use crystalline_core::served_skill::{
 use crystalline_core::skill_engram::{
     FIRST_SKILL_VERSION, LinkAddresses, SKILL_TYPE, SkillEngram, SkillVersion, engram_link_targets,
     linked_skill_folders, links_into_skill_folder, rewrite_skill_folder_links, served_from_engram,
-    skill_asset_dir, skill_file_of_asset, skill_name_of_asset, version_hint,
+    skill_asset_dir, skill_file_of_asset, skill_folder_spelling, skill_name_of_asset, version_hint,
 };
 
 use super::attachments::FileOf;
@@ -123,6 +123,10 @@ pub(crate) struct SkillWriteFacts {
     /// The skill folders another skill engram links into: name -> where
     /// that engram lives. Its files are that engram's, whatever its name.
     linked: BTreeMap<String, String>,
+    /// The skill names whose files lie in folders that differ only in
+    /// letter case, none of them exact, with the clash in words: a rename
+    /// of such a skill has no one folder to move.
+    clashes: BTreeMap<String, String>,
     /// Whether the writer works inside somebody else's draft (a join): a
     /// refusal then names no path, since the path can be one only the
     /// owner's draft holds.
@@ -265,6 +269,17 @@ impl SkillWriteFacts {
                     "skill `{old}` cannot be renamed while another skill engram links into assets/skills/{old}/: the rename would move the files it links"
                 ),
             }));
+        }
+        // A rename moves one folder, so a skill whose files lie in folders
+        // that differ only in letter case cannot be renamed until one is
+        // kept.
+        if let Some((old, _)) = &renamed
+            && rules == SkillRules::Write
+            && let Some(clash) = self.clashes.get(old.as_str())
+        {
+            return Err(EngineError::Conflict(format!(
+                "skill `{old}` has its files in folders that differ only in letter case ({clash}); keep one of them before the rename"
+            )));
         }
         let mut prepared = PreparedSkillWrite::untouched(text);
         if rules == SkillRules::Restore {
@@ -577,8 +592,17 @@ impl Engine {
         rows: &[crystalline_index::AttachmentRow],
     ) -> std::result::Result<ServedSkill, String> {
         let domain = view.domain();
+        // One spelling of the folder is the skill's: on a disk that tells
+        // letter case apart `foo/` and `Foo/` are two folders.
+        let folder = skill_folder_spelling(name, rows.iter().map(|row| row.path.as_str()));
+        if let Some(clash) = folder.clash_text() {
+            return Err(format!(
+                "has its files in folders that differ only in letter case ({clash}); keep one of them"
+            ));
+        }
         let own: Vec<(&str, &str, u64)> = rows
             .iter()
+            .filter(|row| folder.holds(&row.path))
             .filter_map(|row| {
                 file_in_skill(&row.path, name).map(|rel| (row.path.as_str(), rel, row.size))
             })
@@ -819,11 +843,19 @@ impl Engine {
             return Ok(facts);
         }
         facts.names = self.skill_names_besides(view, rel, scope).await?;
-        for row in view.attachments().await? {
+        let rows = view.attachments().await?;
+        for row in &rows {
             if let Some(name) = skill_name_of_asset(&row.path) {
                 let held = facts.held.entry(name).or_default();
                 held.0 += 1;
                 held.1 += row.size;
+            }
+        }
+        for name in facts.held.keys() {
+            if let Some(clash) =
+                skill_folder_spelling(name, rows.iter().map(|row| row.path.as_str())).clash_text()
+            {
+                facts.clashes.insert(name.clone(), clash);
             }
         }
         facts.linked = self.skill_folder_linkers(view, rel).await?;
@@ -1016,7 +1048,18 @@ impl Engine {
         }
         let to_dir = skill_asset_dir(new);
         let mut files = SkillFiles::default();
-        for row in view.attachments().await? {
+        let rows = view.attachments().await?;
+        // The spelling of the folder serving reads; a clash moves nothing.
+        let folder = skill_folder_spelling(old, rows.iter().map(|row| row.path.as_str()));
+        if let Some(clash) = folder.clash_text() {
+            return Err(EngineError::Conflict(format!(
+                "skill `{old}` has its files in folders that differ only in letter case ({clash}); keep one of them"
+            )));
+        }
+        for row in rows {
+            if !folder.holds(&row.path) {
+                continue;
+            }
             let Some(rest) = file_in_skill(&row.path, old) else {
                 continue;
             };
@@ -1080,8 +1123,24 @@ impl Engine {
             return Ok(None);
         }
         let mut files = SkillFiles::default();
-        for row in view.attachments().await? {
+        let rows = view.attachments().await?;
+        // The spelling of the folder serving reads; on a clash every
+        // spelling is left for a person to sort out.
+        let folder = skill_folder_spelling(&name, rows.iter().map(|row| row.path.as_str()));
+        for row in rows {
             if file_in_skill(&row.path, &name).is_none() {
+                continue;
+            }
+            if let Some(clash) = folder.clash_text() {
+                files.left.push((
+                    row.path,
+                    format!(
+                        "the skill's files are in folders that differ only in letter case ({clash})"
+                    ),
+                ));
+                continue;
+            }
+            if !folder.holds(&row.path) {
                 continue;
             }
             match self

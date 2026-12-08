@@ -1222,3 +1222,107 @@ async fn an_import_into_a_virtual_domain_notes_a_skill_name_clash() {
     let warnings = outcome["warnings"].to_string();
     assert!(warnings.contains("K006"), "{outcome}");
 }
+
+/// Write the skill engram `name` into the virtual domain `notes`, and each
+/// of `files` as an attachment of that domain with its path as its bytes.
+async fn virtual_skill(engine: &Engine, name: &str, files: &[&str]) {
+    let permalink = format!("agent-skills/{name}");
+    engine
+        .import_domain_files(
+            "notes",
+            &[(format!("{permalink}.md"), skill_engram_md(name, &permalink))],
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    for path in files {
+        engine
+            .attachment_write("notes", path, path.as_bytes().to_vec())
+            .await
+            .unwrap();
+    }
+}
+
+/// A virtual domain tells letter case apart, so `foo/` and `Foo/` are two
+/// folders that both read as the skill `foo`. The exact spelling is served;
+/// of two spellings with no exact one, neither is, and the skill is not
+/// served at all. A rename moves the exact folder only, and a rename of the
+/// clashing skill is refused, naming both folders.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_folder_in_two_letter_cases_serves_one_spelling_or_none() {
+    let (_tmp, engine) = build(&[], ENG_AND_OPS, true).await;
+    virtual_skill(
+        &engine,
+        "foo",
+        &["assets/skills/foo/run.sh", "assets/skills/Foo/run.sh"],
+    )
+    .await;
+    virtual_skill(
+        &engine,
+        "bar",
+        &["assets/skills/Bar/run.sh", "assets/skills/BAR/run.sh"],
+    )
+    .await;
+
+    let foo = engine
+        .served_skill(&Scope::Unrestricted, "domain/notes", "foo")
+        .await
+        .unwrap()
+        .expect("the exact folder is served");
+    let run: Vec<_> = foo.files.iter().filter(|f| f.path == "run.sh").collect();
+    assert_eq!(run.len(), 1, "{foo:?}");
+    assert_eq!(run[0].bytes, b"assets/skills/foo/run.sh");
+    assert!(
+        engine
+            .served_skill(&Scope::Unrestricted, "domain/notes", "bar")
+            .await
+            .unwrap()
+            .is_none(),
+        "a clash is not served"
+    );
+
+    let rename = |identifier: &str, name: &str| crystalline_service::params::EditParams {
+        identifier: identifier.to_string(),
+        domain: "notes".to_string(),
+        operation: "set_frontmatter".to_string(),
+        key: Some("name".to_string()),
+        value: Some(name.to_string()),
+        ..Default::default()
+    };
+    let receipt = engine
+        .edit_engram(&rename("agent-skills/foo", "baz"))
+        .await
+        .unwrap();
+    assert!(receipt.get("skill_files_left").is_none(), "{receipt}");
+    let mut paths: Vec<String> = engine
+        .attachment_list("notes")
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    paths.sort();
+    assert!(
+        paths.contains(&"assets/skills/baz/run.sh".to_string()),
+        "{paths:?}"
+    );
+    assert!(
+        paths.contains(&"assets/skills/Foo/run.sh".to_string()),
+        "{paths:?}"
+    );
+    assert!(
+        !paths.contains(&"assets/skills/foo/run.sh".to_string()),
+        "{paths:?}"
+    );
+
+    let refused = engine
+        .edit_engram(&rename("agent-skills/bar", "qux"))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains("`assets/skills/BAR/` and `assets/skills/Bar/`"),
+        "{refused}"
+    );
+}

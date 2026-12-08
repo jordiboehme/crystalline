@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 use super::{Severity, Sink, scanner};
-use crate::attachment::is_under_assets;
+use crate::attachment::{indexed_asset_path, is_under_assets};
 use crate::config::DomainEntry;
 use crate::layout::slash_rel;
 use crate::provision::skill_folders;
@@ -322,9 +322,12 @@ fn check_provisioned_folders(root: &Path, sink: &mut Sink) -> BTreeSet<String> {
 }
 
 /// `K004` and `K005` over every folder under `assets/skills/`: one no skill
-/// engram of its name owns, and one over the file or byte limit. A folder
-/// whose only owner is a skill engram `unindexed` names (one `K008`
-/// reports) draws no `K004`.
+/// engram of its name owns, and a skill over the file or byte limit. A
+/// folder whose only owner is a skill engram `unindexed` names (one `K008`
+/// reports) draws no `K004`. `K005` counts a skill as the engine counts it:
+/// by its folded name, over every spelling of its folder, and only the
+/// files the index holds ([`indexed_asset_path`]), so a hidden file, a
+/// disallowed extension or a file over the cap counts in neither.
 fn check_asset_folders(
     root: &Path,
     owners: &BTreeSet<&str>,
@@ -361,6 +364,9 @@ fn check_asset_folders(
         })
         .map(|e| e.path())
         .collect();
+    // Folded name -> (files, bytes, where to report it: the exact folder
+    // when there is one).
+    let mut sizes: BTreeMap<String, (usize, u64, PathBuf)> = BTreeMap::new();
     for skills in skills_dirs {
         let Ok(entries) = std::fs::read_dir(&skills) else {
             continue;
@@ -388,33 +394,45 @@ fn check_asset_folders(
                     )),
                 );
             }
-            let (files, bytes) = folder_size(&path);
-            if let Some(reason) = over_skill_limits(files, bytes) {
-                sink.emit(
-                    &path,
-                    None,
-                    "K005",
-                    Severity::Error,
-                    format!("skill `{name}` {reason}"),
-                    None,
-                );
+            let (files, bytes) = indexed_size(root, &path);
+            let folded = name.to_ascii_lowercase();
+            let exact = name == folded;
+            let entry = sizes.entry(folded).or_insert_with(|| (0, 0, path.clone()));
+            entry.0 += files;
+            entry.1 += bytes;
+            if exact {
+                entry.2 = path;
             }
+        }
+    }
+    for (name, (files, bytes, path)) in sizes {
+        if let Some(reason) = over_skill_limits(files, bytes) {
+            sink.emit(
+                &path,
+                None,
+                "K005",
+                Severity::Error,
+                format!("skill `{name}` {reason}"),
+                None,
+            );
         }
     }
 }
 
-/// The visible files below `dir`, counted and summed, without following
-/// links.
-fn folder_size(dir: &Path) -> (usize, u64) {
+/// The files below `dir` (inside the domain folder `root`) the index holds,
+/// counted and summed, without following links.
+fn indexed_size(root: &Path, dir: &Path) -> (usize, u64) {
     WalkDir::new(dir)
         .into_iter()
         .filter_entry(|e| !hidden(e))
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
-        .fold((0, 0), |(files, bytes), e| {
+        .filter_map(|e| {
             let len = e.metadata().map(|m| m.len()).unwrap_or(0);
-            (files + 1, bytes + len)
+            let rel = slash_rel(root, e.path());
+            indexed_asset_path(root, &rel, len).ok().map(|_| len)
         })
+        .fold((0, 0), |(files, bytes), len| (files + 1, bytes + len))
 }
 
 #[cfg(test)]
@@ -552,6 +570,49 @@ mod tests {
         assert!(issues.iter().all(|i| i.rule != "K004"), "{issues:#?}");
     }
 
+    /// K005 counts what the index holds, as the engine's upload limit and
+    /// serving do: a hidden file, a disallowed extension and a reserved
+    /// skill file name count in none of them.
+    #[test]
+    fn k005_counts_only_the_files_the_index_holds() {
+        assert!(crate::asset_mime("assets/skills/x/a.exe").is_none());
+        let tmp = tempfile::tempdir().unwrap();
+        let root = domain(tmp.path(), "eng", "");
+        write(&root, "agent-skills/many.md", &good_skill("many"));
+        for i in 0..512 {
+            write(&root, &format!("assets/skills/many/f{i}.txt"), "x");
+        }
+        for extra in [".hidden.txt", "tool.exe", "SKILL.md", ".git/config.txt"] {
+            write(&root, &format!("assets/skills/many/{extra}"), "x");
+        }
+        let issues = k_issues(&[&root]);
+        assert!(issues.iter().all(|i| i.rule != "K005"), "{issues:#?}");
+    }
+
+    /// On a disk that tells letter case apart, `foo/` and `Foo/` both hold
+    /// files of the skill `foo`, and K005 adds them up the way the engine
+    /// does, reporting the exact folder.
+    #[test]
+    fn k005_adds_up_every_spelling_of_a_skill_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("probe"), "").unwrap();
+        if tmp.path().join("PROBE").exists() {
+            // This disk folds case: the two spellings are one folder.
+            return;
+        }
+        let root = domain(tmp.path(), "eng", "");
+        write(&root, "agent-skills/foo.md", &good_skill("foo"));
+        for i in 0..300 {
+            write(&root, &format!("assets/skills/foo/f{i}.txt"), "x");
+            write(&root, &format!("assets/skills/Foo/f{i}.txt"), "x");
+        }
+        let issues = k_issues(&[&root]);
+        let k005: Vec<_> = issues.iter().filter(|i| i.rule == "K005").collect();
+        assert_eq!(k005.len(), 1, "{issues:#?}");
+        assert!(k005[0].path.ends_with("assets/skills/foo"), "{issues:#?}");
+        assert!(k005[0].message.contains("600"), "{issues:#?}");
+    }
+
     #[test]
     fn a_skill_over_512_files_or_16_mib_is_k005() {
         let tmp = tempfile::tempdir().unwrap();
@@ -562,7 +623,7 @@ mod tests {
         }
         write(&root, "agent-skills/big.md", &good_skill("big"));
         std::fs::create_dir_all(root.join("assets/skills/big")).unwrap();
-        for name in ["a.bin", "b.bin"] {
+        for name in ["a.txt", "b.txt"] {
             let file = std::fs::File::create(root.join("assets/skills/big").join(name)).unwrap();
             file.set_len(9 * 1024 * 1024).unwrap();
         }
