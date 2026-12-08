@@ -570,8 +570,9 @@ where
 /// is left for a person. A failed run whose session ended in success and
 /// whose agent wrote without a summary is the deterministic kind: its text
 /// starts with [`NO_SUMMARY_AFTER_WRITES`]. So is a run whose agent wrote
-/// and then reached its turn limit, whatever its exit code: its text starts
-/// with [`MAX_TURNS_AFTER_WRITES`]. Two deterministic runs on the same items
+/// and then reached its turn limit and exited with any code: its text
+/// starts with [`MAX_TURNS_AFTER_WRITES`]. A kill by a signal stays
+/// transient. Two deterministic runs on the same items
 /// hold the loop. Every other failure is transient. The third value is the
 /// failure kind the run is recorded with, `None` for a run that did not
 /// fail.
@@ -612,7 +613,7 @@ pub(super) fn judge(
         }
         // The turn limit cuts the same work at the same place on every try.
         (why, _, counts)
-            if session.max_turns && session.wrote && matches!(ended, Ended::Exited(_)) =>
+            if session.max_turns && session.wrote && matches!(ended, Ended::Exited(Some(_))) =>
         {
             let mut text = MAX_TURNS_AFTER_WRITES.to_string();
             for part in [why, counts].into_iter().flatten() {
@@ -1388,7 +1389,8 @@ mod tests {
     }
 
     /// An agent that wrote and then reached its turn limit fails the same
-    /// way on every try: deterministic, whatever its exit code. One that
+    /// way on every try: deterministic, whatever code it exited with. A kill
+    /// by a signal stays transient. One that
     /// reached the limit without writing is transient, and a run that did
     /// not fail has no kind.
     #[test]
@@ -1409,6 +1411,9 @@ mod tests {
         }
         let (_, _, kind) = judge(&Ended::Stopped, None, 20, at_limit(true));
         assert_eq!(kind, Some(FailureKind::Transient), "a stop is no limit");
+        let (_, text, kind) = judge(&Ended::Exited(None), None, 20, at_limit(true));
+        assert_eq!(kind, Some(FailureKind::Transient), "a kill is no limit");
+        assert!(!text.starts_with(MAX_TURNS_AFTER_WRITES), "{text}");
         let (o, _, kind) = judge(
             &Ended::Exited(Some(0)),
             Some(&summary(1)),
