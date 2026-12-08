@@ -334,7 +334,7 @@ pub fn registry() -> &'static [SettingSpec] {
         },
         SettingSpec {
             key: "skills.serve",
-            doc: "Serve the shipped agent skills over MCP: the skills tool, skill:// resources and the onboarding and connector prompts. auto (default) serves them to every client except a stdio session spawned by a harness this machine's install receipt already onboarded with session hooks, which has the skills as files already; true always serves them, false never does. Applies at the next daemon start",
+            doc: "Serve agent skills over MCP: the skills tool, skill:// resources, the Skills extension (skills/list) and the onboarding and connector prompts. auto (default) serves them to every client except a stdio session spawned by a harness this machine's install receipt already onboarded with session hooks, which has the skills as files already; true always serves them, false never does. Applies at the next daemon start",
             kind: SettingKind::String,
             startup_effective: true,
             secret: false,
