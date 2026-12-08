@@ -2275,6 +2275,147 @@ async fn a_rename_follows_exact_write_entries_only() {
     );
 }
 
+async fn provision_store_with_ada() -> (AuthStore, impl Sized) {
+    let (store, guard) = test_store().await;
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "pw")
+        .await
+        .unwrap();
+    (store, guard)
+}
+
+fn skill_keys(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|k| k.to_string()).collect()
+}
+
+#[tokio::test]
+async fn an_account_decision_round_trips_every_shape() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    for decision in [
+        Provision::Deny,
+        Provision::all(),
+        Provision::All {
+            except: skill_keys(&["skills/b"]),
+            also: skill_keys(&["skills/o"]),
+        },
+        Provision::Only(skill_keys(&["skills/a"])),
+    ] {
+        store
+            .set_account_provision("ada", "harbor", &decision)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.account_provision("ada", "harbor").await.unwrap(),
+            Some(decision.clone().normalized())
+        );
+        assert_eq!(
+            store.account_provisions("ada").await.unwrap(),
+            vec![("harbor".to_string(), decision.normalized())],
+            "a second set replaces the first"
+        );
+    }
+    assert_eq!(store.account_provision("ada", "cove").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_decision_needs_a_real_account_and_never_the_owner_name() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = test_store().await;
+    let ghost = store
+        .set_account_provision("ghost", "harbor", &Provision::all())
+        .await
+        .unwrap_err();
+    assert!(format!("{ghost:#}").contains("no such user"), "{ghost:#}");
+    let owner = store
+        .set_account_provision(
+            crate::scope::OWNER_IDENTITY_NAME,
+            "harbor",
+            &Provision::all(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{owner:#}").contains("reserved name of the machine owner"),
+        "{owner:#}"
+    );
+}
+
+#[tokio::test]
+async fn removing_an_account_or_forgetting_a_domain_drops_its_decisions() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    for domain in ["harbor", "cove"] {
+        store
+            .set_account_provision("ada", domain, &Provision::all())
+            .await
+            .unwrap();
+    }
+    store.forget_domain("cove").await.unwrap();
+    let left = store.account_provisions("ada").await.unwrap();
+    assert_eq!(left, vec![("harbor".to_string(), Provision::all())]);
+    store.remove_user("ada").await.unwrap();
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "pw")
+        .await
+        .unwrap();
+    assert!(store.account_provisions("ada").await.unwrap().is_empty());
+    store
+        .set_account_provision("ada", "harbor", &Provision::Deny)
+        .await
+        .unwrap();
+    store.remove_user_force("ada").await.unwrap();
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "pw")
+        .await
+        .unwrap();
+    assert!(store.account_provisions("ada").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn rename_moves_account_provision_of_a_shared_domain_with_no_other_records() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    let decision = Provision::Only(skill_keys(&["skills/a"]));
+    store
+        .set_account_provision("ada", "harbor", &decision)
+        .await
+        .unwrap();
+    store
+        .set_account_provision("ada", "port", &Provision::Deny)
+        .await
+        .unwrap();
+    store.rename_domain("harbor", "port").await.unwrap();
+    assert_eq!(
+        store.account_provision("ada", "port").await.unwrap(),
+        Some(decision),
+        "the renamed row wins over a stale one"
+    );
+    assert_eq!(
+        store.account_provision("ada", "harbor").await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_stored_decision_reads_as_undecided() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    store
+        .set_account_provision("ada", "harbor", &Provision::all())
+        .await
+        .unwrap();
+    store
+        .db
+        .execute("UPDATE account_provision SET decision = 'nonsense'", vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.account_provision("ada", "harbor").await.unwrap(),
+        None
+    );
+}
+
 /// The list goes with the account, on both removal paths, so a name
 /// added again starts with no list.
 #[tokio::test]

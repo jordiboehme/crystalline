@@ -29,6 +29,11 @@ use super::{
 };
 use crate::scope::Scope;
 
+/// Who an agent made by the command line was created by. The CLI marks the
+/// agents it makes with it, and the engine reads it to tell which agents
+/// hold a provisioning decision of their creator.
+pub const CREATED_BY_CLI: &str = "cli";
+
 /// Prefix every agent token is minted with, so it is told apart from a
 /// personal MCP token (`cmt_`) and an OAuth token at a glance and by the
 /// gates before any lookup.
