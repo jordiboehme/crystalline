@@ -3013,6 +3013,9 @@ pub async fn provision(
     // engine too.
     let in_document = loaded.mode == overlay::ConfigMode::Document && action != "status";
     let beyond_folders = names_a_skill_beyond_the_folders(&loaded, action, domain, artifacts);
+    // Why the index could not be asked about skill engrams, when the file
+    // path answers in its place: the answer says so.
+    let mut index_unasked: Option<String> = None;
     if in_document || beyond_folders {
         let action = match action {
             "apply" => crate::engine::ProvisionAction::Apply,
@@ -3055,6 +3058,7 @@ pub async fn provision(
                 tracing::debug!(
                     "provision: the index could not be asked about skill engrams: {e:#}"
                 );
+                index_unasked = Some(index_unasked_notice(&e));
                 loaded = overlay::load(config_path)?;
             }
         }
@@ -3089,7 +3093,7 @@ pub async fn provision(
             )?;
             // No index is read here, so a taken skill engram must not read
             // as stale.
-            crystalline_core::provision::without_stale_skill_names(&mut report);
+            crystalline_core::provision::without_stale_skill_names(&mut report, &receipt_path);
             Ok(crate::engine::status_report_json(&report))
         }
         "allow" | "deny" | "take" | "skip" => {
@@ -3122,7 +3126,11 @@ pub async fn provision(
                 crate::engine::decision_listing(name, loaded.effective.domains.get(name), change);
             let mut file = loaded.file.clone();
             let outcome =
-                crate::engine::set_domain_provision(&mut file, name, change, artifacts, &listing)?;
+                crate::engine::set_domain_provision(&mut file, name, change, artifacts, &listing)
+                    .map_err(|e| match &index_unasked {
+                    Some(notice) => anyhow::anyhow!("{e} {notice}"),
+                    None => anyhow::Error::from(e),
+                })?;
             save_file(&loaded.path, &file)?;
             let effective = loaded.overlay.apply(&file);
             let mut mcp = crate::harness_cli::SystemMcpRunner;
@@ -3135,6 +3143,11 @@ pub async fn provision(
             )?;
             let mut value = crate::engine::apply_report_json(&report);
             crate::engine::decorate_decided(&mut value, name, &outcome);
+            if let Some(notice) = index_unasked
+                && let Some(notices) = value["notices"].as_array_mut()
+            {
+                notices.push(Value::String(notice));
+            }
             Ok(value)
         }
         "apply" => {
@@ -3157,6 +3170,15 @@ pub async fn provision(
             )
         }
     }
+}
+
+/// The notice a decision answered from the folders alone carries: the index
+/// could not be opened, so a skill engram name was not checked, and why.
+fn index_unasked_notice(error: &anyhow::Error) -> String {
+    format!(
+        "The index could not be opened ({}), so only the skills in the domain's folders were checked.",
+        error.root_cause()
+    )
 }
 
 /// Whether `take` or `skip` names a `skills/` key that `domain`'s folder

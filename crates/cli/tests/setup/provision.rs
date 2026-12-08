@@ -1651,6 +1651,35 @@ fn status_text_lists_each_artifact_on_or_off_with_optional_marks() {
     );
 }
 
+/// Write a provisioning receipt that records the given skills of `domain`
+/// as installed into claude-code, as an earlier `apply` left them.
+fn write_installed_skills(home: &Path, domain: &str, skills: &[&str]) {
+    let files: serde_json::Map<String, Value> = skills
+        .iter()
+        .map(|name| {
+            (
+                format!("skills/{name}/SKILL.md"),
+                serde_json::json!({"domain": domain, "sha256": "00"}),
+            )
+        })
+        .collect();
+    let path = home.join("state/crystalline/provisions.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "format": 1,
+            "harnesses": {"claude-code": {"files": files}},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+/// With no daemon nothing reads the index, so a `skills/` name the folders
+/// do not ship may be a skill engram and is not called stale, unless the
+/// provisioning receipt shows it installed from the domain: only a folder
+/// skill is ever installed.
 #[test]
 fn status_text_names_a_stale_name_with_the_command_to_drop_it() {
     let (work, home, bin_dir, harbor_dir) = setup("status-stale");
@@ -1659,24 +1688,23 @@ fn status_text_names_a_stale_name_with_the_command_to_drop_it() {
     write_config(
         &home,
         &harbor_dir,
-        "    provision:\n      except:\n      - agents/old-mate\n      - skills\n      also:\n      - agents/gone-lookout\n      - skills/knot-tying\n",
+        "    provision:\n      except:\n      - skills/old-charts\n      - skills\n      also:\n      - skills/gone-lookout\n      - skills/knot-tying\n",
     );
+    write_installed_skills(&home, "harbor", &["old-charts", "gone-lookout"]);
 
     let out = provision_ok(&home, &bin_dir, &["status"]);
     assert!(
         out.contains(
-            "  stale: agents/old-mate is in the decision, but harbor no longer ships it - run `crystalline provision take harbor agents/old-mate` to drop it."
+            "  stale: skills/old-charts is in the decision, but harbor no longer ships it - run `crystalline provision take harbor skills/old-charts` to drop it."
         ),
         "an except name is dropped with take: {out}"
     );
     assert!(
         out.contains(
-            "  stale: agents/gone-lookout is in the decision, but harbor no longer ships it - run `crystalline provision skip harbor agents/gone-lookout` to drop it."
+            "  stale: skills/gone-lookout is in the decision, but harbor no longer ships it - run `crystalline provision skip harbor skills/gone-lookout` to drop it."
         ),
         "an also name is dropped with skip: {out}"
     );
-    // With no daemon nothing reads the index, so a `skills/` name the
-    // folders do not ship may be a skill engram and is not called stale.
     assert!(!out.contains("stale: skills/knot-tying"), "{out}");
     assert!(
         out.contains("  malformed: skills is not an artifact name; edit `config.yaml` to fix it."),
@@ -1684,9 +1712,9 @@ fn status_text_names_a_stale_name_with_the_command_to_drop_it() {
     );
 
     // The command the line names really does drop it.
-    provision_ok(&home, &bin_dir, &["take", "harbor", "agents/old-mate"]);
+    provision_ok(&home, &bin_dir, &["take", "harbor", "skills/old-charts"]);
     let out = provision_ok(&home, &bin_dir, &["status"]);
-    assert!(!out.contains("agents/old-mate"), "{out}");
+    assert!(!out.contains("skills/old-charts"), "{out}");
 }
 
 #[test]
@@ -1933,4 +1961,9 @@ fn a_misspelt_skill_is_refused_by_name_when_the_index_cannot_be_asked() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("does not ship `skills/tide-tabels`"), "{err}");
     assert!(err.contains("`skills/tide-tables`"), "{err}");
+    assert!(
+        err.contains("The index could not be opened (")
+            && err.contains("so only the skills in the domain's folders were checked."),
+        "the answer says the index was not asked: {err}"
+    );
 }

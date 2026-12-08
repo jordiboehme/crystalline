@@ -198,13 +198,15 @@ impl Engine {
 
     /// What a decision about `domain` can name: the folder listing
     /// ([`decision_listing`]) and the domain's skill engrams
-    /// ([`Engine::skill_engram_listing`]). A skill engram's row wins a key
-    /// both carry, as serving gives the skill engram the name
-    /// (`domain_skills`), so what a person can take and the optional mark it
-    /// is weighed by are those of the skill they are served. A write refuses
-    /// such a collision, but one can still arrive through a folder skill
-    /// added on disk or a sync. `deny` reads no listing and a virtual domain
-    /// is refused before its listing matters.
+    /// ([`Engine::skill_engram_listing`]). Where a skill engram and a folder
+    /// skill share a key both rows stay: the decision filter runs before the
+    /// clash is weighed (`domain_skills`), so which of the two is served
+    /// depends on the decision, and `take` and `skip` weigh both marks
+    /// (`change_selection` records a take when either row is optional and a
+    /// skip when either is required). A write refuses such a clash, but one
+    /// can still arrive through a folder skill added on disk or a sync.
+    /// `deny` reads no listing and a virtual domain is refused before its
+    /// listing matters.
     pub(super) async fn decision_listing_with_engrams(
         &self,
         domain: &str,
@@ -318,7 +320,7 @@ impl Engine {
             crystalline_core::provision::status(&config, receipt_path, &[], env_domains)
                 .map_err(|e| EngineError::Internal(e.to_string()))?;
         self.keep_skill_engrams_fresh(&mut report, scope, hidden)
-            .await?;
+            .await;
         Ok(status_report_json(&report))
     }
 
@@ -326,25 +328,32 @@ impl Engine {
     /// status scan sees folders only, so a taken skill engram would read as
     /// a name the domain no longer ships, with advice to drop it. Only a
     /// domain with a stale `skills/` name is asked, through
-    /// [`Engine::skill_engram_listing`], which reads no skill file.
+    /// [`Engine::skill_engram_listing`], which reads no skill file. A domain
+    /// whose skill engrams cannot be read keeps its list as the scan gave
+    /// it, with a warning in the log: status never fails on the index.
     pub(super) async fn keep_skill_engrams_fresh(
         &self,
         report: &mut crystalline_core::provision::StatusReport,
         scope: &Scope,
         hidden: &HashSet<String>,
-    ) -> Result<()> {
+    ) {
         for status in &mut report.domains {
             if !status.stale.iter().any(|name| name.starts_with("skills/")) {
                 continue;
             }
-            let engrams = self
+            match self
                 .skill_engram_listing_among(&status.domain, scope, hidden)
-                .await?;
-            status
-                .stale
-                .retain(|name| !engrams.iter().any(|row| &row.key == name));
+                .await
+            {
+                Ok(engrams) => status
+                    .stale
+                    .retain(|name| !engrams.iter().any(|row| &row.key == name)),
+                Err(e) => tracing::warn!(
+                    domain = status.domain.as_str(),
+                    "reading the skill engrams for provision status failed, so its stale list is kept as the folders give it: {e}"
+                ),
+            }
         }
-        Ok(())
     }
 
     /// The refusal of a decision from an agent: it never changes one.
@@ -359,11 +368,11 @@ impl Engine {
     }
 }
 
-/// `listing` with the skill engram rows, the skills first and sorted by key
-/// as [`crystalline_core::provision::list_artifacts`] sorts them. A skill
-/// engram's row replaces a folder row of the same key, as serving gives the
-/// skill engram the name. [`ArtifactType::Skills`] joins `present_kinds`
-/// when a row was added.
+/// `listing` with the skill engram rows added, the skills first and sorted
+/// by key as [`crystalline_core::provision::list_artifacts`] sorts them. A
+/// key a folder row carries too keeps both rows (see
+/// [`Engine::decision_listing_with_engrams`]). [`ArtifactType::Skills`]
+/// joins `present_kinds` when a row was added.
 fn with_skill_engrams(
     mut listing: ArtifactListingReport,
     engrams: Vec<ArtifactListing>,
@@ -371,9 +380,6 @@ fn with_skill_engrams(
     if engrams.is_empty() {
         return listing;
     }
-    listing
-        .artifacts
-        .retain(|a| !engrams.iter().any(|row| row.key == a.key));
     listing.artifacts.extend(engrams);
     // Skills come first in kind order, so the skill rows sort to the front.
     let (mut skills, others): (Vec<_>, Vec<_>) = listing

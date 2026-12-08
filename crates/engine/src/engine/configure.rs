@@ -605,9 +605,9 @@ impl Engine {
     /// to `config.yaml` or installed on this machine; their `Status` reports
     /// their own decisions and no harness. A member may also decide on a
     /// domain defined by an environment variable, which the machine cannot,
-    /// because `config.yaml` cannot keep that decision and an account row can. An agent never changes a decision
-    /// (`EngineError::Forbidden`), and neither does a caller no decision
-    /// applies to.
+    /// because `config.yaml` cannot keep that decision and an account row
+    /// can. An agent never changes a decision (`EngineError::Forbidden`),
+    /// and neither does a caller no decision applies to.
     pub async fn provision(
         &self,
         action: &ProvisionAction,
@@ -691,7 +691,7 @@ impl Engine {
                 )
                 .map_err(|e| EngineError::Internal(e.to_string()))?;
                 self.keep_skill_engrams_fresh(&mut report, scope, &hidden)
-                    .await?;
+                    .await;
                 Ok(status_report_json(&report))
             }
             ProvisionAction::Allow { .. }

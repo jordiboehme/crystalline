@@ -3218,47 +3218,53 @@ fn doctor_both(home: &Path, work: &Path, config: &Path) -> (String, Value) {
 /// `also` name), a malformed name is a warning too, neither counts as a
 /// problem, and `--fix` leaves the decision alone. Doctor reads no index,
 /// so a `skills/` name the folders do not ship may be a skill engram and is
-/// never called stale.
+/// called stale only when the provisioning receipt shows it installed from
+/// the domain (only a folder skill is ever installed).
 #[test]
 #[cfg(unix)]
 fn doctor_warns_about_a_stale_provision_name() {
     let (home, _state_dir) = isolated_home("provisioning-stale");
     let work = tempfile::tempdir().unwrap();
     let harbor_dir = work.path().join("kb-harbor");
-    write_provisioning_manifest(
-        &harbor_dir,
-        "harbor",
-        "- skills: skills\n- agents: agents\n",
-    );
+    write_provisioning_manifest(&harbor_dir, "harbor", "- skills: skills\n");
     write(
         &harbor_dir,
         "skills/tide-tables/SKILL.md",
         "---\nname: tide-tables\n---\n\nReads the harbor's tide tables.\n",
     );
-    write(
-        &harbor_dir,
-        "agents/quartermaster.md",
-        "# Quartermaster\n\nKeeps the stores.\n",
-    );
     write_claude_code_install_receipt(&home);
     let config = work.path().join("config.yaml");
     let yaml = format!(
-        "domains:\n  harbor:\n    path: {}\n    provision:\n      except:\n      - agents/old-mate\n      - skills\n      also:\n      - agents/gone-lookout\n      - skills/knot-tying\n",
+        "domains:\n  harbor:\n    path: {}\n    provision:\n      except:\n      - skills/old-charts\n      - skills\n      also:\n      - skills/gone-lookout\n      - skills/knot-tying\n",
         harbor_dir.display()
     );
     std::fs::write(&config, &yaml).unwrap();
+    let receipt = home.join("state/crystalline/provisions.json");
+    std::fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    std::fs::write(
+        &receipt,
+        serde_json::to_string_pretty(&json!({
+            "format": 1,
+            "harnesses": {"claude-code": {"files": {
+                "skills/old-charts/SKILL.md": {"domain": "harbor", "sha256": "00"},
+                "skills/gone-lookout/SKILL.md": {"domain": "harbor", "sha256": "00"},
+            }}},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 
     let (human, report) = doctor_both(&home, work.path(), &config);
     assert!(human.contains("harbor: allowed"), "{human}");
     assert!(
         human.contains(
-            "[warning] stale: agents/old-mate is in the decision, but harbor no longer ships it - run `crystalline provision take harbor agents/old-mate` to drop it."
+            "[warning] stale: skills/old-charts is in the decision, but harbor no longer ships it - run `crystalline provision take harbor skills/old-charts` to drop it."
         ),
         "{human}"
     );
     assert!(
         human.contains(
-            "[warning] stale: agents/gone-lookout is in the decision, but harbor no longer ships it - run `crystalline provision skip harbor agents/gone-lookout` to drop it."
+            "[warning] stale: skills/gone-lookout is in the decision, but harbor no longer ships it - run `crystalline provision skip harbor skills/gone-lookout` to drop it."
         ),
         "{human}"
     );
@@ -3278,13 +3284,13 @@ fn doctor_warns_about_a_stale_provision_name() {
         .clone();
     assert_eq!(
         harbor["stale"],
-        json!(["agents/old-mate", "agents/gone-lookout"]),
+        json!(["skills/old-charts", "skills/gone-lookout"]),
         "{harbor}"
     );
     assert_eq!(harbor["malformed"], json!(["skills"]), "{harbor}");
     assert_eq!(
         harbor["selection"],
-        json!({"except": ["agents/old-mate", "skills"], "also": ["agents/gone-lookout", "skills/knot-tying"]}),
+        json!({"except": ["skills", "skills/old-charts"], "also": ["skills/gone-lookout", "skills/knot-tying"]}),
         "{harbor}"
     );
     // A stale name is a warning, not a problem: the count matches the same
@@ -3318,7 +3324,7 @@ fn doctor_warns_about_a_stale_provision_name() {
         .unwrap();
     let after = std::fs::read_to_string(&config).unwrap();
     assert!(
-        after.contains("agents/old-mate") && after.contains("skills/knot-tying"),
+        after.contains("skills/old-charts") && after.contains("skills/gone-lookout"),
         "the decision is the person's choice: {after}"
     );
 

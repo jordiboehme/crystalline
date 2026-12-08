@@ -4956,7 +4956,7 @@ fn check_provisioning(
     let mut report = provision::status(cfg, &receipt_path, &harnesses, &env_domains)
         .map_err(|e| anyhow!("could not read provisioning status: {e}"))?;
     // Doctor reads no index, so a taken skill engram must not read as stale.
-    provision::without_stale_skill_names(&mut report);
+    provision::without_stale_skill_names(&mut report, &receipt_path);
 
     let selected: HashSet<&str> = targets.iter().map(|(name, _)| name.as_str()).collect();
 

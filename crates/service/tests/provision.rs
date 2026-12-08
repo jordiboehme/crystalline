@@ -2258,51 +2258,81 @@ async fn a_taken_skill_engram_is_never_stale() {
     sandbox.finish();
 }
 
-/// Serving gives a skill engram the name it shares with a folder skill, so
-/// the listing a take is weighed by does too: a required folder skill and
-/// an optional skill engram of one name, and a member's take of it serves
-/// the skill engram.
+/// A skill engram and a folder skill of one name: which one is served
+/// depends on the decision, so `take` and `skip` weigh both marks. A take
+/// records the name when either is optional, a skip when either is
+/// required, so a member can both get the skill and drop it, whichever row
+/// marks it optional.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_skill_engram_wins_a_shared_name_in_what_can_be_taken() {
+async fn a_shared_name_is_taken_and_skipped_whichever_row_is_served() {
+    use crystalline_core::served_skill::SkillOrigin;
     let _guard = HOME_LOCK.lock().await;
     let sandbox = Sandbox::new();
     let engine = served_harbor(&sandbox, None).await;
+    // tide-tables: a required folder skill and an optional skill engram.
     write_skill_engram_file(&sandbox.harbor_dir, "tide-tables", true);
+    // storm-charts: an optional folder skill and a required skill engram.
+    write_skill_engram_file(&sandbox.harbor_dir, "storm-charts", false);
     engine.sync(None).await.unwrap();
-    let (_auth, _access) = accounts(&sandbox, &engine).await;
+    let (auth, _access) = accounts(&sandbox, &engine).await;
     let ada = user("ada", false);
-    let tide_origin = |skills: Vec<crystalline_core::ServedSkill>| {
+    let origin = |skills: Vec<crystalline_core::ServedSkill>, name: &str| {
         skills
             .into_iter()
-            .find(|s| s.name == "tide-tables")
-            .map(|s| s.origin)
+            .find(|s| s.name == name)
+            .map(|s| match s.origin {
+                SkillOrigin::Engram { .. } => "engram",
+                SkillOrigin::Folder { .. } => "folder",
+                _ => "other",
+            })
     };
 
     engine.provision(&allow("harbor"), &ada).await.unwrap();
-    assert!(
-        matches!(
-            tide_origin(engine.served_skills(&ada).await.unwrap()),
-            Some(crystalline_core::served_skill::SkillOrigin::Folder { .. })
-        ),
-        "the optional skill engram is left out, so the folder skill is served"
-    );
+    let served = engine.served_skills(&ada).await.unwrap();
+    assert_eq!(origin(served.clone(), "tide-tables"), Some("folder"));
+    assert_eq!(origin(served, "storm-charts"), Some("engram"));
 
-    let report = engine
-        .provision(&take("harbor", &["skills/tide-tables"]), &ada)
+    // take: recorded in `also` for both names, and each name's optional
+    // row is kept now, the skill engram winning the name.
+    engine
+        .provision(
+            &take("harbor", &["skills/tide-tables", "skills/storm-charts"]),
+            &ada,
+        )
         .await
         .unwrap();
     assert_eq!(
-        report["decided"]["selection"],
-        serde_json::json!({"except": [], "also": ["skills/tide-tables"]}),
-        "{report}"
+        auth.account_provision("ada", "harbor").await.unwrap(),
+        Some(Provision::All {
+            except: Vec::new(),
+            also: strings(&["skills/storm-charts", "skills/tide-tables"]),
+        })
     );
-    assert!(
-        matches!(
-            tide_origin(engine.served_skills(&ada).await.unwrap()),
-            Some(crystalline_core::served_skill::SkillOrigin::Engram { .. })
-        ),
-        "the take serves the skill engram"
+    let served = engine.served_skills(&ada).await.unwrap();
+    assert_eq!(origin(served.clone(), "tide-tables"), Some("engram"));
+    assert_eq!(origin(served, "storm-charts"), Some("engram"));
+
+    // skip under allow: recorded in `except`, and neither row is served.
+    engine.provision(&allow("harbor"), &ada).await.unwrap();
+    engine.provision(&deny("harbor"), &ada).await.unwrap();
+    engine.provision(&allow("harbor"), &ada).await.unwrap();
+    engine
+        .provision(
+            &skip("harbor", &["skills/tide-tables", "skills/storm-charts"]),
+            &ada,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        auth.account_provision("ada", "harbor").await.unwrap(),
+        Some(Provision::All {
+            except: strings(&["skills/storm-charts", "skills/tide-tables"]),
+            also: Vec::new(),
+        })
     );
+    let served = engine.served_skills(&ada).await.unwrap();
+    assert_eq!(origin(served.clone(), "tide-tables"), None);
+    assert_eq!(origin(served, "storm-charts"), None);
     sandbox.finish();
 }
 

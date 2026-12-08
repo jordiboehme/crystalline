@@ -1328,16 +1328,34 @@ fn artifact_states(
         .collect()
 }
 
-/// Take every `skills/` name out of each domain's `stale` list in `report`,
+/// Take the `skills/` names out of each domain's `stale` list in `report`,
 /// for a caller that reads no index. A decision may name a skill engram,
 /// which lives in the index and not in a skills folder, so the folder scan
 /// alone cannot tell a skill engram from a skill that is gone. Saying
-/// nothing is better than advising to drop a skill that is served. A caller
-/// with an engine takes out only the skill engrams it finds.
-pub fn without_stale_skill_names(report: &mut StatusReport) {
-    let skills = format!("{}/", ArtifactType::Skills.id());
+/// nothing is better than advising to drop a skill that is served.
+///
+/// One case is known without the index: a skill the provisioning receipt at
+/// `receipt_path` records as installed for that domain came from a folder
+/// (a skill engram is served, never installed), so it stays stale. A folder
+/// skill that was taken but never installed is not caught. A caller with an
+/// engine takes out only the skill engrams it finds.
+pub fn without_stale_skill_names(report: &mut StatusReport, receipt_path: &Path) {
+    let receipt = load(receipt_path).unwrap_or_default();
+    let installed = |domain: &str, name: &str| {
+        let mut folder = name.to_string();
+        folder.push('/');
+        receipt.harnesses.values().any(|state| {
+            state
+                .files
+                .iter()
+                .any(|(key, file)| file.domain == domain && key.starts_with(&folder))
+        })
+    };
     for status in &mut report.domains {
-        status.stale.retain(|name| !name.starts_with(&skills));
+        let domain = status.domain.clone();
+        status
+            .stale
+            .retain(|name| !is_skills_key(name) || installed(&domain, name));
     }
 }
 
