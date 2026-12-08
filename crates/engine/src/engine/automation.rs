@@ -801,7 +801,10 @@ impl Engine {
     /// Only a `done` run leaves items for a person: every item due when the
     /// lease was taken that is still due at the same version (R3). A run that
     /// stopped at its cap, failed or expired leaves none, so what it did not
-    /// reach stays due. An evolve run also counts the judgment findings
+    /// reach stays due. Every recorded run also carries forward what the
+    /// kept runs before it left that is still due at the same version, so an
+    /// item left long ago never falls out of the [`RUNS_KEPT`] window while
+    /// it does not change. An evolve run also counts the judgment findings
     /// waiting. The summary keeps its first 2 KiB, and the pull request the
     /// run shared in rides along from the lease.
     pub async fn automation_run_record(
@@ -825,7 +828,21 @@ impl Engine {
         self.held_lease(lp, domain, id, token).await?;
         // Counted before the lock, so a long evolve sweep holds no store
         // lock; it may be a moment old by the time the run is recorded.
-        let needs_work = report.outcome == RunOutcome::Done || lp == Loop::Evolve;
+        // What the kept runs left: carried forward while it does not change.
+        let mut earlier_left: Vec<DueKey> = Vec::new();
+        for item in self
+            .reader()
+            .automation_runs(id, lp.as_str(), RUNS_KEPT)
+            .await?
+            .into_iter()
+            .flat_map(|run| run.left_items)
+        {
+            if !earlier_left.iter().any(|seen| same_item(seen, &item)) {
+                earlier_left.push(item);
+            }
+        }
+        let needs_work =
+            report.outcome == RunOutcome::Done || lp == Loop::Evolve || !earlier_left.is_empty();
         let work = if needs_work {
             self.loop_work(lp, domain, scope).await?
         } else {
@@ -839,17 +856,23 @@ impl Engine {
         else {
             return Err(lease_lost(lp, domain));
         };
-        let left_items: Vec<DueKey> = if report.outcome == RunOutcome::Done {
+        let still_due = |item: &DueKey| work.items.iter().any(|(now, _)| same_item(item, now));
+        let mut left_items: Vec<DueKey> = if report.outcome == RunOutcome::Done {
             lease
                 .holder
                 .due_at_start
                 .iter()
-                .filter(|start| work.items.iter().any(|(now, _)| same_item(start, now)))
+                .filter(|start| still_due(start))
                 .cloned()
                 .collect()
         } else {
             Vec::new()
         };
+        for item in earlier_left {
+            if still_due(&item) && !left_items.iter().any(|seen| same_item(seen, &item)) {
+                left_items.push(item);
+            }
+        }
         // The run started when its lease was taken, on the server's clock.
         // The runner's own `started_at` is checked and not kept: a runner
         // whose clock is behind would hide a page the run missed, one whose

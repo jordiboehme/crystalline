@@ -1948,3 +1948,38 @@ async fn an_agent_takes_no_lease_while_nothing_changed() {
         .await
         .unwrap();
 }
+
+/// Check 2: an item a done run left stays left while it does not change,
+/// however many runs come after it. The run record keeps only the newest
+/// fifty runs, so each run carries the items left before it forward.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_item_left_long_ago_stays_left_after_fifty_more_runs() {
+    for outcome in [RunOutcome::Done, RunOutcome::StoppedAtCap] {
+        let fx = reflecting().await;
+        open_thread(&fx, "aaaa1111", "Who decides this?").await;
+        let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+        let recorded = record(
+            &fx.engine,
+            Loop::Reflect,
+            "eng",
+            &token,
+            report(RunOutcome::Done, 0, "Left the thread for a person."),
+        )
+        .await;
+        assert_eq!(recorded["run"]["left"], 1, "{recorded}");
+        for _ in 0..crystalline_core::automation::RUNS_KEPT {
+            let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+            record(
+                &fx.engine,
+                Loop::Reflect,
+                "eng",
+                &token,
+                report(outcome, 0, ""),
+            )
+            .await;
+        }
+        let s = status(&fx.engine, Loop::Reflect).await;
+        assert_eq!(s["due"], false, "{outcome:?}: {s}");
+        assert_eq!(s["left_for_person"], 1, "{outcome:?}: {s}");
+    }
+}
