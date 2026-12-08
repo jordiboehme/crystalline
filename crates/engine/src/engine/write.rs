@@ -545,16 +545,19 @@ impl Engine {
         } else {
             None
         };
+        // The skill an overwrite replaces with something that is not one
+        // any more: its files stay, and the receipt says so.
+        let replaced_skill = if skill_write.is_none() && p.overwrite {
+            match view.own_text_at_path(domain_id, &path).await {
+                Ok(Some(text)) if is_skill_text(&text) => Some(text),
+                _ => None,
+            }
+        } else {
+            None
+        };
         // Whether this write moves the skill list: it leaves a skill behind,
-        // or it overwrites one with something that is not one any more. The
-        // text it replaces is read only while somebody listens.
-        let skill_touched = skill_write.is_some()
-            || (p.overwrite
-                && self.list_subscribers().has_scoped()
-                && matches!(
-                    view.own_text_at_path(domain_id, &path).await,
-                    Ok(Some(text)) if is_skill_text(&text)
-                ));
+        // or it overwrites one with something that is not one any more.
+        let skill_touched = skill_write.is_some() || replaced_skill.is_some();
         // A capture that lands on a virtual domain's MANIFEST replaces it
         // (Ruling I2), so it meets the switch-on rule every MANIFEST writer
         // meets (decision D10): here, ahead of all three arms below and with
@@ -591,6 +594,9 @@ impl Engine {
         );
         if let Some((before, prepared)) = &skill_write {
             note_skill_write(&mut receipt, before.as_deref(), &markdown, prepared);
+        }
+        if let Some(before) = &replaced_skill {
+            super::skill_engrams::note_retyped_skill(&mut receipt, before);
         }
 
         // **The live arm, and it stands ahead of every arm that writes**, the

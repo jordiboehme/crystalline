@@ -238,10 +238,11 @@ impl SkillWriteFacts {
             }
         }
         // A name is checked when the write gives it: a skill that came in
-        // through a merge with a clash still edits.
+        // through a merge with a clash still edits. In any letter case, as
+        // verify's K006 reads it: `Foo` and `foo` read one folder.
         if let Some(name) = new_name
             && (create || old_name != Some(name))
-            && let Some(holder) = self.names.get(name)
+            && let Some(holder) = name_holder(&self.names, name)
         {
             return Err(EngineError::Conflict(format!(
                 "skill name `{name}` is already used in domain `{}`{}; pick another name",
@@ -380,17 +381,8 @@ pub(crate) fn note_skill_write(
     prepared: &PreparedSkillWrite,
 ) {
     let Some(skill) = SkillEngram::from_source("", after) else {
-        // A skill that stopped being one leaves its folder with no owner:
-        // the files stay, and the receipt says so.
-        if let Some(name) = before
-            .and_then(|b| SkillEngram::from_source("", b))
-            .and_then(|b| present(b.name.as_ref()).map(str::to_string))
-            .filter(|name| is_valid_skill_name(name))
-        {
-            receipt["skill_notice"] = json!(format!(
-                "this engram is no skill any more: the files under {} stay where they are and no longer belong to it",
-                skill_asset_dir(&name)
-            ));
+        if let Some(before) = before {
+            note_retyped_skill(receipt, before);
         }
         return;
     };
@@ -429,6 +421,31 @@ pub(crate) fn note_skill_write(
     }
 }
 
+/// Put a `skill_notice` on the receipt of a write that replaced the skill
+/// engram `before` with a text that is no skill: its folder has no owner
+/// now, and the files stay. Nothing when `before` is no skill with a valid
+/// name (such a name has no folder of its own).
+pub(crate) fn note_retyped_skill(receipt: &mut Value, before: &str) {
+    if let Some(name) = SkillEngram::from_source("", before)
+        .and_then(|b| present(b.name.as_ref()).map(str::to_string))
+        .filter(|name| is_valid_skill_name(name))
+    {
+        receipt["skill_notice"] = json!(format!(
+            "this engram is no skill any more: the files under {} stay where they are and no longer belong to it",
+            skill_asset_dir(&name)
+        ));
+    }
+}
+
+/// Where the skill name `name` is held in `names` (name -> where it lives),
+/// in any letter case, as verify's `K006` reads a name.
+fn name_holder<'a>(names: &'a BTreeMap<String, String>, name: &str) -> Option<&'a String> {
+    names
+        .iter()
+        .find(|(held, _)| held.eq_ignore_ascii_case(name))
+        .map(|(_, at)| at)
+}
+
 /// The K006 note for a skill engram an import lands at `path` with `text`,
 /// when another skill of the domain already has its name; `names` (name ->
 /// where it lives, as [`Engine::skill_names_besides`] gives it) then claims
@@ -443,7 +460,7 @@ pub(crate) fn note_imported_skill(
     names.retain(|_, at| at != path);
     let skill = SkillEngram::from_source(path, text)?;
     let name = present(skill.name.as_ref())?;
-    match names.get(name) {
+    match name_holder(names, name) {
         Some(at) => {
             let at = if at.ends_with(".md") {
                 format!("`{at}`")

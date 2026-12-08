@@ -2848,3 +2848,54 @@ async fn the_skill_list_fingerprint_moves_when_a_skill_file_changes() {
     let run = served.files.iter().find(|f| f.path == "run.sh").unwrap();
     assert_eq!(run.bytes, b"echo b\n", "serving still reads the bytes");
 }
+
+/// An overwrite that replaces a skill engram with a plain engram leaves the
+/// folder where it is and says so, as an edit that retypes it does.
+#[tokio::test]
+async fn an_overwrite_that_replaces_a_skill_with_a_plain_engram_says_the_files_stay() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    let receipt = engine
+        .write_engram(&WriteParams {
+            engram_type: Some("engram".to_string()),
+            metadata: None,
+            overwrite: true,
+            ..skill("N", json!({}))
+        })
+        .await
+        .unwrap();
+    assert!(!read_file(&dir, "agent-skills/n.md").contains("type: skill"));
+    assert_eq!(
+        receipt["skill_notice"],
+        "this engram is no skill any more: the files under assets/skills/n/ stay where they are and no longer belong to it",
+        "{receipt}"
+    );
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+}
+
+/// A skill name is taken in any letter case, as verify's K006 reads it: a
+/// new skill `foo` beside a synced `Foo` is refused, naming it, and `Foo`
+/// can still be renamed to `foo`.
+#[tokio::test]
+async fn a_skill_name_taken_in_another_letter_case_is_refused() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, false, |_, dir| {
+        std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+        std::fs::write(
+            dir.join("agent-skills/upper.md"),
+            skill_text("upper", "name: Foo\ndescription: Upper.\nversion: 1.0.0\n"),
+        )
+        .unwrap();
+    })
+    .await;
+    let refused = engine.write_engram(&full("Foo", "foo")).await.unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert!(
+        message(&refused).contains("agent-skills/upper.md"),
+        "{refused}"
+    );
+    engine
+        .edit_engram(&set_key("upper", "name", "foo"))
+        .await
+        .unwrap();
+    assert!(read_file(&dir, "agent-skills/upper.md").contains("\nname: foo\n"));
+}
