@@ -1,9 +1,9 @@
 //! A served skill: one skill exactly as it goes over the wire to an agent,
 //! with its files (`SKILL.md` first) and the bytes each file is served as.
-//! Built-ins come from [`SKILL_ASSETS`]; a domain's skills come from the
+//! Built-ins come from [`SKILL_ASSETS`]; a domain's skills are its skill
+//! engrams (built by `crate::skill_engram::served_from_engram`) and the
 //! `skills` folder its MANIFEST declares under `## Provisioning`, read
-//! through the same provisioning scan that installs them (skill engrams
-//! join in a later part). This module is the one place the `skill://` URI
+//! through the same provisioning scan that installs them. This module is the one place the `skill://` URI
 //! rule lives: [`ServedSkill::uri`], [`ServedSkill::file_uri`],
 //! [`ServedSkill::directory_uri`], [`parse_skill_uri`] and
 //! [`parse_skill_dir_uri`] build and read every form, built-ins under the
@@ -73,10 +73,10 @@ pub struct ServedSkill {
 
 /// The URI prefix of every built-in skill.
 pub const BUILT_IN_SKILL_PREFIX: &str = "builtin";
-/// The most files one skill may carry; a folder skill with more is skipped.
+/// The most files one skill may carry; a skill with more is not served.
 pub const SKILL_FILE_LIMIT: usize = 512;
-/// The most bytes one skill may carry in total; a folder skill with more is
-/// skipped.
+/// The most bytes one skill may carry in total; a skill with more is not
+/// served.
 pub const SKILL_BYTE_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// The bytes a URI segment keeps as they are: ASCII alphanumerics and
