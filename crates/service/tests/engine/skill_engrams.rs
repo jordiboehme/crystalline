@@ -373,8 +373,25 @@ async fn a_skill_engram_in_a_provisioned_folder_is_refused_with_agent_skills_sug
 #[tokio::test]
 async fn an_edit_that_turns_an_engram_into_a_skill_is_checked_like_a_create() {
     let (_tmp, engine, dir, _scratch) = fixture().await;
-    let receipt = engine
+    // Without a name and a description it is refused, as a create is.
+    let refused = engine
         .edit_engram(&find_replace("alpha", "type: engram", "type: skill"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    let text = message(&refused);
+    assert!(
+        text.contains("`name`") && text.contains("`description`"),
+        "{text}"
+    );
+    assert!(read_file(&dir, "alpha.md").contains("type: engram"));
+
+    let receipt = engine
+        .edit_engram(&find_replace(
+            "alpha",
+            "type: engram",
+            "type: skill\nname: alpha\ndescription: The alpha skill.",
+        ))
         .await
         .unwrap();
     let stored = read_file(&dir, "alpha.md");
@@ -404,14 +421,38 @@ async fn an_edit_that_turns_an_engram_into_a_skill_is_checked_like_a_create() {
 }
 
 #[tokio::test]
-async fn a_skill_without_description_lands_with_findings() {
+async fn a_new_skill_without_name_or_description_is_refused() {
     let (_tmp, engine, dir, _scratch) = fixture().await;
-    let receipt = engine
+    let refused = engine
         .write_engram(&skill("One", json!({"name": "one", "version": "1.0.0"})))
         .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    let text = message(&refused);
+    assert!(text.contains("`description`"), "{text}");
+    assert!(!text.contains("`name`"), "{text}");
+    assert!(!dir.join("agent-skills/one.md").exists());
+
+    let refused = engine
+        .write_engram(&skill("Two", json!({"description": "Does two."})))
+        .await
+        .unwrap_err();
+    let text = message(&refused);
+    assert!(
+        text.contains("`name`") && text.contains("lowercase letters"),
+        "the refusal names the field and the Agent Skills rule: {text}"
+    );
+    assert!(!dir.join("agent-skills/two.md").exists());
+
+    // Only the version missing: filled, never refused.
+    let receipt = engine
+        .write_engram(&skill(
+            "Three",
+            json!({"name": "three", "description": "Does three."}),
+        ))
+        .await
         .unwrap();
-    assert_eq!(receipt["skill_findings"][0]["code"], "K001", "{receipt}");
-    assert!(dir.join("agent-skills/one.md").exists());
+    assert!(receipt.get("skill_findings").is_none(), "{receipt}");
 }
 
 #[tokio::test]

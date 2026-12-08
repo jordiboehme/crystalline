@@ -195,6 +195,8 @@ The verify rules for skills are:
 | K009 | info | A skill engram that is not served because of its status or `valid_to`. |
 | K010 | warning | No skill name is served by two of the domains checked together. |
 
+K001 is an error, so `crystalline verify` fails CI on an incomplete skill engram. A domain from before 0.38.0 that used `type: skill` for something else now fails too. Fix it in one of two ways: change the engram's type, or add the missing `name`, `description` and `version`. An edit of such an engram still lands and only notes what is missing; only a new skill engram is refused without `name` or `description`.
+
 ## Ship tools with a domain
 
 Teaching an agent what a domain knows is half the story. The other half is the working tools that knowledge depends on to act on it: skills, slash commands, subagent definitions and MCP server configs. A domain's `MANIFEST.md` can declare a `## Provisioning` section naming the folders it ships, one bullet per kind:

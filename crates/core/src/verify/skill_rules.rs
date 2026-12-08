@@ -54,7 +54,7 @@ pub(crate) fn check(domain: &scanner::Domain, sink: &mut Sink) -> Vec<String> {
                 &file.path,
                 None,
                 finding.code,
-                Severity::Warning,
+                key_severity(finding.code),
                 finding.message.clone(),
                 None,
             );
@@ -199,6 +199,17 @@ pub(crate) fn check_across(
         fix: Some("retire skills that are no longer needed".to_string()),
     });
     out
+}
+
+/// The severity of a key finding: a missing key (`K001`) is an error, so
+/// CI fails on an incomplete skill engram; a malformed one (`K002`, `K003`)
+/// is a warning.
+fn key_severity(code: &str) -> Severity {
+    if code == "K001" {
+        Severity::Error
+    } else {
+        Severity::Warning
+    }
 }
 
 /// Add `name` to `names` unless it is there already.
@@ -406,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn missing_keys_are_k001_and_malformed_ones_k002_k003() {
+    fn missing_keys_are_k001_errors_and_malformed_ones_k002_k003_warnings() {
         let tmp = tempfile::tempdir().unwrap();
         let root = domain(tmp.path(), "eng", "");
         write(&root, "agent-skills/bare.md", &skill("bare", ""));
@@ -431,7 +442,14 @@ mod tests {
             .map(|i| i.rule)
             .collect();
         assert_eq!(odd, ["K002", "K003"], "{issues:#?}");
-        assert!(issues.iter().all(|i| i.severity == Severity::Warning));
+        for issue in &issues {
+            let expected = if issue.rule == "K001" {
+                Severity::Error
+            } else {
+                Severity::Warning
+            };
+            assert_eq!(issue.severity, expected, "{issue:?}");
+        }
         assert!(
             issues.iter().all(|i| i.rule != "K009"),
             "an engram with key findings is not also K009: {issues:#?}"

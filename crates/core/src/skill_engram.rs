@@ -166,12 +166,14 @@ pub struct SkillFinding {
     /// `K001` a missing key, `K002` a malformed name, description or
     /// optional Agent Skills key, `K003` a malformed version.
     pub code: &'static str,
+    /// The frontmatter key the finding is about.
+    pub key: &'static str,
     pub message: String,
 }
 
 impl SkillFinding {
-    fn new(code: &'static str, message: String) -> Self {
-        SkillFinding { code, message }
+    fn new(code: &'static str, key: &'static str, message: String) -> Self {
+        SkillFinding { code, key, message }
     }
 }
 
@@ -221,6 +223,7 @@ pub fn optional_key_findings(
     {
         findings.push(SkillFinding::new(
             "K002",
+            "license",
             "the skill `license` must be text that is not empty, such as MIT".to_string(),
         ));
     }
@@ -231,6 +234,7 @@ pub fn optional_key_findings(
                 if count > SKILL_COMPATIBILITY_LIMIT {
                     findings.push(SkillFinding::new(
                         "K002",
+                        "compatibility",
                         format!(
                             "the skill `compatibility` has {count} characters, more than the {SKILL_COMPATIBILITY_LIMIT} a skill may carry"
                         ),
@@ -239,6 +243,7 @@ pub fn optional_key_findings(
             }
             _ => findings.push(SkillFinding::new(
                 "K002",
+                "compatibility",
                 format!(
                     "the skill `compatibility` must be text of 1 to {SKILL_COMPATIBILITY_LIMIT} characters"
                 ),
@@ -250,6 +255,7 @@ pub fn optional_key_findings(
     {
         findings.push(SkillFinding::new(
             "K002",
+            "allowed-tools",
             "the skill `allowed-tools` must be one text of tool names separated by spaces, such as `Bash Read`, not a list".to_string(),
         ));
     }
@@ -263,6 +269,7 @@ pub fn optional_key_findings(
             {
                 findings.push(SkillFinding::new(
                     "K002",
+                    "metadata",
                     format!(
                         "the skill `metadata` key `{key}` must have a text value; put a number or a date in quotes"
                     ),
@@ -271,6 +278,7 @@ pub fn optional_key_findings(
         }
         Some(_) => findings.push(SkillFinding::new(
             "K002",
+            "metadata",
             "the skill `metadata` must be a mapping of text keys to text values".to_string(),
         )),
     }
@@ -322,10 +330,12 @@ impl SkillEngram {
         match self.name.as_deref() {
             name if blank(name) => findings.push(SkillFinding::new(
                 "K001",
+                "name",
                 "a skill engram needs a `name`: lowercase letters, digits and single hyphens, at most 64 characters".to_string(),
             )),
             Some(name) if !is_valid_skill_name(name) => findings.push(SkillFinding::new(
                 "K002",
+                "name",
                 format!(
                     "skill name `{name}` is not valid: use lowercase letters, digits and single hyphens, at most 64 characters"
                 ),
@@ -335,12 +345,14 @@ impl SkillEngram {
         match self.description.as_deref() {
             description if blank(description) => findings.push(SkillFinding::new(
                 "K001",
+                "description",
                 "a skill engram needs a `description`: say what the skill does and when to use it"
                     .to_string(),
             )),
             Some(description) if description.chars().count() > SKILL_DESCRIPTION_LIMIT => {
                 findings.push(SkillFinding::new(
                     "K002",
+                    "description",
                     format!(
                         "the skill `description` has {} characters, more than the {SKILL_DESCRIPTION_LIMIT} a skill may carry",
                         description.chars().count()
@@ -352,6 +364,7 @@ impl SkillEngram {
         match self.version.as_deref() {
             version if blank(version) => findings.push(SkillFinding::new(
                 "K001",
+                "version",
                 format!(
                     "a skill engram needs a `version` in the form MAJOR.MINOR.PATCH, such as {FIRST_SKILL_VERSION}"
                 ),
@@ -359,6 +372,7 @@ impl SkillEngram {
             Some(version) if SkillVersion::parse(version).is_none() => {
                 findings.push(SkillFinding::new(
                     "K003",
+                    "version",
                     format!(
                         "skill version `{version}` is not MAJOR.MINOR.PATCH: use three numbers such as {FIRST_SKILL_VERSION}"
                     ),
@@ -373,6 +387,16 @@ impl SkillEngram {
             self.metadata_written.as_ref(),
         ));
         findings
+    }
+
+    /// The findings that refuse this engram as a new skill: a missing
+    /// `name` or `description` (`K001`). A missing version is filled
+    /// instead, and every other finding only notes.
+    pub fn missing_for_create(&self) -> Vec<SkillFinding> {
+        self.findings()
+            .into_iter()
+            .filter(|f| f.code == "K001" && matches!(f.key, "name" | "description"))
+            .collect()
     }
 
     /// Whether this engram is served on `today`: no findings and a status
@@ -1422,6 +1446,12 @@ mod tests {
         assert!(messages[0].contains("`name`"), "{messages:?}");
         assert!(messages[1].contains("`description`"), "{messages:?}");
         assert!(messages[2].contains("`version`"), "{messages:?}");
+        let keys: Vec<&str> = bare.findings().iter().map(|f| f.key).collect();
+        assert_eq!(keys, ["name", "description", "version"]);
+        // A new skill is refused over the name and the description only.
+        let refused: Vec<&str> = bare.missing_for_create().iter().map(|f| f.key).collect();
+        assert_eq!(refused, ["name", "description"]);
+        assert!(with("version: 1.2.0\n", "").missing_for_create().is_empty());
 
         let bad_name = with("name: release-checks", "name: Bad_Name");
         assert_eq!(bad_name.findings()[0].code, "K002");

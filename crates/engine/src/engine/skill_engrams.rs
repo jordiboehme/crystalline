@@ -10,10 +10,12 @@
 //! renames a skill that holds files onto a folder that already holds files
 //! (unless the engram already links into that folder: its own files,
 //! stranded there by a room save) or onto a name that is not a valid skill
-//! name. A new skill
-//! without a version gets `1.0.0`. Missing keys are never refused: they go
-//! to the receipt as `skill_findings`, so an old `type: skill` engram from
-//! before skill engrams existed still edits.
+//! name. A new skill (a write, or an edit that makes an engram `type:
+//! skill`) is refused without a `name` or a `description`, as the Agent
+//! Skills rules ask, and gets `1.0.0` when it has no version. An edit of an
+//! existing skill is never refused over a missing key: it goes to the
+//! receipt as `skill_findings`, so an old `type: skill` engram from before
+//! skill engrams existed still edits.
 //!
 //! A co-editing room saves on a debounce while somebody types, so it sees
 //! half-typed values. Its save meets only the provisioned-folder rule and
@@ -151,6 +153,22 @@ impl SkillWriteFacts {
             });
         }
         let create = before.is_none();
+        // A new skill needs a name and a description, as the Agent Skills
+        // rules ask. An edit of a skill that has neither (one from before
+        // skill engrams existed) only notes it.
+        if create {
+            let missing: Vec<String> = after
+                .missing_for_create()
+                .into_iter()
+                .map(|f| f.message)
+                .collect();
+            if !missing.is_empty() {
+                return Err(EngineError::Invalid(format!(
+                    "{}; pass them as plain keys in metadata, or write the engram with another type",
+                    missing.join("; ")
+                )));
+            }
+        }
         // A name is checked when the write gives it: a skill that came in
         // through a merge with a clash still edits.
         if let Some(name) = new_name

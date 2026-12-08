@@ -74,7 +74,7 @@ pub const VERIFY_RULES: &[VerifyRule] = &[
     ),
     rule(
         "K001",
-        "warning",
+        "error",
         "A skill engram has name, description and version.",
     ),
     rule(
