@@ -45,10 +45,11 @@ pub fn backoff_secs(failed: u32) -> i64 {
 /// failed runs from the other reasons a loop is not due.
 pub const BACKOFF_REASON_PREFIX: &str = "backing off after ";
 
-/// The status reason while nothing changed since the last run: every item
-/// due now was due, at the same version, when the newest run started, and
-/// that run ended done. The loop is not due until something changes.
-pub const NOTHING_CHANGED_REASON: &str = "nothing changed since the last run";
+/// The status reason while a loop is held: the two newest runs both failed
+/// and started with the same items, and every item due now is one of them
+/// at the same version. The loop is not due until something changes.
+pub const HELD_AFTER_FAILURES_REASON: &str =
+    "the last two runs failed on the same items; nothing changed since";
 
 /// The status reason while a loop waits after `failed` failed runs in a row.
 pub fn backoff_reason(failed: u32) -> String {
@@ -192,6 +193,27 @@ const REFLECT_PROMPT: &str = include_str!("automation/reflect-prompt.md");
 /// The evolve loop's shipped prompt, with `{skills}`, `{domain}` and
 /// `{max_items}` to fill in.
 const EVOLVE_PROMPT: &str = include_str!("automation/evolve-prompt.md");
+
+/// The MCP tools that only read, by name. A headless run that called none
+/// but these wrote nothing, so an agent that ends without a summary after
+/// only these looked and found nothing to do. Any other tool counts as a
+/// write, a tool added later included.
+pub const HEADLESS_READ_TOOLS: &[&str] = &[
+    "skills",
+    "search_engrams",
+    "read_engram",
+    "build_context",
+    "recent_activity",
+    "list_domains",
+    "browse_domain",
+    "validate_engrams",
+    "infer_schema",
+    "vocabulary",
+    "evolve_engrams",
+    "reflect",
+    "read_reflection",
+    "origin_status",
+];
 
 /// The MCP tools a headless run may never call, by name: each needs a yes,
 /// or shares, pulls or throws away work a person owns. Both prompts name

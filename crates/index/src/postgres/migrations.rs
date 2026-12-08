@@ -1012,8 +1012,8 @@ CREATE TABLE IF NOT EXISTS reflection_covered (
 "#;
 
 // The due items a run started with, kept with the run as JSON text (the
-// lease's `due_at_start`), so the status can tell that nothing changed
-// since the last done run. A row written before this reads an empty list.
+// lease's `due_at_start`), so the status can tell that the two newest runs
+// failed on the same items. A row written before this reads an empty list.
 // Guarded, so a replay changes nothing.
 const SCHEMA_V36: &str = r#"
 ALTER TABLE automation_run ADD COLUMN IF NOT EXISTS due_at_start TEXT NOT NULL DEFAULT '[]';

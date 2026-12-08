@@ -421,8 +421,9 @@ async fn failed_runs_back_off_until_a_run_does_not_fail() {
     fx.engine
         .set_automation_now(Some(second + time::seconds(601)));
     let s = status(&fx.engine, Loop::Reflect).await;
-    assert_eq!(s["due"], true, "{s}");
-    assert_eq!(s["reason"], Value::Null, "{s}");
+    // Two runs failed on the same thread and nothing changed: held.
+    assert_eq!(s["due"], false, "{s}");
+    assert_eq!(s["reason"], HELD, "{s}");
 
     // A run that stops at its cap ends the row; the next failure waits 5
     // minutes again.
@@ -467,6 +468,9 @@ async fn the_backoff_stops_at_six_hours() {
     assert_eq!(s["reason"], "backing off after 12 failed runs", "{s}");
     fx.engine
         .set_automation_now(Some(last + time::seconds(6 * 3600 + 1)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["reason"], HELD, "{s}");
+    open_thread(&fx, "bbbb2222", "Which days?").await;
     let s = status(&fx.engine, Loop::Reflect).await;
     assert_eq!(s["due"], true, "{s}");
 }
@@ -1779,7 +1783,10 @@ async fn an_agent_takes_at_most_thirty_leases_in_ten_minutes() {
     assert!(other.contains("Nothing is due"), "{other}");
 }
 
-// --- nothing changed since the last run --------------------------------------
+// --- held after two failed runs ------------------------------------------------
+
+/// The status reason while the hold lasts.
+const HELD: &str = "the last two runs failed on the same items; nothing changed since";
 
 /// The status of `lp` on `eng` with `force`, as `run --force` asks for it.
 async fn forced_status(engine: &Engine, lp: Loop) -> Value {
@@ -1788,6 +1795,153 @@ async fn forced_status(engine: &Engine, lp: Loop) -> Value {
         .await
         .unwrap();
     answer["domains"][0].clone()
+}
+
+/// Two runs failed on the same items and nothing changed since: after the
+/// backoff the loop is not due, says why, and still counts the work. Force
+/// runs it, and a change ends the hold. One failure still gets its retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_failed_runs_on_the_same_items_hold_the_loop_until_a_change() {
+    let fx = reflecting().await;
+    let id = open_thread(&fx, "aaaa1111", "Still true?").await;
+    run_at(&fx, start(), RunOutcome::Failed).await;
+    fx.engine
+        .set_automation_now(Some(start() + time::seconds(301)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["due"], true, "one failure gets its retry: {s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+
+    let second = start() + time::seconds(360);
+    run_at(&fx, second, RunOutcome::Failed).await;
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["reason"], "backing off after 2 failed runs", "{s}");
+    fx.engine
+        .set_automation_now(Some(second + time::seconds(601)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["due"], false, "{s}");
+    assert_eq!(s["reason"], HELD, "{s}");
+    assert_eq!(
+        s["counts"]["waiting_for_the_agent"], 1,
+        "the work is still counted: {s}"
+    );
+
+    let forced = forced_status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(forced["due"], true, "force runs it anyway: {forced}");
+    assert_eq!(forced["reason"], Value::Null, "{forced}");
+
+    // A new message on the thread is a change.
+    step(&fx, &person(), "answer", &id, "Any news?").await;
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["due"], true, "{s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+}
+
+/// Two failures on different items start no hold, and a new item ends one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_item_or_a_different_due_set_is_no_hold() {
+    let fx = reflecting().await;
+    open_thread(&fx, "aaaa1111", "Still true?").await;
+    run_at(&fx, start(), RunOutcome::Failed).await;
+    open_thread(&fx, "bbbb2222", "Which days?").await;
+    let second = start() + time::seconds(360);
+    run_at(&fx, second, RunOutcome::Failed).await;
+    fx.engine
+        .set_automation_now(Some(second + time::seconds(601)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["due"], true, "the two runs started with other items: {s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+
+    // A third failure on the same two threads: held. Then a new thread.
+    let third = second + time::seconds(700);
+    run_at(&fx, third, RunOutcome::Failed).await;
+    fx.engine
+        .set_automation_now(Some(third + time::seconds(21_600)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["reason"], HELD, "{s}");
+    open_thread(&fx, "aaaa1111", "And the weekend?").await;
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["due"], true, "{s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+}
+
+/// A failure, a run that did not fail, a failure: the two newest runs did
+/// not both fail, so nothing is held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_did_not_fail_in_between_is_no_hold() {
+    let fx = reflecting().await;
+    open_thread(&fx, "aaaa1111", "Still true?").await;
+    run_at(&fx, start(), RunOutcome::Failed).await;
+    run_at(&fx, start() + time::seconds(400), RunOutcome::StoppedAtCap).await;
+    let last = start() + time::seconds(500);
+    run_at(&fx, last, RunOutcome::Failed).await;
+    fx.engine
+        .set_automation_now(Some(last + time::seconds(301)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["due"], true, "{s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+}
+
+/// An agent of the loops takes no lease while the hold lasts; force lifts
+/// it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_takes_no_lease_while_the_loop_is_held() {
+    use crystalline_service::rest::AgentLoops;
+    let fx = reflecting().await;
+    with_agents(&fx).await;
+    open_thread(&fx, "aaaa1111", "Still true?").await;
+    run_at(&fx, start(), RunOutcome::Failed).await;
+    let second = start() + time::seconds(360);
+    run_at(&fx, second, RunOutcome::Failed).await;
+    fx.engine
+        .set_automation_now(Some(second + time::seconds(601)));
+    let nightly = agent_scope("nightly", AgentLoops::Both);
+    let refused = fx
+        .engine
+        .automation_lease_take_forced(Loop::Reflect, "eng", "cron", &nightly, false)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains(HELD) && refused.contains("force"),
+        "{refused}"
+    );
+    assert!(!refused.contains('\u{2014}') && !refused.contains('\u{2013}'));
+    fx.engine
+        .automation_lease_take_forced(Loop::Reflect, "eng", "cron", &nightly, true)
+        .await
+        .unwrap();
+}
+
+/// An expired run carries what the newest run left, so it does not break
+/// the chain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_run_carries_what_the_newest_run_left() {
+    let fx = reflecting().await;
+    open_thread(&fx, "aaaa1111", "Who decides this?").await;
+    let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    record(
+        &fx.engine,
+        Loop::Reflect,
+        "eng",
+        &token,
+        report(RunOutcome::Done, 0, "Left the thread for a person."),
+    )
+    .await;
+    // A runner takes the lease and dies; the next take expires its lease.
+    take(&fx.engine, Loop::Reflect, "eng", "k8s").await;
+    fx.engine
+        .set_automation_now(Some(start() + time::seconds(400)));
+    take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    let runs = fx
+        .engine
+        .automation_runs(Loop::Reflect, "eng", 10, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(runs["runs"][0]["outcome"], "expired", "{runs}");
+    assert_eq!(
+        runs["runs"][0]["left"], 1,
+        "the expired record carries: {runs}"
+    );
 }
 
 /// `eng` with one mechanical finding (the summary pair), the clock at
@@ -1799,154 +1953,74 @@ async fn evolving() -> Fx {
     fx.engine.sync(None).await.unwrap();
     let s = status(&fx.engine, Loop::Evolve).await;
     assert_eq!(s["counts"]["mechanical"], 1, "{s}");
-    assert_eq!(s["due"], true, "{s}");
     fx
 }
 
-/// A run of evolve that ends with `outcome` while its one finding is gone,
-/// so the run leaves nothing for a person; then the finding comes back as
-/// it was. The due set is the one that run started with.
-async fn run_while_the_finding_is_away(fx: &Fx, outcome: RunOutcome) {
+/// Only the newest run says what is left: a finding a done run left, fixed
+/// before the next done run and then brought back as it was, is due again.
+/// An older row that still names it does not hide it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_left_is_read_from_the_newest_run_only() {
+    let fx = evolving().await;
     let token = take(&fx.engine, Loop::Evolve, "eng", "cli").await;
-    std::fs::remove_file(fx.root.join("summary-doc.md")).unwrap();
-    fx.engine.sync(None).await.unwrap();
-    let recorded = record(
+    record(
         &fx.engine,
         Loop::Evolve,
-        "eng",
-        &token,
-        report(outcome, 0, ""),
-    )
-    .await;
-    assert_eq!(recorded["run"]["left"], 0, "{recorded}");
-    write_summary_pair(&fx.root);
-    fx.engine.sync(None).await.unwrap();
-}
-
-/// Nothing changed since the last done run: every item due now was due, at
-/// the same version, when that run started. The loop is not due, the status
-/// says why and still counts the work; `force` runs it anyway.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_same_due_set_as_the_last_done_run_is_not_due() {
-    let fx = evolving().await;
-    run_while_the_finding_is_away(&fx, RunOutcome::Done).await;
-
-    let s = status(&fx.engine, Loop::Evolve).await;
-    assert_eq!(s["due"], false, "{s}");
-    assert_eq!(s["reason"], "nothing changed since the last run", "{s}");
-    assert_eq!(
-        s["counts"]["mechanical"], 1,
-        "the work is still counted: {s}"
-    );
-    assert_eq!(s["left_for_person"], 0, "{s}");
-
-    let forced = forced_status(&fx.engine, Loop::Evolve).await;
-    assert_eq!(forced["due"], true, "force runs it anyway: {forced}");
-    assert_eq!(forced["reason"], Value::Null, "{forced}");
-}
-
-/// A new item is a change: the loop is due again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_item_makes_the_loop_due_again() {
-    let fx = evolving().await;
-    run_while_the_finding_is_away(&fx, RunOutcome::Done).await;
-    assert_eq!(status(&fx.engine, Loop::Evolve).await["due"], false);
-
-    std::fs::write(
-        fx.root.join("short-doc.md"),
-        engram(
-            "Short doc",
-            "short-doc",
-            "The short version of the release notes.\n\n- summarizes [[Long doc]]\n- [context] written after the release",
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        fx.root.join("long-doc.md"),
-        engram(
-            "Long doc",
-            "long-doc",
-            "The long release notes with every change listed.\n\n- [context] the source of the short version\n- [lesson] keep the change list out of the short one",
-        ),
-    )
-    .unwrap();
-    fx.engine.sync(None).await.unwrap();
-    let s = status(&fx.engine, Loop::Evolve).await;
-    assert_eq!(s["counts"]["mechanical"], 2, "{s}");
-    assert_eq!(s["due"], true, "{s}");
-    assert_eq!(s["reason"], Value::Null, "{s}");
-}
-
-/// A run that failed or stopped at its cap does not count: what it was
-/// due stays due (after the wait a failure starts).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn after_a_failed_or_capped_run_the_same_due_set_is_due() {
-    let fx = evolving().await;
-    run_while_the_finding_is_away(&fx, RunOutcome::StoppedAtCap).await;
-    let s = status(&fx.engine, Loop::Evolve).await;
-    assert_eq!(s["due"], true, "{s}");
-    assert_eq!(s["reason"], Value::Null, "{s}");
-
-    run_while_the_finding_is_away(&fx, RunOutcome::Failed).await;
-    let s = status(&fx.engine, Loop::Evolve).await;
-    assert_eq!(s["due"], false, "{s}");
-    assert_eq!(s["reason"], "backing off after 1 failed run", "{s}");
-    fx.engine
-        .set_automation_now(Some(start() + time::seconds(301)));
-    let s = status(&fx.engine, Loop::Evolve).await;
-    assert_eq!(s["due"], true, "{s}");
-    assert_eq!(s["reason"], Value::Null, "{s}");
-}
-
-/// An item whose version moved is a change, even under the same key: a
-/// thread the person resolved during the run and then reopened is due.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_item_whose_version_moved_is_due() {
-    let fx = reflecting().await;
-    let id = open_thread(&fx, "aaaa1111", "Still true?").await;
-    let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
-    step(&fx, &person(), "resolve", &id, "Never mind.").await;
-    let recorded = record(
-        &fx.engine,
-        Loop::Reflect,
         "eng",
         &token,
         report(RunOutcome::Done, 0, ""),
     )
     .await;
-    assert_eq!(recorded["run"]["left"], 0, "{recorded}");
-    step(&fx, &person(), "reopen", &id, "It is still a question.").await;
-    let s = status(&fx.engine, Loop::Reflect).await;
-    assert_eq!(s["counts"]["waiting_for_the_agent"], 1, "{s}");
+    let s = status(&fx.engine, Loop::Evolve).await;
+    assert_eq!(s["left_for_person"], 1, "{s}");
+
+    std::fs::remove_file(fx.root.join("summary-doc.md")).unwrap();
+    fx.engine.sync(None).await.unwrap();
+    let token = take(&fx.engine, Loop::Evolve, "eng", "cli").await;
+    record(
+        &fx.engine,
+        Loop::Evolve,
+        "eng",
+        &token,
+        report(RunOutcome::Done, 0, ""),
+    )
+    .await;
+
+    write_summary_pair(&fx.root);
+    fx.engine.sync(None).await.unwrap();
+    let s = status(&fx.engine, Loop::Evolve).await;
+    assert_eq!(s["left_for_person"], 0, "{s}");
     assert_eq!(s["due"], true, "{s}");
-    assert_eq!(s["reason"], Value::Null, "{s}");
 }
 
-/// An agent of the loops takes no lease while nothing changed, and force
-/// lifts that.
+/// A failed run carries what the newest run left without a new pass over
+/// the queue, so the item stays left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_takes_no_lease_while_nothing_changed() {
-    use crystalline_service::rest::AgentLoops;
-    let fx = evolving().await;
-    with_agents(&fx).await;
-    run_while_the_finding_is_away(&fx, RunOutcome::Done).await;
-    let nightly = agent_scope("nightly", AgentLoops::Both);
-    let refused = fx
+async fn a_failed_run_carries_what_was_left() {
+    let fx = reflecting().await;
+    open_thread(&fx, "aaaa1111", "Who decides this?").await;
+    let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    record(
+        &fx.engine,
+        Loop::Reflect,
+        "eng",
+        &token,
+        report(RunOutcome::Done, 0, "Left the thread for a person."),
+    )
+    .await;
+    run_at(&fx, start() + time::seconds(10), RunOutcome::Failed).await;
+    let runs = fx
         .engine
-        .automation_lease_take_forced(Loop::Evolve, "eng", "cron", &nightly, false)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        refused.contains("Nothing changed for the evolve loop on 'eng' since its last run")
-            && refused.contains("force"),
-        "{refused}"
-    );
-    assert!(!refused.contains('\u{2014}') && !refused.contains('\u{2013}'));
-    fx.engine
-        .automation_lease_take_forced(Loop::Evolve, "eng", "cron", &nightly, true)
+        .automation_runs(Loop::Reflect, "eng", 10, &Scope::Unrestricted)
         .await
         .unwrap();
+    assert_eq!(runs["runs"][0]["outcome"], "failed", "{runs}");
+    assert_eq!(runs["runs"][0]["left"], 1, "{runs}");
+    fx.engine
+        .set_automation_now(Some(start() + time::seconds(400)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["left_for_person"], 1, "{s}");
+    assert_eq!(s["due"], false, "{s}");
 }
 
 /// Check 2: an item a done run left stays left while it does not change,

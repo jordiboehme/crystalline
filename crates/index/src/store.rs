@@ -2459,7 +2459,9 @@ pub struct AutomationRun {
     pub summary: String,
     /// The pull request the run shared its changes in, when it shared.
     pub pr_url: Option<String>,
-    /// The items left for a person, recorded only for a `done` run.
+    /// The items left for a person. A `done` run adds the items it started
+    /// with that are still due; every run carries what the run before it
+    /// left, so the newest run alone says what is left.
     pub left_items: Vec<DueKey>,
     /// The loop's due items when the run took its lease, as the lease kept
     /// them ([`LeaseHolder::due_at_start`]). A row written before 0.38.0

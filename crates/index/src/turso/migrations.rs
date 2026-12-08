@@ -1018,8 +1018,8 @@ CREATE TABLE reflection_covered (
 "#;
 
 // The due items a run started with, kept with the run as JSON text (the
-// lease's `due_at_start`), so the status can tell that nothing changed
-// since the last done run. A row written before this reads an empty list.
+// lease's `due_at_start`), so the status can tell that the two newest runs
+// failed on the same items. A row written before this reads an empty list.
 const SCHEMA_V33: &str = r#"
 ALTER TABLE automation_run ADD COLUMN due_at_start TEXT NOT NULL DEFAULT '[]';
 "#;
