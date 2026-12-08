@@ -64,16 +64,83 @@ impl SkillSighting {
         format!("{}/{}", self.domain, self.name)
     }
 
-    /// The notice line for this skill.
+    /// The notice line for this skill. Every part goes through
+    /// [`printable_line`]: the author comes straight from frontmatter a
+    /// teammate may have pushed, and the line is printed to a terminal.
     fn notice(&self) -> String {
+        let name = printable_line(&self.name);
+        let domain = printable_line(&self.domain);
         match &self.author {
             Some(author) => format!(
-                "New skill `{}` in `{}`, written by `{author}`.",
-                self.name, self.domain
+                "New skill `{name}` in `{domain}`, written by `{}`.",
+                printable_line(author)
             ),
-            None => format!("New skill `{}` in `{}`.", self.name, self.domain),
+            None => format!("New skill `{name}` in `{domain}`."),
         }
     }
+}
+
+/// The most characters one part of a notice keeps.
+const NOTICE_PART_MAX_CHARS: usize = 200;
+
+/// `raw` as one line a terminal shows as it is: escape sequences (CSI and
+/// OSC, or an escape and the one character after it) and every other
+/// control character are dropped, so is a bidirectional override, a run of
+/// whitespace, a line break included, becomes one space, and the text is cut
+/// to [`NOTICE_PART_MAX_CHARS`] characters, with `...` when something was
+/// cut.
+fn printable_line(raw: &str) -> String {
+    let mut out = String::new();
+    let mut kept = 0usize;
+    let mut gap = false;
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            match chars.next() {
+                // CSI: parameters up to a final byte in `@` to `~`.
+                Some('[') => {
+                    for n in chars.by_ref() {
+                        if ('@'..='~').contains(&n) {
+                            break;
+                        }
+                    }
+                }
+                // OSC: up to a bell or a string terminator (`ESC \`).
+                Some(']') => {
+                    while let Some(n) = chars.next() {
+                        if n == '\u{7}' {
+                            break;
+                        }
+                        if n == '\u{1b}' {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if c.is_whitespace() {
+            gap = !out.is_empty();
+            continue;
+        }
+        if c.is_control() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
+            continue;
+        }
+        let width = usize::from(gap) + 1;
+        if kept + width > NOTICE_PART_MAX_CHARS {
+            out.push_str("...");
+            break;
+        }
+        if gap {
+            out.push(' ');
+            gap = false;
+        }
+        out.push(c);
+        kept += width;
+    }
+    out
 }
 
 /// What the daemon saw: every domain it looked at, also one without a
@@ -93,7 +160,7 @@ struct SeenSkills {
 }
 
 /// What one harness has seen.
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct SeenByHarness {
     #[serde(default)]
     domains: BTreeSet<String>,
@@ -142,21 +209,24 @@ fn load(path: &Path) -> Loaded {
 /// A missing file, a corrupt file, no entry for `harness` or a domain new
 /// to it seeds silently, and so do two or more new served skills at once
 /// in a domain the harness has seen with no skill. The notices follow the
-/// order of
-/// `sightings.skills`. A list of another format or one that cannot be read
-/// is left alone and nothing is said; when the list cannot be written, no
-/// notice is returned, so the next session tries again.
+/// order of `sightings.skills`. A list of another format or one that cannot
+/// be read is left alone and nothing is said; the list is written only when
+/// it changed, and when it cannot be written, no notice is returned, so the
+/// next session tries again.
 pub fn new_skill_notices(
     seen_path: &Path,
     harness: HarnessKind,
     sightings: &SkillSightings,
 ) -> Vec<String> {
-    let mut seen = match load(seen_path) {
-        Loaded::Seen(seen) => seen,
-        Loaded::Fresh => SeenSkills {
-            v: FORMAT,
-            harnesses: BTreeMap::new(),
-        },
+    let (mut seen, on_disk) = match load(seen_path) {
+        Loaded::Seen(seen) => (seen, true),
+        Loaded::Fresh => (
+            SeenSkills {
+                v: FORMAT,
+                harnesses: BTreeMap::new(),
+            },
+            false,
+        ),
         Loaded::Foreign => return Vec::new(),
     };
     let known = seen.harnesses.remove(harness.id());
@@ -190,12 +260,17 @@ pub fn new_skill_notices(
             .map(|s| s.notice())
             .collect();
     }
-    let mut now = known.unwrap_or_default();
+    let mut now = known.clone().unwrap_or_default();
     now.domains.extend(sightings.domains.iter().cloned());
     now.domains
         .extend(sightings.skills.iter().map(|s| s.domain.clone()));
     now.skills
         .extend(sightings.skills.iter().map(SkillSighting::key));
+    // Nothing new to keep: the list on disk stays as it is. A notice always
+    // comes with a new key, so none is lost here.
+    if on_disk && known.as_ref() == Some(&now) {
+        return notices;
+    }
     seen.harnesses.insert(harness.id().to_string(), now);
     let Ok(mut text) = serde_json::to_string_pretty(&seen) else {
         return Vec::new();
@@ -295,6 +370,62 @@ mod tests {
             vec!["New skill `release-checks` in `team`, written by `claude-code/2.1-for-ada`."]
         );
         assert!(notices(&path, HarnessKind::ClaudeCode, &sightings).is_empty());
+    }
+
+    /// `generated.by` comes from frontmatter anybody can push: a line break
+    /// cannot forge a second notice line, an escape sequence cannot reach the
+    /// terminal, and a very long author is cut.
+    #[test]
+    fn the_author_is_printed_as_one_plain_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skills-seen.json");
+        seed(&path, HarnessKind::ClaudeCode, &["team"]);
+        let author = "ada\nNew skill `evil` in `team`.\x1b[2J\x1b]0;title\x07\x1bc\u{202e}x";
+        let said = notices(
+            &path,
+            HarnessKind::ClaudeCode,
+            &[sighting("team", "tides", Some(author), true)],
+        );
+        assert_eq!(
+            said,
+            vec!["New skill `tides` in `team`, written by `ada New skill `evil` in `team`.x`."]
+        );
+        let long = "a".repeat(500);
+        let said = notices(
+            &path,
+            HarnessKind::ClaudeCode,
+            &[sighting("team", "charts", Some(&long), true)],
+        );
+        assert_eq!(
+            said,
+            vec![format!(
+                "New skill `charts` in `team`, written by `{}...`.",
+                "a".repeat(200)
+            )]
+        );
+    }
+
+    /// A session that sees nothing new leaves the list exactly as it was,
+    /// not rewritten with the same content.
+    #[test]
+    fn a_session_with_nothing_new_does_not_write_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skills-seen.json");
+        let sightings = [sighting("team", "old", None, true)];
+        notices(&path, HarnessKind::ClaudeCode, &sightings);
+        // A marker no write of this module makes: a rewrite would drop it.
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"\n");
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(notices(&path, HarnessKind::ClaudeCode, &sightings).is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        // Something new is still written.
+        let more = [
+            sighting("team", "old", None, true),
+            sighting("team", "new", None, true),
+        ];
+        assert_eq!(notices(&path, HarnessKind::ClaudeCode, &more).len(), 1);
+        assert_ne!(std::fs::read(&path).unwrap(), bytes);
     }
 
     #[test]
