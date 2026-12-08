@@ -1019,10 +1019,11 @@ async fn write_skill(server: &RemoteServer, domain: &str, name: &str) {
         .unwrap();
 }
 
-/// Wait until `n` subscription streams are registered.
+/// Wait until `n` subscription streams are registered, each with its first
+/// skill list recorded.
 async fn wait_for_streams(server: &RemoteServer, n: usize) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while server.engine.list_subscribers().len() != n {
+    while server.engine.list_subscribers().seeded_len() != n {
         assert!(std::time::Instant::now() < deadline, "{n} streams");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
@@ -1223,4 +1224,53 @@ async fn skill_engrams_pass_the_same_gates_as_folder_skills() {
     .await
     .unwrap_err();
     assert!(err.contains("no skill named 'lab-checks'"), "{err}");
+}
+
+/// **A run that ends while its session listens takes effect at the next
+/// announce.** The session's audience is derived again every time its list
+/// is computed: during the run a skill in open tells it; once the lease is
+/// given back the next change tells it once more (its list fell back to the
+/// built-ins), and after that no skill in open tells it anything.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_ends_while_listening_falls_back_to_the_built_ins() {
+    let server = RemoteServer::start(Options::TOKENS.with_open_skill()).await;
+    evolve_work(&server, "open").await;
+    let token = agent(&server, "writer", AgentLoops::Evolve).await;
+    let lease = take(&server, &token, "evolve").await;
+    let mut stream = crate::support::ListenStream::open(
+        &server.addr,
+        &token,
+        &[("X-Crystalline-Run-Loop", "evolve")],
+    )
+    .await;
+    wait_for_streams(&server, 1).await;
+    let wait = std::time::Duration::from_secs(3);
+    let short = std::time::Duration::from_millis(500);
+
+    write_skill(&server, "open", "during-run").await;
+    assert_eq!(
+        stream.next_within(wait).await.as_deref(),
+        Some(LIST_CHANGED),
+        "inside its run it reads open"
+    );
+
+    let (_, released) = server
+        .ctl(
+            Some(&token),
+            json!({ "v": 1, "cmd": "automation_lease_release", "loop": "evolve", "domain": "open", "token": lease }),
+        )
+        .await;
+    assert_eq!(released["ok"], true, "{released}");
+    write_skill(&server, "open", "after-run").await;
+    assert_eq!(
+        stream.next_within(wait).await.as_deref(),
+        Some(LIST_CHANGED),
+        "its list fell back to the built-ins"
+    );
+    write_skill(&server, "open", "much-later").await;
+    assert_eq!(
+        stream.next_within(short).await,
+        None,
+        "outside its run no skill tells it"
+    );
 }

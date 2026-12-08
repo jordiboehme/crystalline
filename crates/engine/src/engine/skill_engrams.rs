@@ -333,17 +333,20 @@ impl Engine {
     }
 
     /// The skill engrams this view serves, sorted by name: each one
-    /// [`SkillEngram::is_servable`] today, and only the names `only` lists
-    /// when it is given (checked before any file is read). Two engrams with
-    /// one name serve the one at the smaller path that can be served, with a
-    /// warning naming both. Each skill is served as [`served_from_engram`] builds it: the
-    /// generated `SKILL.md` with its engram links turned into
-    /// `crystalline://` addresses (a link that does not resolve here stays as
-    /// written), then the files under its folder, each with the digest its
-    /// attachment row records. A skill over [`over_skill_limits`], or one
-    /// whose files cannot be read, is left out with a warning. A listing that
-    /// fails serves none, with a warning: this is a read for a skill list,
-    /// never a refusal.
+    /// [`SkillEngram::is_servable`] today, only the names `only` lists when
+    /// it is given, and only the ones `keep` (the decision filter) keeps,
+    /// all checked before any file is read. Two engrams with one name that
+    /// pass those checks serve the one at the smaller path, with a warning
+    /// naming both. Each skill is served as [`served_from_engram`] builds
+    /// it: the generated `SKILL.md` with its engram links turned into
+    /// `crystalline://` addresses (a link that does not resolve here stays
+    /// as written), then the files under its folder, each with the digest
+    /// its attachment row records. A skill over [`over_skill_limits`], or
+    /// one whose files cannot be read, is left out with a warning; its
+    /// files are those of its name, so another engram of that name would
+    /// fail the same way and is not read. A listing that fails serves
+    /// none, with a warning: this is a read for a skill list, never a
+    /// refusal.
     ///
     /// The view decides the version: in review mode the author is served
     /// her own drafts (text and files), everybody else the team's.
@@ -351,6 +354,7 @@ impl Engine {
         &self,
         view: &DomainView<'_>,
         only: Option<&[String]>,
+        keep: &(dyn Fn(&ServedSkill) -> bool + Sync),
     ) -> Vec<ServedSkill> {
         let domain = view.domain().to_string();
         let found = match self.skill_engrams_in(view).await {
@@ -361,8 +365,6 @@ impl Engine {
             }
         };
         let today = crystalline_core::time::today_utc();
-        // Every servable candidate per name, so the winner is picked among
-        // the ones that also pass the checks on their files.
         let mut candidates: BTreeMap<String, Vec<(EngramDescriptor, SkillEngram)>> =
             BTreeMap::new();
         for (desc, skill) in found {
@@ -383,6 +385,17 @@ impl Engine {
                 );
                 continue;
             }
+            // The decision reads the frontmatter alone (the name and the
+            // optional flag), so a probe without files answers it.
+            let probe = served_from_engram(
+                &domain,
+                &skill,
+                skill.skill_md(&domain, &LinkAddresses::new()),
+                Vec::new(),
+            );
+            if !keep(&probe) {
+                continue;
+            }
             candidates.entry(name).or_default().push((desc, skill));
         }
         if candidates.is_empty() {
@@ -400,37 +413,23 @@ impl Engine {
         };
         let mut served = Vec::with_capacity(candidates.len());
         for (name, mut found) in candidates {
-            // The smaller path first: of two engrams that share a name (a
-            // merge can bring that in) the one at the smaller path that can
-            // be served is.
             found.sort_by(|a, b| a.0.path.cmp(&b.0.path));
-            let paths: Vec<String> = found.iter().map(|(desc, _)| desc.path.clone()).collect();
-            let mut kept = None;
-            for (desc, skill) in &found {
-                match self.engram_skill(view, desc, skill, &name, &rows).await {
-                    Ok(skill) => {
-                        kept = Some(desc.path.clone());
-                        served.push(skill);
-                        break;
-                    }
-                    Err(reason) => crate::warn_once::warn_once(&format!(
-                        "domain `{domain}`: skill engram {} (`{name}`) is not served: it {reason}",
-                        desc.path
-                    )),
-                }
-            }
-            if let Some(kept) = kept
-                && paths.len() > 1
-            {
-                let others: Vec<&str> = paths
-                    .iter()
-                    .filter(|p| **p != kept)
-                    .map(String::as_str)
-                    .collect();
+            let (desc, skill) = &found[0];
+            if found.len() > 1 {
+                let others: Vec<&str> = found[1..].iter().map(|(d, _)| d.path.as_str()).collect();
                 crate::warn_once::warn_once(&format!(
-                    "domain `{domain}`: skill engrams {kept} and {} share the name `{name}`, so only {kept} is served",
-                    others.join(", ")
+                    "domain `{domain}`: skill engrams {} and {} share the name `{name}`, so only {} is served",
+                    desc.path,
+                    others.join(", "),
+                    desc.path
                 ));
+            }
+            match self.engram_skill(view, desc, skill, &name, &rows).await {
+                Ok(skill) => served.push(skill),
+                Err(reason) => crate::warn_once::warn_once(&format!(
+                    "domain `{domain}`: skill engram {} (`{name}`) is not served: it {reason}",
+                    desc.path
+                )),
             }
         }
         served

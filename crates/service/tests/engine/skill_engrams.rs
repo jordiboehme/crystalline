@@ -1859,7 +1859,7 @@ async fn a_skill_file_a_bulk_path_writes_is_announced() {
 /// skill watch tells the subscriber that the skill moved.
 #[tokio::test]
 async fn a_split_of_a_skill_engram_is_announced() {
-    let (_tmp, engine, _dir, _scratch) = served_fixture(false).await;
+    let (_tmp, engine, dir, _scratch) = served_fixture(false).await;
     let mut params = full("One", "one");
     params.content = Some(
         "## Steps\n\n- Do it.\n- Check it.\n- Ship it.\n\n## Background\n\n- Why it is done.\n- Who asked.\n- When.".to_string(),
@@ -1890,6 +1890,19 @@ async fn a_split_of_a_skill_engram_is_announced() {
         .expect("still served");
     let md = String::from_utf8(skill.files[0].bytes.clone()).unwrap();
     assert!(!md.contains("Why it is done."), "{md}");
+    // The split-off part is a plain engram: no skill name, never served.
+    let part = read_file(&dir, "one-background.md");
+    assert!(part.contains("type: engram"), "{part}");
+    assert!(!part.contains("\nname:"), "{part}");
+    let served = engine.served_skills(&Scope::Unrestricted).await.unwrap();
+    assert_eq!(
+        served
+            .iter()
+            .filter(|s| s.prefix == "domain/eng")
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["one"]
+    );
 }
 
 /// A skill's `SKILL.md` carries the address of every engram it links, so a
@@ -1925,4 +1938,108 @@ async fn a_move_of_a_linked_engram_is_announced_with_the_new_digest() {
         .unwrap();
     assert!(told(&sink, 1).await, "the move is announced");
     assert_ne!(digest(engine.clone()).await, before);
+}
+
+/// A skill's `SKILL.md` shows a link that does not resolve as written, so a
+/// new engram that the link now names moves the skill. The skill watch
+/// reads an engram written in a domain with skill engrams again, and the
+/// subscriber is told. An unrelated write first, so the watch has looked at
+/// the domain already: it moves no list and tells nothing.
+#[tokio::test]
+async fn a_new_engram_a_skill_links_is_announced() {
+    let (_tmp, engine, _dir, _scratch) = served_fixture(false).await;
+    let mut params = full("One", "one");
+    params.content = Some("## Steps\n\nRead [[Future Notes]] first.".to_string());
+    engine.write_engram(&params).await.unwrap();
+    Engine::watch_skill_changes(&engine);
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let plain = |title: &str| WriteParams {
+        engram_type: None,
+        folder: None,
+        metadata: None,
+        content: Some("Some notes.".to_string()),
+        ..skill(title, json!({}))
+    };
+    engine.write_engram(&plain("Unrelated")).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(sink.resources(), 0, "an unrelated engram moves nothing");
+    engine.write_engram(&plain("Future Notes")).await.unwrap();
+    assert!(told(&sink, 1).await, "the link resolves now");
+}
+
+/// A room's save that turns a skill engram into a plain engram announces
+/// nothing itself; it is the first change the skill watch sees in the
+/// domain, and the watch reads it again (it may have been a skill), so the
+/// subscriber is told the skill left. No evolve verb retypes an engram, so
+/// the room save is the writer that shows it.
+#[tokio::test]
+async fn a_first_change_that_retypes_a_skill_is_announced() {
+    let (_tmp, engine, dir, _scratch) = served_fixture(false).await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    Engine::watch_skill_changes(&engine);
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let typed = read_file(&dir, "agent-skills/one.md").replace("type: skill", "type: engram");
+    let sessions = CollabSessions::new(engine.clone());
+    let mut joined = sessions.join("eng", "one", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    replace_all(&joined, &doc, &typed).await;
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    let saved = next_control(&mut joined.rx).await;
+    assert!(matches!(saved, Control::Saved { .. }), "{saved:?}");
+    assert!(told(&sink, 1).await, "the retype is announced");
+    assert!(
+        engine
+            .served_skill(&Scope::Unrestricted, "domain/eng", "one")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+/// A section split off a skill engram is a plain engram. A link it carries
+/// into the skill's folder is not one a skill engram holds, so it does not
+/// keep the skill from being renamed, and the rename, which moves the
+/// folder, leaves that link pointing at the old name. The capture skill
+/// says so.
+#[tokio::test]
+async fn a_rename_leaves_a_split_off_link_into_the_folder_behind() {
+    let (_tmp, engine, dir, _scratch) = served_fixture(false).await;
+    let mut params = full("One", "one");
+    params.content = Some(
+        "## Steps\n\n- Do it.\n- Check it.\n- Ship it.\n\n## Script\n\n- Run [run.sh](../assets/skills/one/run.sh).\n- Twice.\n- Then stop."
+            .to_string(),
+    );
+    engine.write_engram(&params).await.unwrap();
+    engine
+        .attachment_write("eng", "assets/skills/one/run.sh", b"echo hi\n".to_vec())
+        .await
+        .unwrap();
+    engine
+        .split_engram(&crystalline_service::params::SplitParams {
+            domain: "eng".to_string(),
+            identifier: "one".to_string(),
+            title: "One script".to_string(),
+            folder: None,
+            observations: Vec::new(),
+            sections: vec!["Script".to_string()],
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    let renamed = engine.edit_engram(&set_key("one", "name", "two")).await;
+    assert!(renamed.is_ok(), "{renamed:?}");
+    let part = read_file(&dir, "one-script.md");
+    assert!(part.contains("assets/skills/one/run.sh"), "{part}");
+    assert!(dir.join("assets/skills/two/run.sh").exists());
+    assert!(!dir.join("assets/skills/one/run.sh").exists());
 }

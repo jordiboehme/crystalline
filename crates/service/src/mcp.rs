@@ -5207,6 +5207,30 @@ impl McpServer {
     }
 }
 
+/// A `subscriptions/listen` session's skill audience, derived again from
+/// the session ([`McpServer::skill_audience`]) every time its list is
+/// computed: its leases, its run and the extension as they are then.
+#[derive(Clone)]
+struct SessionAudience {
+    server: McpServer,
+    context: RequestContext<RoleServer>,
+}
+
+impl std::fmt::Debug for SessionAudience {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionAudience")
+            .field("request", &self.context.id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::subscribers::AudienceSource for SessionAudience {
+    async fn audience(&self) -> SkillAudience {
+        self.server.skill_audience(&self.context).await
+    }
+}
+
 /// The two prompts a client can insert verbatim: the live routing block for
 /// this server and the static snippet that teaches any client to onboard
 /// itself. Declared with the rmcp prompt macros so each one's name,
@@ -6604,7 +6628,12 @@ impl ServerHandler for McpServer {
     /// filter on anything sent later (`:184-257`). Both are pinned by
     /// `tests/mcp/mcp_subscriptions.rs` off the wire, not assumed.
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
-        let audience = self.skill_audience(context.request_context()).await;
+        // Derived again at every compute: a run that ends, a lease given
+        // back or revoked, takes effect at the next announce.
+        let audience = SkillAudience::Live(Arc::new(SessionAudience {
+            server: self.clone(),
+            context: context.request_context().clone(),
+        }));
         Engine::watch_skill_changes(&self.engine);
         let _registered = self
             .engine

@@ -72,12 +72,11 @@ async fn build(
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
     let store = TursoStore::open_in_memory().await.unwrap();
-    let engine = Arc::new(Engine::new(
-        Arc::new(Mutex::new(store)),
-        cfg,
-        None,
-        Some(config_path),
-    ));
+    // A state directory, so a rename or a removal reaches its journal.
+    let engine = Arc::new(
+        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
+            .with_state_dir(root.join("state")),
+    );
     engine.sync(None).await.unwrap();
     (tmp, engine)
 }
@@ -274,7 +273,7 @@ async fn skills_moved_reports_only_a_change() {
     let _g = ListSubscribers::register_scoped(
         &subs,
         Arc::new(Recording::default()),
-        Scope::Unrestricted.into(),
+        Scope::Unrestricted,
         Some("a".into()),
     );
     let (id, _) = subs.scoped()[0].clone();
@@ -297,7 +296,7 @@ async fn only_a_scoped_entry_is_recomputed() {
     let scoped = ListSubscribers::register_scoped(
         &subs,
         Arc::new(Recording::default()),
-        Scope::Anonymous.into(),
+        Scope::Anonymous,
         Some("a".into()),
     );
     assert_eq!(subs.scoped().len(), 1);
@@ -356,15 +355,15 @@ async fn removing_a_domain_with_a_served_skill_tells_a_subscriber() {
 }
 
 /// An entry whose seed could not be read is told at the next announce and
-/// records the list then; the announce count a registration compares moves
-/// with every announce turn.
+/// records the list then. An entry still seeding is left alone by every
+/// announce until its registration records its first list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unseeded_entry_is_told_once_and_every_turn_is_counted() {
+async fn an_unseeded_entry_is_told_once_and_a_seeding_one_is_left_alone() {
     let subs = Arc::new(ListSubscribers::default());
     let _g = ListSubscribers::register_scoped(
         &subs,
         Arc::new(Recording::default()),
-        Scope::Unrestricted.into(),
+        Scope::Unrestricted,
         None,
     );
     let (id, _) = subs.scoped()[0].clone();
@@ -373,9 +372,15 @@ async fn an_unseeded_entry_is_told_once_and_every_turn_is_counted() {
         "an unseeded entry is told"
     );
     assert!(!subs.skills_moved(id, "a".into()), "and records the list");
-    let before = subs.announces();
-    drop(subs.announce_turn().await);
-    assert_eq!(subs.announces(), before + 1);
+    let seeding = ListSubscribers::register_seeding(
+        &subs,
+        Arc::new(Recording::default()),
+        Scope::Unrestricted.into(),
+    );
+    assert!(!subs.skills_moved(seeding.id(), "a".into()), "left alone");
+    subs.seed(seeding.id(), Some("a".into()));
+    assert!(!subs.skills_moved(seeding.id(), "a".into()));
+    assert!(subs.skills_moved(seeding.id(), "b".into()));
 }
 
 /// A subscriber's list is computed under the read limit its session had
@@ -983,5 +988,204 @@ async fn a_root_inside_a_nested_domain_is_served_to_a_reader_of_the_outer_one() 
     assert!(
         !uris.iter().any(|u| u.starts_with("skill://domain/inner/")),
         "{uris:?}"
+    );
+}
+
+/// A live audience whose first answer waits for `release`, so a test can
+/// commit a change while a registration is reading its seed.
+#[derive(Debug)]
+struct HeldAudience {
+    release: Arc<tokio::sync::Notify>,
+    first: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl crystalline_service::subscribers::AudienceSource for HeldAudience {
+    async fn audience(&self) -> crystalline_service::subscribers::SkillAudience {
+        if self.first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.release.notified().await;
+        }
+        Scope::Unrestricted.into()
+    }
+}
+
+/// A change committed while the first subscriber's registration reads its
+/// seed is not lost: the entry is in place before the seed is read, the
+/// change's announce waits for the seed's turn, and the seed holds the
+/// change. So the list the subscriber has recorded is the current one, and
+/// a later announce finds nothing to tell.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_during_the_first_registration_is_not_lost() {
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let release = Arc::new(tokio::sync::Notify::new());
+    let source = Arc::new(HeldAudience {
+        release: release.clone(),
+        first: std::sync::atomic::AtomicBool::new(true),
+    });
+    let sink = Arc::new(Recording::default());
+    let registering = {
+        let (engine, sink) = (engine.clone(), sink.clone());
+        tokio::spawn(async move {
+            engine
+                .register_list_sink(
+                    sink,
+                    crystalline_service::subscribers::SkillAudience::Live(source),
+                )
+                .await
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while engine.list_subscribers().len() != 1 {
+        assert!(std::time::Instant::now() < deadline, "registered");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let gamma = skill_md("gamma", false);
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("ops"),
+        "gamma",
+        &[("SKILL.md", gamma.as_bytes())],
+    );
+    let announcing = {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.announce_skills_changed().await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    release.notify_one();
+    let _guard = registering.await.unwrap();
+    announcing.await.unwrap();
+    engine.announce_skills_changed().await;
+    assert_eq!(sink.resources(), 0, "the seed holds gamma already");
+    let skills = engine.served_skills(&Scope::Unrestricted).await.unwrap();
+    assert!(skills.iter().any(|s| s.name == "gamma"));
+}
+
+/// A reader subscribed with a read limit is pinned to the domains it could
+/// read then: a hidden domain renamed after the subscribe stays hidden, so
+/// a skill written there tells it nothing, while the control without a
+/// limit is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_domain_renamed_after_the_subscribe_stays_hidden() {
+    use crystalline_service::subscribers::SkillReader;
+    let _scratch = crate::support::ScratchStateDir::acquire();
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let open = Arc::new(Recording::default());
+    let _open = engine
+        .register_list_sink(open.clone(), Scope::Unrestricted)
+        .await;
+    let limited = Arc::new(Recording::default());
+    let _limited = engine
+        .register_list_sink(
+            limited.clone(),
+            SkillReader {
+                scope: Scope::Unrestricted,
+                limit: Some(read_limit::Limit {
+                    hidden: ["eng".to_string()].into(),
+                    unattended: true,
+                    ..Default::default()
+                }),
+            },
+        )
+        .await;
+    engine
+        .rename_domain("eng", "eng2", true, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    let gamma = skill_md("gamma", false);
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("eng"),
+        "gamma",
+        &[("SKILL.md", gamma.as_bytes())],
+    );
+    engine.announce_skills_changed().await;
+    assert!(open.resources() >= 1, "the control is told");
+    assert_eq!(limited.resources(), 0, "eng2 is eng, hidden from it");
+}
+
+/// A domain registered after a limited reader subscribed is hidden from it,
+/// as every domain it could not read then: its skills tell the control and
+/// not the limited reader.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_domain_registered_after_the_subscribe_stays_hidden() {
+    use crystalline_service::subscribers::SkillReader;
+    let _scratch = crate::support::ScratchStateDir::acquire();
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let open = Arc::new(Recording::default());
+    let _open = engine
+        .register_list_sink(open.clone(), Scope::Unrestricted)
+        .await;
+    let limited = Arc::new(Recording::default());
+    let _limited = engine
+        .register_list_sink(
+            limited.clone(),
+            SkillReader {
+                scope: Scope::Unrestricted,
+                limit: Some(read_limit::Limit {
+                    hidden: ["eng".to_string()].into(),
+                    unattended: true,
+                    ..Default::default()
+                }),
+            },
+        )
+        .await;
+    let late = tmp.path().join("late");
+    std::fs::create_dir_all(&late).unwrap();
+    std::fs::write(late.join("MANIFEST.md"), manifest("late")).unwrap();
+    let md = skill_md("tardy", false);
+    crate::support::write_provisioned_skill(&late, "tardy", &[("SKILL.md", md.as_bytes())]);
+    engine
+        .domain_add_local(Some("late"), Some(late.to_str().unwrap()))
+        .await
+        .unwrap();
+    engine
+        .provision(
+            &crystalline_service::engine::ProvisionAction::Allow {
+                domain: "late".to_string(),
+            },
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    engine.announce_skills_changed().await;
+    let served = engine.served_skills(&Scope::Unrestricted).await.unwrap();
+    assert!(
+        served.iter().any(|s| s.name == "tardy"),
+        "the control serves it"
+    );
+    assert!(open.resources() >= 1, "the control is told");
+    assert_eq!(
+        limited.resources(),
+        0,
+        "late was not readable when it subscribed"
+    );
+}
+
+/// Two skill engrams share a name: the optional one at the smaller path is
+/// left out by the decision before the pick, so the other is served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_decision_runs_before_two_engrams_of_one_name_are_weighed() {
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let eng = tmp.path().join("eng");
+    for (rel, permalink, optional) in [("a/x.md", "a/x", true), ("b/x.md", "b/x", false)] {
+        let abs = eng.join(rel);
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        let mut md = skill_engram_md("x", permalink);
+        if optional {
+            md = md.replace(
+                "version: 1.0.0\n",
+                "version: 1.0.0\nmetadata:\n  provision: optional\n",
+            );
+        }
+        std::fs::write(abs, md).unwrap();
+    }
+    engine.sync(Some("eng")).await.unwrap();
+    let x = engine
+        .served_skill(&Scope::Unrestricted, "domain/eng", "x")
+        .await
+        .unwrap()
+        .expect("x is served");
+    assert!(
+        matches!(&x.origin, SkillOrigin::Engram { permalink, .. } if permalink == "b/x"),
+        "{:?}",
+        x.origin
     );
 }

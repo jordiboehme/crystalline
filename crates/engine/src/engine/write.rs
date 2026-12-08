@@ -545,7 +545,7 @@ impl Engine {
         // text it replaces is read only while somebody listens.
         let skill_touched = skill_write.is_some()
             || (p.overwrite
-                && !self.list_subscribers().scoped().is_empty()
+                && self.list_subscribers().has_scoped()
                 && matches!(
                     view.own_text_at_path(domain_id, &path).await,
                     Ok(Some(text)) if is_skill_text(&text)

@@ -405,7 +405,7 @@ impl Engine {
     /// and is announced at the domain's next full sync. `false` while nobody
     /// listens.
     async fn may_move_skills(&self, name: &str, paths: &[String]) -> bool {
-        if self.list_subscribers().scoped().is_empty() {
+        if !self.list_subscribers().has_scoped() {
             return false;
         }
         if paths
@@ -439,7 +439,7 @@ impl Engine {
     /// `false` while nobody listens, and when the index cannot be read (the
     /// next full sync announces).
     async fn names_a_skill_engram(&self, name: &str, paths: &[String]) -> bool {
-        if self.list_subscribers().scoped().is_empty() {
+        if !self.list_subscribers().has_scoped() {
             return false;
         }
         let store = self.reader();

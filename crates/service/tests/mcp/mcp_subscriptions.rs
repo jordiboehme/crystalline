@@ -717,7 +717,11 @@ async fn a_modern_client_that_never_subscribed_is_told_nothing() {
 /// of trusting a window.
 async fn wait_for_subscribers(h: &Harness, expected: usize, what: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while h.engine.list_subscribers().len() != expected {
+    // Seeded too: a skill changed while a registration reads its first list
+    // is in that list, so a test waits for it before it changes one.
+    while h.engine.list_subscribers().len() != expected
+        || h.engine.list_subscribers().seeded_len() != expected
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "{what}: expected {expected} registered sink(s) after 5s, found {}",

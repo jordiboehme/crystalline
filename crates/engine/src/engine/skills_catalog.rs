@@ -61,13 +61,25 @@
 //!   the domain folder (an origin's artifact mirror, or `../tools/skills`,
 //!   which only the machine owner is served) is announced at that domain's
 //!   next sync, not when its files change.
-//! - A subscriber's list is computed by the rule its session was answered by
-//!   when it subscribed ([`Engine::skills_for`]): the built-ins only for an
-//!   agent outside its run (so it is never told about a skill), and the read
-//!   limit the session had then. A session whose limit changes later (a run
-//!   that starts or ends while it listens) keeps the list it subscribed
-//!   with, so it may be told late or not at all; it is never told about a
-//!   domain the captured limit hides.
+//! - A subscriber's list is computed by the rule its answers follow
+//!   ([`Engine::skills_for`]). A `listen` session's audience is derived
+//!   again from the session at every compute (`SkillAudience::Live`): the
+//!   built-ins only for an agent outside its run, else its scope under the
+//!   read limit its leases give it now. So a run that ends or a lease that
+//!   is given back or revoked takes effect at the next announce (the
+//!   subscriber is told once, as its list moved), never at the moment it
+//!   happens. A fixed reader registered with a read limit is pinned to the
+//!   domains it could read when it subscribed: a domain registered or
+//!   renamed later stays hidden from it.
+//! - A grant or revoke of domain access (membership, visibility) is not
+//!   announced: the auth store has no hook into the engine. A subscriber
+//!   whose access changed is told at the next announce for another reason,
+//!   or when it subscribes again.
+//! - The skill watch treats an engram written in a domain that has skill
+//!   engrams as a possible change (a new engram, or a new title, can
+//!   resolve a link a skill shows as written), so every such write costs
+//!   one fingerprint pass per quiet period while somebody listens. An engram
+//!   written in a domain with no skill engram is not read again.
 //! - A hand edit of a domain's `provision` in config.yaml takes effect at the
 //!   next daemon start, and nothing announces it: the running engine keeps
 //!   its startup snapshot ahead of the file (`registered_domain_entries`,
@@ -88,7 +100,9 @@ use crystalline_core::served_skill::{
 
 use super::*;
 use crate::scope::Scope;
-use crate::subscribers::{ListSubscribers, SkillAudience, SkillReader, Subscriber, ToolListSink};
+use crate::subscribers::{
+    ListSubscribers, SkillAudience, SkillReader, SkillSubject, Subscriber, ToolListSink,
+};
 
 impl Engine {
     /// Built-ins, then the skills of every domain `scope` may read, in
@@ -190,11 +204,40 @@ impl Engine {
     /// and a subscriber's fingerprint go by, so a subscriber is told about
     /// exactly the list it would be answered.
     pub async fn skills_for(&self, audience: &SkillAudience) -> Result<Vec<ServedSkill>> {
-        match audience {
-            SkillAudience::BuiltInsOnly => Ok(built_in_skills()),
-            SkillAudience::Reader(SkillReader { scope, limit }) => {
-                crate::read_limit::within(limit.clone(), self.served_skills(scope)).await
+        match resolved(audience).await {
+            None => Ok(built_in_skills()),
+            Some(SkillReader { scope, limit }) => {
+                crate::read_limit::within(limit, self.served_skills(&scope)).await
             }
+        }
+    }
+
+    /// The reader `subject`'s list is computed for right now, `None` for the
+    /// built-ins only. A pinned reader hides every domain it could not read
+    /// when it subscribed, so a domain registered or renamed since is
+    /// hidden too; a live one is derived again from its source.
+    async fn reader_now(&self, subject: &SkillSubject) -> Option<SkillReader> {
+        match subject {
+            SkillSubject::Reader {
+                reader,
+                readable: None,
+            } => Some(reader.clone()),
+            SkillSubject::Reader {
+                reader,
+                readable: Some(readable),
+            } => {
+                let mut limit = reader.limit.clone().unwrap_or_default();
+                limit.hidden = self
+                    .registered_domain_entries()
+                    .into_keys()
+                    .filter(|domain| !readable.contains(domain))
+                    .collect();
+                Some(SkillReader {
+                    scope: reader.scope.clone(),
+                    limit: Some(limit),
+                })
+            }
+            SkillSubject::Live(source) => resolved(&source.audience().await).await,
         }
     }
 
@@ -203,41 +246,48 @@ impl Engine {
     /// fingerprint, so a later change is compared against the list the caller
     /// had when it subscribed. `listen` calls this instead of
     /// [`ListSubscribers::register`]. A [`SkillAudience::BuiltInsOnly`] sink
-    /// is registered without a reader: it hears a tool list change, never a
+    /// is registered without a subject: it hears a tool list change, never a
     /// skill change.
     ///
-    /// The seed is computed before the sink is registered. When an announce
-    /// ran in between ([`ListSubscribers::announces`]), it ran before the
-    /// sink could hear it, so the list is read once more after the insert,
-    /// in the announce's turn, and the sink is told if it moved.
+    /// A fixed reader with a read limit is pinned to the domains it may read
+    /// now ([`SkillSubject::Reader`]): a domain registered later, or one
+    /// renamed, stays hidden from it. A [`SkillAudience::Live`] one is
+    /// derived again at every compute.
     ///
-    /// The seed is computed exactly as [`Engine::announce_skills_changed`]
-    /// recomputes it (inside [`crate::read_limit::lifted`], then the
-    /// reader's own limit), so a limit the subscribing request ran under
-    /// cannot make the first unrelated sync look like a change.
+    /// The entry is in place before its seed is read, and the seed is read in
+    /// an announce turn of its own, so no change is lost between the two: an
+    /// announce before that turn leaves the entry alone, and the seed holds
+    /// every change committed before it. The seed is computed exactly as
+    /// [`Engine::announce_skills_changed`] recomputes it (inside
+    /// [`crate::read_limit::lifted`]), so a limit the subscribing request ran
+    /// under cannot make the first unrelated sync look like a change.
     pub async fn register_list_sink(
         &self,
         sink: Arc<dyn ToolListSink>,
         audience: impl Into<SkillAudience>,
     ) -> Subscriber {
         let subscribers = self.list_subscribers();
-        let reader = match audience.into() {
+        let subject = match audience.into() {
             SkillAudience::BuiltInsOnly => return ListSubscribers::register(subscribers, sink),
-            SkillAudience::Reader(reader) => reader,
-        };
-        let before = subscribers.announces();
-        let seed = crate::read_limit::lifted(self.skills_fingerprint_of(&reader)).await;
-        let registered = ListSubscribers::register_scoped(subscribers, sink, reader.clone(), seed);
-        if subscribers.announces() != before {
-            let _turn = subscribers.announce_turn().await;
-            if let Some(now) = crate::read_limit::lifted(self.skills_fingerprint_of(&reader)).await
-                && subscribers.skills_moved(registered.id(), now)
-            {
-                subscribers
-                    .notify_resource_list_changed(&[registered.id()])
-                    .await;
+            SkillAudience::Reader(reader) => {
+                let readable = reader.limit.as_ref().map(|limit| {
+                    self.registered_domain_entries()
+                        .into_keys()
+                        .filter(|domain| !limit.hidden.contains(domain))
+                        .collect()
+                });
+                SkillSubject::Reader { reader, readable }
             }
-        }
+            SkillAudience::Live(source) => SkillSubject::Live(source),
+        };
+        let registered = ListSubscribers::register_seeding(subscribers, sink, subject.clone());
+        let _turn = subscribers.announce_turn().await;
+        let seed = crate::read_limit::lifted(async {
+            let reader = self.reader_now(&subject).await;
+            self.skills_fingerprint_of(reader).await
+        })
+        .await;
+        subscribers.seed(registered.id(), seed);
         registered
     }
 
@@ -269,17 +319,18 @@ impl Engine {
         if !subscribers.has_scoped() {
             return;
         }
-        let _turn = subscribers.announce_turn().await;
+        let turn = subscribers.announce_turn().await;
         let scoped = subscribers.scoped();
         let moved = crate::read_limit::lifted(async {
             // `Scope` has no `Hash`, so the distinct readers are kept in a list.
-            let mut computed: Vec<(SkillReader, Option<String>)> = Vec::new();
+            let mut computed: Vec<(Option<SkillReader>, Option<String>)> = Vec::new();
             let mut moved = Vec::new();
-            for (id, reader) in scoped {
+            for (id, subject) in scoped {
+                let reader = self.reader_now(&subject).await;
                 let fingerprint = match computed.iter().find(|(r, _)| *r == reader) {
                     Some((_, fingerprint)) => fingerprint.clone(),
                     None => {
-                        let fingerprint = self.skills_fingerprint_of(&reader).await;
+                        let fingerprint = self.skills_fingerprint_of(reader.clone()).await;
                         computed.push((reader, fingerprint.clone()));
                         fingerprint
                     }
@@ -293,6 +344,9 @@ impl Engine {
             moved
         })
         .await;
+        // Sent after the turn is let go: the lists are recorded, and a slow
+        // peer (up to `SINK_SEND_TIMEOUT` each) holds up no other announce.
+        drop(turn);
         if !moved.is_empty() {
             subscribers.notify_resource_list_changed(&moved).await;
         }
@@ -372,9 +426,12 @@ impl Engine {
     /// Whether one of `changes` can move a skill list: a domain changed
     /// whole, a MANIFEST, a file in a skill's folder, an engram moved or
     /// deleted (a skill's served `SKILL.md` names the engrams it links by
-    /// path, so moving one of those moves the skill), a draft, or an engram
-    /// that is a skill now or was one when the watch last looked
-    /// (`known`, one indexed query per domain the batch names).
+    /// path, so moving one of those moves the skill), a draft, an engram
+    /// that is a skill now or was one when the watch last looked (`known`,
+    /// one indexed query per domain the batch names), any engram written in
+    /// a domain that has skill engrams (a new engram, or a new title, can
+    /// resolve a link a skill shows as written), and any engram in a domain
+    /// the watch has not looked at yet (it may have been a skill).
     async fn changes_move_skills(
         &self,
         changes: &[crate::changes::Change],
@@ -416,9 +473,15 @@ impl Engine {
                 .collect();
             let before = known.insert(domain.to_string(), now);
             let now = &known[domain];
-            if paths.iter().any(|path| {
-                now.contains(*path) || before.as_ref().is_some_and(|b| b.contains(*path))
-            }) {
+            let Some(before) = before else {
+                moves = true;
+                continue;
+            };
+            if !now.is_empty()
+                || paths
+                    .iter()
+                    .any(|path| now.contains(*path) || before.contains(*path))
+            {
                 moves = true;
             }
         }
@@ -427,7 +490,9 @@ impl Engine {
 
     /// A stamp of every skill folder on disk: each registered file domain's
     /// skills roots and its `assets/skills/` folder, file by file (path,
-    /// size, modification time), and each domain's decision. Read from the
+    /// size, modification time), each domain's decision, and today's date
+    /// (a skill engram whose `valid_to` passed at midnight leaves the list
+    /// at the first full sync of the new day). Read from the
     /// file system's metadata only, no file is opened, so a full sync can
     /// tell cheaply whether a folder skill or a skill engram's file changed
     /// by hand.
@@ -437,6 +502,7 @@ impl Engine {
         tokio::task::spawn_blocking(move || {
             use std::hash::{Hash, Hasher};
             let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            crystalline_core::time::today_utc().hash(&mut hasher);
             for (domain, entry) in &domains {
                 domain.hash(&mut hasher);
                 format!("{:?}", entry.provision).hash(&mut hasher);
@@ -461,10 +527,10 @@ impl Engine {
         .unwrap_or_default()
     }
 
-    /// The fingerprint of the skills `reader` is served, or `None` (logged)
-    /// when they cannot be read.
-    async fn skills_fingerprint_of(&self, reader: &SkillReader) -> Option<String> {
-        let audience = SkillAudience::Reader(reader.clone());
+    /// The fingerprint of the skills `reader` is served (the built-ins only
+    /// for `None`), or `None` (logged) when they cannot be read.
+    async fn skills_fingerprint_of(&self, reader: Option<SkillReader>) -> Option<String> {
+        let audience = reader.map_or(SkillAudience::BuiltInsOnly, SkillAudience::Reader);
         // Boxed: every write path that announces would otherwise carry the
         // whole skill read in its own future.
         match boxed(|| self.skills_for(&audience)).await {
@@ -483,10 +549,10 @@ impl Engine {
     /// ([`DomainView::for_read`] with `hidden`, the caller's
     /// [`Engine::hidden_for`]), so in review mode the author is served her
     /// drafts and everybody else the team's text ([`Engine::engram_skills`]).
-    /// `keep` runs before a skill engram and a folder skill that share a name
-    /// are weighed: a skill engram wins the name, logged once, but only one
-    /// the decision keeps, so an optional engram the decision leaves out
-    /// never hides a folder skill it serves. A virtual domain has skill
+    /// `keep` runs before any shared name is weighed: between two skill
+    /// engrams, and between a skill engram and a folder skill (the engram
+    /// wins, logged once). So an optional engram the decision leaves out
+    /// never hides a skill it serves. A virtual domain has skill
     /// engrams but no folder.
     async fn domain_skills(
         &self,
@@ -495,16 +561,15 @@ impl Engine {
         scope: &Scope,
         hidden: &HashSet<String>,
         only: Option<Vec<String>>,
-        keep: impl Fn(&ServedSkill) -> bool,
+        keep: impl Fn(&ServedSkill) -> bool + Sync,
     ) -> Vec<ServedSkill> {
         let mut skills: Vec<ServedSkill> = match DomainView::for_read(self, domain, hidden, scope) {
-            Ok(view) => boxed(|| self.engram_skills(&view, only.as_deref())).await,
+            Ok(view) => boxed(|| self.engram_skills(&view, only.as_deref(), &keep)).await,
             Err(e) => {
                 tracing::warn!(domain, "reading the domain's skill engrams failed: {e}");
                 Vec::new()
             }
         };
-        skills.retain(|skill| keep(skill));
         if entry.is_virtual() {
             return skills;
         }
@@ -695,6 +760,24 @@ fn decision_reach(decision: Option<&Provision>) -> Reach {
             } else {
                 Reach::Names(names)
             }
+        }
+    }
+}
+
+/// The reader `audience` stands for, `None` for the built-ins only. A live
+/// audience is asked once; a source that answers another live one is read
+/// as the built-ins only, the safe side.
+async fn resolved(audience: &SkillAudience) -> Option<SkillReader> {
+    let audience = match audience {
+        SkillAudience::Live(source) => source.audience().await,
+        other => other.clone(),
+    };
+    match audience {
+        SkillAudience::Reader(reader) => Some(reader),
+        SkillAudience::BuiltInsOnly => None,
+        SkillAudience::Live(_) => {
+            tracing::debug!("a live skill audience answered another live one");
+            None
         }
     }
 }
