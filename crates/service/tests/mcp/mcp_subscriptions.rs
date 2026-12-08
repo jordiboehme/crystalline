@@ -1397,9 +1397,13 @@ async fn a_hidden_domain_renamed_while_a_stdio_run_listens_stays_hidden() {
         )
         .await
         .unwrap();
-    // The rename itself may move the owner's list; drain it.
+    // The rename itself may move the owner's list; drain it. The run is
+    // told nothing: lab was hidden from it, and lab2 is too.
     while next_within(&mut owner).await.is_some() {}
-    while next_within(&mut run).await.is_some() {}
+    assert!(
+        next_within(&mut run).await.is_none(),
+        "the rename of a hidden domain tells the run nothing"
+    );
 
     write_skill(&h, "lab2", "lab-checks").await;
     expect_list_changed(&mut owner, "the owner reads lab2").await;
