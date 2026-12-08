@@ -465,6 +465,11 @@ fn read_folder_skill(
                 .to_string(),
         );
     }
+    // The file count first, so a folder with too many files is refused
+    // before any file is looked at.
+    if let Some(reason) = over_skill_limits(files.len(), 0) {
+        return Err(reason);
+    }
     let on_disk: u64 = files
         .iter()
         .filter_map(|(_, source)| std::fs::metadata(source).ok())
