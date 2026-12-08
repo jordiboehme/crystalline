@@ -219,6 +219,12 @@ pub const SETTABLE_FRONTMATTER_KEYS: &[&str] = &[
     "evolve_ack",
 ];
 
+/// The keys `set_frontmatter` writes on a skill engram (`type: skill`) only,
+/// beside [`SETTABLE_FRONTMATTER_KEYS`]: a new `name` renames the skill and
+/// moves its files, and `version` meets the version rules every skill write
+/// meets. On any other engram both are refused.
+pub const SKILL_SETTABLE_KEYS: &[&str] = &["name", "version"];
+
 /// The settable keys whose value is a list: `set_frontmatter` takes the whole
 /// new list as `values` and writes it as a block list, where every other key
 /// takes one `value`. `tags` folds each entry to the tag spelling; `sources`

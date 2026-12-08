@@ -417,6 +417,19 @@ impl Engine {
         if let Some((before, after, prepared)) = &skill_note {
             note_skill_write(&mut response, Some(before), after, prepared);
         }
+        // A rename moves the skill's files once the text has landed, into a
+        // room too: the room's text links into the new folder already. No
+        // lock of the edit is held here.
+        if !edited.unchanged {
+            self.finish_skill_rename(
+                &view,
+                &desc.path,
+                skill_note.as_ref().map(|(_, _, prepared)| prepared),
+                &mut response,
+                change_label(scope),
+            )
+            .await;
+        }
         Ok(response)
     }
 
@@ -1222,7 +1235,7 @@ impl Engine {
             ("stale_after", None) => &["stale_after", "review_after"],
             (
                 "status" | "valid_from" | "valid_to" | "source_date" | "resource"
-                | "source_version" | "salience",
+                | "source_version" | "salience" | "name" | "version",
                 _,
             ) => std::slice::from_ref(&key),
             _ => return Ok(()),
@@ -1446,11 +1459,50 @@ impl Engine {
                     &p.identifier,
                 )
             }
+            skill_key if SKILL_SETTABLE_KEYS.contains(&skill_key) => {
+                Self::set_skill_key(source, p, skill_key, value)
+            }
             other => Err(EngineError::Invalid(format!(
-                "set_frontmatter cannot set '{other}'; the settable keys are {}",
+                "set_frontmatter cannot set '{other}'; the settable keys are {}, and name and version on a skill engram (type: skill)",
                 settable_keys()
             ))),
         }
+    }
+
+    /// Assign a skill engram's `name` or `version`, the two keys
+    /// [`SKILL_SETTABLE_KEYS`] adds on a `type: skill` engram. Neither is
+    /// cleared (a skill needs both) and a name must be a skill name. What
+    /// the new value does is the skill write rules' to decide, as for any
+    /// write: a new name is a rename that moves the skill's files, and a
+    /// version that is not `MAJOR.MINOR.PATCH` is refused there.
+    fn set_skill_key(
+        source: &str,
+        p: &EditParams,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<String> {
+        let is_skill = parse_engram(source)
+            .is_ok_and(|engram| engram.frontmatter.engram_type.trim() == SKILL_TYPE);
+        if !is_skill {
+            return Err(EngineError::Invalid(format!(
+                "set_frontmatter sets {key} only on a skill engram (type: skill); the settable keys here are {}",
+                settable_keys()
+            )));
+        }
+        if p.values.is_some() {
+            return Err(EngineError::Invalid(format!(
+                "{key} takes one value: pass value"
+            )));
+        }
+        let value = value.ok_or_else(|| {
+            EngineError::Invalid(format!("{key} cannot be removed: a skill engram needs one"))
+        })?;
+        if key == "name" && !crystalline_core::served_skill::is_valid_skill_name(value) {
+            return Err(EngineError::Invalid(format!(
+                "skill name `{value}` is not valid: use lowercase letters, digits and single hyphens, at most 64 characters"
+            )));
+        }
+        Ok(set_frontmatter_field(source, key, value))
     }
 
     /// Replace an engram's whole `tags` list, the list form of
@@ -1643,6 +1695,34 @@ mod settable_keys_tests {
             ..EditParams::default()
         };
         Engine::apply_set_frontmatter(source, &p, "t", "tester", None, None)
+    }
+
+    /// `name` and `version` are written on a skill engram only, never
+    /// cleared, and a name must be a skill name.
+    #[test]
+    fn skill_keys_are_set_on_a_skill_engram_only() {
+        let skill = SOURCE.replace("type: engram", "type: skill\nname: one\nversion: 1.0.0");
+        for key in SKILL_SETTABLE_KEYS {
+            let e = set_on(SOURCE, key, Some("two")).expect_err(key).to_string();
+            assert!(
+                e.contains("only on a skill engram (type: skill)"),
+                "{key}: {e}"
+            );
+            let e = set_on(&skill, key, None).expect_err(key).to_string();
+            assert!(e.contains("cannot be removed"), "{key}: {e}");
+        }
+        let renamed = set_on(&skill, "name", Some("two")).unwrap();
+        assert!(renamed.contains("\nname: two\n"), "{renamed}");
+        let raised = set_on(&skill, "version", Some("1.1.0")).unwrap();
+        assert!(raised.contains("\nversion: 1.1.0\n"), "{raised}");
+        let e = set_on(&skill, "name", Some("Two Words"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("`Two Words` is not valid"), "{e}");
+        let e = set_on(&skill, "type", Some("engram"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("cannot set 'type'"), "{e}");
     }
 
     /// An engram written by hand with its locations as a block list, which

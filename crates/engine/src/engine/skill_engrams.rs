@@ -7,7 +7,9 @@
 //! when it would land in a folder the MANIFEST's `## Provisioning` section
 //! declares (sync would never index it), when it creates a skill or changes
 //! its `version` to something that is not `MAJOR.MINOR.PATCH`, and when it
-//! renames a skill onto a folder that already holds files. A new skill
+//! renames a skill onto a folder that already holds files (unless the
+//! engram already links into that folder: its own files, stranded there by a
+//! room save) or onto a name that is not a valid skill name. A new skill
 //! without a version gets `1.0.0`. Missing keys are never refused: they go
 //! to the receipt as `skill_findings`, so an old `type: skill` engram from
 //! before skill engrams existed still edits.
@@ -15,15 +17,26 @@
 //! A co-editing room saves on a debounce while somebody types, so it sees
 //! half-typed values. Its save meets only the provisioned-folder rule and
 //! gets the receipt notes ([`SkillRules::Room`]).
+//!
+//! The files under `assets/skills/<name>/` belong to the skill engram of
+//! that name as a whole. A landed rename moves them to the new name's folder
+//! ([`Engine::finish_skill_rename`]), a delete takes them along
+//! ([`Engine::cascade_skill_files`]), and both leave them where they are
+//! while another skill engram still has the name. A move inside a domain
+//! leaves them alone: the folder follows the name, not the path.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crystalline_core::provision::skill_folders;
-use crystalline_core::served_skill::{contained_skills_root, over_skill_limits, skills_roots};
-use crystalline_core::skill_engram::{
-    FIRST_SKILL_VERSION, SKILL_TYPE, SkillEngram, SkillVersion, rewrite_skill_folder_links,
-    skill_name_of_asset, version_hint,
+use crystalline_core::served_skill::{
+    contained_skills_root, is_valid_skill_name, over_skill_limits, skills_roots,
 };
+use crystalline_core::skill_engram::{
+    FIRST_SKILL_VERSION, SKILL_TYPE, SkillEngram, SkillVersion, links_into_skill_folder,
+    rewrite_skill_folder_links, skill_asset_dir, skill_name_of_asset, version_hint,
+};
+
+use super::attachments::FileOf;
 
 use super::*;
 use crate::scope::Scope;
@@ -82,6 +95,15 @@ pub(crate) struct SkillWriteFacts {
     held: BTreeSet<String>,
 }
 
+/// The refusal for a skill engram that would land in `folder`, a folder the
+/// MANIFEST's `## Provisioning` section declares: a write, an edit and a move
+/// all answer with it.
+pub(crate) fn provisioned_skill_refusal(folder: &str) -> EngineError {
+    EngineError::Conflict(format!(
+        "skill engrams cannot live in `{folder}/`: the MANIFEST's Provisioning section declares it, so the engram would not be indexed; write it in `agent-skills/`"
+    ))
+}
+
 /// Whether `text` is a skill engram: it parses and its type is `skill`.
 pub(crate) fn is_skill_text(text: &str) -> bool {
     parse_engram(text).is_ok_and(|engram| engram.frontmatter.engram_type.trim() == SKILL_TYPE)
@@ -106,9 +128,7 @@ impl SkillWriteFacts {
             return Ok(PreparedSkillWrite::untouched(text));
         };
         if let Some(folder) = &self.provisioned {
-            return Err(EngineError::Conflict(format!(
-                "skill engrams cannot live in `{folder}/`: the MANIFEST's Provisioning section declares it, so the engram would not be indexed; write it in `agent-skills/`"
-            )));
+            return Err(provisioned_skill_refusal(folder));
         }
         let before = before.and_then(|b| SkillEngram::from_source(&self.rel, b));
         let old_name = before.as_ref().and_then(|b| present(b.name.as_ref()));
@@ -149,7 +169,19 @@ impl SkillWriteFacts {
         }
         let mut prepared = PreparedSkillWrite::untouched(text);
         if let Some((old, new)) = &renamed {
-            if self.held.contains(new) {
+            // The folder a rename moves the files into is named after the
+            // skill, so a name that is not a skill name has no folder.
+            if !is_valid_skill_name(new) {
+                return Err(EngineError::Invalid(format!(
+                    "skill name `{new}` is not valid: use lowercase letters, digits and single hyphens, at most 64 characters"
+                )));
+            }
+            // A folder this engram already links into holds its own files:
+            // a room save renamed the skill and left them there.
+            let own_folder = before
+                .as_ref()
+                .is_some_and(|b| links_into_skill_folder(&b.body, &self.rel, new));
+            if self.held.contains(new) && !own_folder {
                 return Err(EngineError::Conflict(format!(
                     "assets/skills/{new}/ already holds files that no skill engram owns; delete them or pick another name"
                 )));
@@ -217,7 +249,7 @@ pub(crate) fn note_skill_write(
         });
     } else if let Some(old) = &prepared.unmoved_rename {
         receipt["skill_notice"] = json!(format!(
-            "the files of this skill stay under assets/skills/{old}/; rename it with edit_engram set_frontmatter name to move them"
+            "the files of this skill stay under assets/skills/{old}/; to move them, set name back to `{old}` with edit_engram set_frontmatter, then set the new name the same way"
         ));
     }
 }
@@ -360,7 +392,7 @@ impl Engine {
     /// The folder the MANIFEST's `## Provisioning` section declares that
     /// `rel` lies in, domain-relative. File domains only: a virtual domain
     /// provisions nothing from its own tree.
-    fn provisioned_folder_of(&self, domain: &str, rel: &str) -> Option<String> {
+    pub(super) fn provisioned_folder_of(&self, domain: &str, rel: &str) -> Option<String> {
         let Ok(ContentSource::File { root }) = self.content_source(domain) else {
             return None;
         };
@@ -464,6 +496,315 @@ impl Engine {
     }
 }
 
+/// The path of the attachment `path` inside the folder of the skill `name`
+/// (`run.sh` for `assets/skills/<name>/run.sh`), in any letter case of the
+/// `assets` segment; `None` for a path outside that folder.
+fn file_in_skill<'a>(path: &'a str, name: &str) -> Option<&'a str> {
+    if skill_name_of_asset(path) != Some(name) {
+        return None;
+    }
+    let (_, rest) = path.split_once('/')?;
+    rest.strip_prefix("skills/")?
+        .strip_prefix(name)?
+        .strip_prefix('/')
+}
+
+/// What happened to a skill's files after its engram was renamed or
+/// deleted: best effort, since the engram's own change has already landed.
+#[derive(Debug, Default)]
+pub(crate) struct SkillFiles {
+    /// Each file moved, from its old path to its new one.
+    pub moved: Vec<(String, String)>,
+    /// Each file deleted.
+    pub deleted: Vec<String>,
+    /// Each file that could not be moved or deleted, with why: it stays
+    /// where it was.
+    pub left: Vec<(String, String)>,
+}
+
+impl SkillFiles {
+    /// Put `skill_files_moved`, `skill_files_deleted` and `skill_files_left`
+    /// on `receipt`, each only when it holds something.
+    fn note(&self, receipt: &mut Value) {
+        if !self.moved.is_empty() {
+            receipt["skill_files_moved"] = json!(
+                self.moved
+                    .iter()
+                    .map(|(from, to)| json!({ "from": from, "to": to }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !self.deleted.is_empty() {
+            receipt["skill_files_deleted"] = json!(
+                self.deleted
+                    .iter()
+                    .map(|path| json!({ "path": path }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        if !self.left.is_empty() {
+            receipt["skill_files_left"] = json!(
+                self.left
+                    .iter()
+                    .map(|(path, error)| json!({ "path": path, "error": error }))
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+impl Engine {
+    /// Move every file `view` shows under `assets/skills/<old>/` to the same
+    /// place under `assets/skills/<new>/`: each is written at the new path
+    /// (never over a file that is there with other bytes) and only then
+    /// deleted at the old one. Through the view, so in review mode both the
+    /// copy and the deletion are the author's drafts and the folder on disk
+    /// stays as it was. A file that fails stays where it was and is named in
+    /// `left`. The skill limits are not checked: the folder moves whole. No
+    /// file tells the skill list subscribers; the caller does that once.
+    pub(crate) async fn move_skill_folder(
+        &self,
+        view: &DomainView<'_>,
+        old: &str,
+        new: &str,
+        label: Option<String>,
+    ) -> Result<SkillFiles> {
+        if !is_valid_skill_name(new) {
+            return Err(EngineError::Invalid(format!(
+                "skill name `{new}` is not valid, so its files have no folder to move to"
+            )));
+        }
+        let to_dir = skill_asset_dir(new);
+        let mut files = SkillFiles::default();
+        for row in view.attachments().await? {
+            let Some(rest) = file_in_skill(&row.path, old) else {
+                continue;
+            };
+            let to = format!("{to_dir}{rest}");
+            let bytes = match view.attachment_bytes(&row.path).await {
+                Ok((bytes, _)) => bytes,
+                Err(e) => {
+                    files.left.push((row.path, e.to_string()));
+                    continue;
+                }
+            };
+            if let Err(e) = self
+                .attachment_write_in_as(view, &to, bytes, true, label.clone(), FileOf::WholeSkill)
+                .await
+            {
+                files.left.push((row.path, e.to_string()));
+                continue;
+            }
+            match self
+                .attachment_delete_in_as(view, &row.path, label.clone(), FileOf::WholeSkill)
+                .await
+            {
+                Ok(_) => files.moved.push((row.path, to)),
+                Err(e) => files.left.push((row.path, e.to_string())),
+            }
+        }
+        Ok(files)
+    }
+
+    /// After the delete of a skill engram whose text was `deleted_text` at
+    /// `deleted_path`: delete every file `view` shows under its
+    /// `assets/skills/<name>/`, unless another skill `view` shows still has
+    /// the name ([`Engine::skill_names_besides`]). `None` when the text is
+    /// not a named skill or the name is still held. In review mode each
+    /// deletion is a tombstone in the author's draft. No file tells the
+    /// skill list subscribers; the caller does that once.
+    pub(crate) async fn cascade_skill_files(
+        &self,
+        view: &DomainView<'_>,
+        deleted_text: &str,
+        deleted_path: &str,
+        label: Option<String>,
+        scope: &Scope,
+    ) -> Result<Option<(String, SkillFiles)>> {
+        let Some(skill) = SkillEngram::from_source(deleted_path, deleted_text) else {
+            return Ok(None);
+        };
+        let Some(name) = present(skill.name.as_ref()).map(str::to_string) else {
+            return Ok(None);
+        };
+        if self
+            .skill_names_besides(view, deleted_path, scope)
+            .await?
+            .contains_key(&name)
+        {
+            return Ok(None);
+        }
+        let mut files = SkillFiles::default();
+        for row in view.attachments().await? {
+            if file_in_skill(&row.path, &name).is_none() {
+                continue;
+            }
+            match self
+                .attachment_delete_in_as(view, &row.path, label.clone(), FileOf::WholeSkill)
+                .await
+            {
+                Ok(_) => files.deleted.push(row.path),
+                Err(e) => files.left.push((row.path, e.to_string())),
+            }
+        }
+        Ok(Some((name, files)))
+    }
+
+    /// The tail of a landed skill write at `rel` that renamed the skill: move
+    /// its files to the new name's folder and say so on `receipt`. Nothing
+    /// for a write that renamed nothing (a room save never does). The files
+    /// stay while another skill engram in `view` still has the old name,
+    /// since the folder is then that one's. Best effort: the write has
+    /// landed, so a failure is named on the receipt, never returned. Call it
+    /// with no file, draft or store lock held.
+    pub(crate) async fn finish_skill_rename(
+        &self,
+        view: &DomainView<'_>,
+        rel: &str,
+        prepared: Option<&PreparedSkillWrite>,
+        receipt: &mut Value,
+        label: Option<String>,
+    ) {
+        let Some((old, new)) = prepared.and_then(|p| p.rename.as_ref()) else {
+            return;
+        };
+        self.move_renamed_skill_files(view, rel, old, new, receipt, label)
+            .await;
+        // The skill list changed its name, whether or not a file moved.
+        self.announce_skills_changed().await;
+    }
+
+    /// The body of [`Engine::finish_skill_rename`].
+    async fn move_renamed_skill_files(
+        &self,
+        view: &DomainView<'_>,
+        rel: &str,
+        old: &str,
+        new: &str,
+        receipt: &mut Value,
+        label: Option<String>,
+    ) {
+        let keeper = match self.skill_engrams_in(view).await {
+            Ok(skills) => skills
+                .into_iter()
+                .find(|(desc, skill)| desc.path != rel && present(skill.name.as_ref()) == Some(old))
+                .map(|(desc, _)| desc.path),
+            Err(e) => {
+                SkillFiles {
+                    left: vec![(skill_asset_dir(old), e.to_string())],
+                    ..SkillFiles::default()
+                }
+                .note(receipt);
+                return;
+            }
+        };
+        if let Some(keeper) = keeper {
+            receipt["skill_notice"] = json!(format!(
+                "the files under assets/skills/{old}/ stay: skill engram `{keeper}` still has the name `{old}`"
+            ));
+            return;
+        }
+        match self.move_skill_folder(view, old, new, label).await {
+            Ok(files) => files.note(receipt),
+            Err(e) => SkillFiles {
+                left: vec![(skill_asset_dir(old), e.to_string())],
+                ..SkillFiles::default()
+            }
+            .note(receipt),
+        }
+    }
+
+    /// The tail of a landed delete of `desc`, whose stored text was
+    /// `deleted_text`: [`Engine::cascade_skill_files`], said on `receipt`.
+    /// Nothing for an engram the index does not call a skill. Best effort,
+    /// like [`Engine::finish_skill_rename`], and called the same way.
+    pub(crate) async fn finish_skill_delete(
+        &self,
+        view: &DomainView<'_>,
+        desc: &EngramDescriptor,
+        deleted_text: Option<&str>,
+        receipt: &mut Value,
+        label: Option<String>,
+        scope: &Scope,
+    ) {
+        let Some(text) = deleted_text else {
+            return;
+        };
+        if !is_skill_text(text) {
+            return;
+        }
+        match self
+            .cascade_skill_files(view, text, &desc.path, label, scope)
+            .await
+        {
+            Ok(Some((name, files))) => {
+                files.note(receipt);
+                if !files.deleted.is_empty() {
+                    receipt["skill_notice"] = json!(format!(
+                        "deleted the files of skill `{name}` under {}",
+                        skill_asset_dir(&name)
+                    ));
+                }
+            }
+            Ok(None) => {}
+            Err(e) => SkillFiles {
+                left: vec![(desc.path.clone(), e.to_string())],
+                ..SkillFiles::default()
+            }
+            .note(receipt),
+        }
+        // The skill list lost an entry, whether or not a file went.
+        self.announce_skills_changed().await;
+    }
+
+    /// Refuse a move of the skill engram `src` to `dest_rel` in `dest_domain`
+    /// when it is a skill and the destination is a folder the MANIFEST's
+    /// `## Provisioning` section declares (sync would never index it there),
+    /// or, `across` domains, when the destination already has a skill of its
+    /// name or files under its folder. `text` is the engram's text as the
+    /// mover reads it; `dest` the destination's view.
+    pub(crate) async fn refuse_skill_move(
+        &self,
+        text: &str,
+        src: &EngramDescriptor,
+        dest: &DomainView<'_>,
+        dest_rel: &str,
+        across: bool,
+        scope: &Scope,
+    ) -> Result<()> {
+        let Some(skill) = SkillEngram::from_source(&src.path, text) else {
+            return Ok(());
+        };
+        if let Some(folder) = self.provisioned_folder_of(dest.domain(), dest_rel) {
+            return Err(provisioned_skill_refusal(&folder));
+        }
+        let Some(name) = present(skill.name.as_ref()) else {
+            return Ok(());
+        };
+        if !across {
+            return Ok(());
+        }
+        let dir = skill_asset_dir(name);
+        let named = self
+            .skill_names_besides(dest, "", scope)
+            .await?
+            .contains_key(name);
+        if named
+            || dest
+                .attachments()
+                .await?
+                .iter()
+                .any(|row| file_in_skill(&row.path, name).is_some())
+        {
+            return Err(EngineError::Conflict(format!(
+                "domain `{}` already has skill `{name}` or files under {dir}",
+                dest.domain()
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,7 +849,7 @@ mod tests {
         assert_eq!(receipt["skill_findings"][0]["code"], "K003", "{receipt}");
         assert_eq!(
             receipt["skill_notice"],
-            "the files of this skill stay under assets/skills/one/; rename it with edit_engram set_frontmatter name to move them"
+            "the files of this skill stay under assets/skills/one/; to move them, set name back to `one` with edit_engram set_frontmatter, then set the new name the same way"
         );
     }
 

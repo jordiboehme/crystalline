@@ -15,7 +15,9 @@ use crystalline_core::skill_engram::SkillEngram;
 use crystalline_index::TursoStore;
 use crystalline_service::collab::control::{self, Control};
 use crystalline_service::collab::session::{CollabSessions, Joined};
-use crystalline_service::params::{DeleteParams, EditParams, ReadParams, SaveParams, WriteParams};
+use crystalline_service::params::{
+    DeleteParams, EditParams, MoveParams, ReadParams, SaveParams, WriteParams,
+};
 use crystalline_service::{Engine, EngineError, Scope};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -48,6 +50,22 @@ async fn fixture_with(
     std::path::PathBuf,
     crate::support::ScratchStateDir,
 ) {
+    fixture_in(provisioning, review, false, setup).await
+}
+
+/// [`fixture_with`], with a second file domain `ops` (MANIFEST only, at
+/// `<root>/ops`) when `ops` is set.
+async fn fixture_in(
+    provisioning: Option<&str>,
+    review: bool,
+    ops: bool,
+    setup: impl FnOnce(&std::path::Path, &std::path::Path),
+) -> (
+    tempfile::TempDir,
+    Arc<Engine>,
+    std::path::PathBuf,
+    crate::support::ScratchStateDir,
+) {
     let scratch = crate::support::ScratchStateDir::acquire();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
@@ -62,6 +80,13 @@ async fn fixture_with(
         entry.review = Some(ReviewMode::Overlay);
     }
     cfg.domains.insert("eng".to_string(), entry);
+    if ops {
+        let ops_dir = root.join("ops");
+        std::fs::create_dir_all(&ops_dir).unwrap();
+        std::fs::write(ops_dir.join("MANIFEST.md"), manifest("ops", None)).unwrap();
+        cfg.domains
+            .insert("ops".to_string(), DomainEntry::file(ops_dir));
+    }
     cfg.service = Some(ServiceConfig {
         response_format: Some(ResponseFormat::Json),
         ..ServiceConfig::default()
@@ -942,4 +967,439 @@ async fn limits_count_the_authors_draft_files_in_review_mode() {
         .await
         .unwrap();
     assert_eq!(landed["draft"], true, "{landed}");
+}
+
+// --- the folder follows the skill: rename, move and delete -----------------
+
+const RUN: &[u8] = b"echo run\n";
+const NOTES: &[u8] = b"unlinked notes\n";
+
+/// A skill engram titled `title` named `name`, whose body links
+/// `run.sh` in its folder, plus that file and an unlinked `notes.txt`.
+async fn skill_with_files(engine: &Engine, title: &str, name: &str) {
+    engine
+        .write_engram(&WriteParams {
+            content: Some(format!(
+                "## Steps\n\nRun [the script](../assets/skills/{name}/run.sh)."
+            )),
+            ..full(title, name)
+        })
+        .await
+        .unwrap();
+    for (file, bytes) in [("run.sh", RUN), ("notes.txt", NOTES)] {
+        engine
+            .attachment_write(
+                "eng",
+                &format!("assets/skills/{name}/{file}"),
+                bytes.to_vec(),
+            )
+            .await
+            .unwrap();
+    }
+}
+
+/// The attachment paths `domain` lists, sorted.
+async fn listed(engine: &Engine, domain: &str) -> Vec<String> {
+    let mut paths: Vec<String> = engine
+        .attachment_list(domain)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    paths.sort();
+    paths
+}
+
+fn set_key(identifier: &str, key: &str, value: &str) -> EditParams {
+    EditParams {
+        key: Some(key.to_string()),
+        value: Some(value.to_string()),
+        ..edit(identifier, "set_frontmatter")
+    }
+}
+
+fn move_to(identifier: &str, destination: &str, domain: Option<&str>) -> MoveParams {
+    MoveParams {
+        identifier: identifier.to_string(),
+        domain: "eng".to_string(),
+        destination: destination.to_string(),
+        destination_domain: domain.map(str::to_string),
+        permalink: None,
+        update_links: None,
+    }
+}
+
+fn delete(identifier: &str) -> DeleteParams {
+    DeleteParams {
+        identifier: identifier.to_string(),
+        domain: "eng".to_string(),
+        expected_checksum: None,
+    }
+}
+
+fn paths_of(receipt: &Value, key: &str) -> Vec<String> {
+    let mut paths: Vec<String> = receipt[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| entry["path"].as_str().unwrap().to_string())
+        .collect();
+    paths.sort();
+    paths
+}
+
+#[tokio::test]
+async fn renaming_a_skill_moves_its_whole_folder() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    let receipt = engine
+        .edit_engram(&set_key("n", "name", "m"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        listed(&engine, "eng").await,
+        ["assets/skills/m/notes.txt", "assets/skills/m/run.sh"]
+    );
+    assert!(!dir.join("assets/skills/n/run.sh").exists());
+    assert_eq!(read_file(&dir, "assets/skills/m/run.sh").as_bytes(), RUN);
+    let moved = receipt["skill_files_moved"].as_array().unwrap();
+    assert_eq!(moved.len(), 2, "{receipt}");
+    assert!(
+        moved.contains(&json!({"from": "assets/skills/n/run.sh", "to": "assets/skills/m/run.sh"})),
+        "{receipt}"
+    );
+    assert!(receipt.get("skill_files_left").is_none(), "{receipt}");
+    let stored = read_file(&dir, "agent-skills/n.md");
+    assert!(stored.contains("(../assets/skills/m/run.sh)"), "{stored}");
+    assert!(stored.contains("\nname: m\n"), "{stored}");
+}
+
+#[tokio::test]
+async fn a_rename_onto_a_folder_with_files_is_refused() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    engine
+        .attachment_write("eng", "assets/skills/m/x.sh", b"x".to_vec())
+        .await
+        .unwrap();
+    let refused = engine
+        .edit_engram(&set_key("n", "name", "m"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert!(
+        message(&refused).contains("assets/skills/m/ already holds files"),
+        "{refused}"
+    );
+    assert_eq!(
+        listed(&engine, "eng").await,
+        [
+            "assets/skills/m/x.sh",
+            "assets/skills/n/notes.txt",
+            "assets/skills/n/run.sh"
+        ]
+    );
+    assert!(read_file(&dir, "agent-skills/n.md").contains("\nname: n\n"));
+}
+
+/// A room save renamed `one` to `release-c` and left the files where they
+/// were (the state is placed on disk here). Setting the name back to `one`
+/// lands, since the folder is the skill's own, and setting `release-c` again
+/// then moves the files.
+#[tokio::test]
+async fn renaming_a_skill_back_onto_its_own_stranded_folder_lands() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, false, |_, dir| {
+        std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+        std::fs::write(
+            dir.join("agent-skills/one.md"),
+            "---\ntype: skill\ntitle: One\npermalink: one\nname: release-c\ndescription: The one skill.\nversion: 1.0.0\nstatus: stable\n---\n\n# One\n\nRun [it](../assets/skills/one/run.sh).\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("assets/skills/one")).unwrap();
+        std::fs::write(dir.join("assets/skills/one/run.sh"), RUN).unwrap();
+        std::fs::write(dir.join("assets/skills/one/notes.txt"), NOTES).unwrap();
+    })
+    .await;
+    let back = engine
+        .edit_engram(&set_key("one", "name", "one"))
+        .await
+        .unwrap();
+    assert!(back.get("skill_files_left").is_none(), "{back}");
+    assert!(read_file(&dir, "agent-skills/one.md").contains("\nname: one\n"));
+    assert!(dir.join("assets/skills/one/run.sh").exists());
+
+    let renamed = engine
+        .edit_engram(&set_key("one", "name", "release-c"))
+        .await
+        .unwrap();
+    assert_eq!(
+        renamed["skill_files_moved"].as_array().unwrap().len(),
+        2,
+        "{renamed}"
+    );
+    assert_eq!(
+        listed(&engine, "eng").await,
+        [
+            "assets/skills/release-c/notes.txt",
+            "assets/skills/release-c/run.sh"
+        ]
+    );
+    let stored = read_file(&dir, "agent-skills/one.md");
+    assert!(
+        stored.contains("(../assets/skills/release-c/run.sh)"),
+        "{stored}"
+    );
+}
+
+/// Two skill engrams named `n` came in through a merge; renaming one leaves
+/// the folder to the other.
+#[tokio::test]
+async fn a_rename_leaves_the_folder_while_another_skill_keeps_the_old_name() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, false, |_, dir| {
+        std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+        for title in ["first", "second"] {
+            std::fs::write(
+                dir.join(format!("agent-skills/{title}.md")),
+                format!("---\ntype: skill\ntitle: {title}\npermalink: {title}\nname: n\ndescription: The n skill.\nversion: 1.0.0\nstatus: stable\n---\n\n# {title}\n\nSteps.\n"),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(dir.join("assets/skills/n")).unwrap();
+        std::fs::write(dir.join("assets/skills/n/run.sh"), RUN).unwrap();
+    })
+    .await;
+    let receipt = engine
+        .edit_engram(&set_key("first", "name", "m"))
+        .await
+        .unwrap();
+    assert!(receipt.get("skill_files_moved").is_none(), "{receipt}");
+    assert!(
+        receipt["skill_notice"]
+            .as_str()
+            .unwrap()
+            .contains("agent-skills/second.md"),
+        "{receipt}"
+    );
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/n/run.sh"]);
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+}
+
+#[tokio::test]
+async fn set_frontmatter_version_on_a_skill_meets_the_version_rules() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("N", "n")).await.unwrap();
+    engine
+        .edit_engram(&set_key("n", "version", "1.1.0"))
+        .await
+        .unwrap();
+    assert!(read_file(&dir, "agent-skills/n.md").contains("\nversion: 1.1.0\n"));
+    let refused = engine
+        .edit_engram(&set_key("n", "version", "1.2"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    assert!(message(&refused).contains("MAJOR.MINOR.PATCH"), "{refused}");
+    assert!(read_file(&dir, "agent-skills/n.md").contains("\nversion: 1.1.0\n"));
+    let cleared = engine
+        .edit_engram(&EditParams {
+            value: None,
+            ..set_key("n", "version", "")
+        })
+        .await
+        .unwrap_err();
+    assert!(message(&cleared).contains("cannot be removed"), "{cleared}");
+}
+
+#[tokio::test]
+async fn set_frontmatter_name_refuses_an_invalid_or_taken_name() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("N", "n")).await.unwrap();
+    engine.write_engram(&full("Other", "other")).await.unwrap();
+    let invalid = engine
+        .edit_engram(&set_key("n", "name", "Bad/Name"))
+        .await
+        .unwrap_err();
+    assert!(matches!(invalid, EngineError::Invalid(_)), "{invalid:?}");
+    assert!(message(&invalid).contains("`Bad/Name`"), "{invalid}");
+    let taken = engine
+        .edit_engram(&set_key("n", "name", "other"))
+        .await
+        .unwrap_err();
+    assert!(matches!(taken, EngineError::Conflict(_)), "{taken:?}");
+    assert!(read_file(&dir, "agent-skills/n.md").contains("\nname: n\n"));
+}
+
+#[tokio::test]
+async fn set_frontmatter_name_and_version_are_refused_on_a_plain_engram() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    for key in ["name", "version"] {
+        let refused = engine
+            .edit_engram(&set_key("alpha", key, "x"))
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+        assert!(
+            message(&refused).contains("type: skill"),
+            "{key}: {refused}"
+        );
+    }
+    let typed = engine
+        .edit_engram(&set_key("alpha", "type", "skill"))
+        .await
+        .unwrap_err();
+    assert!(message(&typed).contains("cannot set 'type'"), "{typed}");
+    assert_eq!(read_file(&dir, "alpha.md"), ALPHA);
+}
+
+#[tokio::test]
+async fn moving_a_skill_engram_within_a_domain_leaves_its_folder() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    let receipt = engine
+        .move_engram(&move_to("n", "ops/n.md", None), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(receipt["to"]["path"], "ops/n.md", "{receipt}");
+    assert_eq!(
+        listed(&engine, "eng").await,
+        ["assets/skills/n/notes.txt", "assets/skills/n/run.sh"]
+    );
+    assert!(dir.join("ops/n.md").exists());
+}
+
+#[tokio::test]
+async fn a_move_of_a_skill_into_a_provisioned_folder_is_refused() {
+    let (_tmp, engine, dir, _scratch) =
+        fixture_with(Some("- skills: skills"), false, |_, _| {}).await;
+    skill_with_files(&engine, "N", "n").await;
+    let refused = engine
+        .move_engram(&move_to("n", "skills/n.md", None), &Scope::Unrestricted)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    let text = message(&refused);
+    assert!(text.contains("`skills/`"), "{text}");
+    assert!(text.contains("agent-skills/"), "{text}");
+    assert!(dir.join("agent-skills/n.md").exists());
+    assert!(!dir.join("skills/n.md").exists());
+    // A plain engram may still move there.
+    engine
+        .move_engram(
+            &move_to("alpha", "skills/alpha.md", None),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn deleting_a_skill_engram_deletes_its_asset_folder() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    let receipt = engine.delete_engram(&delete("n")).await.unwrap();
+    assert_eq!(
+        paths_of(&receipt, "skill_files_deleted"),
+        ["assets/skills/n/notes.txt", "assets/skills/n/run.sh"]
+    );
+    assert_eq!(
+        receipt["skill_notice"],
+        "deleted the files of skill `n` under assets/skills/n/"
+    );
+    assert!(listed(&engine, "eng").await.is_empty());
+    assert!(!dir.join("assets/skills/n/run.sh").exists());
+}
+
+#[tokio::test]
+async fn a_delete_keeps_the_folder_while_another_skill_has_the_name() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, false, |_, dir| {
+        std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+        for title in ["first", "second"] {
+            std::fs::write(
+                dir.join(format!("agent-skills/{title}.md")),
+                format!("---\ntype: skill\ntitle: {title}\npermalink: {title}\nname: n\ndescription: The n skill.\nversion: 1.0.0\nstatus: stable\n---\n\n# {title}\n\nSteps.\n"),
+            )
+            .unwrap();
+        }
+        std::fs::create_dir_all(dir.join("assets/skills/n")).unwrap();
+        std::fs::write(dir.join("assets/skills/n/run.sh"), RUN).unwrap();
+    })
+    .await;
+    let receipt = engine.delete_engram(&delete("first")).await.unwrap();
+    assert!(receipt.get("skill_files_deleted").is_none(), "{receipt}");
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/n/run.sh"]);
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+}
+
+#[tokio::test]
+async fn deleting_a_plain_engram_touches_no_assets() {
+    let (_tmp, engine, _dir, _scratch) = fixture().await;
+    for path in ["assets/skills/alpha/a.sh", "assets/alpha.png"] {
+        engine
+            .attachment_write("eng", path, b"x".to_vec())
+            .await
+            .unwrap();
+    }
+    let receipt = engine.delete_engram(&delete("alpha")).await.unwrap();
+    assert!(receipt.get("skill_files_deleted").is_none(), "{receipt}");
+    assert_eq!(
+        listed(&engine, "eng").await,
+        ["assets/alpha.png", "assets/skills/alpha/a.sh"]
+    );
+}
+
+#[tokio::test]
+async fn a_cross_domain_move_of_a_skill_carries_its_whole_folder_at_the_same_paths() {
+    let (_tmp, engine, dir, _scratch) = fixture_in(None, false, true, |_, _| {}).await;
+    skill_with_files(&engine, "N", "n").await;
+    let receipt = engine
+        .move_engram(
+            &move_to("n", "agent-skills/n.md", Some("ops")),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["cross_domain"], true, "{receipt}");
+    assert_eq!(
+        listed(&engine, "ops").await,
+        ["assets/skills/n/notes.txt", "assets/skills/n/run.sh"]
+    );
+    assert!(listed(&engine, "eng").await.is_empty());
+    let ops = dir.parent().unwrap().join("ops");
+    assert_eq!(
+        std::fs::read(ops.join("assets/skills/n/notes.txt")).unwrap(),
+        NOTES
+    );
+    let stored = read_file(&ops, "agent-skills/n.md");
+    assert!(stored.contains("(../assets/skills/n/run.sh)"), "{stored}");
+    assert!(!stored.contains("-2"), "{stored}");
+}
+
+#[tokio::test]
+async fn a_cross_domain_move_onto_an_existing_skill_folder_is_refused() {
+    let (_tmp, engine, dir, _scratch) = fixture_in(None, false, true, |_, _| {}).await;
+    skill_with_files(&engine, "N", "n").await;
+    engine
+        .attachment_write("ops", "assets/skills/n/other.sh", b"x".to_vec())
+        .await
+        .unwrap();
+    let refused = engine
+        .move_engram(
+            &move_to("n", "agent-skills/n.md", Some("ops")),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert_eq!(
+        message(&refused),
+        "domain `ops` already has skill `n` or files under assets/skills/n/"
+    );
+    assert!(dir.join("agent-skills/n.md").exists());
+    assert_eq!(
+        listed(&engine, "eng").await,
+        ["assets/skills/n/notes.txt", "assets/skills/n/run.sh"]
+    );
+    assert_eq!(listed(&engine, "ops").await, ["assets/skills/n/other.sh"]);
 }

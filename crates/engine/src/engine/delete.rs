@@ -130,6 +130,19 @@ impl Engine {
                 None => Some(self.load_content(&source, &desc).await?),
             },
         };
+        // A skill engram's files go with it, so its name is read from the
+        // stored text, never from a room's live text, where a half-typed
+        // name would leave the real folder behind. Any other engram pays
+        // nothing.
+        let skill_text = if desc.engram_type.trim() == crystalline_core::skill_engram::SKILL_TYPE {
+            match (&live, overlay) {
+                (None, _) => visible.clone(),
+                (Some(_), Some(_)) => view.text_at(&source, &desc).await?,
+                (Some(_), None) => Some(self.load_content(&source, &desc).await?),
+            }
+        } else {
+            None
+        };
         if let Some(expected) = &p.expected_checksum {
             let current = visible.clone().ok_or_else(|| {
                 EngineError::NotFound(format!(
@@ -207,6 +220,16 @@ impl Engine {
                 "draft": true,
             });
             note_unmirrored(&mut receipt, warning);
+            drop(_guard);
+            self.finish_skill_delete(
+                &view,
+                &desc,
+                skill_text.as_deref(),
+                &mut receipt,
+                change_label(scope),
+                scope,
+            )
+            .await;
             return Ok(receipt);
         }
 
@@ -294,12 +317,23 @@ impl Engine {
         self.refresh_index_files(&desc.domain, crate::index_files::Touched::path(&desc.path))
             .await;
 
-        Ok(json!({
+        let mut receipt = json!({
             "domain": desc.domain,
             "permalink": desc.permalink,
             "path": desc.path,
             "deleted": true,
-        }))
+        });
+        drop(_guard);
+        self.finish_skill_delete(
+            &view,
+            &desc,
+            skill_text.as_deref(),
+            &mut receipt,
+            change_label(scope),
+            scope,
+        )
+        .await;
+        Ok(receipt)
     }
 
     /// How many bytes [`Engine::attachment_delete`] would remove, or

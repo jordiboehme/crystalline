@@ -706,6 +706,18 @@ impl Engine {
                     // the text lands (`Engine::save_engram`), pinned end to
                     // end by
                     // `a_virtual_manifest_replaced_in_its_room_reaches_the_routing_cache`.
+                    //
+                    // A rename's files move now: the text in the room links
+                    // into the new folder already, and the room's own save
+                    // never moves them.
+                    self.finish_skill_rename(
+                        &view,
+                        &path,
+                        skill_write.as_ref().map(|(_, prepared)| prepared),
+                        &mut receipt,
+                        change_label(scope),
+                    )
+                    .await;
                     return Ok(receipt);
                 }
                 // Somebody typed after the look: the text the token named is
@@ -859,6 +871,15 @@ impl Engine {
                 receipt["joined"] = json!(format!("landed in {owner}'s draft"));
             }
             note_unmirrored(&mut receipt, warning);
+            drop(_guard);
+            self.finish_skill_rename(
+                &view,
+                &path,
+                skill_write.as_ref().map(|(_, prepared)| prepared),
+                &mut receipt,
+                change_label(scope),
+            )
+            .await;
             return Ok(receipt);
         }
 
@@ -988,6 +1009,15 @@ impl Engine {
         self.refresh_index_files(&p.domain, crate::index_files::Touched::path(&path))
             .await;
         self.nudge_embed();
+        drop(_guard);
+        self.finish_skill_rename(
+            &view,
+            &path,
+            skill_write.as_ref().map(|(_, prepared)| prepared),
+            &mut receipt,
+            change_label(scope),
+        )
+        .await;
 
         Ok(receipt)
     }
@@ -1286,6 +1316,7 @@ impl Engine {
                 note_skill_write(receipt, before.as_deref(), &landing.content, prepared);
             }
         };
+        let renamed = skill_save.as_ref().map(|(_, prepared, _)| prepared);
 
         // The third place a save can land: this actor's own draft.
         if overlay.is_some() {
@@ -1293,6 +1324,14 @@ impl Engine {
                 .save_into_overlay(&view, p, &desc, &source, scope)
                 .await?;
             note(&mut receipt);
+            self.finish_skill_rename(
+                &view,
+                &desc.path,
+                renamed,
+                &mut receipt,
+                change_label(scope),
+            )
+            .await;
             return Ok(receipt);
         }
         let switch_before =
@@ -1452,6 +1491,14 @@ impl Engine {
         });
         note_domain_names_normalized(&mut receipt, domain_names_normalized);
         note(&mut receipt);
+        self.finish_skill_rename(
+            &view,
+            &desc.path,
+            renamed,
+            &mut receipt,
+            change_label(scope),
+        )
+        .await;
         Ok(receipt)
     }
 

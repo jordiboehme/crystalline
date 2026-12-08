@@ -10948,3 +10948,131 @@ async fn a_draft_that_renames_a_base_skill_keeps_the_base_folder_owned() {
         "the base skill n still owns its folder"
     );
 }
+
+/// A base skill `n` on disk with two files, synced.
+async fn base_skill_with_files(f: &Fixture) -> PathBuf {
+    let dir = f.domain_root("team");
+    std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+    std::fs::create_dir_all(dir.join("assets/skills/n")).unwrap();
+    std::fs::write(dir.join("agent-skills/n.md"), skill_text("n")).unwrap();
+    std::fs::write(dir.join("assets/skills/n/run.sh"), b"echo run").unwrap();
+    std::fs::write(dir.join("assets/skills/n/notes.txt"), b"notes").unwrap();
+    f.engine.sync(None).await.unwrap();
+    dir
+}
+
+/// The attachment paths `scope` sees in `team`, sorted.
+async fn attachments_seen(f: &Fixture, scope: &Scope) -> Vec<String> {
+    let mut paths: Vec<String> = f
+        .engine
+        .attachment_list_as("team", scope)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    paths.sort();
+    paths
+}
+
+const BASE_SKILL_FILES: [&str; 2] = ["assets/skills/n/notes.txt", "assets/skills/n/run.sh"];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_rename_moves_the_folder_for_the_author_only() {
+    let f = review_fixture().await;
+    let dir = base_skill_with_files(&f).await;
+    let receipt = f
+        .engine
+        .edit_engram_as(
+            &EditParams {
+                identifier: "agent-skills/n".to_string(),
+                domain: "team".to_string(),
+                operation: "set_frontmatter".to_string(),
+                key: Some("name".to_string()),
+                value: Some("m".to_string()),
+                ..EditParams::default()
+            },
+            None,
+            &alice(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["draft"], true, "{receipt}");
+    assert_eq!(
+        receipt["skill_files_moved"].as_array().unwrap().len(),
+        2,
+        "{receipt}"
+    );
+    assert_eq!(
+        attachments_seen(&f, &alice()).await,
+        ["assets/skills/m/notes.txt", "assets/skills/m/run.sh"]
+    );
+    assert_eq!(
+        attachments_seen(&f, &scope_of("bob")).await,
+        BASE_SKILL_FILES
+    );
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+    assert!(!dir.join("assets/skills/m").exists());
+    assert!(
+        std::fs::read_to_string(dir.join("agent-skills/n.md"))
+            .unwrap()
+            .contains("\nname: n\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_move_within_the_domain_leaves_the_folder() {
+    let f = review_fixture().await;
+    let dir = base_skill_with_files(&f).await;
+    let receipt = f
+        .engine
+        .move_engram(
+            &crystalline_service::params::MoveParams {
+                identifier: "agent-skills/n".to_string(),
+                domain: "team".to_string(),
+                destination: "ops/n.md".to_string(),
+                destination_domain: None,
+                permalink: None,
+                update_links: None,
+            },
+            &alice(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["draft"], true, "{receipt}");
+    assert_eq!(attachments_seen(&f, &alice()).await, BASE_SKILL_FILES);
+    assert!(dir.join("agent-skills/n.md").exists());
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_delete_of_a_skill_tombstones_its_files_for_the_author_only() {
+    let f = review_fixture().await;
+    let dir = base_skill_with_files(&f).await;
+    let receipt = f
+        .engine
+        .delete_engram_as(
+            &DeleteParams {
+                identifier: "agent-skills/n".to_string(),
+                domain: "team".to_string(),
+                expected_checksum: None,
+            },
+            None,
+            &alice(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["draft"], true, "{receipt}");
+    assert_eq!(
+        receipt["skill_files_deleted"].as_array().unwrap().len(),
+        2,
+        "{receipt}"
+    );
+    assert!(attachments_seen(&f, &alice()).await.is_empty());
+    assert_eq!(
+        attachments_seen(&f, &scope_of("bob")).await,
+        BASE_SKILL_FILES
+    );
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+    assert!(dir.join("assets/skills/n/notes.txt").exists());
+}

@@ -310,6 +310,31 @@ impl Engine {
             ReflectionMode::declared(self.reflection_switch(&dest_domain)),
         )?;
         let cross = dest_domain != p.domain;
+        // A skill engram never lands in a folder the destination's MANIFEST
+        // provisions (sync would not index it there), in a draft either, so
+        // this stands ahead of the overlay branch. Read only for an engram
+        // the index calls a skill.
+        let skill_text = if src.engram_type.trim() == crystalline_core::skill_engram::SKILL_TYPE {
+            view.text_at(&src_source, &src).await?
+        } else {
+            None
+        };
+        let dest_view = if cross {
+            Some(DomainView::base(self, &dest_domain, &hidden)?)
+        } else {
+            None
+        };
+        if let Some(text) = &skill_text {
+            self.refuse_skill_move(
+                text,
+                &src,
+                dest_view.as_ref().unwrap_or(&view),
+                &dest_rel,
+                false,
+                scope,
+            )
+            .await?;
+        }
         // A move into another domain writes there too, so it is counted there
         // for the whole move: a rename of the destination waits for it, and a
         // destination a rename has paused is waited for first.
@@ -439,6 +464,11 @@ impl Engine {
             if let Some(closing) = closing {
                 closing.moved().await;
             }
+            // A skill engram's files stay where they are: the folder follows
+            // the name, not the path. The skill list is told it moved.
+            if skill_text.is_some() {
+                self.announce_skills_changed().await;
+            }
             return Ok(moved);
         }
 
@@ -457,6 +487,13 @@ impl Engine {
                 &dest_domain,
                 "a move from another domain cannot land there",
             )?;
+        }
+        // A skill's whole folder travels with it into another domain, at the
+        // same paths, so a destination that already has the skill's name or
+        // files in its folder is refused before anything moves.
+        if let (Some(text), Some(dest)) = (&skill_text, &dest_view) {
+            self.refuse_skill_move(text, &src, dest, &dest_rel, true, scope)
+                .await?;
         }
 
         // Destination collision checks, all of them before the first write so a
@@ -1211,6 +1248,9 @@ impl Engine {
             if !dead.is_empty() {
                 receipt["links_dead"] = json!(dead);
             }
+        }
+        if skill_text.is_some() {
+            self.announce_skills_changed().await;
         }
         Ok(receipt)
     }

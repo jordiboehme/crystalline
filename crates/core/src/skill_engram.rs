@@ -697,6 +697,22 @@ pub fn rewrite_skill_folder_links(body: &str, engram_path: &str, old: &str, new:
     })
 }
 
+/// Whether `body`, the body of the skill engram at `engram_path`, links into
+/// `assets/skills/<name>/` in any spelling a rename follows
+/// ([`rewrite_skill_folder_links`]). Fenced and inline code do not count.
+pub fn links_into_skill_folder(body: &str, engram_path: &str, name: &str) -> bool {
+    let found = std::cell::Cell::new(false);
+    map_body(body, &|link| {
+        if let Link::Path(path) = link
+            && matches!(classify(path, engram_path, name), Target::Own(_))
+        {
+            found.set(true);
+        }
+        None
+    });
+    found.get()
+}
+
 /// A served `SKILL.md` body adopted as a skill engram named `name`: every
 /// skill-relative link (`scripts/check.sh`, `./references/guide.md`) points
 /// at `assets/skills/<name>/...`. A URL, an absolute path, a path that
@@ -1076,6 +1092,37 @@ mod tests {
             out,
             "[a](ASSETS/skills/new/a.sh) [b](../Assets/skills/new/b.sh) [d](assets/skills/new/d.sh) [e](assets/skills/new/e.sh)"
         );
+    }
+
+    #[test]
+    fn links_into_a_skill_folder_are_found_in_every_spelling_outside_code() {
+        let at = "agent-skills/x.md";
+        assert!(links_into_skill_folder(
+            "[a](../assets/skills/one/a.sh)",
+            at,
+            "one"
+        ));
+        assert!(links_into_skill_folder(
+            "[a](ASSETS/skills/one/a.sh)",
+            at,
+            "one"
+        ));
+        assert!(!links_into_skill_folder(
+            "[a](assets/skills/onex/a.sh)",
+            at,
+            "one"
+        ));
+        assert!(!links_into_skill_folder(
+            "`[a](assets/skills/one/a.sh)`",
+            at,
+            "one"
+        ));
+        assert!(!links_into_skill_folder(
+            "```\n[a](assets/skills/one/a.sh)\n```\n",
+            at,
+            "one"
+        ));
+        assert!(!links_into_skill_folder("No links here.", at, "one"));
     }
 
     #[test]
