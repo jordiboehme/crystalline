@@ -7414,8 +7414,9 @@ impl AuthStore {
 
     /// The first free account name from `base`, `base-2`, `base-3` and so on.
     /// A name an agent holds is not free: accounts and agents share one
-    /// namespace. A reserved name is never free either. Called inside a transaction, so the name it found is still
-    /// free when the insert beside it runs.
+    /// namespace. A reserved name is never free either. Called inside a
+    /// transaction, so the name it found is still free when the insert beside
+    /// it runs.
     async fn free_account_name(&self, base: &str) -> Result<String> {
         for attempt in 1..=MAX_NAME_ATTEMPTS {
             let candidate = if attempt == 1 {
