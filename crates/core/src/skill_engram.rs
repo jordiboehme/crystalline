@@ -1118,8 +1118,9 @@ pub struct AdoptPlan {
 /// `name` or whose `description` is missing, empty or too long, a skill
 /// folder that is itself a symbolic link, and a first heading that gives no
 /// file name. A `.DS_Store` or `Thumbs.db` is skipped with a note. A
-/// number or a boolean in `metadata` is carried as its text with a note;
-/// a nested `metadata` value refuses the plan.
+/// number or a boolean in `metadata` is carried as its text with a note,
+/// a key with no value is left out with a note, and a nested `metadata`
+/// value refuses the plan.
 ///
 /// `version` is `metadata.version` when it is MAJOR.MINOR.PATCH, else
 /// [`FIRST_SKILL_VERSION`] with a note; it is kept once, at the top level,
@@ -1186,28 +1187,40 @@ pub fn adopt_plan(
     // only a nested value is refused below.
     let mut notes = Vec::new();
     let metadata_text = match get("metadata") {
-        Some(Value::Mapping(map)) => Some(Value::Mapping(
-            map.iter()
-                .map(|(k, v)| {
-                    let text = match v {
-                        Value::Number(n) => Some(n.to_string()),
-                        Value::Bool(b) => Some(b.to_string()),
-                        _ => None,
-                    };
-                    match (k.as_str(), text) {
-                        (Some(key), Some(text)) => {
-                            if key != "version" {
-                                notes.push(format!(
-                                    "metadata key `{key}` is carried as the text `{text}`."
-                                ));
-                            }
-                            (k.clone(), Value::String(text))
+        Some(Value::Mapping(map)) => {
+            let mut carried = Mapping::new();
+            for (k, v) in map {
+                let key = k.as_str();
+                let text = match v {
+                    // A key with no value says nothing: it is left out.
+                    Value::Null => {
+                        if let Some(key) = key {
+                            notes.push(format!(
+                                "metadata key `{key}` has no value, so it is not carried."
+                            ));
                         }
-                        _ => (k.clone(), v.clone()),
+                        continue;
                     }
-                })
-                .collect(),
-        )),
+                    Value::Number(n) => Some(n.to_string()),
+                    Value::Bool(b) => Some(b.to_string()),
+                    _ => None,
+                };
+                match (key, text) {
+                    (Some(key), Some(text)) => {
+                        if key != "version" {
+                            notes.push(format!(
+                                "metadata key `{key}` is carried as the text `{text}`."
+                            ));
+                        }
+                        carried.insert(k.clone(), Value::String(text));
+                    }
+                    _ => {
+                        carried.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            Some(Value::Mapping(carried))
+        }
         other => other.cloned(),
     };
     // The engram would not be served with an optional key of the wrong
@@ -2229,7 +2242,7 @@ mod tests {
     #[test]
     fn an_adopt_plan_keeps_a_valid_version_and_defaults_to_1_0_0() {
         let kept = skill_dir(
-            "name: n\ndescription: d\nmetadata:\n  zeta: 1\n  version: 2.3.4\n  alpha: two\n  beta: true\n",
+            "name: n\ndescription: d\nmetadata:\n  zeta: 1\n  version: 2.3.4\n  alpha: two\n  beta: true\n  empty:\n",
             "\nBody.\n",
             &[],
         );
@@ -2250,6 +2263,13 @@ mod tests {
                 plan.notes
             );
         }
+        // A key with no value is left out, with a note.
+        assert!(carried.get("empty").is_none(), "{carried:?}");
+        assert!(
+            plan.notes.iter().any(|n| n.contains("`empty`")),
+            "{:?}",
+            plan.notes
+        );
         // JSON sorts the keys (serde_json's preserve_order is off in this
         // workspace), so the engram holds them alphabetically, not as written.
         let order: Vec<&str> = carried.keys().map(String::as_str).collect();
