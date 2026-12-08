@@ -527,15 +527,17 @@ pub(super) fn engram_skill_files<'a>(
 /// file that cannot be opened, or one that grew past the limits since the
 /// index took its row, is refused with the reason serving gives. Only an
 /// error that shows while the bytes are read, after an open that worked,
-/// is found out by a read alone.
+/// is found out by a read alone. The domain's source is resolved once for
+/// all the files, not once per file.
 pub(super) async fn probe_engram_skill_files(
     view: &DomainView<'_>,
     own: &[(&str, &str, u64)],
 ) -> std::result::Result<(), String> {
     let mut total: u64 = 0;
+    let mut resolved = None;
     for (path, _, _) in own {
         total += view
-            .attachment_probe(path)
+            .attachment_probe(path, &mut resolved)
             .await
             .map_err(|e| format!("has a file {path} that cannot be read ({e})"))?;
         if let Some(reason) = over_skill_limits(own.len(), total) {
