@@ -1783,6 +1783,15 @@ async fn an_agent_with_no_creator_or_no_row_is_served_no_domain_skill() {
 
     auth.remove_user("ada").await.unwrap();
     auth.remove_agent("scout").await.unwrap();
+    // Removing ada removes her rows too, so serving alone cannot tell
+    // `Nobody` from a fall back to her account: ask the holder.
+    for name in ["aide", "scout"] {
+        assert_eq!(
+            engine.decision_holder(&agent(name)).await.unwrap(),
+            crystalline_service::DecisionHolder::Nobody,
+            "{name}"
+        );
+    }
     for name in ["aide", "scout"] {
         assert_eq!(
             domain_skill_names(&engine, &agent(name)).await,
@@ -2508,11 +2517,38 @@ async fn a_member_decides_on_an_env_defined_domain_the_machine_cannot() {
         engine.provisioning_offered(&ada).await,
         "an env-defined domain's declaration offers a member the tool"
     );
+    // The member is asked about it, where the machine, which cannot decide
+    // there, is not.
+    let pending_domains = |status: &serde_json::Value| -> Vec<String> {
+        status["pending"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["domain"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let status = engine
+        .provision(&ProvisionAction::Status, &ada)
+        .await
+        .unwrap();
+    assert_eq!(pending_domains(&status), names(&["cove"]), "{status}");
+    let status = engine
+        .provision(&ProvisionAction::Status, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert!(pending_domains(&status).is_empty(), "{status}");
+
     engine.provision(&allow("cove"), &ada).await.unwrap();
     assert_eq!(
         domain_skill_names(&engine, &ada).await,
         names(&["tide-tables"])
     );
+    let status = engine
+        .provision(&ProvisionAction::Status, &ada)
+        .await
+        .unwrap();
+    assert!(pending_domains(&status).is_empty(), "{status}");
+    assert_eq!(status_decision(&status, "cove"), "allowed", "{status}");
     assert!(!sandbox.config_path.exists());
     sandbox.finish();
 }
@@ -2744,6 +2780,17 @@ async fn an_account_row_for_a_virtual_domain_serves_nothing() {
         Vec::<String>::new(),
         "the machine, undecided there, is served none of it either"
     );
+    // The member's status agrees with serving: no decision there.
+    let status = engine
+        .provision(&ProvisionAction::Status, &user("ada", false))
+        .await
+        .unwrap();
+    assert_eq!(
+        status["virtual_with_decision"],
+        serde_json::json!([]),
+        "{status}"
+    );
+    assert_eq!(status_decision(&status, "notes"), "undecided", "{status}");
     sandbox.finish();
 }
 

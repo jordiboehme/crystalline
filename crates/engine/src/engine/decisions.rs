@@ -530,6 +530,13 @@ impl Engine {
     /// machine's: the domains it may see, each with the holder's own
     /// decision (undecided when it keeps none), and no harness, since its
     /// decisions install nothing here.
+    ///
+    /// The decisions are the ones serving reads ([`Engine::decisions_among`]),
+    /// so an account row on a virtual domain shows as no decision, as it
+    /// serves nothing. An account may decide on an env-defined domain, where
+    /// the machine cannot, so such a domain is pending for it like any other;
+    /// for [`DecisionHolder::Nobody`] it stays out of `pending` as for the
+    /// machine.
     pub(super) async fn provision_status_for(
         &self,
         scope: &Scope,
@@ -538,12 +545,17 @@ impl Engine {
         receipt_path: &Path,
         env_domains: &HashSet<&str>,
     ) -> Result<Value> {
-        let decisions = self.decisions_for(holder).await?;
         let mut config = self.config.read().unwrap().clone();
         config.domains.retain(|name, _| !hidden.contains(name));
+        let decisions = self.decisions_among(holder, config.domains.iter()).await?;
         for (name, entry) in config.domains.iter_mut() {
             entry.provision = decisions.get(name).cloned();
         }
+        let no_env_domains = HashSet::new();
+        let env_domains = match holder {
+            DecisionHolder::Account(_) => &no_env_domains,
+            DecisionHolder::Machine | DecisionHolder::Nobody => env_domains,
+        };
         let mut report =
             crystalline_core::provision::status(&config, receipt_path, &[], env_domains)
                 .map_err(|e| EngineError::Internal(e.to_string()))?;
