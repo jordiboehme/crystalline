@@ -97,12 +97,17 @@ pub struct SkillVersion {
 
 impl SkillVersion {
     /// The version `s` names, or `None` when it is not exactly three
-    /// dot-separated runs of ASCII digits.
+    /// dot-separated runs of ASCII digits, each without a leading zero
+    /// unless it is `0` (as SemVer reads it).
     pub fn parse(s: &str) -> Option<Self> {
         let mut parts = s.split('.');
         let mut number = || -> Option<u64> {
             let part = parts.next()?;
-            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            // SemVer: no leading zero, other than `0` itself.
+            if part.is_empty()
+                || !part.bytes().all(|b| b.is_ascii_digit())
+                || (part.len() > 1 && part.starts_with('0'))
+            {
                 return None;
             }
             part.parse().ok()
@@ -397,8 +402,13 @@ fn classify(path: &str, engram_path: &str, name: &str) -> Target {
     }
     let path = path.strip_prefix("./").unwrap_or(path);
     let resolved = resolve(folder_of(engram_path), path);
-    let asset =
-        canonical_asset_path(path).or_else(|| resolved.as_deref().and_then(canonical_asset_path));
+    // Root relative first, with `.` and `..` resolved, so
+    // `assets/./skills/n/a.sh` is read as the file it names.
+    let rooted = is_under_assets(path)
+        .then(|| resolve("", path))
+        .flatten()
+        .and_then(|p| canonical_asset_path(&p));
+    let asset = rooted.or_else(|| resolved.as_deref().and_then(canonical_asset_path));
     if let Some(asset) = asset {
         return match asset.strip_prefix(&skill_asset_dir(name)) {
             Some(rest) if !rest.is_empty() => Target::Own(rest.to_string()),
@@ -497,7 +507,8 @@ fn next_token(line: &str, from: usize) -> Option<(usize, Token)> {
 /// its inline links and images, its HTML `src` and `href` values and its
 /// wikilinks mapped, left to right, except inside inline code. A mapped
 /// Markdown target keeps its `#fragment` and title; a mapped wikilink becomes
-/// `[label](address)`, the label its alias or else its target.
+/// `[label](address)`, the label its alias or else its target, and an
+/// embed (`![[Page]]`) loses its `!`, since it names an engram, not a picture.
 fn map_line(line: &str, map: &dyn Fn(Link<'_>) -> Option<String>) -> String {
     if let Some((start, end, raw)) = reference_definition(line) {
         let (path, fragment) = decode_target(raw);
@@ -525,6 +536,7 @@ fn map_line(line: &str, map: &dyn Fn(Link<'_>) -> Option<String>) -> String {
                     continue;
                 };
                 out.push_str(&line[cursor..at]);
+                let embed = at > cursor && line.as_bytes()[at - 1] == b'!';
                 cursor = close + 2;
                 let text = &line[inner..close];
                 let (target, alias) = match text.split_once('|') {
@@ -538,6 +550,11 @@ fn map_line(line: &str, map: &dyn Fn(Link<'_>) -> Option<String>) -> String {
                 };
                 match address {
                     Some(address) => {
+                        // A wikilink resolves to an engram, never a picture:
+                        // an embed is served as a plain link.
+                        if embed {
+                            out.pop();
+                        }
                         let label = alias.filter(|a| !a.is_empty()).unwrap_or(target);
                         out.push_str(&format!(
                             "[{}]({})",
@@ -651,21 +668,32 @@ pub fn rewrite_links_to_skill(
 /// The body of the skill engram at `engram_path` once its skill is renamed
 /// from `old` to `new`: every link into `assets/skills/<old>/` points into
 /// `assets/skills/<new>/`, spelled as it was (domain-root or engram
-/// relative). Every other link stays as written.
+/// relative; a spelling with `.` or `..` between the folder segments is
+/// written domain-root relative). Every other link stays as written.
 pub fn rewrite_skill_folder_links(body: &str, engram_path: &str, old: &str, new: &str) -> String {
     map_body(body, &|link| {
         let Link::Path(path) = link else {
             return None;
         };
-        if !matches!(classify(path, engram_path, old), Target::Own(_)) {
+        let Target::Own(rest) = classify(path, engram_path, old) else {
             return None;
-        }
+        };
         let mut segments: Vec<&str> = path.split('/').collect();
-        let at = segments
-            .windows(3)
-            .position(|w| w[0].eq_ignore_ascii_case("assets") && w[1] == "skills" && w[2] == old)?;
-        segments[at + 2] = new;
-        Some(segments.join("/"))
+        let at = segments.windows(3).position(|w| {
+            w[0].eq_ignore_ascii_case("assets")
+                && w[1].eq_ignore_ascii_case("skills")
+                && w[2] == old
+        });
+        match at {
+            Some(at) => {
+                segments[at + 2] = new;
+                Some(segments.join("/"))
+            }
+            // A spelling with `.` or `..` between the segments resolves into
+            // the folder but cannot be respelled in place: it is written
+            // domain-root relative.
+            None => Some(format!("{}{rest}", skill_asset_dir(new))),
+        }
     })
 }
 
@@ -843,6 +871,13 @@ mod tests {
         assert!(SkillVersion::parse("1.10.0") > SkillVersion::parse("1.9.9"));
         assert_eq!(SkillVersion::parse("1.2.3").unwrap().render(), "1.2.3");
         assert!(SkillVersion::parse(FIRST_SKILL_VERSION).is_some());
+        // SemVer: no leading zero in a part, other than `0` itself.
+        for bad in ["01.2.3", "1.02.0", "1.0.00"] {
+            assert_eq!(SkillVersion::parse(bad), None, "{bad}");
+        }
+        for good in ["0.1.0", "1.0.10", "0.0.0", "10.20.30"] {
+            assert!(SkillVersion::parse(good).is_some(), "{good}");
+        }
     }
 
     #[test]
@@ -1016,6 +1051,34 @@ mod tests {
     }
 
     #[test]
+    fn a_resolved_embed_of_an_engram_is_served_as_a_plain_link() {
+        let body = "![[Release Notes]] ![[Release Notes|notes]] ![[Unknown Page]] ![flow](assets/skills/n/img/flow.png)\n";
+        let addresses = LinkAddresses::from([(
+            "Release Notes".into(),
+            "crystalline://eng/release-notes".into(),
+        )]);
+        let out = rewrite_links_to_skill(body, "agent-skills/n.md", "n", "eng", &addresses);
+        assert_eq!(
+            out,
+            "[Release Notes](crystalline://eng/release-notes) [notes](crystalline://eng/release-notes) ![[Unknown Page]] ![flow](img/flow.png)\n"
+        );
+    }
+
+    #[test]
+    fn a_rename_follows_every_spelling_classify_reads_as_own() {
+        let out = rewrite_skill_folder_links(
+            "[a](ASSETS/skills/old/a.sh) [b](../Assets/skills/old/b.sh) [d](assets/./skills/old/d.sh) [e](assets/x/../skills/old/e.sh)",
+            "agent-skills/x.md",
+            "old",
+            "new",
+        );
+        assert_eq!(
+            out,
+            "[a](ASSETS/skills/new/a.sh) [b](../Assets/skills/new/b.sh) [d](assets/skills/new/d.sh) [e](assets/skills/new/e.sh)"
+        );
+    }
+
+    #[test]
     fn a_rename_rewrites_only_the_own_folder_links() {
         let out = rewrite_skill_folder_links(
             "[a](assets/skills/old/a.sh) [b](../assets/skills/old/b.sh) [c](assets/skills/older/c.sh) <img src=\"assets/skills/old/i.png\">\n```\n[f](assets/skills/old/a.sh)\n```\n",
@@ -1088,6 +1151,10 @@ mod tests {
         let body = crate::frontmatter::split_frontmatter(&md).unwrap().body;
         assert!(body.contains("scripts/check.sh") && !body.contains("assets/skills/"));
         assert!(md.ends_with(".\n") && !md.ends_with("\n\n"));
+        let parsed = crate::served_skill::skill_frontmatter(&md).expect("Part 1 reads it");
+        assert_eq!(parsed["name"], "release-checks");
+        assert_eq!(parsed["description"], "Runs the release checks");
+        assert_eq!(parsed["metadata"]["version"], "1.2.0");
         assert_eq!(
             skill.skill_md("eng", &LinkAddresses::new()),
             md,
