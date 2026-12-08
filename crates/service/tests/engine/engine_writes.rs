@@ -3104,6 +3104,54 @@ async fn a_cli_write_with_a_path_uploads_the_file() {
     assert!(err.to_string().contains("pass path"), "{err}");
 }
 
+/// The data-verb dispatch reads a file when `read_engram` names an
+/// `assets/` path, as the MCP tool does: the file answer (path, mime, size,
+/// sha256 and its text), and a refusal that asks for the domain without
+/// one. Before, the identifier was looked up as an engram and missed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cli_read_of_an_assets_path_reads_the_file() {
+    let (_tmp, engine) = engine_fixture().await;
+    let agent = crystalline_remote::ForwardedAgent::default();
+    crystalline_service::route::run_tool_routed(
+        &engine,
+        "write_engram",
+        serde_json::json!({
+            "domain": "eng",
+            "path": "assets/notes/hello.txt",
+            "base64": "aGk=",
+        }),
+        &agent,
+        None,
+    )
+    .await
+    .unwrap();
+    let answer = crystalline_service::route::run_tool_routed(
+        &engine,
+        "read_engram",
+        serde_json::json!({ "domain": "eng", "identifier": "assets/notes/hello.txt" }),
+        &agent,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(answer["path"], "assets/notes/hello.txt", "{answer}");
+    assert_eq!(answer["domain"], "eng", "{answer}");
+    assert_eq!(answer["size"], 2, "{answer}");
+    assert_eq!(answer["text"], "hi", "{answer}");
+    assert!(answer["sha256"].is_string(), "{answer}");
+
+    let err = crystalline_service::route::run_tool_routed(
+        &engine,
+        "read_engram",
+        serde_json::json!({ "identifier": "assets/notes/hello.txt" }),
+        &agent,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("needs domain"), "{err}");
+}
+
 /// An unknown status colour is named on the write that made it, at the line
 /// the file holds it on.
 #[tokio::test]

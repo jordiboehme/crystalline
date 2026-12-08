@@ -3287,9 +3287,25 @@ pub(crate) async fn dispatch_engine(
             v
         }
         "read_engram" => {
-            let mut v = engine
-                .read_engram(&decode::<ReadParams>(args)?, &Scope::Unrestricted)
-                .await?;
+            let p = decode::<ReadParams>(args)?;
+            // An `assets/` identifier names a file, which is read the way
+            // the MCP tool reads it: its bytes as the owner sees the domain.
+            if let Some(path) = crate::engine::attachment_identifier(&p.identifier) {
+                let scope = Scope::Unrestricted;
+                let Some(domain) = p.domain.as_deref() else {
+                    anyhow::bail!(
+                        "reading the file '{path}' needs domain, the domain that holds it"
+                    );
+                };
+                engine.require_domain(domain, &scope).await?;
+                let hidden = engine.hidden_for(&scope).await?;
+                let (bytes, row) =
+                    crate::domain_view::DomainView::for_read(engine, domain, &hidden, &scope)?
+                        .attachment_bytes(&path)
+                        .await?;
+                return Ok(crate::engine::file_answer(domain, bytes, &row));
+            }
+            let mut v = engine.read_engram(&p, &Scope::Unrestricted).await?;
             crate::web_url::attach_engram_url(&mut v, &base);
             v
         }
