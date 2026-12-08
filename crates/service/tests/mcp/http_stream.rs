@@ -524,7 +524,7 @@ async fn the_wire_format_baseline_the_conformance_tasks_measure_against() {
 
     // --- the three list endpoints, per connection and uncached ---
     // Counts as served with GitHub off, nothing provisioned and the instance
-    // writable, which is the default install. `provisioning_declared` gates
+    // writable, which is the default install. `provisioning_offered` gates
     // the call rather than the listing - `add_domain` and `update_domain` can
     // create a declaration mid-call, and there is no one setting to point at -
     // so `provision` is on every list. `github.enabled` is one shared setting

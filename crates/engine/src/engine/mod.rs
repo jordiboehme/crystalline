@@ -9723,6 +9723,7 @@ mod context;
 mod contradictions;
 pub use contradictions::run_contradiction_worker;
 mod decisions;
+pub use decisions::AGENT_DECIDES_NOTHING;
 mod delete;
 mod disclosure;
 mod doc_file;

@@ -2152,7 +2152,6 @@ async fn provisioning_is_offered_for_a_skill_engram_alone() {
         .insert("plain".to_string(), DomainEntry::file(&plain));
     let engine = engine_at(&sandbox.config_path, cfg, false).await;
     engine.sync(None).await.unwrap();
-    assert!(!engine.provisioning_declared());
     assert!(!engine.provisioning_offered(&Scope::Unrestricted).await);
 
     std::fs::create_dir_all(plain.join("agent-skills")).unwrap();
@@ -2398,6 +2397,10 @@ async fn a_member_decides_on_an_env_defined_domain_the_machine_cannot() {
     assert!(matches!(err, EngineError::Conflict(_)), "{err}");
 
     let ada = user("ada", false);
+    assert!(
+        engine.provisioning_offered(&ada).await,
+        "an env-defined domain's declaration offers a member the tool"
+    );
     engine.provision(&allow("cove"), &ada).await.unwrap();
     assert_eq!(
         domain_skill_names(&engine, &ada).await,
@@ -2516,7 +2519,6 @@ async fn provisioning_is_not_offered_for_a_hidden_domains_declaration() {
     .await;
     engine.sync(None).await.unwrap();
     let (auth, _access) = accounts(&sandbox, &engine).await;
-    assert!(engine.provisioning_declared());
     assert!(engine.provisioning_offered(&user("ada", false)).await);
     auth.set_domain_visibility("harbor", true, "boss")
         .await

@@ -18,8 +18,10 @@ use crystalline_core::skill_engram::{LinkAddresses, SKILL_TYPE, served_from_engr
 use super::*;
 use crate::scope::{DecisionHolder, Scope};
 
-/// Why an agent cannot change a decision: it goes by its owner's.
-const AGENT_DECIDES_NOTHING: &str = "An agent uses its owner's provisioning decision and cannot change it. Its owner decides with provision allow, deny, take or skip.";
+/// Why an agent cannot change a decision: it goes by its owner's. The
+/// engine refuses an agent's decision with it, and the MCP `provision` tool
+/// answers an agent with it before any other gate but read-only.
+pub const AGENT_DECIDES_NOTHING: &str = "An agent uses its owner's provisioning decision and cannot change it. Its owner decides with provision allow, deny, take or skip.";
 
 /// Why a caller no decision applies to cannot record one.
 const NOBODY_HOLDS_A_DECISION: &str = "There is no account here to keep this decision on.";

@@ -2823,6 +2823,12 @@ async fn provisioning_ctx(state: &crate::support::ScratchStateDir) -> Visibility
 /// admin's install would otherwise show up in a member's "nothing is
 /// installed" check. Under nextest each test owns its process and this lock
 /// is free.
+///
+/// The rule: every test in this binary that acquires
+/// [`crate::support::ScratchStateDir`] takes this lock first and holds it to
+/// its end. A test that held a scratch handle without it would keep the
+/// shared home, and an earlier test's install in it, alive across the
+/// others.
 static HARNESS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The `decision` an answered `provision` `status` reports for `domain`.
@@ -3052,6 +3058,31 @@ async fn a_hidden_domains_declaration_offers_a_member_nothing() {
             "{who} may see lab, so its declaration counts:\n{answer}"
         );
     }
+}
+
+/// **When what a member may see cannot be read, nothing is offered.** The
+/// visibility table is broken, so the declaration in `open` cannot be
+/// weighed for this member: the gate fails closed and answers the
+/// nothing-declared refusal instead of letting a declaration it cannot
+/// place count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_is_offered_nothing_when_its_visibility_cannot_be_read() {
+    let ctx = mcp_ctx_with(true, Some(Fault::Visibility), false).await;
+    crate::support::write_provisioned_skill(
+        &ctx.tmp.path().join("open"),
+        "tide-tables",
+        &[("SKILL.md", TIDE_SKILL)],
+    );
+    let token = ctx.token_for("out").await;
+    let answer = McpTestSession::open(&ctx.addr, Some(&token))
+        .await
+        .call_tool(
+            "provision",
+            serde_json::json!({ "action": "allow", "domain": "open" }),
+        )
+        .await;
+    assert!(answer.contains("## Provisioning"), "{answer}");
+    assert_eq!(ctx.store.account_provisions("out").await.unwrap(), vec![]);
 }
 
 /// **An attachment is reachable only inside a domain the caller may see.**
