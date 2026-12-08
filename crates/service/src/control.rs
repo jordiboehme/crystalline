@@ -8,7 +8,8 @@
 //! sessions, holder, tool, configure, domain_rename, origin_add,
 //! origin_update, origin_status,
 //! origin_share, origin_withdraw, origin_changes, origin_discard, origin_resolve,
-//! provision, domain_register, routing_config, maintenance_stamp, desktop_offer,
+//! provision, domain_register, routing_config, skill_sightings, maintenance_stamp,
+//! desktop_offer,
 //! forget_domain, forget_credential, sources_reload, mounted_routing,
 //! update_facts, shutdown. This is the operator channel plus the `tool`
 //! command, which dispatches a daemon-attached CLI data verb to the shared
@@ -1052,6 +1053,15 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 Err(e) => (envelope_err(e.to_string()), false),
             }
         }
+        // Every domain skill of this server with whether the machine's
+        // decision serves it, for the new-skill notice `prompt system`
+        // prints at session start. Reads no skill file but `SKILL.md`; a
+        // selected skill engram's files are opened, not read. A domain that
+        // cannot be listed is left out with a warning, not an error.
+        "skill_sightings" => match shared.engine.skill_sightings().await {
+            Ok(sightings) => (envelope_ok(json!({ "sightings": sightings })), false),
+            Err(e) => (envelope_err(e.to_string()), false),
+        },
         // Register a local file domain or a virtual domain the way `domain
         // add` does on the CLI's own side, for a CLI that may not write the
         // config itself: one inside Claude Desktop's app package, where a
@@ -1181,7 +1191,8 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                  reflection_overdue, name_report, fix_local_spellings, finish_rename_questions, configure, \
                  origin_add, origin_update, \
                  origin_status, origin_share, origin_withdraw, origin_changes, origin_discard, \
-                 origin_resolve, provision, domain_register, routing_config, maintenance_stamp, \
+                 origin_resolve, provision, domain_register, routing_config, skill_sightings, \
+                 maintenance_stamp, \
                  desktop_offer, forget_domain, update_facts or shutdown"
             )),
             false,

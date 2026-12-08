@@ -29,6 +29,18 @@ use super::{
 };
 use crate::scope::Scope;
 
+/// Who an agent made by the command line was created by. The CLI marks the
+/// agents it makes with it, and the engine reads it to tell which agents
+/// hold a provisioning decision of their creator: such an agent goes by this
+/// machine's decision, before any account is looked at.
+///
+/// So it is a reserved name, refused case-folded for a new account or agent
+/// by [`super::normalize_new_account_name`] (since 0.38.0). The limit: an
+/// account named `cli` made by an older version keeps its name, and the
+/// agents it creates go by this machine's decision (config.yaml), not by
+/// that account's own decisions.
+pub const CREATED_BY_CLI: &str = "cli";
+
 /// Prefix every agent token is minted with, so it is told apart from a
 /// personal MCP token (`cmt_`) and an OAuth token at a glance and by the
 /// gates before any lookup.

@@ -1792,7 +1792,15 @@ async fn a_room_save_of_a_skill_is_announced_with_no_watcher() {
 /// served her draft), and she is told; decided by test (Task 8 sweep).
 #[tokio::test]
 async fn a_room_save_into_a_draft_tells_its_author() {
-    let (_tmp, engine, _dir, _scratch) = served_fixture(true).await;
+    let (tmp, engine, _dir, _scratch) = served_fixture(true).await;
+    // She goes by her own decision, so she holds the machine's.
+    crate::support::accounts_deciding(
+        &engine,
+        &tmp.path().join("web-auth.db"),
+        &["ada"],
+        &[("eng", crystalline_core::config::Provision::all())],
+    )
+    .await;
     let ada = Scope::User {
         account: "ada".into(),
         admin: false,

@@ -3008,8 +3008,15 @@ pub async fn provision(
     }
     // A decision is saved in the document, so the command takes the
     // database and asks the engine, which reads and saves it (spec section
-    // C).
-    if loaded.mode == overlay::ConfigMode::Document && action != "status" {
+    // C). A take or skip that names a skill the domain's folders do not ship
+    // may name a skill engram, which only the index knows, so it asks the
+    // engine too.
+    let in_document = loaded.mode == overlay::ConfigMode::Document && action != "status";
+    let beyond_folders = names_a_skill_beyond_the_folders(&loaded, action, domain, artifacts);
+    // Why the index could not be asked about skill engrams, when the file
+    // path answers in its place: the answer says so.
+    let mut index_unasked: Option<String> = None;
+    if in_document || beyond_folders {
         let action = match action {
             "apply" => crate::engine::ProvisionAction::Apply,
             "allow" | "deny" | "take" | "skip" => {
@@ -3028,14 +3035,33 @@ pub async fn provision(
                 "unknown provision action '{other}'; expected status, allow, deny, take, skip or apply"
             ),
         };
-        let db_path = resolve_db(None)?;
-        let (engine, _) =
-            open_standalone_noting(loaded, &db_path, false, None, config_path, false).await?;
-        // A decision is a settings write, so a read-only instance takes it
-        // from the operator.
-        return Ok(engine
-            .provision_as_operator(&action, &crate::scope::Scope::Unrestricted)
-            .await?);
+        let opened = match resolve_db(None) {
+            Ok(db_path) => {
+                open_standalone_noting(loaded, &db_path, false, None, config_path, false).await
+            }
+            Err(e) => Err(e),
+        };
+        match opened {
+            // A decision is a settings write, so a read-only instance takes it
+            // from the operator.
+            Ok((engine, _)) => {
+                return Ok(engine
+                    .provision_as_operator(&action, &crate::scope::Scope::Unrestricted)
+                    .await?);
+            }
+            Err(e) if in_document => return Err(e),
+            // The index cannot be asked here (a daemon holds it, an app
+            // package, no index yet): the file path answers, so a misspelt
+            // name is still refused with what the folders ship rather than
+            // an index error.
+            Err(e) => {
+                tracing::debug!(
+                    "provision: the index could not be asked about skill engrams: {e:#}"
+                );
+                index_unasked = Some(index_unasked_notice(&e));
+                loaded = overlay::load(config_path)?;
+            }
+        }
     }
     // `provision` opens no engine at all (see the doc comment above), so it
     // has no [`localize_standalone`] to call: a canonical name or alias is
@@ -3059,12 +3085,15 @@ pub async fn provision(
 
     match action {
         "status" => {
-            let report = crystalline_core::provision::status(
+            let mut report = crystalline_core::provision::status(
                 &loaded.effective,
                 &receipt_path,
                 &harnesses,
                 &env_domains,
             )?;
+            // No index is read here, so a taken skill engram must not read
+            // as stale.
+            crystalline_core::provision::without_stale_skill_names(&mut report, &receipt_path);
             Ok(crate::engine::status_report_json(&report))
         }
         "allow" | "deny" | "take" | "skip" => {
@@ -3097,7 +3126,11 @@ pub async fn provision(
                 crate::engine::decision_listing(name, loaded.effective.domains.get(name), change);
             let mut file = loaded.file.clone();
             let outcome =
-                crate::engine::set_domain_provision(&mut file, name, change, artifacts, &listing)?;
+                crate::engine::set_domain_provision(&mut file, name, change, artifacts, &listing)
+                    .map_err(|e| match &index_unasked {
+                    Some(notice) => anyhow::anyhow!("{e} {notice}"),
+                    None => anyhow::Error::from(e),
+                })?;
             save_file(&loaded.path, &file)?;
             let effective = loaded.overlay.apply(&file);
             let mut mcp = crate::harness_cli::SystemMcpRunner;
@@ -3110,6 +3143,11 @@ pub async fn provision(
             )?;
             let mut value = crate::engine::apply_report_json(&report);
             crate::engine::decorate_decided(&mut value, name, &outcome);
+            if let Some(notice) = index_unasked
+                && let Some(notices) = value["notices"].as_array_mut()
+            {
+                notices.push(Value::String(notice));
+            }
             Ok(value)
         }
         "apply" => {
@@ -3132,6 +3170,48 @@ pub async fn provision(
             )
         }
     }
+}
+
+/// The notice a decision answered from the folders alone carries: the index
+/// could not be opened, so a skill engram name was not checked, and why.
+fn index_unasked_notice(error: &anyhow::Error) -> String {
+    format!(
+        "The index could not be opened ({}), so only the skills in the domain's folders were checked.",
+        error.root_cause()
+    )
+}
+
+/// Whether `take` or `skip` names a `skills/` key that `domain`'s folder
+/// listing does not ship: it may be a skill engram, which only the engine
+/// can check against the index. Every other call stays on the file path,
+/// and a name that is neither is refused by the engine in the same words.
+fn names_a_skill_beyond_the_folders(
+    loaded: &overlay::LoadedConfig,
+    action: &str,
+    domain: Option<&str>,
+    artifacts: &[String],
+) -> bool {
+    let change = match action {
+        "take" => crate::engine::SelectionChange::Take,
+        "skip" => crate::engine::SelectionChange::Skip,
+        _ => return false,
+    };
+    // A read-only instance, an env-defined, virtual or unknown domain is
+    // refused on the file path, in its own words.
+    let Some(domain) = domain.filter(|_| !loaded.effective.read_only()) else {
+        return false;
+    };
+    let name = localize_in_config(loaded, domain);
+    let Some(entry) = loaded.effective.domains.get(&name) else {
+        return false;
+    };
+    if entry.is_virtual() || loaded.overlay.env_domain(&name).is_some() {
+        return false;
+    }
+    let listing = crate::engine::decision_listing(&name, Some(entry), change);
+    artifacts
+        .iter()
+        .any(|key| key.starts_with("skills/") && !listing.artifacts.iter().any(|a| &a.key == key))
 }
 
 /// Save a config to the path the load chokepoint already resolved.
@@ -3454,6 +3534,22 @@ pub async fn ctl_if_running(cmd: Value) -> anyhow::Result<Option<Value>> {
         (None, None) => return Ok(None),
     };
     Ok(Some(ctl_exchange(conn, cmd).await?))
+}
+
+/// What the running daemon's server sees for the new-skill notice at
+/// session start ([`crystalline_core::provision::new_skill_notices`]): every
+/// domain it looked at and every domain skill in them, with whether this
+/// machine's decision serves it. Asks only a daemon that is already there
+/// ([`ctl_if_running_passive`]: no takeover, no spawn) and waits at most
+/// `wait` for the answer. `None` when no daemon runs, the wait runs out or
+/// anything goes wrong: the notice then waits for a later session, and
+/// nothing is recorded as seen. Never opens an index here.
+pub async fn skill_sightings(
+    wait: std::time::Duration,
+) -> Option<crystalline_core::provision::SkillSightings> {
+    let asked = ctl_if_running_passive(serde_json::json!({ "v": 1, "cmd": "skill_sightings" }));
+    let data = tokio::time::timeout(wait, asked).await.ok()?.ok()??;
+    serde_json::from_value(data.get("sightings")?.clone()).ok()
 }
 
 /// Send a ctl command the way this process may: outside an app package this

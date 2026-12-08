@@ -295,6 +295,65 @@ impl Engine {
         }
     }
 
+    /// Whether [`Engine::asset_read_in`] would get at the file, without
+    /// reading a byte of it: the same path checks, the same miss, the same
+    /// size ceiling from the file's metadata, and an open of the file (no
+    /// read), so a file that cannot be opened (its permissions, an I/O
+    /// error) fails here as it fails there. Answers the size on disk. A
+    /// virtual domain's file counts by its row (its blob is written with
+    /// it, so reading it is the only way to find it gone), and its size is
+    /// the row's. An error that shows only while the bytes are read, after
+    /// an open that worked, is not seen here.
+    ///
+    /// `resolved` keeps the domain's source ([`Engine::domain_source`], two
+    /// point reads under the store lock) across calls: it is resolved on the
+    /// first probe that needs it and reused after, so a caller probing every
+    /// file of one skill takes the store lock once, not once per file.
+    pub(crate) async fn asset_probe_in(
+        &self,
+        home: AssetHome,
+        domain: &str,
+        path: &str,
+        resolved: &mut Option<(DomainId, ContentSource)>,
+    ) -> Result<u64> {
+        validate_attachment_path(path)?;
+        let (domain_id, source) = match resolved {
+            Some(resolved) => resolved,
+            None => resolved.insert(self.domain_source(domain).await?),
+        };
+        let domain_id = *domain_id;
+        match (home, &*source) {
+            (AssetHome::Engram | AssetHome::Reflection, ContentSource::File { root }) => {
+                let abs = contained_asset_path(root, &home.on_disk_rel(root, path))?;
+                let io = |e: std::io::Error| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        EngineError::NotFound(home.missing(domain, path))
+                    } else {
+                        EngineError::Io {
+                            path: abs.display().to_string(),
+                            source: e,
+                        }
+                    }
+                };
+                let meta = std::fs::metadata(&abs).map_err(io)?;
+                if meta.len() > crystalline_core::MAX_ATTACHMENT_BYTES {
+                    return Err(EngineError::Invalid(over_cap_error(path, meta.len())));
+                }
+                std::fs::File::open(&abs).map_err(io)?;
+                Ok(meta.len())
+            }
+            (AssetHome::Engram, ContentSource::Virtual) => {
+                let store = self.store.lock().await;
+                let row = store
+                    .get_asset(home.table(), domain_id, path)
+                    .await?
+                    .ok_or_else(|| EngineError::NotFound(home.missing(domain, path)))?;
+                Ok(row.size)
+            }
+            (AssetHome::Reflection, ContentSource::Virtual) => Err(home.no_virtual()),
+        }
+    }
+
     /// Create or replace one file of `home`, returning the row that now
     /// describes it and whether the path held no file before.
     ///
@@ -1168,5 +1227,60 @@ mod tests {
             AssetHome::Engram.on_disk_rel(tmp.path(), "assets/flow.png"),
             "assets/flow.png"
         );
+    }
+
+    /// The probe the skill list's fingerprint asks follows an actor's own
+    /// draft file in a reviewing domain as serving reads it: the draft's
+    /// size, not the folder's, and an error where the draft cannot be opened
+    /// while the folder's copy still can.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_probe_follows_an_actors_own_draft_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/flow.png"), PNG).unwrap();
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let mut config = GlobalConfig::default();
+        let mut entry = DomainEntry::file(&root);
+        entry.review = Some(crystalline_core::config::ReviewMode::Overlay);
+        config.domains.insert("eng".to_string(), entry);
+        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+            .with_state_dir(tmp.path().join("state"));
+        engine.sync(None).await.unwrap();
+        let ada = crate::scope::Scope::User {
+            account: "ada".to_string(),
+            admin: false,
+        };
+        let draft = [PNG, b"and more"].concat();
+        let written = engine
+            .attachment_write_as("eng", "assets/flow.png", draft.clone(), &ada)
+            .await
+            .unwrap();
+        assert!(written.draft);
+
+        let hidden = HashSet::new();
+        let view = DomainView::for_read(&engine, "eng", &hidden, &ada).unwrap();
+        let base = DomainView::base(&engine, "eng", &hidden).unwrap();
+        async fn probe(view: &DomainView<'_>) -> Result<u64> {
+            view.attachment_probe("assets/flow.png", &mut None).await
+        }
+        assert_eq!(probe(&view).await.unwrap(), draft.len() as u64);
+        assert_eq!(probe(&base).await.unwrap(), PNG.len() as u64);
+
+        let held =
+            crate::overlay_files::file(&tmp.path().join("state"), "eng", "ada", "assets/flow.png")
+                .unwrap();
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = probe(&view).await;
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            matches!(unreadable, Err(EngineError::Io { .. })),
+            "{unreadable:?}"
+        );
+        assert_eq!(probe(&base).await.unwrap(), PNG.len() as u64);
     }
 }

@@ -268,6 +268,44 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "POST /api/v1/draft-links/leave",
 ];
 
+/// Install an accounts store at `db` on `engine` in which each of `accounts`
+/// is an editor holding `decisions` as its own provisioning rows. A member
+/// goes by its own decision, never config.yaml's, so a test about what else
+/// decides a member's skills (read access, review mode, the root rule)
+/// gives the member the machine's decision first.
+pub async fn accounts_deciding(
+    engine: &crystalline_service::Engine,
+    db: &std::path::Path,
+    accounts: &[&str],
+    decisions: &[(&str, crystalline_core::config::Provision)],
+) -> Arc<crystalline_service::rest::AuthStore> {
+    let auth = Arc::new(
+        crystalline_service::rest::AuthStore::open(db)
+            .await
+            .unwrap(),
+    );
+    for account in accounts {
+        auth.add_user(
+            account,
+            account,
+            None,
+            crystalline_service::rest::Role::Editor,
+            "pw12345678",
+        )
+        .await
+        .unwrap();
+        for (domain, decision) in decisions {
+            auth.set_account_provision(account, domain, decision)
+                .await
+                .unwrap();
+        }
+    }
+    engine.set_domain_access(Arc::new(crystalline_service::DomainAccess::new(
+        auth.clone(),
+    )));
+    auth
+}
+
 /// Write the folder skill `name` into the domain at `domain_root`: each
 /// `(path, bytes)` lands at `skills/<name>/<path>`, and the domain's
 /// MANIFEST gains a `## Provisioning` section declaring `- skills: skills`

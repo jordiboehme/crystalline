@@ -42,10 +42,44 @@ use std::sync::Arc;
 
 use anyhow::Result;
 pub use crystalline_core::config::CiteShared;
+use crystalline_core::config::Provision;
 
 use crate::auth_store::{
-    AgentLoops, AuthStore, DomainAcl, GithubLink, MemberLevel, ReflectionLevel, Role,
+    AgentLoops, AuthStore, CREATED_BY_CLI, DomainAcl, GithubLink, MemberLevel, ReflectionLevel,
+    Role,
 };
+
+/// Whose provisioning decision a caller is served by.
+///
+/// There is no home-instance flag in the code: the store follows the caller.
+///
+/// | Scope | accounts store installed | holder |
+/// | --- | --- | --- |
+/// | `Unrestricted` (CLI, control socket, stdio MCP, a headless run over stdio) | either | `Machine` |
+/// | `Anonymous` (`auth.mcp` off, or the anonymous viewer tier) | either | `Machine` |
+/// | `OpenTierIdentity` (never resolved at an edge) | either | `Machine` |
+/// | `User { admin: true, .. }` | either | `Machine` |
+/// | `User { account, admin: false }` | yes | `Account(account)` |
+/// | `Agent { name }` | yes | `Machine` when `agents.created_by` is `CREATED_BY_CLI`; `Machine` when `account_is_admin(created_by)`; `Account(created_by)` when that account exists and is enabled; `Nobody` when the creator is gone or disabled, or the agent row is gone |
+/// | `User { admin: false }` or `Agent` | no | `Nobody` (fail closed) |
+///
+/// Two admin predicates are in play. For a signed-in person it is the `admin`
+/// field of [`Scope::User`], which the edge filled from the account's role.
+/// For an agent's creator, a stored name, it is
+/// the test of [`DomainAccess::account_is_admin`]: the account exists, is
+/// enabled and holds the admin role. One read of the creator's row answers it
+/// and the enabled check together. It is read at call time, so the agents of
+/// an admin who is later demoted fall back to that account's own rows, and
+/// those of an admin who is later disabled hold no decision.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DecisionHolder {
+    /// This machine's `config.yaml`.
+    Machine,
+    /// The rows of one account.
+    Account(String),
+    /// Nobody: no decision applies and nothing is served.
+    Nobody,
+}
 
 /// The fixed identity name the machine owner's personal credential is stored
 /// under - the CLI and stdio MCP have no account to be, so they share one local
@@ -2185,6 +2219,70 @@ impl DomainAccess {
         Ok(self.auth.domain_visibility(domain).await?.is_some())
     }
 
+    /// Whose provisioning decision `scope` is served by. See
+    /// [`DecisionHolder`] for the table.
+    pub async fn decision_holder(&self, scope: &Scope) -> Result<DecisionHolder> {
+        Ok(match scope {
+            Scope::Unrestricted | Scope::Anonymous | Scope::OpenTierIdentity { .. } => {
+                DecisionHolder::Machine
+            }
+            Scope::User { admin: true, .. } => DecisionHolder::Machine,
+            Scope::User { account, .. } => DecisionHolder::Account(account.clone()),
+            Scope::Agent { name, .. } => {
+                let Some(agent) = self.auth.agent(name).await? else {
+                    return Ok(DecisionHolder::Nobody);
+                };
+                let creator = agent.created_by;
+                if creator == CREATED_BY_CLI {
+                    return Ok(DecisionHolder::Machine);
+                }
+                // One read of the creator answers both questions: an enabled
+                // admin goes by the machine, any other enabled account by its
+                // own rows, a disabled or removed one by nothing.
+                match self.auth.user(&creator).await? {
+                    Some(user) if user.disabled => DecisionHolder::Nobody,
+                    Some(user) if user.role == Role::Admin => DecisionHolder::Machine,
+                    Some(_) => DecisionHolder::Account(creator),
+                    None => DecisionHolder::Nobody,
+                }
+            }
+        })
+    }
+
+    /// Every provisioning decision `account` has made, by domain.
+    #[doc(hidden)]
+    pub async fn provision_decisions(&self, account: &str) -> Result<HashMap<String, Provision>> {
+        Ok(self
+            .auth
+            .account_provisions(account)
+            .await?
+            .into_iter()
+            .collect())
+    }
+
+    /// The decision `account` made for `domain`, if any.
+    #[doc(hidden)]
+    pub async fn provision_decision(
+        &self,
+        account: &str,
+        domain: &str,
+    ) -> Result<Option<Provision>> {
+        self.auth.account_provision(account, domain).await
+    }
+
+    /// Record `account`'s decision for `domain`.
+    #[doc(hidden)]
+    pub async fn set_provision_decision(
+        &self,
+        account: &str,
+        domain: &str,
+        decision: &Provision,
+    ) -> Result<()> {
+        self.auth
+            .set_account_provision(account, domain, decision)
+            .await
+    }
+
     /// Carry the visibility, membership and share-link records of domain
     /// `old` over to `new`, for a domain that is being renamed.
     ///
@@ -2516,6 +2614,83 @@ mod tests {
             account: account.into(),
             admin,
         }
+    }
+
+    #[tokio::test]
+    async fn the_decision_follows_the_caller() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = store(&dir).await;
+        cast(&auth).await;
+        auth.add_user("temp", "temp", None, Role::Editor, "pw12345678")
+            .await
+            .unwrap();
+        auth.add_user("chief", "chief", None, Role::Admin, "pw12345678")
+            .await
+            .unwrap();
+        for (name, by) in [
+            ("nightly", CREATED_BY_CLI),
+            ("helper", "boss"),
+            ("deputy", "chief"),
+            ("aide", "mem"),
+            ("orphan", "temp"),
+        ] {
+            auth.add_agent(name, None, AgentLoops::Both, by, "", 86_400)
+                .await
+                .unwrap();
+        }
+        let access = DomainAccess::new(auth.clone());
+        let agent = |name: &str| Scope::Agent {
+            name: name.into(),
+            loops: AgentLoops::Both,
+            token_id: 1,
+            token_expires_at: String::new(),
+        };
+        let holder = |scope: Scope| {
+            let access = &access;
+            async move { access.decision_holder(&scope).await.unwrap() }
+        };
+        let account = |name: &str| DecisionHolder::Account(name.into());
+
+        for scope in [
+            Scope::Unrestricted,
+            Scope::Anonymous,
+            Scope::OpenTierIdentity {
+                account: "mem".into(),
+            },
+            user("boss", true),
+            agent("nightly"),
+            agent("helper"),
+            agent("deputy"),
+        ] {
+            assert_eq!(
+                holder(scope.clone()).await,
+                DecisionHolder::Machine,
+                "{scope:?}"
+            );
+        }
+        assert_eq!(holder(user("mem", false)).await, account("mem"));
+        assert_eq!(holder(agent("aide")).await, account("mem"));
+        assert_eq!(holder(agent("gone")).await, DecisionHolder::Nobody);
+
+        // An admin who is disabled keeps the role, but the agents they made
+        // go by nothing, neither the machine nor the account's rows. Done
+        // while `boss` is still an admin: the last one cannot be disabled.
+        auth.set_disabled("chief", true).await.unwrap();
+        assert_eq!(holder(agent("deputy")).await, DecisionHolder::Nobody);
+
+        auth.set_role_force("boss", Role::Editor).await.unwrap();
+        assert_eq!(holder(agent("helper")).await, account("boss"));
+
+        auth.set_disabled("mem", true).await.unwrap();
+        assert_eq!(holder(agent("aide")).await, DecisionHolder::Nobody);
+
+        auth.remove_user("temp").await.unwrap();
+        assert_eq!(holder(agent("orphan")).await, DecisionHolder::Nobody);
+        auth.add_user("temp", "temp", None, Role::Editor, "pw12345678")
+            .await
+            .unwrap();
+        assert_eq!(holder(agent("orphan")).await, account("temp"));
+        assert!(access.provision_decisions("temp").await.unwrap().is_empty());
     }
 
     /// The readers of a private domain are its owner, its members and the

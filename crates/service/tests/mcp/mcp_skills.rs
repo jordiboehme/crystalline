@@ -1489,7 +1489,8 @@ async fn a_domain_skill_does_not_read_while_skills_serve_is_off() {
 
 /// An HTTP daemon with the domain access of `domains/visibility.rs`: `open`
 /// shared, `lab` private to `keeper` and shipping the folder skill
-/// `lab-only`, decided "serve everything", and `out` a signed-in stranger.
+/// `lab-only`, decided "serve everything" in config.yaml and in both
+/// accounts' own rows, and `out` a signed-in stranger.
 struct LabHarness {
     _tmp: tempfile::TempDir,
     addr: std::net::SocketAddr,
@@ -1581,6 +1582,13 @@ async fn lab_harness_built(escaping: bool) -> LabHarness {
     });
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    // Both accounts go by their own decision, so each holds the machine's:
+    // these tests are about who may read a domain, not about who decided.
+    let decisions: Vec<(String, crystalline_core::config::Provision)> = cfg
+        .domains
+        .iter()
+        .filter_map(|(name, entry)| Some((name.clone(), entry.provision.clone()?)))
+        .collect();
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(
         Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
@@ -1593,6 +1601,11 @@ async fn lab_harness_built(escaping: bool) -> LabHarness {
         auth.add_user(name, name, None, Role::Editor, "pw12345678")
             .await
             .unwrap();
+        for (domain, decision) in &decisions {
+            auth.set_account_provision(name, domain, decision)
+                .await
+                .unwrap();
+        }
     }
     auth.set_domain_visibility("lab", true, "keeper")
         .await

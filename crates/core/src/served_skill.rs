@@ -408,9 +408,82 @@ pub fn folder_skills_in(
     roots: &[PathBuf],
     only: Option<&[String]>,
 ) -> (Vec<ServedSkill>, Vec<String>) {
+    match folder_skills_in_as(domain, roots, only, FolderBytes::All) {
+        Ok(read) => read,
+        // A read of every file never refuses on a read error: an unreadable
+        // file is left out of its skill.
+        Err(e) => (Vec::new(), vec![e]),
+    }
+}
+
+/// A folder skill as [`folder_skill_heads_in`] lists it: no file, only what
+/// a provisioning decision weighs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderSkillHead {
+    pub name: String,
+    /// Frontmatter `metadata.provision` is `optional`, read as
+    /// [`ServedSkill::is_optional`] reads it.
+    pub optional: bool,
+}
+
+impl FolderSkillHead {
+    /// `skills/<name>`, as [`ServedSkill::provision_key`].
+    pub fn provision_key(&self) -> String {
+        format!("{}/{}", ArtifactType::Skills.id(), self.name)
+    }
+}
+
+/// The names and marks of the folder skills under `roots` that
+/// [`folder_skills_in`] serves: the same folders, the same checks (the name,
+/// the limits on the sizes on disk, the frontmatter), but no file of a skill
+/// is read except its `SKILL.md`. For a caller that needs only the names and
+/// the marks, such as the new-skill notice at session start. A skill whose
+/// other files change between this listing and a serving read may still be
+/// left out there.
+///
+/// Unlike serving, a read error fails the whole listing: a root that exists
+/// but cannot be read, a skill folder that cannot be listed, or a
+/// `SKILL.md` that cannot be read. A skill the rules refuse is left out, as
+/// serving leaves it out.
+pub fn folder_skill_heads_in(
+    domain: &str,
+    roots: &[PathBuf],
+) -> Result<Vec<FolderSkillHead>, String> {
+    let (skills, _) = folder_skills_in_as(domain, roots, None, FolderBytes::SkillMdOnly)?;
+    Ok(skills
+        .iter()
+        .map(|skill| FolderSkillHead {
+            name: skill.name.clone(),
+            optional: skill.is_optional(),
+        })
+        .collect())
+}
+
+/// [`folder_skills_in`] reading `bytes`. With [`FolderBytes::SkillMdOnly`]
+/// a root that exists but cannot be listed, a skill folder that cannot be
+/// listed, or a `SKILL.md` that cannot be read, is an error; with
+/// [`FolderBytes::All`] nothing is.
+fn folder_skills_in_as(
+    domain: &str,
+    roots: &[PathBuf],
+    only: Option<&[String]>,
+    bytes: FolderBytes,
+) -> Result<(Vec<ServedSkill>, Vec<String>), String> {
     let mut skills: BTreeMap<String, ServedSkill> = BTreeMap::new();
     let mut notices = Vec::new();
     for root in roots {
+        if bytes == FolderBytes::SkillMdOnly
+            && let Err(e) = std::fs::read_dir(root)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!(
+                "domain `{domain}`: the skills folder {} cannot be read ({e})",
+                root.display()
+            ));
+        }
+        if bytes == FolderBytes::SkillMdOnly {
+            skill_folders_readable(domain, root, only)?;
+        }
         for (folder, files) in skill_folders(root, only, &mut notices) {
             if skills.contains_key(&folder) {
                 notices.push(format!(
@@ -418,17 +491,91 @@ pub fn folder_skills_in(
                 ));
                 continue;
             }
-            match read_folder_skill(domain, &folder, &files) {
+            match read_folder_skill(domain, &folder, &files, bytes) {
                 Ok(skill) => {
                     skills.insert(folder, skill);
                 }
-                Err(reason) => notices.push(format!(
+                Err(FolderRefusal::Invalid(reason)) => notices.push(format!(
                     "domain `{domain}`: skill folder `{folder}` {reason} - not serving it"
                 )),
+                Err(FolderRefusal::Unreadable(reason)) => {
+                    return Err(format!(
+                        "domain `{domain}`: skill folder `{folder}` {reason}"
+                    ));
+                }
             }
         }
     }
-    (skills.into_values().collect(), notices)
+    Ok((skills.into_values().collect(), notices))
+}
+
+/// For a listing that must be whole ([`FolderBytes::SkillMdOnly`]): an
+/// error when a folder under `root` with a valid skill name cannot be listed
+/// or its `SKILL.md` cannot be looked at. Any other folder is passed over,
+/// as serving passes over it. [`skill_folders`] passes over such a
+/// folder as if it held no skill, which a listing of what was seen would
+/// record as absent. A root that cannot be listed is the caller's check.
+fn skill_folders_readable(
+    domain: &str,
+    root: &Path,
+    only: Option<&[String]>,
+) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Ok(());
+    };
+    let unreadable =
+        |what: &str, e: std::io::Error| format!("domain `{domain}`: {what} cannot be read ({e})");
+    for entry in entries {
+        let entry =
+            entry.map_err(|e| unreadable(&format!("the skills folder {}", root.display()), e))?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || only.is_some_and(|only| !only.contains(&name)) {
+            continue;
+        }
+        // A name serving never takes as a skill (a valid skill name is also
+        // a plain path component) is passed over however it reads. A valid
+        // name stays checked: a folder that cannot be looked into may hold a
+        // `SKILL.md`.
+        if !is_valid_skill_name(&name) {
+            continue;
+        }
+        let folder = format!("skill folder `{name}`");
+        let file_type = entry.file_type().map_err(|e| unreadable(&folder, e))?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        std::fs::read_dir(entry.path()).map_err(|e| unreadable(&folder, e))?;
+        match std::fs::metadata(entry.path().join(SKILL_MD)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(unreadable(&folder, e));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Which files of a skill folder [`read_folder_skill`] reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderBytes {
+    /// Every file, as serving needs them.
+    All,
+    /// Only `SKILL.md`, enough for the name, the description and the mark.
+    SkillMdOnly,
+}
+
+/// Why [`read_folder_skill`] gives no skill.
+enum FolderRefusal {
+    /// The rules leave the skill out (the reason, for a notice).
+    Invalid(String),
+    /// [`FolderBytes::SkillMdOnly`] could not read the `SKILL.md`.
+    Unreadable(String),
+}
+
+impl From<String> for FolderRefusal {
+    fn from(reason: String) -> Self {
+        FolderRefusal::Invalid(reason)
+    }
 }
 
 /// Why a skill of `files` files and `bytes` bytes is over
@@ -453,22 +600,25 @@ pub fn over_skill_limits(files: usize, bytes: u64) -> Option<String> {
 /// One skill folder as a [`ServedSkill`], or why it is not served. The
 /// sizes on disk are checked against [`SKILL_BYTE_LIMIT`] before any file is
 /// read, and the bytes read are checked again. A file that cannot be read is
-/// left out, as the provisioning scan leaves it out.
+/// left out, as the provisioning scan leaves it out. With
+/// [`FolderBytes::SkillMdOnly`] every check runs but only `SKILL.md` is read.
 fn read_folder_skill(
     domain: &str,
     folder: &str,
     files: &[(String, PathBuf)],
-) -> Result<ServedSkill, String> {
+    bytes_read: FolderBytes,
+) -> Result<ServedSkill, FolderRefusal> {
     if !is_valid_skill_name(folder) {
         return Err(
             "is not a valid skill name (lowercase letters and digits joined by single hyphens, at most 64 characters)"
-                .to_string(),
+                .to_string()
+                .into(),
         );
     }
     // The file count first, so a folder with too many files is refused
     // before any file is looked at.
     if let Some(reason) = over_skill_limits(files.len(), 0) {
-        return Err(reason);
+        return Err(reason.into());
     }
     let on_disk: u64 = files
         .iter()
@@ -476,17 +626,27 @@ fn read_folder_skill(
         .map(|meta| meta.len())
         .sum();
     if let Some(reason) = over_skill_limits(files.len(), on_disk) {
-        return Err(reason);
+        return Err(reason.into());
     }
     let mut served = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
     for (path, source) in files {
-        let Ok(bytes) = std::fs::read(source) else {
+        if bytes_read == FolderBytes::SkillMdOnly && path != SKILL_MD {
             continue;
+        }
+        let bytes = match std::fs::read(source) {
+            Ok(bytes) => bytes,
+            // The head is read for a listing that must be whole.
+            Err(e) if bytes_read == FolderBytes::SkillMdOnly => {
+                return Err(FolderRefusal::Unreadable(format!(
+                    "has a `SKILL.md` that cannot be read ({e})"
+                )));
+            }
+            Err(_) => continue,
         };
         total += bytes.len() as u64;
         if let Some(reason) = over_skill_limits(files.len(), total) {
-            return Err(reason);
+            return Err(reason.into());
         }
         served.push(SkillFile {
             path: path.clone(),
@@ -497,21 +657,24 @@ fn read_folder_skill(
     let index = served
         .iter()
         .position(|f| f.path == SKILL_MD)
-        .ok_or_else(|| "has no `SKILL.md`".to_string())?;
+        .ok_or_else(|| FolderRefusal::from("has no `SKILL.md`".to_string()))?;
     let skill_md = served.remove(index);
     let text = std::str::from_utf8(&skill_md.bytes)
-        .map_err(|_| "has a `SKILL.md` that is not UTF-8 text".to_string())?;
+        .map_err(|_| FolderRefusal::from("has a `SKILL.md` that is not UTF-8 text".to_string()))?;
     let frontmatter = skill_frontmatter(text).ok_or_else(|| {
-        "has a `SKILL.md` without frontmatter carrying a `name` and a `description`".to_string()
+        FolderRefusal::from(
+            "has a `SKILL.md` without frontmatter carrying a `name` and a `description`"
+                .to_string(),
+        )
     })?;
     let name = frontmatter
         .get("name")
         .and_then(Value::as_str)
         .unwrap_or_default();
     if name != folder {
-        return Err(format!(
+        return Err(FolderRefusal::from(format!(
             "has a `SKILL.md` named `{name}`, which differs from the folder name"
-        ));
+        )));
     }
     let description = frontmatter
         .get("description")
@@ -927,6 +1090,125 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("`good`") && n.contains("already")),
             "{notices:?}"
+        );
+    }
+
+    #[test]
+    fn folder_skill_heads_list_what_serving_serves() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let entry = domain_with_skills(dir);
+        let skills_dir = dir.join("skills");
+        write(
+            &skills_dir.join("good/SKILL.md"),
+            skill_md("good").as_bytes(),
+        );
+        write(&skills_dir.join("good/notes.md"), b"notes\n");
+        write(
+            &skills_dir.join("picked/SKILL.md"),
+            b"---\nname: picked\ndescription: Reads picked\nmetadata:\n  provision: optional\n---\n\nbody\n",
+        );
+        write(
+            &skills_dir.join("nodesc/SKILL.md"),
+            b"---\nname: nodesc\n---\n\nbody\n",
+        );
+        write(
+            &skills_dir.join("mismatch/SKILL.md"),
+            skill_md("other").as_bytes(),
+        );
+        write(&skills_dir.join("big/SKILL.md"), skill_md("big").as_bytes());
+        for i in 0..SKILL_FILE_LIMIT {
+            write(&skills_dir.join(format!("big/f{i}.txt")), b"x");
+        }
+
+        let roots = skills_roots("eng", &entry);
+        let (served, _) = folder_skills_in("eng", &roots, None);
+        let heads = folder_skill_heads_in("eng", &roots).unwrap();
+        let served: Vec<(String, bool)> = served
+            .iter()
+            .map(|s| (s.name.clone(), s.is_optional()))
+            .collect();
+        let named: Vec<(String, bool)> =
+            heads.iter().map(|h| (h.name.clone(), h.optional)).collect();
+        assert_eq!(named, served);
+        assert_eq!(
+            named,
+            [("good".to_string(), false), ("picked".to_string(), true)]
+        );
+        assert_eq!(heads[0].provision_key(), "skills/good");
+    }
+
+    /// The heads read no file but `SKILL.md`, and a listing that cannot be
+    /// whole fails: a `SKILL.md` or a root that cannot be read.
+    #[cfg(unix)]
+    #[test]
+    fn folder_skill_heads_read_only_skill_md_and_fail_on_a_read_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = domain_with_skills(tmp.path());
+        let skills_dir = tmp.path().join("skills");
+        write(
+            &skills_dir.join("good/SKILL.md"),
+            skill_md("good").as_bytes(),
+        );
+        let notes = skills_dir.join("good/notes.md");
+        write(&notes, b"notes\n");
+        let roots = skills_roots("eng", &entry);
+
+        // Another file of the skill is never opened.
+        mode(&notes, 0o000);
+        let heads = folder_skill_heads_in("eng", &roots);
+        mode(&notes, 0o644);
+        assert_eq!(heads.unwrap().len(), 1);
+
+        let skill_md_path = skills_dir.join("good/SKILL.md");
+        mode(&skill_md_path, 0o000);
+        let unreadable_skill_md = folder_skill_heads_in("eng", &roots);
+        mode(&skill_md_path, 0o644);
+        let err = unreadable_skill_md.unwrap_err();
+        assert!(
+            err.contains("`good`") && err.contains("cannot be read"),
+            "{err}"
+        );
+
+        // A folder whose name serving never takes as a skill is passed over
+        // however it reads, as serving passes over it.
+        for name in ["Scratch", "scratch_notes", "two--hyphens"] {
+            let dir = skills_dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            mode(&dir, 0o000);
+        }
+        let with_junk = folder_skill_heads_in("eng", &roots);
+        for name in ["Scratch", "scratch_notes", "two--hyphens"] {
+            mode(&skills_dir.join(name), 0o755);
+        }
+        assert_eq!(with_junk.unwrap().len(), 1);
+
+        // A skill folder that cannot be looked into is not a folder without
+        // a skill: read as absent, it would be named as new once it reads
+        // again.
+        let good_dir = skills_dir.join("good");
+        mode(&good_dir, 0o000);
+        let unreadable_folder = folder_skill_heads_in("eng", &roots);
+        mode(&good_dir, 0o755);
+        let err = unreadable_folder.unwrap_err();
+        assert!(
+            err.contains("`good`") && err.contains("cannot be read"),
+            "{err}"
+        );
+
+        mode(&skills_dir, 0o000);
+        let unreadable_root = folder_skill_heads_in("eng", &roots);
+        mode(&skills_dir, 0o755);
+        assert!(unreadable_root.unwrap_err().contains("cannot be read"));
+
+        // A root that is not there lists nothing, as serving skips it.
+        assert_eq!(
+            folder_skill_heads_in("eng", &[tmp.path().join("nowhere")]).unwrap(),
+            Vec::new()
         );
     }
 

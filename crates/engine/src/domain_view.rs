@@ -2577,6 +2577,56 @@ impl<'a> DomainView<'a> {
         self.engine.attachment_read(&self.domain, path).await
     }
 
+    /// Whether [`DomainView::attachment_bytes`] would get at one attachment,
+    /// without reading its bytes: this actor's own file opened (not read)
+    /// where they hold one, a miss where they hold a deletion, and the
+    /// folder's probe otherwise ([`Engine::asset_probe_in`]). Answers the
+    /// size of the file the read would return. The skill list's fingerprint
+    /// asks it, so a skill file serving cannot read counts the same way
+    /// there.
+    ///
+    /// `resolved` carries the domain's source from one probe to the next
+    /// ([`Engine::asset_probe_in`]): start with [`None`] and pass the same
+    /// one for every file of a skill.
+    pub(crate) async fn attachment_probe(
+        &self,
+        path: &str,
+        resolved: &mut Option<(crystalline_index::DomainId, crate::engine::ContentSource)>,
+    ) -> Result<u64> {
+        match self.own_held(path)? {
+            None | Some(crate::overlay_files::Held::Nothing) => {
+                self.engine
+                    .asset_probe_in(
+                        crate::engine::AssetHome::Engram,
+                        &self.domain,
+                        path,
+                        resolved,
+                    )
+                    .await
+            }
+            Some(crate::overlay_files::Held::Tombstone) => Err(EngineError::NotFound(
+                crate::engine::missing_attachment(&self.domain, path),
+            )),
+            Some(crate::overlay_files::Held::Bytes) => {
+                let state_dir = self.files_state_dir()?;
+                let actor = self.actor.as_deref().unwrap_or_default();
+                let abs = crate::overlay_files::file(&state_dir, &self.domain, actor, path)
+                    .map_err(|e| self.files_io(path, e))?;
+                // A file gone since `own_held` is the miss serving's read
+                // gives (`overlay_files::read`), not an I/O error.
+                let io = |e: std::io::Error| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        EngineError::NotFound(crate::engine::missing_attachment(&self.domain, path))
+                    } else {
+                        self.files_io(path, e)
+                    }
+                };
+                let file = std::fs::File::open(&abs).map_err(io)?;
+                Ok(file.metadata().map_err(io)?.len())
+            }
+        }
+    }
+
     /// What this actor holds at `path` in the files overlay, or [`None`] on the
     /// base view - which never reads the files overlay at all.
     ///

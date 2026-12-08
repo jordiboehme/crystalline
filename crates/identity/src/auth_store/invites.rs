@@ -39,8 +39,9 @@ use turso::Value;
 use super::{
     AuthRow, AuthStore, LINKED_BY_JIT, MemberLevel, PRINCIPAL_USER, RefusalKind, Role,
     USER_COLUMNS, User, cell_text, hash_password, identity_value, member_level_from_db,
-    normalize_account_name, normalize_display_name, normalize_new_account_name,
-    provided_display_name, random_bytes, refuse, rfc3339_from_unix, token_hash, user_from_row,
+    normalize_account_name, normalize_derived_account_base, normalize_display_name,
+    normalize_new_account_name, provided_display_name, random_bytes, refuse, rfc3339_from_unix,
+    token_hash, user_from_row,
 };
 
 /// Prefix every invite token is minted with, so it is told apart from every
@@ -836,7 +837,7 @@ impl AuthStore {
             } => Prepared::Linked {
                 issuer: identity_value(issuer, "issuer")?,
                 subject: identity_value(subject, "subject")?,
-                base: normalize_new_account_name(desired_name)?,
+                base: normalize_derived_account_base(desired_name)?,
                 display: display.map(str::to_string),
                 email: email
                     .map(str::trim)

@@ -486,6 +486,67 @@ pub(crate) fn unmoved_rename_notice(old: &str) -> String {
     )
 }
 
+/// The files of the skill engram `name` among `rows` (the attachments its
+/// view lists), as `(path, path inside the skill, size)`, or why they cannot
+/// be served: folders that differ only in letter case, or more than
+/// [`over_skill_limits`] allows by the sizes the rows record. Reads no file,
+/// so a caller that must not read skill bytes (the new-skill notice) checks
+/// a skill engram exactly as serving checks it before its first read.
+pub(super) fn engram_skill_files<'a>(
+    name: &str,
+    rows: &'a [crystalline_index::AttachmentRow],
+) -> std::result::Result<Vec<(&'a str, &'a str, u64)>, String> {
+    // One spelling of the folder is the skill's: on a disk that tells
+    // letter case apart `foo/` and `Foo/` are two folders.
+    let folder = skill_folder_spelling(name, rows.iter().map(|row| row.path.as_str()));
+    if let Some(clash) = folder.clash_text() {
+        return Err(format!(
+            "has its files in folders that differ only in letter case ({clash}); keep one of them"
+        ));
+    }
+    let own: Vec<(&str, &str, u64)> = rows
+        .iter()
+        .filter(|row| folder.holds(&row.path))
+        .filter_map(|row| {
+            file_in_skill(&row.path, name).map(|rel| (row.path.as_str(), rel, row.size))
+        })
+        .collect();
+    // Counted as an upload into the folder counts them: the files alone,
+    // the generated SKILL.md not among them.
+    let listed: u64 = own.iter().map(|(_, _, size)| size).sum();
+    if let Some(reason) = over_skill_limits(own.len(), listed) {
+        return Err(reason);
+    }
+    Ok(own)
+}
+
+/// Whether serving could read every file of a skill engram (`own`, from
+/// [`engram_skill_files`]), without reading a byte: each file is opened and
+/// its size taken ([`DomainView::attachment_probe`]), and the sizes on disk
+/// are held to [`over_skill_limits`] as serving holds the bytes it read. A
+/// file that cannot be opened, or one that grew past the limits since the
+/// index took its row, is refused with the reason serving gives. Only an
+/// error that shows while the bytes are read, after an open that worked,
+/// is found out by a read alone. The domain's source is resolved once for
+/// all the files, not once per file.
+pub(super) async fn probe_engram_skill_files(
+    view: &DomainView<'_>,
+    own: &[(&str, &str, u64)],
+) -> std::result::Result<(), String> {
+    let mut total: u64 = 0;
+    let mut resolved = None;
+    for (path, _, _) in own {
+        total += view
+            .attachment_probe(path, &mut resolved)
+            .await
+            .map_err(|e| format!("has a file {path} that cannot be read ({e})"))?;
+        if let Some(reason) = over_skill_limits(own.len(), total) {
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
 /// What a skill engram's served files carry ([`Engine::engram_skills`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkillFileBytes {
@@ -494,9 +555,11 @@ pub(crate) enum SkillFileBytes {
     Read,
     /// No bytes, only each file's digest as its attachment row records it
     /// (the generated `SKILL.md` keeps its text): enough for the skill
-    /// list's fingerprint, which goes by the URIs and the digests, and it
-    /// reads no file. A row's digest moves with every change of the file
-    /// the index takes in.
+    /// list's fingerprint, which goes by the URIs and the digests. It reads
+    /// no file, but opens each one and takes its size, so a skill serving
+    /// leaves out because a file cannot be opened or is over the limits is
+    /// left out here too. A row's digest moves with every change of the
+    /// file the index takes in.
     DigestsOnly,
 }
 
@@ -664,9 +727,12 @@ impl Engine {
 
     /// One servable skill engram as it goes over the wire, or why it is not
     /// served. `rows` are the attachments this view lists. With
-    /// [`SkillFileBytes::DigestsOnly`] no file is read: each carries the
-    /// digest and size its row records, so a file that could not be read
-    /// is only found out by a read.
+    /// [`SkillFileBytes::DigestsOnly`] no file is read: each is opened and
+    /// its size taken ([`DomainView::attachment_probe`]), so a file serving
+    /// cannot open, or one that grew past the limits, leaves the skill out
+    /// here as it does there, and each carries the digest its row records.
+    /// Only an error that shows while the bytes are read, after an open
+    /// that worked, is found out by a read alone.
     async fn engram_skill(
         &self,
         view: &DomainView<'_>,
@@ -677,30 +743,13 @@ impl Engine {
         bytes: SkillFileBytes,
     ) -> std::result::Result<ServedSkill, String> {
         let domain = view.domain();
-        // One spelling of the folder is the skill's: on a disk that tells
-        // letter case apart `foo/` and `Foo/` are two folders.
-        let folder = skill_folder_spelling(name, rows.iter().map(|row| row.path.as_str()));
-        if let Some(clash) = folder.clash_text() {
-            return Err(format!(
-                "has its files in folders that differ only in letter case ({clash}); keep one of them"
-            ));
-        }
-        let own: Vec<(&str, &str, u64)> = rows
-            .iter()
-            .filter(|row| folder.holds(&row.path))
-            .filter_map(|row| {
-                file_in_skill(&row.path, name).map(|rel| (row.path.as_str(), rel, row.size))
-            })
-            .collect();
-        // Counted as an upload into the folder counts them: the files alone,
-        // the generated SKILL.md not among them.
-        let listed: u64 = own.iter().map(|(_, _, size)| size).sum();
+        let own = engram_skill_files(name, rows)?;
         let count = own.len();
-        if let Some(reason) = over_skill_limits(count, listed) {
-            return Err(reason);
-        }
         let mut files = Vec::with_capacity(count);
         let mut total: u64 = 0;
+        if bytes == SkillFileBytes::DigestsOnly {
+            probe_engram_skill_files(view, &own).await?;
+        }
         for (path, rel, _) in own {
             if bytes == SkillFileBytes::DigestsOnly {
                 let sha = rows

@@ -1,4 +1,5 @@
 use super::*;
+use crate::scope::DecisionHolder;
 
 impl Engine {
     // --- configure -------------------------------------------------------------
@@ -541,24 +542,6 @@ impl Engine {
 
     // --- provision ---------------------------------------------------------
 
-    /// Whether any registered domain currently declares a `## Provisioning`
-    /// section in its MANIFEST, the gate on the `provision` MCP tool's
-    /// mutating actions: with no such domain, `allow`, `deny` and `apply`
-    /// refuse rather than report a reconcile that touched nothing. It used to
-    /// gate the tool's visibility instead, which MCP 2026-07-28 forbids
-    /// (SEP-2567: a tool list must not vary as a side effect of other requests
-    /// on the connection, and `add_domain` and `update_domain` can create a
-    /// declaration mid-session). Wraps
-    /// [`crystalline_core::provision::any_domain_declares`] against the live
-    /// effective config, read fresh off the config lock on every call rather
-    /// than cached - the same cost class as `routing_text`, since a domain's
-    /// MANIFEST can gain or lose a `Provisioning` section between calls (a
-    /// freshly added domain, or an `update_domain` pull) and the very next
-    /// `provision` call must reflect that.
-    pub fn provisioning_declared(&self) -> bool {
-        crystalline_core::provision::any_domain_declares(&self.config.read().unwrap())
-    }
-
     /// The artifacts `domain` ships, for the REST manifest answer: what
     /// [`crystalline_core::provision::list_artifacts`] reports for a file
     /// domain, and nothing for a virtual domain or a name that is not
@@ -596,6 +579,17 @@ impl Engine {
     /// receipt (`crystalline install`'s own memory of which harnesses are
     /// onboarded), never a caller-supplied list: provisioning targets every
     /// harness this machine has actually wired up.
+    ///
+    /// The decision goes to the store of whoever holds it
+    /// ([`Engine::decision_holder`]). The machine's own callers, the open tier
+    /// and an admin write `config.yaml` and reconcile as described above. A
+    /// member's decision is kept on their own account and nothing is written
+    /// to `config.yaml` or installed on this machine; their `Status` reports
+    /// their own decisions and no harness. A member may also decide on a
+    /// domain defined by an environment variable, which the machine cannot,
+    /// because `config.yaml` cannot keep that decision and an account row
+    /// can. An agent never changes a decision (`EngineError::Forbidden`),
+    /// and neither does a caller no decision applies to.
     pub async fn provision(
         &self,
         action: &ProvisionAction,
@@ -654,6 +648,14 @@ impl Engine {
 
         match action {
             ProvisionAction::Status => {
+                // Whose decisions the report shows: the machine's
+                // `config.yaml`, an account's own rows, or nobody's.
+                let holder = self.decision_holder(scope).await?;
+                if holder != DecisionHolder::Machine {
+                    return self
+                        .provision_status_for(scope, &holder, &hidden, &receipt_path, &env_domains)
+                        .await;
+                }
                 let mut config = self.config.read().unwrap().clone();
                 // The whole of the scoping for this arm: `provision::status`
                 // walks `config.domains` and pushes one entry per registered
@@ -663,24 +665,46 @@ impl Engine {
                 // `virtual_with_decision` at once, and out of the counts that
                 // are derived from them.
                 config.domains.retain(|name, _| !hidden.contains(name));
-                let report = crystalline_core::provision::status(
+                let mut report = crystalline_core::provision::status(
                     &config,
                     &receipt_path,
                     &harnesses,
                     &env_domains,
                 )
                 .map_err(|e| EngineError::Internal(e.to_string()))?;
+                self.keep_skill_engrams_fresh(&mut report, scope, &hidden)
+                    .await;
                 Ok(status_report_json(&report))
             }
             ProvisionAction::Allow { .. }
             | ProvisionAction::Deny { .. }
             | ProvisionAction::Take { .. }
             | ProvisionAction::Skip { .. } => {
+                // An agent never changes a decision, not even one an admin
+                // made and that goes by `config.yaml`: refused by its scope
+                // before its holder is looked at, so a store error never
+                // hides that answer.
+                if matches!(scope, crate::scope::Scope::Agent { .. }) {
+                    return Err(Self::agent_decision_refusal());
+                }
+                // Whose decision this is: the machine's `config.yaml`, an
+                // account's own rows, or nobody's.
+                let holder = self.decision_holder(scope).await?;
+                if holder == DecisionHolder::Nobody {
+                    return Err(Self::nobody_decision_refusal());
+                }
                 let (domain, change, names) = action
                     .decision()
                     .expect("every decision arm names a domain");
                 if frozen {
                     return Err(EngineError::ReadOnly);
+                }
+                // A member's decision goes to their own rows: no
+                // `config.yaml` write and nothing installed on this machine.
+                if let DecisionHolder::Account(account) = &holder {
+                    return self
+                        .provision_for_account(action, scope, account, &hidden)
+                        .await;
                 }
                 // Deciding about a domain is a way of asking whether it exists,
                 // so the name is checked before anything can describe the
@@ -707,7 +731,10 @@ impl Engine {
                 // file-config lock below is one every reader waits on. Only
                 // after the scope and env checks, so a domain this caller may
                 // not see is never listed.
-                let listing = decision_listing(domain, Some(&entry), change);
+                // Skill engrams included, so a take or skip can name one.
+                let listing = self
+                    .decision_listing_with_engrams(domain, &entry, change, scope, &hidden)
+                    .await?;
                 // Take the file-config write lock first, the same discipline
                 // `configure`'s Set uses: serialize against a concurrent
                 // decision, mutate a clone, persist, then swap both configs

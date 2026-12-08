@@ -1274,3 +1274,30 @@ async fn a_run_that_ends_while_listening_falls_back_to_the_built_ins() {
         "outside its run no skill tells it"
     );
 }
+
+/// **An agent never reaches `provision`.** It works only during a run, and
+/// a run may not call `provision` at all, so every action, a decision or
+/// `apply`, is refused by the run gate before the tool's own gates. Those
+/// gates answer an agent's decision with the reason it never decides (see
+/// `provision_role_refusal`), which is defence in depth behind this one.
+#[tokio::test]
+async fn an_agent_in_its_run_never_reaches_provision() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let token = agent(&server, "decider", AgentLoops::Evolve).await;
+    evolve_work(&server, "open").await;
+    let _lease = take(&server, &token, "evolve").await;
+    for args in [
+        json!({ "action": "allow", "domain": "open" }),
+        json!({ "action": "deny", "domain": "open" }),
+        json!({ "action": "take", "domain": "open", "artifacts": ["skills/x"] }),
+        json!({ "action": "skip", "domain": "open", "artifacts": ["skills/x"] }),
+        json!({ "action": "apply" }),
+    ] {
+        let answer = call(&server, &token, "provision", args.clone(), None).await;
+        let refusal = answer.expect_err("a run may not call provision");
+        assert!(
+            refusal.contains("A run may not call provision"),
+            "{args}: {refusal}"
+        );
+    }
+}

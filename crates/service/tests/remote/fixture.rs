@@ -83,7 +83,8 @@ pub struct Options {
     /// How the front forwards a prefixed request.
     pub proxy: Proxy,
     /// `open` ships the folder skill `open-skill`, decided "serve
-    /// everything" before the engine is built.
+    /// everything" before the engine is built, in config.yaml and in every
+    /// non-admin account's own rows.
     pub open_skill: bool,
 }
 
@@ -579,6 +580,20 @@ impl RemoteServer {
             auth.add_user(name, name, None, role, PASSWORD)
                 .await
                 .unwrap();
+            // A member goes by its own decision, so with the skills on each
+            // non-admin holds the machine's, and the tests stay about the
+            // read gates.
+            if options.open_skill && role != Role::Admin {
+                for domain in ["open", "lab"] {
+                    auth.set_account_provision(
+                        name,
+                        domain,
+                        &crystalline_core::config::Provision::all(),
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
         }
         auth.set_domain_visibility("lab", true, "keeper")
             .await

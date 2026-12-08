@@ -3216,7 +3216,10 @@ fn doctor_both(home: &Path, work: &Path, config: &Path) -> (String, Value) {
 /// A name in the decision that the domain no longer ships is a warning with
 /// the command that drops it (`take` for an `except` name, `skip` for an
 /// `also` name), a malformed name is a warning too, neither counts as a
-/// problem, and `--fix` leaves the decision alone.
+/// problem, and `--fix` leaves the decision alone. Doctor reads no index,
+/// so a `skills/` name the folders do not ship may be a skill engram and is
+/// called stale only when the provisioning receipt shows it installed from
+/// the domain (only a folder skill is ever installed).
 #[test]
 #[cfg(unix)]
 fn doctor_warns_about_a_stale_provision_name() {
@@ -3232,10 +3235,24 @@ fn doctor_warns_about_a_stale_provision_name() {
     write_claude_code_install_receipt(&home);
     let config = work.path().join("config.yaml");
     let yaml = format!(
-        "domains:\n  harbor:\n    path: {}\n    provision:\n      except:\n      - skills/old-charts\n      - skills\n      also:\n      - skills/gone-lookout\n",
+        "domains:\n  harbor:\n    path: {}\n    provision:\n      except:\n      - skills/old-charts\n      - skills\n      also:\n      - skills/gone-lookout\n      - skills/knot-tying\n",
         harbor_dir.display()
     );
     std::fs::write(&config, &yaml).unwrap();
+    let receipt = home.join("state/crystalline/provisions.json");
+    std::fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    std::fs::write(
+        &receipt,
+        serde_json::to_string_pretty(&json!({
+            "format": 1,
+            "harnesses": {"claude-code": {"files": {
+                "skills/old-charts/SKILL.md": {"domain": "harbor", "sha256": "00"},
+                "skills/gone-lookout/SKILL.md": {"domain": "harbor", "sha256": "00"},
+            }}},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
 
     let (human, report) = doctor_both(&home, work.path(), &config);
     assert!(human.contains("harbor: allowed"), "{human}");
@@ -3251,6 +3268,7 @@ fn doctor_warns_about_a_stale_provision_name() {
         ),
         "{human}"
     );
+    assert!(!human.contains("stale: skills/knot-tying"), "{human}");
     assert!(
         human.contains(
             "[warning] malformed: skills is not an artifact name; edit `config.yaml` to fix it."
@@ -3272,7 +3290,7 @@ fn doctor_warns_about_a_stale_provision_name() {
     assert_eq!(harbor["malformed"], json!(["skills"]), "{harbor}");
     assert_eq!(
         harbor["selection"],
-        json!({"except": ["skills", "skills/old-charts"], "also": ["skills/gone-lookout"]}),
+        json!({"except": ["skills", "skills/old-charts"], "also": ["skills/gone-lookout", "skills/knot-tying"]}),
         "{harbor}"
     );
     // A stale name is a warning, not a problem: the count matches the same

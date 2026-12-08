@@ -271,6 +271,9 @@ pub struct SkillEngram {
     pub path: String,
     /// Frontmatter `permalink`, else the one the path gives.
     pub permalink: String,
+    /// Frontmatter `generated.by`: who wrote this revision, `None` when the
+    /// engram carries no provenance.
+    pub author: Option<String>,
 }
 
 /// One key problem that keeps a skill engram from being served.
@@ -446,6 +449,7 @@ impl SkillEngram {
             status: front.status.unwrap_or_default(),
             valid_to: front.valid_to,
             permalink: front.permalink.unwrap_or_else(|| path_permalink(path)),
+            author: front.generated.map(|generated| generated.by),
             body: engram.body,
             path: path.to_string(),
         })
@@ -1570,6 +1574,16 @@ mod tests {
         map.keys()
             .map(|k| k.as_str().unwrap().to_string())
             .collect()
+    }
+
+    #[test]
+    fn the_author_is_the_writer_of_the_revision() {
+        assert_eq!(skill().author, None);
+        let written = with(
+            "recorded_at: 2026-12-01\n",
+            "recorded_at: 2026-12-01\ngenerated:\n  by: claude-code/2.1-for-ada\n  at: 2026-12-01T10:00:00+00:00\n",
+        );
+        assert_eq!(written.author.as_deref(), Some("claude-code/2.1-for-ada"));
     }
 
     #[test]

@@ -4,14 +4,14 @@
 //! A domain serves its skill engrams ([`Engine::engram_skills`]) ahead of
 //! its folder skills, in `domain_skills`; a skill engram wins a name it
 //! shares with a folder skill. A virtual domain has no skills folder, so it
-//! serves its skill engrams alone. `selected_by` is the decision filter:
-//! Part 1 reads the domain's own config.yaml decision
-//! (`DomainEntry::provision`), Part 3 replaces what it reads with a decision
-//! store chosen per caller inside [`Engine::served_skills`]. The filter is
-//! here already, before Part 3, so that a shared instance never serves the
-//! skills of a domain nobody decided on, even if Part 3 slips to a later
-//! release: undecided serves none, for every caller, the machine owner
-//! included.
+//! serves its skill engrams alone. `selected_by` is the decision filter, and
+//! the decision it reads follows the caller ([`crate::scope::DecisionHolder`],
+//! [`Engine::decision_holder`]): this machine's config.yaml
+//! (`DomainEntry::provision`) for the machine's own callers, an admin and the
+//! agents an admin made, the account's own rows for a member and the agents a
+//! member made, and nothing for a caller no decision applies to. Undecided
+//! serves none, for every caller, the machine owner included, so a member
+//! never inherits the operator's allow.
 //!
 //! A skills root must lie inside the domain that declares it. The MANIFEST
 //! may point `- skills:` anywhere (`../tools/skills` is a valid way for a
@@ -80,13 +80,23 @@
 //!   announced: the auth store has no hook into the engine. A subscriber
 //!   whose access changed is told at the next announce for another reason,
 //!   or when it subscribes again.
+//! - A change of whose decision a reader goes by
+//!   ([`crate::scope::DecisionHolder`]) without a decision written is not
+//!   announced either: an agent's creator disabled, enabled again, made
+//!   admin, demoted or removed, or the agent's own row deleted, while the
+//!   agent listens. The holder is read again at every compute, so the
+//!   listener is told at the next announce for another reason, or when it
+//!   subscribes again.
 //! - The skill watch treats an engram written in a domain that has skill
 //!   engrams as a possible change (a new engram, or a new title, can
 //!   resolve a link a skill shows as written), so every such write costs
 //!   one fingerprint pass per quiet period while somebody listens. The pass
 //!   reads the skill engrams' texts and the attachment rows, never the bytes
-//!   of a skill engram's files: their digests come from the rows. An engram
-//!   written in a domain with no skill engram is not read again.
+//!   of a skill engram's files: their digests come from the rows, and each
+//!   file is only opened and its size taken, so a file serving cannot read
+//!   leaves its skill out of the fingerprint as it leaves it out of the
+//!   list. An engram written in a domain with no skill engram is not read
+//!   again.
 //! - A hand edit of a domain's `provision` in config.yaml takes effect at the
 //!   next daemon start, and nothing announces it: the running engine keeps
 //!   its startup snapshot ahead of the file (`registered_domain_entries`,
@@ -114,9 +124,10 @@ use crate::subscribers::{
 
 impl Engine {
     /// Built-ins, then the skills of every domain `scope` may read, in
-    /// registration order, each kept only when the domain's config.yaml
-    /// decision selects it (undecided: none). Part 3 picks the decision store
-    /// per caller inside this function.
+    /// registration order, each kept only when the caller's own decision for
+    /// the domain selects it (undecided: none). The decisions are read once
+    /// per call, from the store of the caller's [`Engine::decision_holder`]
+    /// (`Engine::decisions_among`).
     pub async fn served_skills(&self, scope: &Scope) -> Result<Vec<ServedSkill>> {
         self.served_skills_as(scope, SkillFileBytes::Read).await
     }
@@ -129,9 +140,13 @@ impl Engine {
         bytes: SkillFileBytes,
     ) -> Result<Vec<ServedSkill>> {
         let mut served = built_in_skills();
+        let holder = self.decision_holder(scope).await?;
         let (hidden, domains) = self.skill_domains(scope).await?;
+        let decisions = self
+            .decisions_among(&holder, domains.iter().map(|(d, e)| (d, e)))
+            .await?;
         for (domain, entry) in domains {
-            let decision = entry.provision.as_ref();
+            let decision = decisions.get(&domain);
             // The decision first: a domain it serves nothing from is never
             // read, and a pick reads only the folders it names.
             let only = match decision_reach(decision) {
@@ -150,13 +165,13 @@ impl Engine {
     }
 
     /// One skill by URI prefix and name, under the same rules as
-    /// [`Engine::served_skills`]; `None` for an unknown, unreadable or
-    /// unselected one. A built-in is answered without touching a domain, and
-    /// a domain skill reads only its own domain, after the same visibility
-    /// check and the decision: the skill engram texts (the name is in the
-    /// text) but only the files of the one of that name, and only the folder
-    /// of that name, so a single read never scans a whole skills folder, let
-    /// alone every domain.
+    /// [`Engine::served_skills`] (the caller's own decision); `None` for an
+    /// unknown, unreadable or unselected one. A built-in is answered without
+    /// touching a domain, and a domain skill reads only its own domain,
+    /// after the same visibility check and the decision: the skill engram
+    /// texts (the name is in the text) but only the files of the one of that
+    /// name, and only the folder of that name, so a single read never scans
+    /// a whole skills folder, let alone every domain.
     pub async fn served_skill(
         &self,
         scope: &Scope,
@@ -179,7 +194,12 @@ impl Engine {
         let Some(entry) = self.registered_domain_entries().shift_remove(domain) else {
             return Ok(None);
         };
-        match decision_reach(entry.provision.as_ref()) {
+        let holder = self.decision_holder(scope).await?;
+        let decision = self
+            .decisions_among(&holder, [(&domain.to_string(), &entry)])
+            .await?
+            .remove(domain);
+        match decision_reach(decision.as_ref()) {
             Reach::Nothing => return Ok(None),
             Reach::Names(names) if !names.iter().any(|n| n == name) => return Ok(None),
             Reach::Names(_) | Reach::Everything => {}
@@ -192,7 +212,7 @@ impl Engine {
                 &hidden,
                 Some(vec![name.to_string()]),
                 SkillFileBytes::Read,
-                |s| selected_by(entry.provision.as_ref(), s),
+                |s| selected_by(decision.as_ref(), s),
             )
             .await
             .into_iter()
@@ -348,9 +368,10 @@ impl Engine {
     /// engram's delete or move, and of a skill file upload or delete under
     /// `assets/skills/`. A review fold announces through its sync. Every
     /// other committed change that can move a skill reaches it through the
-    /// skill watch ([`Engine::watch_skill_changes`]). Part 3 calls it after
-    /// a decision change in the auth store. See the module doc for what it
-    /// does not see.
+    /// skill watch ([`Engine::watch_skill_changes`]). A decision kept on an
+    /// account is announced by the `provision` write that records it; a row
+    /// changed in the auth store any other way is not. See the module doc for
+    /// what it does not see.
     pub async fn announce_skills_changed(&self) {
         let subscribers = self.list_subscribers();
         if !subscribers.has_scoped() {
@@ -567,8 +588,9 @@ impl Engine {
     /// The fingerprint of the skills `reader` is served (the built-ins only
     /// for `None`), or `None` (logged) when they cannot be read. A skill
     /// engram's files count by the digest their attachment rows record, so
-    /// no file of one is read ([`SkillFileBytes::DigestsOnly`]); a folder
-    /// skill is read from its folder, as serving reads it.
+    /// no file of one is read, but each is opened, so one serving cannot
+    /// read leaves its skill out here too ([`SkillFileBytes::DigestsOnly`]);
+    /// a folder skill is read from its folder, as serving reads it.
     async fn skills_fingerprint_of(&self, reader: Option<SkillReader>) -> Option<String> {
         let audience = reader.map_or(SkillAudience::BuiltInsOnly, SkillAudience::Reader);
         // Boxed: every write path that announces would otherwise carry the
@@ -825,9 +847,9 @@ async fn resolved(audience: &SkillAudience) -> Option<SkillReader> {
     }
 }
 
-/// The Part 1 decision filter: an undecided domain serves none of its skills,
-/// a decided one the skills its decision selects. Kept apart so Part 3 can
-/// swap the decision it reads.
+/// The decision filter: an undecided domain serves none of its skills, a
+/// decided one the skills its decision selects. The decision is the caller's
+/// own, read once per call ([`Engine::decisions_among`]).
 fn selected_by(decision: Option<&Provision>, skill: &ServedSkill) -> bool {
     decision.is_some_and(|p| p.selects(&skill.provision_key(), skill.is_optional()))
 }

@@ -14,6 +14,7 @@ use crystalline_core::config::{
 };
 use crystalline_index::TursoStore;
 use crystalline_service::Engine;
+use crystalline_service::Scope;
 use crystalline_service::mcp::McpServer;
 use rmcp::RoleClient;
 use rmcp::model::CallToolRequestParams;
@@ -350,7 +351,7 @@ async fn list_shaped_responses_default_to_toon_and_configure_restores_json() {
 ///
 /// MCP 2026-07-28 (SEP-2567) forbids `tools/list` varying per connection or as
 /// a side effect of another request on the connection. Two gates read that
-/// differently and both are deliberate. `provisioning_declared` has no single
+/// differently and both are deliberate. `Engine::provisioning_offered` has no single
 /// setting to point at - `add_domain` and `update_domain` can create a
 /// declaration mid-call - so `provision` is listed always and refuses its
 /// mutating actions. `github.enabled` is one shared setting, so hiding on it
@@ -709,6 +710,11 @@ async fn the_descriptions_of_the_call_time_gated_tools_state_their_condition() {
             "provision's description must name `{word}`: {provision}"
         );
     }
+    assert!(
+        provision.contains("your own decision on your account")
+            && provision.contains("config.yaml"),
+        "provision's description must say where a member's decision and the admin's live: {provision}"
+    );
     for name in ["reflect", "read_reflection", "write_reflection", "discuss"] {
         let text = description(name);
         assert!(
@@ -6800,7 +6806,7 @@ async fn provision_allow_then_status_flow() {
         None,
         Some(config_path.clone()),
     ));
-    assert!(engine.provisioning_declared());
+    assert!(engine.provisioning_offered(&Scope::Unrestricted).await);
 
     let (client_io, server_io) = tokio::io::duplex(1 << 16);
     let server_engine = engine.clone();
@@ -7016,7 +7022,7 @@ impl rmcp::ClientHandler for ProvisionNotifyClient {
 }
 
 /// `add_domain` adopting a folder whose MANIFEST already declares a
-/// `Provisioning` section flips `provisioning_declared` from false to true,
+/// `Provisioning` section flips `provisioning_offered` from false to true,
 /// and that must announce **nothing**.
 ///
 /// This test is the inversion of `add_domain_flip_notifies_tool_list_changed`,
@@ -7041,7 +7047,7 @@ async fn add_domain_declaring_provisioning_announces_nothing() {
         None,
         Some(config_path),
     ));
-    assert!(!engine.provisioning_declared());
+    assert!(!engine.provisioning_offered(&Scope::Unrestricted).await);
 
     let (client_io, server_io) = tokio::io::duplex(1 << 16);
     let server_engine = engine.clone();
@@ -7057,7 +7063,7 @@ async fn add_domain_declaring_provisioning_announces_nothing() {
     let peer = client.peer();
 
     // A folder whose MANIFEST already declares a Provisioning section: adding
-    // it as a domain adopts it in place and flips provisioning_declared.
+    // it as a domain adopts it in place and flips provisioning_offered.
     let dir = tmp.path().join("harbor");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -7078,7 +7084,7 @@ async fn add_domain_declaring_provisioning_announces_nothing() {
     .await
     .unwrap();
 
-    assert!(engine.provisioning_declared());
+    assert!(engine.provisioning_offered(&Scope::Unrestricted).await);
 
     // The tool list is the same either side of the flip, so there is nothing to
     // announce and nothing may be sent. The wait is what proves the silence.

@@ -80,7 +80,8 @@ pub use client::{
     domain_export_from_copy, domain_import, domain_remove, domain_rename, domain_review,
     machine_rename_owner, name_report, origin_add, origin_changes, origin_discard, origin_resolve,
     origin_share, origin_status, origin_update, origin_withdraw, register_in_document, run_mcp,
-    run_tool, scaffold_virtual_manifest, tags_retag, use_daemon, virtual_routing_bullets,
+    run_tool, scaffold_virtual_manifest, skill_sightings, tags_retag, use_daemon,
+    virtual_routing_bullets,
 };
 pub use crystalline_core::reflection::{ReflectionHome, ReflectionState};
 pub use crystalline_engine::engine::{
@@ -100,8 +101,9 @@ pub use crystalline_engine::review::{FoldChoice, ReviewModeConfirm};
 pub use crystalline_engine::similar::{SIMILAR_GUIDANCE, SimilarEngram, SimilarProbe};
 pub use crystalline_identity::join::{Holder, Join, Joins};
 pub use crystalline_identity::scope::{
-    DomainAccess, DomainRight, DomainScreen, DomainVisibility, ReflectionCaller, ReflectionRight,
-    Scope, WriteRights, overlay_actor, parse_write_list, reflection_right_word, write_list_matches,
+    DecisionHolder, DomainAccess, DomainRight, DomainScreen, DomainVisibility, ReflectionCaller,
+    ReflectionRight, Scope, WriteRights, overlay_actor, parse_write_list, reflection_right_word,
+    write_list_matches,
 };
 pub use crystalline_remote::ops::DiscardTarget;
 pub use daemon::EXIT_FENCED;

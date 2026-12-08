@@ -81,13 +81,14 @@ mod lint;
 mod pg;
 #[cfg(feature = "postgres")]
 mod pg_migrations;
+mod provision;
 #[cfg(test)]
 mod tests;
 
 pub use agents::{
     AGENT_LIVE_TOKENS_MAX, AGENT_TOKEN_DEFAULT_TTL_SECS, AGENT_TOKEN_MAX_TTL_SECS,
     AGENT_TOKEN_MIN_TTL_SECS, AGENT_TOKEN_PREFIX, AGENT_TOKEN_WARN_SECS, AGENTS_NEED_AUTH_MCP,
-    Agent, AgentLoops, AgentSession, AgentToken, AgentTokenState, IssuedAgentToken,
+    Agent, AgentLoops, AgentSession, AgentToken, AgentTokenState, CREATED_BY_CLI, IssuedAgentToken,
     agent_token_secs_left, check_agent_token_ttl,
 };
 use db::{AuthDb, AuthRow};
@@ -295,9 +296,13 @@ pub fn normalize_account_name(name: &str) -> Result<String> {
 }
 
 /// [`normalize_account_name`] for a name that is about to become an ACCOUNT,
-/// which is where one name is reserved: [`crate::OWNER_IDENTITY_NAME`],
+/// which is where names are reserved: [`crate::OWNER_IDENTITY_NAME`],
 /// the key the machine owner's own private drafts are written under in every
-/// domain that reviews changes.
+/// domain that reviews changes, [`CREATED_BY_CLI`], the creator an agent made
+/// on the command line names (such an agent goes by this machine's
+/// provisioning decision, so an account under that name would hand its own
+/// agents the machine's decision), and every name starting with
+/// [`crate::scope::AGENT_KEY_PREFIX`].
 ///
 /// An account keyed on it would act inside those drafts - read them, edit them,
 /// share them, fold them - in every reviewing domain at once, and the machine
@@ -323,6 +328,15 @@ pub fn normalize_new_account_name(name: &str) -> Result<String> {
             ),
         ));
     }
+    if folded == CREATED_BY_CLI {
+        return Err(refuse(
+            RefusalKind::InvalidName,
+            format!(
+                "'{CREATED_BY_CLI}' is how an agent made on this machine's command line names \
+                 its creator, so it is not a name anybody can hold: pick another name"
+            ),
+        ));
+    }
     if folded.starts_with(crate::scope::AGENT_KEY_PREFIX) {
         return Err(refuse(
             RefusalKind::InvalidName,
@@ -334,6 +348,25 @@ pub fn normalize_new_account_name(name: &str) -> Result<String> {
         ));
     }
     Ok(folded)
+}
+
+/// Whether `folded`, a folded account name, is one of the names no account
+/// may hold ([`crate::OWNER_IDENTITY_NAME`] and [`CREATED_BY_CLI`]).
+fn is_reserved_account_name(folded: &str) -> bool {
+    folded == crate::scope::OWNER_IDENTITY_NAME || folded == CREATED_BY_CLI
+}
+
+/// [`normalize_new_account_name`] for the base of a name derived from a
+/// sign-in (a provider's claims, a proxy header, a linked invite), which is
+/// numbered until it is free: a reserved name is a taken name there, so the
+/// person gets `cli-2` instead of a refused sign-in. A name with the agent
+/// prefix is still refused, since every number of it would carry the prefix.
+pub(crate) fn normalize_derived_account_base(name: &str) -> Result<String> {
+    let folded = normalize_account_name(name)?;
+    if is_reserved_account_name(&folded) {
+        return Ok(folded);
+    }
+    normalize_new_account_name(&folded)
 }
 
 /// The longest display name an account may carry, in characters (not bytes).
@@ -1473,6 +1506,8 @@ pub struct AuthStore {
 /// `agents` and `agent_tokens` (0.35.0) hold the agents of the loops and their
 /// tokens, apart from `users` so no sign-in path can reach an agent
 /// (see the `agents` module); an older binary never reads them.
+/// `account_provision` (0.38.0) holds each account's provisioning decision per
+/// domain (see the `provision` module); an older binary never reads it.
 const SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS users (
     name TEXT PRIMARY KEY,
@@ -1643,6 +1678,12 @@ CREATE TABLE IF NOT EXISTS invites (
     revoked_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS invites_created_by ON invites (created_by);
+CREATE TABLE IF NOT EXISTS account_provision (
+    account TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    PRIMARY KEY (account, domain)
+);
 ";
 
 /// The error [`AuthStore::register_oauth_client_within`] fails with when it
@@ -2714,6 +2755,7 @@ impl AuthStore {
             self.delete_github_link_of(&name).await?;
             self.delete_oauth_grants_of(&name).await?;
             self.delete_write_list_of(&name).await?;
+            self.delete_account_provisions_of(&name).await?;
             self.delete_overlay_grants_held_by(&name).await?;
             self.delete_invites_of(&name).await?;
             self.disown_domains_of(&name).await?;
@@ -2765,6 +2807,7 @@ impl AuthStore {
             self.delete_github_link_of(&name).await?;
             self.delete_oauth_grants_of(&name).await?;
             self.delete_write_list_of(&name).await?;
+            self.delete_account_provisions_of(&name).await?;
             self.delete_overlay_grants_held_by(&name).await?;
             self.delete_invites_of(&name).await?;
             self.disown_domains_of(&name).await?;
@@ -2863,7 +2906,7 @@ impl AuthStore {
     /// The name [`AuthStore::provision_linked_user`] would give a new account
     /// wanting `desired` right now.
     pub async fn free_name_from(&self, desired: &str) -> Result<String> {
-        let base = normalize_new_account_name(desired)?;
+        let base = normalize_derived_account_base(desired)?;
         let _guard = self.lock().await;
         self.free_account_name(&base).await
     }
@@ -3513,7 +3556,7 @@ impl AuthStore {
     ) -> Result<User> {
         let issuer = identity_value(issuer, "issuer")?;
         let subject = identity_value(subject, "subject")?;
-        let base = normalize_new_account_name(desired_name)?;
+        let base = normalize_derived_account_base(desired_name)?;
         let email = email
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -6320,7 +6363,8 @@ impl AuthStore {
     /// domain's absence of them.
     ///
     /// Its Reflection collaborators go too, in the same transaction, and its
-    /// pending invite links are revoked.
+    /// pending invite links are revoked. So do the accounts' provisioning
+    /// decisions on it (`account_provision`).
     ///
     /// Write-list entries naming the domain are left alone: they match nothing
     /// until a domain of that name exists again.
@@ -6338,6 +6382,13 @@ impl AuthStore {
             self.db
                 .execute(
                     "DELETE FROM domain_reflection_grant WHERE domain = ?1",
+                    vec![Value::Text(domain.clone())],
+                )
+                .await
+                .with_context(|| format!("forgetting the records of domain '{domain}'"))?;
+            self.db
+                .execute(
+                    "DELETE FROM account_provision WHERE domain = ?1",
                     vec![Value::Text(domain.clone())],
                 )
                 .await
@@ -6373,6 +6424,10 @@ impl AuthStore {
     /// Idempotent, for a rename completed again after a crash: with nothing
     /// under `old` the call changes nothing, and in particular leaves the rows
     /// under `new` alone, since those are the ones an earlier run moved.
+    ///
+    /// The accounts' provisioning decisions (`account_provision`) follow the
+    /// same way, on a shared domain too: a decision under `new` is replaced by
+    /// the one under `old`.
     ///
     /// Exact write-list entries naming `old` are rewritten to `new` as well;
     /// `*` entries are left alone (a prefix names a family of domains, not
@@ -6435,6 +6490,38 @@ impl AuthStore {
                     ]
                 };
                 self.db.execute(sql, params).await.with_context(context)?;
+            }
+            // The provisioning decisions move the same way, also before the
+            // early return: a shared domain keeps nothing else here. The
+            // renamed row wins over a stale one under `new`. Both statements
+            // need an ephemeral table in the embedded engine (a subquery, an
+            // update of a key column), which Windows now and then refuses, so
+            // a domain with no decision rows (the common rename) runs neither.
+            let has_decisions = self
+                .db
+                .query_first(
+                    "SELECT 1 FROM account_provision WHERE domain = ?1 LIMIT 1",
+                    vec![Value::Text(old.clone())],
+                )
+                .await
+                .with_context(context)?
+                .is_some();
+            if has_decisions {
+                self.db
+                    .execute(
+                        "DELETE FROM account_provision WHERE domain = ?2 AND account IN \
+                         (SELECT account FROM account_provision WHERE domain = ?1)",
+                        names.clone(),
+                    )
+                    .await
+                    .with_context(context)?;
+                self.db
+                    .execute(
+                        "UPDATE account_provision SET domain = ?2 WHERE domain = ?1",
+                        names.clone(),
+                    )
+                    .await
+                    .with_context(context)?;
             }
             let mut old_has_records = false;
             for sql in [
@@ -7327,8 +7414,9 @@ impl AuthStore {
 
     /// The first free account name from `base`, `base-2`, `base-3` and so on.
     /// A name an agent holds is not free: accounts and agents share one
-    /// namespace. Called inside a transaction, so the name it found is still
-    /// free when the insert beside it runs.
+    /// namespace. A reserved name is never free either. Called inside a
+    /// transaction, so the name it found is still free when the insert beside
+    /// it runs.
     async fn free_account_name(&self, base: &str) -> Result<String> {
         for attempt in 1..=MAX_NAME_ATTEMPTS {
             let candidate = if attempt == 1 {
@@ -7336,6 +7424,10 @@ impl AuthStore {
             } else {
                 format!("{base}-{attempt}")
             };
+            // A reserved name is taken by nobody and free for nobody.
+            if is_reserved_account_name(&candidate) {
+                continue;
+            }
             if self
                 .db
                 .query_first(

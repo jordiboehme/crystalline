@@ -6642,8 +6642,9 @@ fn run_prompt(
     reconcile_notices.extend(session_notices);
 
     // Virtual domains have no MANIFEST on disk; their routing bullets come from
-    // the daemon (warm) or a direct store read. The all-file common case never
-    // opens a runtime, so it stays as fast and deterministic as before.
+    // the daemon (warm) or a direct store read. The all-file common case opens
+    // no runtime for them; only the new-skill notice below may open one, for
+    // a single control round trip.
     let virtual_routing = if global.domains.values().any(|e| e.is_virtual()) {
         // Owned copies: the future moves onto the runtime worker thread. The
         // raw --config override rides along so it bypasses the daemon just like
@@ -6798,6 +6799,31 @@ fn run_prompt(
     if let Some(block) = &update_block {
         block.printed();
     }
+    // The new-skill notice: one line per skill that appeared in a domain
+    // this machine's decision serves, once per harness. Asked last, after
+    // the routing is out, so no later failure can record a skill as seen
+    // that was never said. The listing comes from a daemon that is already
+    // running (one control round trip within `SKILL_SIGHTINGS_WAIT`, no
+    // takeover, no spawn, no index opened here, no skill file read);
+    // without one, on a timeout or on any error nothing is said and nothing
+    // is recorded as seen, so a later session catches up. A configuration
+    // override or a database flag names another store than the daemon's,
+    // so it skips the notice too.
+    if let Some(kind) = harness
+        .as_deref()
+        .and_then(crystalline_core::harness::HarnessKind::from_id)
+        && config_path.is_none()
+        && db.is_none()
+        && let Some(sightings) = on_runtime_value_current_thread(|| {
+            crystalline_service::skill_sightings(SKILL_SIGHTINGS_WAIT)
+        })
+        .unwrap_or_default()
+        && let Ok(seen_path) = crystalline_core::provision::seen_skills_path()
+    {
+        reconcile_notices.extend(crystalline_core::provision::new_skill_notices(
+            &seen_path, kind, &sightings,
+        ));
+    }
     for note in &reconcile_notices {
         eprintln!("{note}");
     }
@@ -6855,6 +6881,10 @@ fn rendered(
 /// How long session start waits for a running daemon's fresh routing before
 /// it prints the cached part instead (spec A8 (e)).
 const SESSION_ROUTING_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// How long session start waits for a running daemon's skill sightings
+/// before it says no new-skill notice this time.
+const SKILL_SIGHTINGS_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
 
 /// How long the daemon may wait for its sources inside
 /// [`SESSION_ROUTING_WAIT`], so its answer, stale lines and all, arrives

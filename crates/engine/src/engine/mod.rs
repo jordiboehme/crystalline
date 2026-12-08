@@ -9722,6 +9722,8 @@ mod content_frontmatter;
 mod context;
 mod contradictions;
 pub use contradictions::run_contradiction_worker;
+mod decisions;
+pub use decisions::AGENT_DECIDES_NOTHING;
 mod delete;
 mod disclosure;
 mod doc_file;
@@ -10512,9 +10514,7 @@ pub fn set_domain_provision(
         });
     };
     if entry.is_virtual() {
-        return Err(EngineError::Invalid(format!(
-            "domain '{name}' is virtual; virtual domains have no files to provision, so no decision was recorded"
-        )));
+        return Err(virtual_decision_refusal(name));
     }
     let outcome = crystalline_core::provision::change_selection(
         name,
@@ -10529,6 +10529,16 @@ pub fn set_domain_provision(
     Ok(outcome)
 }
 
+/// The refusal of a decision about the virtual domain `name`: it has no
+/// filesystem root to ship artifacts from, so no decision is recorded. One
+/// sentence for every holder, so a member and the machine are refused alike.
+#[doc(hidden)]
+pub fn virtual_decision_refusal(name: &str) -> EngineError {
+    EngineError::Invalid(format!(
+        "domain '{name}' is virtual; virtual domains have no files to provision, so no decision was recorded"
+    ))
+}
+
 /// Add what a decision did to an apply report: the top-level `decided`
 /// object (`{"domain", "decision", "selection"}`, `selection` as in the
 /// status report), the notes
@@ -10540,12 +10550,32 @@ pub fn set_domain_provision(
 /// their answers cannot diverge.
 #[doc(hidden)]
 pub fn decorate_decided(value: &mut Value, domain: &str, outcome: &SelectionOutcome) {
+    decorate_decision(value, domain, outcome, DecisionStore::ConfigYaml);
+}
+
+/// Where a decision was written, which decides whether the notice about
+/// older versions applies: it is about `config.yaml` alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DecisionStore {
+    /// This machine's `config.yaml`.
+    ConfigYaml,
+    /// An account's own rows on this server, which no older binary reads.
+    Account,
+}
+
+/// [`decorate_decided`] for a decision kept in `store`.
+pub(crate) fn decorate_decision(
+    value: &mut Value,
+    domain: &str,
+    outcome: &SelectionOutcome,
+    store: DecisionStore,
+) {
     let mut notices: Vec<Value> = outcome
         .notes
         .iter()
         .map(|note| Value::String(decision_note(domain, note)))
         .collect();
-    if outcome.writes_map() {
+    if store == DecisionStore::ConfigYaml && outcome.writes_map() {
         notices.push(Value::String(older_versions_notice(domain)));
     }
     let Value::Object(map) = value else {

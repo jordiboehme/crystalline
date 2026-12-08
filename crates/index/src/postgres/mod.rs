@@ -1628,6 +1628,12 @@ pub const CITED_ENGRAM_SQL: &str = "SELECT permalink, title, status, sha256, mti
 pub const HAS_ENGRAM_ROWS_SQL: &str =
     "SELECT 1 FROM engram WHERE domain_id=$1 AND actor = '' LIMIT 1";
 
+/// Whether a domain holds a base engram of one type, behind
+/// [`ReadStore::has_engram_of_type`]: stopped at the first row.
+#[doc(hidden)]
+pub const HAS_ENGRAM_OF_TYPE_SQL: &str = "SELECT 1 FROM engram e JOIN domain d ON d.id=e.domain_id \
+     WHERE d.name=$1 AND e.actor = '' AND e.engram_type=$2 LIMIT 1";
+
 /// The reflection rows without their text, behind
 /// [`ReadStore::list_reflection_stamps`]; the method sorts them by path.
 #[doc(hidden)]
@@ -2147,6 +2153,20 @@ impl ReadStore for PostgresStore {
             conn.as_mut(),
             HAS_ENGRAM_ROWS_SQL,
             vec![Param::Int(domain.0)],
+        )
+        .await?;
+        Ok(!rows.is_empty())
+    }
+
+    async fn has_engram_of_type(&self, domain: &str, engram_type: &str) -> Result<bool> {
+        let mut conn = self.acquire().await?;
+        let rows = query_all(
+            conn.as_mut(),
+            HAS_ENGRAM_OF_TYPE_SQL,
+            vec![
+                Param::Text(domain.to_string()),
+                Param::Text(engram_type.to_string()),
+            ],
         )
         .await?;
         Ok(!rows.is_empty())

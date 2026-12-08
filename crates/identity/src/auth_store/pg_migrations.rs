@@ -19,6 +19,10 @@
 //! v3 (0.35.0) adds the invite links. Going back to a binary that knows
 //! only v2 needs the ledger row for v3 and the `invites` table dropped by
 //! hand, for the same reason.
+//!
+//! v4 (0.38.0) adds `account_provision`, the provisioning decisions of the
+//! accounts. Going back to a binary that knows only v3 needs the ledger row
+//! for v4 and the table dropped by hand.
 
 use crystalline_index::postgres::{Migration, MigrationSet};
 
@@ -46,6 +50,11 @@ const AUTH_STEPS: &[Migration] = &[
         label: "invites",
         sql: AUTH_V3,
     },
+    Migration {
+        version: 4,
+        label: "account provisioning decisions",
+        sql: AUTH_V4,
+    },
 ];
 
 /// The tables [`AUTH_MIGRATIONS`] creates, its ledger left out. They share
@@ -71,6 +80,7 @@ pub const AUTH_TABLES: &[&str] = &[
     "agents",
     "agent_tokens",
     "invites",
+    "account_provision",
 ];
 
 const AUTH_V1: &str = r#"
@@ -262,4 +272,13 @@ CREATE TABLE IF NOT EXISTS invites (
     revoked_at BIGINT
 );
 CREATE INDEX IF NOT EXISTS invites_created_by ON invites (created_by);
+"#;
+
+const AUTH_V4: &str = r#"
+CREATE TABLE IF NOT EXISTS account_provision (
+    account TEXT COLLATE "C" NOT NULL,
+    domain TEXT COLLATE "C" NOT NULL,
+    decision TEXT COLLATE "C" NOT NULL,
+    PRIMARY KEY (account, domain)
+);
 "#;

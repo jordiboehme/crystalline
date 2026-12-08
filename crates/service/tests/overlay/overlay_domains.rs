@@ -11182,12 +11182,20 @@ async fn a_review_fold_of_a_skill_engram_is_announced() {
 async fn a_draft_skill_is_served_to_its_author_only() {
     let f = build_fixture_deciding(MANIFEST, true, true, None, false, false, true).await;
     // The author is an admin, who keeps the config.yaml decision; the other
-    // reader is a plain account.
+    // reader is a plain account, who goes by his own decision and holds the
+    // machine's, so what he is not served is the draft.
     let author = Scope::User {
         account: "alice".to_string(),
         admin: true,
     };
     let other = account("bob");
+    crate::support::accounts_deciding(
+        &f.engine,
+        &f.root.join("web-auth.db"),
+        &["bob"],
+        &[("team", crystalline_core::config::Provision::all())],
+    )
+    .await;
     assert!(
         f.engine.hidden_for(&other).await.unwrap().is_empty(),
         "bob reads the team domain, so what he is not served is the draft"
