@@ -194,6 +194,18 @@ fn every_domain_walk_asks_the_layout() {
         // verify's M012: whatever the layout would call each one, any file
         // there is the finding.
         ("core/src/verify/team.rs", "reflection_files"),
+        // Walks the folders the MANIFEST's Provisioning section declares, for
+        // verify's K008: the layout prunes those folders from the domain, so
+        // it cannot say what lies there, and a skill engram there is the
+        // finding.
+        (
+            "core/src/verify/skill_rules.rs",
+            "check_provisioned_folders",
+        ),
+        // Counts and sizes every visible file of one skill folder under
+        // `assets/skills/`, for verify's K005: the skill limits count every
+        // file the skill ships, whatever the layout would call it.
+        ("core/src/verify/skill_rules.rs", "folder_size"),
         // A `#[cfg(test)]` unit test of the walk error a missing folder gives.
         (
             "remote/src/changes.rs",
