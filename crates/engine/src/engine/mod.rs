@@ -1656,9 +1656,16 @@ fn granted_draft_json(domain: &str, owner: &str, draft: &GrantedDraft) -> Result
     // Handed back as LF, with the checksum of the row as it is held.
     let content = crystalline_core::to_lf(&draft.content);
     let engram = parse_engram(&content).map_err(|e| EngineError::Invalid(e.to_string()))?;
+    // A relative link that lands under `assets/` names a file, as on the read
+    // path.
+    let edge = |target: &crystalline_core::LinkTarget| {
+        target.form != crystalline_core::LinkForm::Relative
+            || !crystalline_core::attachment::link_lands_in_assets(&draft.path, &target.target)
+    };
     let relations: Vec<Value> = engram
         .relations
         .iter()
+        .filter(|r| edge(&r.target))
         .map(|r| {
             json!({
                 "line": r.line,
@@ -1671,6 +1678,7 @@ fn granted_draft_json(domain: &str, owner: &str, draft: &GrantedDraft) -> Result
     let links: Vec<Value> = engram
         .links
         .iter()
+        .filter(|l| edge(&l.target))
         .map(|l| json!({ "line": l.line, "target": l.target, "resolved": false }))
         .collect();
     let title = if engram.frontmatter.title.is_empty() {

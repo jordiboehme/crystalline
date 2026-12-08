@@ -2078,3 +2078,62 @@ fn verify_reports_skill_rules_with_their_paths() {
     );
     assert_eq!(report.exit_code(), 1, "K008 is an error");
 }
+
+/// A skill's files linked from the domain root (`assets/skills/...`), as the
+/// capture skill teaches, from an engram in a subfolder: the files are
+/// there, so neither `L001` nor `L007` fires.
+#[test]
+fn a_root_relative_link_to_a_skill_file_from_a_subfolder_is_sound() {
+    let body = "Run [check](assets/skills/n/run.sh) and read [guide](assets/skills/n/references/guide.md).";
+    let found = rule_messages(
+        &[
+            "assets/skills/n/run.sh",
+            "assets/skills/n/references/guide.md",
+        ],
+        "agent-skills/n.md",
+        body,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A link that climbs into a folder named `assets` below the domain root
+/// names an engram there, not an attachment: it is checked as a note link.
+#[test]
+fn a_climbing_link_into_a_nested_assets_folder_is_a_note_link() {
+    let body = "See [x](../assets/x.md).";
+    let found = rule_messages(&[], "notes/sub/a.md", body);
+    assert_eq!(found, vec!["L001 Warning broken link to `../assets/x.md`"]);
+}
+
+/// A wikilink spelled as a file under `assets/` never resolves; its `L001`
+/// says to link the file with a relative markdown link.
+#[test]
+fn a_wikilink_to_an_asset_path_names_the_markdown_link_form() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("plant");
+    write(&root, "MANIFEST.md", CLEAN_MANIFEST);
+    write(&root, "assets/skills/n/run.sh", "echo\n");
+    write(
+        &root,
+        "agent-skills/n.md",
+        "---\ntype: engram\ntitle: Pump\npermalink: pump\ntags:\n- plant\nstatus: current\nrecorded_at: 2026-01-01\ntimestamp: 2026-01-01T00:00:00+00:00\n---\n\n# Pump\n\nRun [[assets/skills/n/run.sh]] and see [[Nothing Here]].\n\nA second paragraph of prose, so the body clears the minimum line count.\n",
+    );
+    let report = verify::verify_paths([root.as_path()], &VerifyOptions::default()).unwrap();
+    let l001: Vec<_> = report.issues.iter().filter(|i| i.rule == "L001").collect();
+    assert_eq!(l001.len(), 2, "{l001:#?}");
+    let on_asset = l001
+        .iter()
+        .find(|i| i.message.contains("assets/skills/n/run.sh"))
+        .expect("the asset wikilink");
+    assert_eq!(
+        on_asset.fix.as_deref(),
+        Some(
+            "link a file with a relative markdown link, such as [assets/skills/n/run.sh](assets/skills/n/run.sh), never with a wikilink"
+        )
+    );
+    let other = l001
+        .iter()
+        .find(|i| i.message.contains("Nothing Here"))
+        .expect("the plain wikilink");
+    assert_eq!(other.fix, None);
+}

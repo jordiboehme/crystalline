@@ -1430,8 +1430,14 @@ impl Engine {
         for target in targets {
             match target.form {
                 LinkForm::Relative => {
+                    // A link into `assets/` names a file, which the move
+                    // carries by its own rules: it stays as written.
                     if out.relative.contains_key(&target.target)
                         || out.stranded.iter().any(|s| s == &target.target)
+                        || crystalline_core::attachment::link_lands_in_assets(
+                            src_path,
+                            &target.target,
+                        )
                     {
                         continue;
                     }

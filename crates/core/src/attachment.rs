@@ -91,22 +91,33 @@ fn is_markdown_name(name: &str) -> bool {
         && name[name.len() - 3..].eq_ignore_ascii_case(".md")
 }
 
-/// Whether a relative link target lands under the reserved `assets/`
-/// folder: its first segment after any leading `.` and `..` segments is
-/// `assets`, in any case. An engram never lives there, so a markdown file a
-/// link like this names is a file, never a note.
-pub(crate) fn points_into_assets(target: &str) -> bool {
+/// Whether a relative link target is written from the domain root into
+/// the reserved `assets/` folder: after any leading `./` segments, its first
+/// segment is `assets`, in any case (`assets/x.md`, `./Assets/x.md`). That
+/// is how attachments are linked from any folder, so such a link is a file
+/// link, never a note link, whatever folder the engram is in. A target that
+/// climbs (`../assets/x.md`) is not judged here: where it lands depends on
+/// the engram's folder ([`link_lands_in_assets`]).
+pub(crate) fn root_relative_into_assets(target: &str) -> bool {
     let mut rest = target;
-    loop {
-        if let Some(after) = rest.strip_prefix("./") {
-            rest = after;
-        } else if let Some(after) = rest.strip_prefix("../") {
-            rest = after;
-        } else {
-            break;
-        }
+    while let Some(after) = rest.strip_prefix("./") {
+        rest = after;
     }
     is_under_assets(rest)
+}
+
+/// Whether a relative link target in the engram at the domain-relative
+/// `from_path` names a file under the reserved `assets/` folder: written
+/// from the domain root ([`root_relative_into_assets`]), or landing there
+/// once resolved against the engram's folder (`../assets/x.md` from
+/// `notes/a.md`). An engram never lives there, so a markdown file such a
+/// link names is a file, never a note. A link that climbs into a folder
+/// named `assets` further down (`../assets/x.md` from `notes/sub/a.md`,
+/// which lands on `notes/assets/x.md`) names an engram like any other.
+pub fn link_lands_in_assets(from_path: &str, target: &str) -> bool {
+    root_relative_into_assets(target)
+        || crate::reflection::links::resolve_in_domain(from_path, target)
+            .is_some_and(|landed| is_under_assets(&landed))
 }
 
 /// Whether a mime is read and served as text rather than as bytes: every
@@ -804,12 +815,24 @@ mod tests {
     }
 
     #[test]
-    fn a_link_into_assets_is_found_past_leading_dot_segments() {
-        assert!(points_into_assets("assets/skills/n/a.md"));
-        assert!(points_into_assets("../assets/skills/n/a.md"));
-        assert!(points_into_assets("./../../Assets/x.md"));
-        assert!(!points_into_assets("notes/assets/x.md"));
-        assert!(!points_into_assets("../notes/x.md"));
+    fn a_link_into_assets_is_read_from_the_root_or_resolved_from_the_engram() {
+        // Written from the root: a file link from any folder.
+        assert!(root_relative_into_assets("assets/skills/n/a.md"));
+        assert!(root_relative_into_assets("./Assets/x.md"));
+        assert!(!root_relative_into_assets("../assets/skills/n/a.md"));
+        assert!(!root_relative_into_assets("notes/assets/x.md"));
+        assert!(link_lands_in_assets("notes/sub/a.md", "assets/x.md"));
+        // Climbing: decided by where it lands.
+        assert!(link_lands_in_assets(
+            "agent-skills/n.md",
+            "../assets/skills/n/a.md"
+        ));
+        assert!(!link_lands_in_assets("a/b.md", "./../../Assets/x.md"));
+        assert!(link_lands_in_assets("a/b/c.md", "./../../Assets/x.md"));
+        assert!(!link_lands_in_assets("notes/sub/a.md", "../assets/x.md"));
+        assert!(!link_lands_in_assets("notes/a.md", "assets-old/x.md"));
+        assert!(!link_lands_in_assets("a.md", "notes/assets/x.md"));
+        assert!(!link_lands_in_assets("notes/a.md", "../notes/x.md"));
     }
 
     #[test]

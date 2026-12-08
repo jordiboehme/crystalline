@@ -897,9 +897,16 @@ impl EngramRecord {
                 context: o.context.clone(),
             })
             .collect();
+        // A relative link that lands under `assets/` names a file, never an
+        // engram: it is no edge.
+        let edge = |t: &crystalline_core::LinkTarget| {
+            t.form != crystalline_core::LinkForm::Relative
+                || !crystalline_core::attachment::link_lands_in_assets(path, &t.target)
+        };
         let relations = engram
             .relations
             .iter()
+            .filter(|r| edge(&r.target))
             .map(|r| RelationRecord {
                 line: r.line,
                 rel_type: r.rel_type.clone(),
@@ -913,6 +920,7 @@ impl EngramRecord {
         let links = engram
             .links
             .iter()
+            .filter(|l| edge(&l.target))
             .map(|l| LinkRecord {
                 line: l.line,
                 to_target: l.target.stored_target(path),
@@ -4633,6 +4641,34 @@ mod meta_value_tests {
 #[cfg(test)]
 mod tests {
     use super::{ChunkModelCount, ChunkTable, CoverageGroup, EmbeddingCoverage};
+
+    /// A relative link lands where the engram's folder puts it: one that
+    /// lands under the domain's `assets/` names a file and is no edge, one
+    /// that climbs into a folder named `assets` further down is an edge to
+    /// the engram there.
+    #[test]
+    fn a_relative_link_into_assets_is_no_edge_but_one_into_a_nested_assets_folder_is() {
+        let engram = crystalline_core::parse_engram(
+            "---\ntype: engram\ntitle: A\n---\n\nSee [g](../assets/skills/n/g.md), \
+             [x](../assets/x.md) and [r](assets/skills/n/r.md).\n\n\
+             - part_of [up](../assets/up.md)\n",
+        )
+        .unwrap();
+        let stamp = super::FileStamp {
+            mtime: 0,
+            size: 0,
+            sha256: String::new(),
+        };
+        let in_skills =
+            super::EngramRecord::from_engram(&engram, "agent-skills/a.md", stamp.clone());
+        assert!(in_skills.links.is_empty(), "{:?}", in_skills.links);
+        assert!(in_skills.relations.is_empty(), "{:?}", in_skills.relations);
+
+        let nested = super::EngramRecord::from_engram(&engram, "notes/sub/a.md", stamp);
+        let targets: Vec<&str> = nested.links.iter().map(|l| l.to_target.as_str()).collect();
+        assert_eq!(targets, ["notes/assets/skills/n/g.md", "notes/assets/x.md"]);
+        assert_eq!(nested.relations[0].to_target, "notes/assets/up.md");
+    }
 
     /// Whatever holds the writer can hand it to code that only reads: the
     /// split costs no call site a second store.

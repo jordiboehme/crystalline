@@ -77,12 +77,18 @@ pub(crate) fn check(
             t.form == LinkForm::Relative || (t.domain.is_none() && paths.contains(&t.target))
         };
 
+        // A relative link that lands under `assets/` names a file, which is
+        // `L007`'s to judge.
         for (target, line) in engram
             .links
             .iter()
             .map(|l| (&l.target, l.line))
             .chain(engram.relations.iter().map(|r| (&r.target, r.line)))
             .filter(|(t, _)| by_path(t))
+            .filter(|(t, _)| {
+                t.form != LinkForm::Relative
+                    || !crate::attachment::link_lands_in_assets(&own_path, &t.target)
+            })
         {
             check_relative(file, target, line, &own_path, &paths, sink);
         }
@@ -314,6 +320,17 @@ fn check_target(
                 }
                 found.sort_unstable();
             }
+            // A wikilink spelled as a file under `assets/` never resolves:
+            // files are linked with a relative markdown link.
+            let fix = (target.form == LinkForm::Wiki
+                && target.domain.is_none()
+                && crate::attachment::is_under_assets(&target.target))
+            .then(|| {
+                format!(
+                    "link a file with a relative markdown link, such as [{0}]({0}), never with a wikilink",
+                    target.target
+                )
+            });
             // Quoted with its fragment, as it is written.
             sink.emit(
                 &file.path,
@@ -321,7 +338,7 @@ fn check_target(
                 "L001",
                 Severity::Warning,
                 broken_bare_message(&target.written(), &found),
-                None,
+                fix,
             );
         }
         Resolution::CrossDomainUnresolved {
@@ -452,9 +469,12 @@ fn check_crystalline_urls(
 /// link (`.md`) is L001's, a URL, `crystalline://` link, mail link, absolute
 /// path and bare `#anchor` are not files of this domain, and a destination
 /// with a `?query` is a request rather than a path, so none of them is
-/// judged here. The path is resolved against the engram's folder and looked
-/// up under the domain root only: one that climbs out of the domain is
-/// reported without ever being read.
+/// judged here; a `.md` link that lands under `assets/` is a file and is
+/// judged here. A path written from the root into `assets/` is looked up
+/// there first, as attachments are linked from any folder; otherwise the
+/// path is resolved against the engram's folder and looked up under the
+/// domain root only: one that climbs out of the domain is reported without
+/// ever being read.
 fn check_file_links(
     domain: &Domain,
     file: &ScannedFile,
@@ -484,13 +504,21 @@ fn check_file_links(
                 || !is_relative(&path)
                 || path.contains('?')
                 || (path.to_ascii_lowercase().ends_with(".md")
-                    && !crate::attachment::points_into_assets(&path))
+                    && !crate::attachment::link_lands_in_assets(own_path, &path))
                 || seen.contains(&path)
             {
                 continue;
             }
-            let present = resolve_in_domain(own_path, &path)
+            // An attachment is linked from the domain root (`assets/...`)
+            // from any folder, as the index reads it; any other path is
+            // resolved against the engram's folder.
+            let rooted = crate::attachment::root_relative_into_assets(&path)
+                .then(|| resolve_in_domain("", &path))
+                .flatten()
                 .is_some_and(|landed| domain.root.join(landed).exists());
+            let present = rooted
+                || resolve_in_domain(own_path, &path)
+                    .is_some_and(|landed| domain.root.join(landed).exists());
             if !present {
                 sink.emit(
                     &file.path,
