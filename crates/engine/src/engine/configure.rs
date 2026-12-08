@@ -1,4 +1,5 @@
 use super::*;
+use crate::scope::DecisionHolder;
 
 impl Engine {
     // --- configure -------------------------------------------------------------
@@ -596,6 +597,15 @@ impl Engine {
     /// receipt (`crystalline install`'s own memory of which harnesses are
     /// onboarded), never a caller-supplied list: provisioning targets every
     /// harness this machine has actually wired up.
+    ///
+    /// The decision goes to the store of whoever holds it
+    /// ([`Engine::decision_holder`]). The machine's own callers, the open tier
+    /// and an admin write `config.yaml` and reconcile as described above. A
+    /// member's decision is kept on their own account and nothing is written
+    /// to `config.yaml` or installed on this machine; their `Status` reports
+    /// their own decisions and no harness. An agent never changes a decision
+    /// (`EngineError::Forbidden`), and neither does a caller no decision
+    /// applies to.
     pub async fn provision(
         &self,
         action: &ProvisionAction,
@@ -640,6 +650,10 @@ impl Engine {
         // computing the harness rows over a config the caller may not see,
         // which trades a count nobody acts on for the disclosure this closes.
         let hidden = self.hidden_for(scope).await?;
+        // Whose decision this caller goes by: the machine's `config.yaml`, an
+        // account's own rows, or nobody's. `Apply` reconciles this machine and
+        // ignores it.
+        let holder = self.decision_holder(scope).await?;
         let install_receipt = crystalline_core::provision::install_receipt_path()
             .map_err(|e| EngineError::Internal(e.to_string()))?;
         let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
@@ -653,6 +667,10 @@ impl Engine {
             .collect();
 
         match action {
+            ProvisionAction::Status if holder != DecisionHolder::Machine => {
+                self.provision_status_for(&holder, &hidden, &receipt_path, &env_domains)
+                    .await
+            }
             ProvisionAction::Status => {
                 let mut config = self.config.read().unwrap().clone();
                 // The whole of the scoping for this arm: `provision::status`
@@ -676,11 +694,24 @@ impl Engine {
             | ProvisionAction::Deny { .. }
             | ProvisionAction::Take { .. }
             | ProvisionAction::Skip { .. } => {
+                // An agent never changes a decision, not even one an admin
+                // made and that goes by `config.yaml`: refused by its scope
+                // before its holder is looked at.
+                if let Some(refusal) = Self::decision_refusal(scope, &holder) {
+                    return Err(refusal);
+                }
                 let (domain, change, names) = action
                     .decision()
                     .expect("every decision arm names a domain");
                 if frozen {
                     return Err(EngineError::ReadOnly);
+                }
+                // A member's decision goes to their own rows: no
+                // `config.yaml` write and nothing installed on this machine.
+                if let DecisionHolder::Account(account) = &holder {
+                    return self
+                        .provision_for_account(action, scope, account, &hidden)
+                        .await;
                 }
                 // Deciding about a domain is a way of asking whether it exists,
                 // so the name is checked before anything can describe the
@@ -707,7 +738,10 @@ impl Engine {
                 // file-config lock below is one every reader waits on. Only
                 // after the scope and env checks, so a domain this caller may
                 // not see is never listed.
-                let listing = decision_listing(domain, Some(&entry), change);
+                // Skill engrams included, so a take or skip can name one.
+                let listing = self
+                    .decision_listing_with_engrams(domain, &entry, change, scope, &hidden)
+                    .await?;
                 // Take the file-config write lock first, the same discipline
                 // `configure`'s Set uses: serialize against a concurrent
                 // decision, mutate a clone, persist, then swap both configs

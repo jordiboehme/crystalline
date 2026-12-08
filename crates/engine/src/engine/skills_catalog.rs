@@ -358,9 +358,10 @@ impl Engine {
     /// engram's delete or move, and of a skill file upload or delete under
     /// `assets/skills/`. A review fold announces through its sync. Every
     /// other committed change that can move a skill reaches it through the
-    /// skill watch ([`Engine::watch_skill_changes`]). Part 3 calls it after
-    /// a decision change in the auth store. See the module doc for what it
-    /// does not see.
+    /// skill watch ([`Engine::watch_skill_changes`]). A decision kept on an
+    /// account is announced by the `provision` write that records it; a row
+    /// changed in the auth store any other way is not. See the module doc for
+    /// what it does not see.
     pub async fn announce_skills_changed(&self) {
         let subscribers = self.list_subscribers();
         if !subscribers.has_scoped() {

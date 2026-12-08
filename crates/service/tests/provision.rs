@@ -1827,3 +1827,367 @@ async fn a_subscribed_members_list_follows_their_own_decision() {
     assert_eq!(member.resources(), 1, "nothing moved since");
     sandbox.finish();
 }
+
+// --- a decision goes to the store of whoever holds it ------------------------
+
+/// Write the engine's config to the sandbox's config path, so
+/// `Sandbox::saved_decision` reads what is on disk and a test can tell an
+/// untouched file from a written one.
+fn save_config(sandbox: &Sandbox, engine: &Engine) {
+    crystalline_core::config::save_yaml(&sandbox.config_path, &engine.config()).unwrap();
+}
+
+/// The `decision` a status report gives `domain`.
+fn status_decision(report: &serde_json::Value, domain: &str) -> String {
+    report["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["domain"] == domain)
+        .unwrap_or_else(|| panic!("no {domain} in {report}"))["decision"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_decision_writes_no_config_and_installs_nothing_on_this_machine() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, None).await;
+    save_config(&sandbox, &engine);
+    let (auth, _access) = accounts(&sandbox, &engine).await;
+    let sink = Arc::new(CountingSink::default());
+    let _s = engine
+        .register_list_sink(sink.clone(), user("ada", false))
+        .await;
+
+    let report = engine
+        .provision(&allow("harbor"), &user("ada", false))
+        .await
+        .unwrap();
+    assert_eq!(report["decided"]["decision"], "allowed", "{report}");
+    assert_eq!(report["harnesses"], serde_json::json!([]), "{report}");
+    assert_eq!(report["pending"], serde_json::json!([]), "{report}");
+    assert!(
+        notices(&report).contains(
+            &"Your decision on `harbor` is kept on your account `ada` on this server. It decides which of its skills this server gives you. Nothing is installed on this machine."
+                .to_string()
+        ),
+        "{report}"
+    );
+    assert_eq!(sandbox.saved_decision(), None, "config.yaml is untouched");
+    assert!(!sandbox.installed("skills/tide-tables/SKILL.md"));
+    assert_eq!(
+        auth.account_provision("ada", "harbor").await.unwrap(),
+        Some(Provision::all())
+    );
+    assert_eq!(sink.resources(), 1, "ada's list moved and she is told");
+
+    // A pick written as a map is kept on the account, so the notice about
+    // older versions reading config.yaml does not apply.
+    let report = engine
+        .provision(
+            &take("harbor", &["skills/storm-charts"]),
+            &user("ada", false),
+        )
+        .await
+        .unwrap();
+    assert!(!has_older_versions_notice(&report), "{report}");
+    assert!(
+        notices(&report).iter().all(|n| !n.contains("config.yaml")),
+        "{report}"
+    );
+    assert_eq!(sandbox.saved_decision(), None);
+    assert!(!sandbox.installed("skills/storm-charts/SKILL.md"));
+    sandbox.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_decision_writes_config_yaml_like_the_cli() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, None).await;
+    save_config(&sandbox, &engine);
+    let (auth, _access) = accounts(&sandbox, &engine).await;
+
+    engine
+        .provision(&allow("harbor"), &user("boss", true))
+        .await
+        .unwrap();
+    assert_eq!(sandbox.saved_decision(), Some(Provision::all()));
+    assert!(auth.account_provisions("boss").await.unwrap().is_empty());
+    assert!(sandbox.installed("skills/tide-tables/SKILL.md"));
+    sandbox.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn take_and_skip_name_skill_engrams_for_both_holders() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, None).await;
+    write_knot_tying(&engine).await;
+    let (auth, _access) = accounts(&sandbox, &engine).await;
+
+    for scope in [Scope::Unrestricted, user("ada", false)] {
+        engine
+            .provision(&take("harbor", &["skills/knot-tying"]), &scope)
+            .await
+            .unwrap_or_else(|e| panic!("{scope:?}: {e}"));
+        engine
+            .provision(&skip("harbor", &["skills/knot-tying"]), &scope)
+            .await
+            .unwrap_or_else(|e| panic!("{scope:?}: {e}"));
+        let err = engine
+            .provision(&take("harbor", &["skills/knot-tyng"]), &scope)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Invalid(_)), "{scope:?}: {err}");
+        let message = err.to_string();
+        assert!(
+            message.contains("does not ship `skills/knot-tyng`"),
+            "{message}"
+        );
+        assert!(message.contains("`skills/knot-tying`"), "{message}");
+    }
+    // Both picks landed where their holder keeps them, and came out alike.
+    let machine = sandbox.saved_decision();
+    assert!(machine.is_some());
+    assert_eq!(
+        auth.account_provision("ada", "harbor").await.unwrap(),
+        machine
+    );
+    sandbox.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn account_status_reports_the_accounts_decisions_and_no_harnesses() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, Some(Provision::all())).await;
+    let (_auth, _access) = accounts(&sandbox, &engine).await;
+
+    let status = engine
+        .provision(&ProvisionAction::Status, &user("ada", false))
+        .await
+        .unwrap();
+    assert_eq!(status_decision(&status, "harbor"), "undecided", "{status}");
+    assert_eq!(status["harnesses"], serde_json::json!([]), "{status}");
+
+    engine
+        .provision(&deny("harbor"), &user("ada", false))
+        .await
+        .unwrap();
+    let status = engine
+        .provision(&ProvisionAction::Status, &user("ada", false))
+        .await
+        .unwrap();
+    assert_eq!(status_decision(&status, "harbor"), "denied", "{status}");
+
+    for scope in [Scope::Unrestricted, user("boss", true)] {
+        let status = engine
+            .provision(&ProvisionAction::Status, &scope)
+            .await
+            .unwrap();
+        assert_eq!(
+            status_decision(&status, "harbor"),
+            "allowed",
+            "{scope:?}: {status}"
+        );
+        assert_eq!(
+            status["harnesses"].as_array().unwrap().len(),
+            1,
+            "{scope:?}: {status}"
+        );
+    }
+    sandbox.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_never_changes_a_decision() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, None).await;
+    save_config(&sandbox, &engine);
+    let (auth, _access) = accounts(&sandbox, &engine).await;
+    for (name, by) in [("helper", "boss"), ("aide", "ada")] {
+        auth.add_agent(
+            name,
+            None,
+            crystalline_service::rest::AgentLoops::Both,
+            by,
+            "",
+            86_400,
+        )
+        .await
+        .unwrap();
+    }
+    for name in ["helper", "aide"] {
+        for action in [
+            allow("harbor"),
+            deny("harbor"),
+            take("harbor", &["skills/storm-charts"]),
+            skip("harbor", &["skills/tide-tables"]),
+        ] {
+            let err = engine.provision(&action, &agent(name)).await.unwrap_err();
+            match err {
+                EngineError::Forbidden(message) => assert_eq!(
+                    message,
+                    "An agent uses its owner's provisioning decision and cannot change it. Its owner decides with provision allow, deny, take or skip."
+                ),
+                other => panic!("{name} {action:?}: {other}"),
+            }
+        }
+    }
+    assert_eq!(sandbox.saved_decision(), None);
+    assert!(auth.account_provisions("boss").await.unwrap().is_empty());
+    assert!(auth.account_provisions("ada").await.unwrap().is_empty());
+    sandbox.finish();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_decision_on_a_virtual_or_hidden_domain_is_refused_like_the_machines() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let vault_dir = sandbox.work.path().join("kb-vault");
+    std::fs::create_dir_all(&vault_dir).unwrap();
+    let mut cfg = config_with_harbor(&sandbox.harbor_dir);
+    cfg.domains
+        .insert("notes".to_string(), DomainEntry::virtual_domain());
+    cfg.domains
+        .insert("vault".to_string(), DomainEntry::file(&vault_dir));
+    let engine = engine_at(&sandbox.config_path, cfg, false).await;
+    let (auth, _access) = accounts(&sandbox, &engine).await;
+    auth.set_domain_visibility("vault", true, "boss")
+        .await
+        .unwrap();
+
+    let machine = engine
+        .provision(&allow("notes"), &Scope::Unrestricted)
+        .await
+        .unwrap_err();
+    let member = engine
+        .provision(&allow("notes"), &user("ada", false))
+        .await
+        .unwrap_err();
+    assert!(matches!(member, EngineError::Invalid(_)), "{member}");
+    assert_eq!(member.to_string(), machine.to_string());
+
+    let hidden = engine
+        .provision(&allow("vault"), &user("ada", false))
+        .await
+        .unwrap_err()
+        .to_string();
+    let unknown = engine
+        .provision(&allow("nowhere"), &user("ada", false))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(hidden.replace("vault", "nowhere"), unknown);
+    assert!(!unknown.contains("vault"), "{unknown}");
+    assert!(auth.account_provisions("ada").await.unwrap().is_empty());
+    sandbox.finish();
+}
+
+/// The listing a take or skip checks against names the same skill engrams
+/// serving lists, with the author's optional mark.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_skill_engram_listing_names_what_serving_lists() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, None).await;
+    write_knot_tying(&engine).await;
+
+    let listing = engine
+        .skill_engram_listing("harbor", &Scope::Unrestricted)
+        .await
+        .unwrap();
+    let keys: Vec<&str> = listing.iter().map(|row| row.key.as_str()).collect();
+    let served: Vec<String> = engine
+        .all_domain_skills(&Scope::Unrestricted)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|s| {
+            matches!(
+                s.origin,
+                crystalline_core::served_skill::SkillOrigin::Engram { .. }
+            )
+        })
+        .map(|s| s.provision_key())
+        .collect();
+    assert_eq!(keys, served);
+    assert_eq!(keys, vec!["skills/knot-tying"]);
+    assert_eq!(listing[0].name, "knot-tying");
+    assert!(listing[0].optional);
+    assert_eq!(
+        listing[0].kind,
+        crystalline_core::manifest::ArtifactType::Skills
+    );
+    assert!(
+        engine
+            .skill_engram_listing("nowhere", &Scope::Unrestricted)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    sandbox.finish();
+}
+
+/// `provision` has something to offer when a domain declares provisioning or
+/// holds a skill engram.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provisioning_is_offered_for_a_skill_engram_alone() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let plain = sandbox.work.path().join("kb-plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(
+        plain.join("MANIFEST.md"),
+        "---\ntype: manifest\ntitle: plain\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# plain\n\n## Scope\n\n- Plain knowledge\n\n## When to Use\n\n- Always\n",
+    )
+    .unwrap();
+    let mut cfg = GlobalConfig::default();
+    cfg.domains
+        .insert("plain".to_string(), DomainEntry::file(&plain));
+    let engine = engine_at(&sandbox.config_path, cfg, false).await;
+    engine.sync(None).await.unwrap();
+    assert!(!engine.provisioning_declared());
+    assert!(!engine.provisioning_offered().await);
+
+    std::fs::create_dir_all(plain.join("agent-skills")).unwrap();
+    std::fs::write(
+        plain.join("agent-skills/knot-tying.md"),
+        "---\ntype: skill\ntitle: Knot tying\npermalink: agent-skills/knot-tying\ntags:\n- plain\nstatus: stable\nrecorded_at: 2026-12-01\nname: knot-tying\ndescription: Ties knots.\nversion: 1.0.0\n---\n\nTie the knot.\n",
+    )
+    .unwrap();
+    engine.sync(None).await.unwrap();
+    assert!(engine.provisioning_offered().await);
+    sandbox.finish();
+}
+
+/// With no accounts store a member holds no decision, so there is nowhere
+/// to keep one: refused, and nothing is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_with_no_accounts_store_cannot_decide() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, None).await;
+    save_config(&sandbox, &engine);
+    let err = engine
+        .provision(&allow("harbor"), &user("ada", false))
+        .await
+        .unwrap_err();
+    match err {
+        EngineError::Forbidden(message) => {
+            assert_eq!(
+                message,
+                "There is no account here to keep this decision on."
+            )
+        }
+        other => panic!("{other}"),
+    }
+    assert_eq!(sandbox.saved_decision(), None);
+    assert!(!sandbox.installed("skills/tide-tables/SKILL.md"));
+    sandbox.finish();
+}

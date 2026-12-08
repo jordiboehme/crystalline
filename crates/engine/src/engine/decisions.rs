@@ -11,9 +11,25 @@
 use std::collections::HashMap;
 
 use crystalline_core::config::{DomainEntry, Provision};
+use crystalline_core::manifest::ArtifactType;
+use crystalline_core::provision::{ArtifactListing, ArtifactListingReport, SelectionChange};
+use crystalline_core::skill_engram::{LinkAddresses, SKILL_TYPE, served_from_engram};
 
 use super::*;
 use crate::scope::{DecisionHolder, Scope};
+
+/// Why an agent cannot change a decision: it goes by its owner's.
+const AGENT_DECIDES_NOTHING: &str = "An agent uses its owner's provisioning decision and cannot change it. Its owner decides with provision allow, deny, take or skip.";
+
+/// Why a caller no decision applies to cannot record one.
+const NOBODY_HOLDS_A_DECISION: &str = "There is no account here to keep this decision on.";
+
+/// The notice a decision kept on `account` carries.
+fn account_decision_notice(domain: &str, account: &str) -> String {
+    format!(
+        "Your decision on `{domain}` is kept on your account `{account}` on this server. It decides which of its skills this server gives you. Nothing is installed on this machine."
+    )
+}
 
 impl Engine {
     /// Who holds the provisioning decision `scope` goes by. With an accounts
@@ -83,4 +99,229 @@ impl Engine {
             other => self.decisions_for(other).await,
         }
     }
+
+    /// Whether `provision` has anything to decide about here: a domain
+    /// declares a `## Provisioning` section ([`Engine::provisioning_declared`])
+    /// or a registered domain holds a skill engram. One indexed query per
+    /// domain at most, no file read.
+    pub async fn provisioning_offered(&self) -> bool {
+        if self.provisioning_declared() {
+            return true;
+        }
+        let store = self.reader();
+        for domain in self.registered_domain_entries().into_keys() {
+            if store
+                .list_engrams(&domain, None, Some(SKILL_TYPE))
+                .await
+                .is_ok_and(|rows| !rows.is_empty())
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The skill engrams `domain` serves, as provisioning rows: kind
+    /// [`ArtifactType::Skills`], key `skills/<name>`, `optional` from the
+    /// frontmatter mark. The same engrams [`Engine::all_domain_skills`]
+    /// lists for the domain (servable today, one per name, the smaller path
+    /// winning a shared name), read through `scope`'s own view of it, sorted
+    /// by key. Only the engram texts are read, never a file of a skill, so
+    /// it is cheap enough for a session start. A domain `scope` may not see,
+    /// or one that is not registered, lists nothing.
+    pub async fn skill_engram_listing(
+        &self,
+        domain: &str,
+        scope: &Scope,
+    ) -> Result<Vec<ArtifactListing>> {
+        let hidden = self.hidden_for(scope).await?;
+        self.skill_engram_listing_among(domain, scope, &hidden)
+            .await
+    }
+
+    /// [`Engine::skill_engram_listing`] for a caller that already holds its
+    /// hidden set.
+    async fn skill_engram_listing_among(
+        &self,
+        domain: &str,
+        scope: &Scope,
+        hidden: &HashSet<String>,
+    ) -> Result<Vec<ArtifactListing>> {
+        let Ok(view) = DomainView::for_read(self, domain, hidden, scope) else {
+            return Ok(Vec::new());
+        };
+        let mut found = self.skill_engrams_in(&view).await?;
+        // The smaller path wins a shared name, as serving decides it.
+        found.sort_by(|a, b| a.0.path.cmp(&b.0.path));
+        let today = crystalline_core::time::today_utc();
+        let mut rows: BTreeMap<String, ArtifactListing> = BTreeMap::new();
+        for (_, skill) in found {
+            if !skill.is_servable(today) {
+                continue;
+            }
+            let Some(name) = skill.name.clone() else {
+                continue;
+            };
+            // The decision filter reads a probe without files; the listing
+            // reads the same one, so the two never disagree on a mark.
+            let probe = served_from_engram(
+                domain,
+                &skill,
+                skill.skill_md(domain, &LinkAddresses::new()),
+                Vec::new(),
+            );
+            rows.entry(probe.provision_key())
+                .or_insert_with(|| ArtifactListing {
+                    kind: ArtifactType::Skills,
+                    key: probe.provision_key(),
+                    name,
+                    optional: probe.is_optional(),
+                });
+        }
+        Ok(rows.into_values().collect())
+    }
+
+    /// What a decision about `domain` can name: the folder listing
+    /// ([`decision_listing`]) and the domain's skill engrams
+    /// ([`Engine::skill_engram_listing`]). A folder row wins a key both
+    /// carry (a write refuses such a collision). `deny` reads no listing and
+    /// a virtual domain is refused before its listing matters.
+    pub(super) async fn decision_listing_with_engrams(
+        &self,
+        domain: &str,
+        entry: &DomainEntry,
+        change: SelectionChange,
+        scope: &Scope,
+        hidden: &HashSet<String>,
+    ) -> Result<ArtifactListingReport> {
+        let listing = decision_listing(domain, Some(entry), change);
+        if change == SelectionChange::Deny || entry.is_virtual() {
+            return Ok(listing);
+        }
+        let engrams = self
+            .skill_engram_listing_among(domain, scope, hidden)
+            .await?;
+        Ok(with_skill_engrams(listing, engrams))
+    }
+
+    /// Record `action`, a decision, on `account`'s own rows: nothing is
+    /// written to `config.yaml` and nothing is installed or removed on this
+    /// machine. The answer has the shape of a decision on the machine, with
+    /// no harness and one notice that says where the decision is kept. The
+    /// caller has checked that the instance takes writes.
+    pub(super) async fn provision_for_account(
+        &self,
+        action: &ProvisionAction,
+        scope: &Scope,
+        account: &str,
+        hidden: &HashSet<String>,
+    ) -> Result<Value> {
+        let (domain, change, names) = action
+            .decision()
+            .expect("only a decision is recorded on an account");
+        // The same order of refusals as the machine's: a hidden name reads
+        // like an unknown one before anything describes the domain.
+        let entry = self.domain_entry_scoped(domain, hidden)?;
+        if entry.is_virtual() {
+            return Err(virtual_decision_refusal(domain));
+        }
+        let Some(access) = self.domain_access.get() else {
+            return Err(EngineError::Forbidden(NOBODY_HOLDS_A_DECISION.to_string()));
+        };
+        let listing = self
+            .decision_listing_with_engrams(domain, &entry, change, scope, hidden)
+            .await?;
+        let current = access
+            .provision_decision(account, domain)
+            .await
+            .map_err(|e| EngineError::Internal(e.to_string()))?;
+        let outcome = crystalline_core::provision::change_selection(
+            domain,
+            current.as_ref(),
+            change,
+            names,
+            &listing.artifacts,
+            &listing.present_kinds,
+        )
+        .map_err(EngineError::Invalid)?;
+        access
+            .set_provision_decision(account, domain, &outcome.decision)
+            .await
+            .map_err(|e| EngineError::Internal(e.to_string()))?;
+        self.announce_skills_changed().await;
+        let mut value = json!({
+            "pending": [],
+            "harnesses": [],
+            "notices": [account_decision_notice(domain, account)],
+        });
+        decorate_decision(&mut value, domain, &outcome, DecisionStore::Account);
+        Ok(value)
+    }
+
+    /// The status report for a caller whose decisions are not this
+    /// machine's: the domains it may see, each with the holder's own
+    /// decision (undecided when it keeps none), and no harness, since its
+    /// decisions install nothing here.
+    pub(super) async fn provision_status_for(
+        &self,
+        holder: &DecisionHolder,
+        hidden: &HashSet<String>,
+        receipt_path: &Path,
+        env_domains: &HashSet<&str>,
+    ) -> Result<Value> {
+        let decisions = self.decisions_for(holder).await?;
+        let mut config = self.config.read().unwrap().clone();
+        config.domains.retain(|name, _| !hidden.contains(name));
+        for (name, entry) in config.domains.iter_mut() {
+            entry.provision = decisions.get(name).cloned();
+        }
+        let report = crystalline_core::provision::status(&config, receipt_path, &[], env_domains)
+            .map_err(|e| EngineError::Internal(e.to_string()))?;
+        Ok(status_report_json(&report))
+    }
+
+    /// The refusal of a decision from `scope`, before anything else is
+    /// looked at: an agent never changes one, and a caller no decision
+    /// applies to has nowhere to keep it.
+    pub(super) fn decision_refusal(scope: &Scope, holder: &DecisionHolder) -> Option<EngineError> {
+        if matches!(scope, Scope::Agent { .. }) {
+            return Some(EngineError::Forbidden(AGENT_DECIDES_NOTHING.to_string()));
+        }
+        if *holder == DecisionHolder::Nobody {
+            return Some(EngineError::Forbidden(NOBODY_HOLDS_A_DECISION.to_string()));
+        }
+        None
+    }
+}
+
+/// `listing` with the skill engram rows it does not carry yet, the skills
+/// first and sorted by key as [`crystalline_core::provision::list_artifacts`]
+/// sorts them; [`ArtifactType::Skills`] joins `present_kinds` when a row
+/// was added.
+fn with_skill_engrams(
+    mut listing: ArtifactListingReport,
+    engrams: Vec<ArtifactListing>,
+) -> ArtifactListingReport {
+    let mut added = false;
+    for row in engrams {
+        if !listing.artifacts.iter().any(|a| a.key == row.key) {
+            listing.artifacts.push(row);
+            added = true;
+        }
+    }
+    if !added {
+        return listing;
+    }
+    // Skills come first in kind order, so the skill rows sort to the front.
+    let (mut skills, others): (Vec<_>, Vec<_>) = listing
+        .artifacts
+        .into_iter()
+        .partition(|a| a.kind == ArtifactType::Skills);
+    skills.sort_by(|a, b| a.key.cmp(&b.key));
+    skills.extend(others);
+    listing.artifacts = skills;
+    if !listing.present_kinds.contains(&ArtifactType::Skills) {
+        listing.present_kinds.insert(0, ArtifactType::Skills);
+    }
+    listing
 }

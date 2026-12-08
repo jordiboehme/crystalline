@@ -1874,3 +1874,37 @@ fn take_and_skip_go_through_a_running_daemon() {
 
     env.shutdown();
 }
+
+/// With no daemon, a take that names a skill engram is checked against the
+/// index: the folder listing alone does not ship it, so the command asks a
+/// standalone engine, and a name that is neither is refused naming the
+/// skill engram among what harbor ships.
+#[test]
+fn the_fallback_takes_a_skill_engram_the_index_knows() {
+    let (work, home, bin_dir, harbor_dir) = setup("take-engram");
+    write(
+        &harbor_dir,
+        "agent-skills/knot-tying.md",
+        "---\ntype: skill\ntitle: Knot tying\npermalink: agent-skills/knot-tying\ntags:\n- harbor\nstatus: stable\nrecorded_at: 2026-12-01\nname: knot-tying\ndescription: Ties the harbor's knots.\nversion: 1.0.0\nmetadata:\n  provision: optional\n---\n\nTie the knot.\n",
+    );
+    let log = work.path().join("claude.log");
+    write_shim(&bin_dir, "claude", &log);
+    provision_cmd(&home, &bin_dir)
+        .args(["domain", "add", "harbor"])
+        .arg(&harbor_dir)
+        .assert()
+        .success();
+
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["provision", "take", "harbor", "skills/knot-tyng"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("does not ship `skills/knot-tyng`"), "{err}");
+    assert!(err.contains("`skills/knot-tying`"), "{err}");
+
+    provision_ok(&home, &bin_dir, &["take", "harbor", "skills/knot-tying"]);
+    let yaml = std::fs::read_to_string(config_file(&home)).unwrap();
+    assert!(yaml.contains("- skills/knot-tying"), "{yaml}");
+}

@@ -3008,8 +3008,12 @@ pub async fn provision(
     }
     // A decision is saved in the document, so the command takes the
     // database and asks the engine, which reads and saves it (spec section
-    // C).
-    if loaded.mode == overlay::ConfigMode::Document && action != "status" {
+    // C). A take or skip that names a skill the domain's folders do not ship
+    // may name a skill engram, which only the index knows, so it asks the
+    // engine too.
+    if (loaded.mode == overlay::ConfigMode::Document && action != "status")
+        || names_a_skill_beyond_the_folders(&loaded, action, domain, artifacts)
+    {
         let action = match action {
             "apply" => crate::engine::ProvisionAction::Apply,
             "allow" | "deny" | "take" | "skip" => {
@@ -3132,6 +3136,39 @@ pub async fn provision(
             )
         }
     }
+}
+
+/// Whether `take` or `skip` names a `skills/` key that `domain`'s folder
+/// listing does not ship: it may be a skill engram, which only the engine
+/// can check against the index. Every other call stays on the file path,
+/// and a name that is neither is refused by the engine in the same words.
+fn names_a_skill_beyond_the_folders(
+    loaded: &overlay::LoadedConfig,
+    action: &str,
+    domain: Option<&str>,
+    artifacts: &[String],
+) -> bool {
+    let change = match action {
+        "take" => crate::engine::SelectionChange::Take,
+        "skip" => crate::engine::SelectionChange::Skip,
+        _ => return false,
+    };
+    // A read-only instance, an env-defined, virtual or unknown domain is
+    // refused on the file path, in its own words.
+    let Some(domain) = domain.filter(|_| !loaded.effective.read_only()) else {
+        return false;
+    };
+    let name = localize_in_config(loaded, domain);
+    let Some(entry) = loaded.effective.domains.get(&name) else {
+        return false;
+    };
+    if entry.is_virtual() || loaded.overlay.env_domain(&name).is_some() {
+        return false;
+    }
+    let listing = crate::engine::decision_listing(&name, Some(entry), change);
+    artifacts
+        .iter()
+        .any(|key| key.starts_with("skills/") && !listing.artifacts.iter().any(|a| &a.key == key))
 }
 
 /// Save a config to the path the load chokepoint already resolved.
