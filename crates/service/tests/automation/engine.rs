@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use crystalline_core::automation::{Loop, RunOutcome, RunReport};
+use crystalline_core::automation::{
+    HELD_AFTER_FAILURES_REASON, Loop, NO_SUMMARY_AFTER_WRITES, RunOutcome, RunReport,
+};
 use crystalline_core::config::{GitHubConfig, GlobalConfig};
 use crystalline_core::time::{self, OffsetStamp};
 use crystalline_index::TursoStore;
@@ -421,9 +423,9 @@ async fn failed_runs_back_off_until_a_run_does_not_fail() {
     fx.engine
         .set_automation_now(Some(second + time::seconds(601)));
     let s = status(&fx.engine, Loop::Reflect).await;
-    // Two runs failed on the same thread and nothing changed: held.
-    assert_eq!(s["due"], false, "{s}");
-    assert_eq!(s["reason"], HELD, "{s}");
+    // Two transient failures on the same thread hold nothing.
+    assert_eq!(s["due"], true, "{s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
 
     // A run that stops at its cap ends the row; the next failure waits 5
     // minutes again.
@@ -468,9 +470,6 @@ async fn the_backoff_stops_at_six_hours() {
     assert_eq!(s["reason"], "backing off after 12 failed runs", "{s}");
     fx.engine
         .set_automation_now(Some(last + time::seconds(6 * 3600 + 1)));
-    let s = status(&fx.engine, Loop::Reflect).await;
-    assert_eq!(s["reason"], HELD, "{s}");
-    open_thread(&fx, "bbbb2222", "Which days?").await;
     let s = status(&fx.engine, Loop::Reflect).await;
     assert_eq!(s["due"], true, "{s}");
 }
@@ -1786,7 +1785,27 @@ async fn an_agent_takes_at_most_thirty_leases_in_ten_minutes() {
 // --- held after two failed runs ------------------------------------------------
 
 /// The status reason while the hold lasts.
-const HELD: &str = "the last two runs failed on the same items; nothing changed since";
+const HELD: &str = HELD_AFTER_FAILURES_REASON;
+
+/// Record a run on `eng` at `now` that failed with `summary`.
+async fn record_failed(fx: &Fx, now: OffsetStamp, summary: &str) {
+    fx.engine.set_automation_now(Some(now));
+    let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    record(
+        &fx.engine,
+        Loop::Reflect,
+        "eng",
+        &token,
+        report(RunOutcome::Failed, 0, summary),
+    )
+    .await;
+}
+
+/// Record a run on `eng` at `now` that failed the deterministic way: the
+/// agent's session ended in success, and it wrote without a summary.
+async fn failed_at(fx: &Fx, now: OffsetStamp) {
+    record_failed(fx, now, NO_SUMMARY_AFTER_WRITES).await;
+}
 
 /// The status of `lp` on `eng` with `force`, as `run --force` asks for it.
 async fn forced_status(engine: &Engine, lp: Loop) -> Value {
@@ -1797,14 +1816,15 @@ async fn forced_status(engine: &Engine, lp: Loop) -> Value {
     answer["domains"][0].clone()
 }
 
-/// Two runs failed on the same items and nothing changed since: after the
-/// backoff the loop is not due, says why, and still counts the work. Force
-/// runs it, and a change ends the hold. One failure still gets its retry.
+/// Two runs wrote without a summary on the same items and nothing changed
+/// since: after the backoff the loop is not due, says why, and still counts
+/// the work. Force runs it, and a change ends the hold. One failure still
+/// gets its retry.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_failed_runs_on_the_same_items_hold_the_loop_until_a_change() {
     let fx = reflecting().await;
     let id = open_thread(&fx, "aaaa1111", "Still true?").await;
-    run_at(&fx, start(), RunOutcome::Failed).await;
+    failed_at(&fx, start()).await;
     fx.engine
         .set_automation_now(Some(start() + time::seconds(301)));
     let s = status(&fx.engine, Loop::Reflect).await;
@@ -1812,7 +1832,7 @@ async fn two_failed_runs_on_the_same_items_hold_the_loop_until_a_change() {
     assert_eq!(s["reason"], Value::Null, "{s}");
 
     let second = start() + time::seconds(360);
-    run_at(&fx, second, RunOutcome::Failed).await;
+    failed_at(&fx, second).await;
     let s = status(&fx.engine, Loop::Reflect).await;
     assert_eq!(s["reason"], "backing off after 2 failed runs", "{s}");
     fx.engine
@@ -1841,10 +1861,10 @@ async fn two_failed_runs_on_the_same_items_hold_the_loop_until_a_change() {
 async fn a_new_item_or_a_different_due_set_is_no_hold() {
     let fx = reflecting().await;
     open_thread(&fx, "aaaa1111", "Still true?").await;
-    run_at(&fx, start(), RunOutcome::Failed).await;
+    failed_at(&fx, start()).await;
     open_thread(&fx, "bbbb2222", "Which days?").await;
     let second = start() + time::seconds(360);
-    run_at(&fx, second, RunOutcome::Failed).await;
+    failed_at(&fx, second).await;
     fx.engine
         .set_automation_now(Some(second + time::seconds(601)));
     let s = status(&fx.engine, Loop::Reflect).await;
@@ -1853,7 +1873,7 @@ async fn a_new_item_or_a_different_due_set_is_no_hold() {
 
     // A third failure on the same two threads: held. Then a new thread.
     let third = second + time::seconds(700);
-    run_at(&fx, third, RunOutcome::Failed).await;
+    failed_at(&fx, third).await;
     fx.engine
         .set_automation_now(Some(third + time::seconds(21_600)));
     let s = status(&fx.engine, Loop::Reflect).await;
@@ -1864,16 +1884,50 @@ async fn a_new_item_or_a_different_due_set_is_no_hold() {
     assert_eq!(s["reason"], Value::Null, "{s}");
 }
 
+/// Only deterministic failures hold: two runs that failed on the same items
+/// because the session broke, the agent exited with an error, a signal
+/// stopped it or the lease was lost keep the backoff and its retries, and
+/// so does one such failure beside a deterministic one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn transient_failures_on_the_same_items_are_no_hold() {
+    let fx = reflecting().await;
+    open_thread(&fx, "aaaa1111", "Still true?").await;
+    record_failed(&fx, start(), "The agent exited with code 1.").await;
+    let second = start() + time::seconds(360);
+    record_failed(&fx, second, "The run was stopped by a signal.").await;
+    fx.engine
+        .set_automation_now(Some(second + time::seconds(601)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["due"], true, "two transient failures: {s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+
+    let third = second + time::seconds(700);
+    failed_at(&fx, third).await;
+    fx.engine
+        .set_automation_now(Some(third + time::seconds(1201)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["due"], true, "one transient, one deterministic: {s}");
+    assert_eq!(s["reason"], Value::Null, "{s}");
+
+    let fourth = third + time::seconds(1300);
+    failed_at(&fx, fourth).await;
+    fx.engine
+        .set_automation_now(Some(fourth + time::seconds(21_601)));
+    let s = status(&fx.engine, Loop::Reflect).await;
+    assert_eq!(s["due"], false, "two deterministic failures: {s}");
+    assert_eq!(s["reason"], HELD, "{s}");
+}
+
 /// A failure, a run that did not fail, a failure: the two newest runs did
 /// not both fail, so nothing is held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_that_did_not_fail_in_between_is_no_hold() {
     let fx = reflecting().await;
     open_thread(&fx, "aaaa1111", "Still true?").await;
-    run_at(&fx, start(), RunOutcome::Failed).await;
+    failed_at(&fx, start()).await;
     run_at(&fx, start() + time::seconds(400), RunOutcome::StoppedAtCap).await;
     let last = start() + time::seconds(500);
-    run_at(&fx, last, RunOutcome::Failed).await;
+    failed_at(&fx, last).await;
     fx.engine
         .set_automation_now(Some(last + time::seconds(301)));
     let s = status(&fx.engine, Loop::Reflect).await;
@@ -1889,9 +1943,9 @@ async fn an_agent_takes_no_lease_while_the_loop_is_held() {
     let fx = reflecting().await;
     with_agents(&fx).await;
     open_thread(&fx, "aaaa1111", "Still true?").await;
-    run_at(&fx, start(), RunOutcome::Failed).await;
+    failed_at(&fx, start()).await;
     let second = start() + time::seconds(360);
-    run_at(&fx, second, RunOutcome::Failed).await;
+    failed_at(&fx, second).await;
     fx.engine
         .set_automation_now(Some(second + time::seconds(601)));
     let nightly = agent_scope("nightly", AgentLoops::Both);

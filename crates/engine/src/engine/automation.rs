@@ -10,8 +10,8 @@
 
 use super::*;
 use crystalline_core::automation::{
-    HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, RUNS_KEPT, RunOutcome,
-    RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
+    HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, NO_SUMMARY_AFTER_WRITES,
+    RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
 };
 use crystalline_index::{
     AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum,
@@ -122,19 +122,24 @@ struct Due {
 }
 
 /// Whether the loop is held: the two newest runs in `runs` (newest first)
-/// both failed and started with the same items, and every item in `items`
-/// (due now) is one of them at the same version. A change (a new item, a
-/// new version) ends the hold. A row from before the due set was kept has
-/// an empty one, which holds nothing.
+/// both failed the deterministic way (their summary starts with
+/// [`NO_SUMMARY_AFTER_WRITES`]) and started with the same items, and every
+/// item in `items` (due now) is one of them at the same version. A change
+/// (a new item, a new version) ends the hold. A transient failure holds
+/// nothing, and neither does a row from before the due set was kept, whose
+/// due set is empty.
 fn held_after_failures(runs: &[AutomationRun], items: &[(DueKey, String)]) -> bool {
     let [newest, before, ..] = runs else {
         return false;
     };
     let failed = RunOutcome::Failed.as_str();
+    let deterministic = |run: &AutomationRun| {
+        run.outcome == failed && run.summary.starts_with(NO_SUMMARY_AFTER_WRITES)
+    };
     let within = |a: &[DueKey], b: &[DueKey]| a.iter().all(|x| b.iter().any(|y| same_item(x, y)));
     !items.is_empty()
-        && newest.outcome == failed
-        && before.outcome == failed
+        && deterministic(newest)
+        && deterministic(before)
         && !newest.due_at_start.is_empty()
         && within(&newest.due_at_start, &before.due_at_start)
         && within(&before.due_at_start, &newest.due_at_start)
@@ -2255,7 +2260,12 @@ mod tests {
             done: 0,
             left: 0,
             judgment_waiting: 0,
-            summary: String::new(),
+            // A failed run here failed the deterministic way.
+            summary: if outcome == RunOutcome::Failed {
+                NO_SUMMARY_AFTER_WRITES.to_string()
+            } else {
+                String::new()
+            },
             pr_url: None,
             left_items: Vec::new(),
             due_at_start,
@@ -2316,6 +2326,42 @@ mod tests {
         assert!(!held_after_failures(&one, &due(std::slice::from_ref(&a))));
     }
 
+    /// A failure of the transient kind (a broken session, an exit code, a
+    /// signal, a lost lease) holds nothing, beside either kind.
+    #[test]
+    fn only_deterministic_failures_hold() {
+        let a = key("thread:a", "v1");
+        let transient = |why: &str| AutomationRun {
+            summary: why.to_string(),
+            ..run(RunOutcome::Failed, vec![a.clone()])
+        };
+        let deterministic = || run(RunOutcome::Failed, vec![a.clone()]);
+        let now = due(std::slice::from_ref(&a));
+        for why in [
+            "The agent exited with code 1.",
+            "The run was stopped by a signal.",
+            "Another run took the lease.",
+            "",
+        ] {
+            assert!(
+                !held_after_failures(&[transient(why), transient(why)], &now),
+                "{why}"
+            );
+            assert!(
+                !held_after_failures(&[deterministic(), transient(why)], &now),
+                "{why}"
+            );
+            assert!(
+                !held_after_failures(&[transient(why), deterministic()], &now),
+                "{why}"
+            );
+        }
+        assert!(held_after_failures(
+            &[deterministic(), deterministic()],
+            &now
+        ));
+    }
+
     #[test]
     fn runs_from_before_the_due_set_was_kept_hold_nothing() {
         let old = || -> AutomationRun {
@@ -2328,7 +2374,7 @@ mod tests {
                 "done": 0,
                 "left": 0,
                 "judgment_waiting": 0,
-                "summary": "",
+                "summary": NO_SUMMARY_AFTER_WRITES,
                 "pr_url": null,
                 "left_items": [],
             }))

@@ -13,7 +13,10 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
-use crystalline_core::automation::{Loop, RunOutcome, RunReport, webhook_signature};
+use crystalline_core::automation::{
+    HELD_AFTER_FAILURES_REASON, Loop, NO_SUMMARY_AFTER_WRITES, RunOutcome, RunReport,
+    webhook_signature,
+};
 use crystalline_core::config::{AutomationConfig, GlobalConfig, WebhookConfig};
 use crystalline_service::Scope;
 use crystalline_service::automation_trigger::{
@@ -882,9 +885,9 @@ async fn evolve_sends_again_after_the_count_drops_and_crosses_again() {
     task.stop().await;
 }
 
-/// Two runs failed on the same finding and nothing changed since: nothing is
-/// sent while the hold lasts. The work that waits counts as nothing due, so
-/// a new finding crosses the threshold again and is sent.
+/// Two runs wrote without a summary on the same finding and nothing changed
+/// since: nothing is sent while the hold lasts. The work that waits counts
+/// as nothing due, so a new finding crosses the threshold again and is sent.
 #[tokio::test(start_paused = true)]
 async fn evolve_sends_nothing_while_held_and_sends_new_work() {
     let mut hook = hook();
@@ -913,7 +916,7 @@ async fn evolve_sends_nothing_while_held_and_sends_new_work() {
                     started_at: String::new(),
                     outcome: RunOutcome::Failed,
                     done: 0,
-                    summary: String::new(),
+                    summary: NO_SUMMARY_AFTER_WRITES.to_string(),
                 },
                 &Scope::Unrestricted,
             )
@@ -929,11 +932,7 @@ async fn evolve_sends_nothing_while_held_and_sends_new_work() {
         .automation_status(Loop::Evolve, &["eng".to_string()], &Scope::Unrestricted)
         .await
         .unwrap();
-    assert_eq!(
-        s["domains"][0]["reason"],
-        "the last two runs failed on the same items; nothing changed since",
-        "{s}"
-    );
+    assert_eq!(s["domains"][0]["reason"], HELD_AFTER_FAILURES_REASON, "{s}");
 
     // A new finding is a change.
     std::fs::write(

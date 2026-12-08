@@ -27,9 +27,9 @@
 //! - While the loop backs off after failed runs, nothing; the slot looks
 //!   again every [`RATE_LIMIT`] and sends what it was owed once the wait
 //!   ends.
-//! - While the loop is held after two failed runs on the same items,
-//!   nothing; the work that waits counts as none, so the next change sends
-//!   as new work does.
+//! - While the loop is held after two runs that wrote without a summary on
+//!   the same items, nothing; the work that waits counts as none, so the
+//!   next change sends as new work does.
 //!
 //! Reflect sends again whenever a look finds people still waiting (any
 //! event arms one), held only by the cap below; evolve sends again only on

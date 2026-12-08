@@ -46,10 +46,18 @@ pub fn backoff_secs(failed: u32) -> i64 {
 pub const BACKOFF_REASON_PREFIX: &str = "backing off after ";
 
 /// The status reason while a loop is held: the two newest runs both failed
-/// and started with the same items, and every item due now is one of them
-/// at the same version. The loop is not due until something changes.
+/// the deterministic way ([`NO_SUMMARY_AFTER_WRITES`]) and started with the
+/// same items, and every item due now is one of them at the same version.
+/// The loop is not due until something changes.
 pub const HELD_AFTER_FAILURES_REASON: &str =
-    "the last two runs failed on the same items; nothing changed since";
+    "the last two runs wrote without a summary on the same items; nothing changed since";
+
+/// How the summary of a failed run starts when the failure is the
+/// deterministic kind: the agent's session ended in success, and the agent
+/// wrote and ended without a summary block. Only such runs count toward a
+/// hold; a broken session, an exit code that is not 0, a signal and a lost
+/// lease are transient and keep the backoff with its retries.
+pub const NO_SUMMARY_AFTER_WRITES: &str = "The agent wrote and ended without a summary block.";
 
 /// The status reason while a loop waits after `failed` failed runs in a row.
 pub fn backoff_reason(failed: u32) -> String {
