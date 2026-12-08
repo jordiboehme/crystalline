@@ -21,8 +21,9 @@ use std::time::Duration;
 
 use clap::{Args, Subcommand};
 use crystalline_core::automation::{
-    DEFAULT_MAX_ITEMS, HEADLESS_DISALLOWED_TOOLS, LEASE_RENEW_SECS, Loop, RunOutcome, RunSummary,
-    SKILLS_LOADED_LINE, headless_prompt, loaded_skills_text, parse_run_summary, runner_setup,
+    DEFAULT_MAX_ITEMS, HEADLESS_DISALLOWED_TOOLS, LEASE_RENEW_SECS, Loop, NO_SUMMARY_AFTER_WRITES,
+    RunOutcome, RunSummary, SKILLS_LOADED_LINE, headless_prompt, loaded_skills_text,
+    parse_run_summary, runner_setup,
 };
 use crystalline_remote::{Connection, RemoteFailure};
 use serde_json::{Value, json};
@@ -147,7 +148,8 @@ pub enum LoopCommand {
         #[arg(long)]
         dry_run: bool,
         /// Run even while the loop backs off after failed runs, or while it
-        /// is held because the last two runs failed on the same items.
+        /// is held because in the last two runs the agent wrote without a
+        /// summary on the same items.
         /// Nothing else is skipped: a domain with nothing due or a run going
         /// stays as it is.
         #[arg(long)]
