@@ -106,6 +106,17 @@ pub(crate) fn root_relative_into_assets(target: &str) -> bool {
     is_under_assets(rest)
 }
 
+/// The attachment path a decoded link target names when it is read the way
+/// [`find_asset_refs`] reads a reference: one leading `./` dropped, then the
+/// lowercase `assets/` prefix and something after it. `None` for any other
+/// spelling, which the index does not count as a reference from the root.
+pub(crate) fn asset_ref_of_target(target: &str) -> Option<&str> {
+    let path = target.strip_prefix("./").unwrap_or(target);
+    path.strip_prefix(ASSETS_PREFIX)
+        .is_some_and(|rest| !rest.is_empty())
+        .then_some(path)
+}
+
 /// Whether a relative link target in the engram at the domain-relative
 /// `from_path` names a file under the reserved `assets/` folder: written
 /// from the domain root (`root_relative_into_assets`), or landing there

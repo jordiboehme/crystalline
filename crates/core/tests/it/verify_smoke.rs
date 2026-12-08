@@ -2096,6 +2096,33 @@ fn a_root_relative_link_to_a_skill_file_from_a_subfolder_is_sound() {
     assert!(found.is_empty(), "{found:?}");
 }
 
+/// A link from a subfolder is read from the root only in the spelling the
+/// index counts as a reference to the file (`find_asset_refs`): one leading
+/// `./`, a lowercase `assets/`, and the file's own letter case. Any other
+/// spelling is resolved against the engram's folder, where it finds nothing.
+#[test]
+fn a_root_relative_link_counts_only_in_the_spelling_the_index_reads() {
+    let sound = rule_messages(
+        &["assets/skills/n/run.sh"],
+        "agent-skills/n.md",
+        "Run [a](./assets/skills/n/run.sh).",
+    );
+    assert!(sound.is_empty(), "{sound:?}");
+    for link in [
+        "././assets/skills/n/run.sh",
+        "Assets/skills/n/run.sh",
+        "assets/skills/n/Run.sh",
+    ] {
+        let found = rule_messages(
+            &["assets/skills/n/run.sh"],
+            "agent-skills/n.md",
+            &format!("Run [a]({link})."),
+        );
+        assert_eq!(found.len(), 1, "{link}: {found:?}");
+        assert!(found[0].starts_with("L007"), "{link}: {found:?}");
+    }
+}
+
 /// A link that climbs into a folder named `assets` below the domain root
 /// names an engram there, not an attachment: it is checked as a note link.
 #[test]
