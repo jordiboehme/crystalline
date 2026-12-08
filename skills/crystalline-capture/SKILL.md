@@ -127,7 +127,7 @@ File it in `agent-skills/`. Never file it in a folder the MANIFEST's Provisionin
 
 On create set `version: 1.0.0` (Crystalline sets it when you forget and says so in `skill_notice`). Raise it on every change: patch for a fix, minor for new behaviour, major when the way to use the skill changes. A receipt with `skill_hint` means you forgot. An upload into the skill's folder is a change too.
 
-Files go under `assets/skills/<name>/` with `write_engram` `path` plus `content` or `base64`. Link them from the body with relative markdown links such as `assets/skills/<name>/scripts/check.sh` or `scripts/check.sh`, never with wikilinks. Every file in that folder belongs to the skill, linked or not. At most 512 files and 16 MiB; the receipt says when the version should be raised.
+Files go under `assets/skills/<name>/` with `write_engram` `path` plus `content` or `base64`. Link them from the body with relative markdown links written from the domain root, such as `[check.sh](assets/skills/<name>/scripts/check.sh)` (from a subfolder, `../assets/skills/<name>/...`), never with wikilinks. Every file in that folder belongs to the skill, linked or not. At most 512 files and 16 MiB.
 
 To rename the skill, use `edit_engram` `set_frontmatter` with `key: "name"`: the folder moves with it. If a receipt says the files stay under the old name, follow its steps to move them. Deleting the skill engram deletes its files. A folder that another skill engram links into is neither taken over nor deleted. A skill with status draft, archived, superseded or retired, or a past `valid_to`, is not served. A `skill_findings` list in a receipt names what keeps the skill from being served yet.
 
@@ -140,7 +140,7 @@ To rename the skill, use `edit_engram` `set_frontmatter` with `key: "name"`: the
     "title": "Release check",
     "type": "skill",
     "metadata": {"name": "release-check", "description": "Run the release checks. Use before every release.", "version": "1.0.0"},
-    "content": "Run the checks before you tag a release.\n\n1. Run `assets/skills/release-check/scripts/check.sh`.\n2. Fix every failure.\n3. Tag the release."
+    "content": "Run the checks before you tag a release.\n\n1. Run [check.sh](assets/skills/release-check/scripts/check.sh).\n2. Fix every failure.\n3. Tag the release."
   }
 }
 ```

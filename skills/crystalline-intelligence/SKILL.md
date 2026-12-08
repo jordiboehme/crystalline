@@ -66,7 +66,7 @@ Some domains keep a Reflection: documents for people under `reflections/`, writt
 ## Writing a skill engram
 
 A skill engram is `type: skill` in the folder `agent-skills/`, never in a folder the MANIFEST's Provisioning section lists. Pass `name`, `description` (both required) and `version` in the `write_engram` `metadata` as plain keys. Set `version: 1.0.0` on create and raise it on every change; a `skill_hint` in a receipt means you forgot.
-Its files go under `assets/skills/<name>/` with `write_engram` `path` plus `content` or `base64`, and the body links them with relative markdown links such as `assets/skills/<name>/scripts/check.sh`. At most 512 files and 16 MiB.
+Its files go under `assets/skills/<name>/` with `write_engram` `path` plus `content` or `base64`, and the body links them with markdown links written from the domain root, such as `[check.sh](assets/skills/<name>/scripts/check.sh)`. At most 512 files and 16 MiB.
 Rename with `edit_engram` `set_frontmatter` on `name`: the folder moves. Deleting the skill deletes its files. A draft, archived, superseded or retired skill is not served.
 
 ## Write-result nudges
