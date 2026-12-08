@@ -728,6 +728,7 @@ impl Engine {
                     // says how to move them, as the room's save notes.
                     if let Some((_, prepared)) = &skill_write
                         && let Some((old, _)) = &prepared.rename
+                        && crystalline_core::served_skill::is_valid_skill_name(old)
                     {
                         receipt["skill_notice"] =
                             json!(super::skill_engrams::unmoved_rename_notice(old));

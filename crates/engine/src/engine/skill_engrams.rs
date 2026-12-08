@@ -93,7 +93,8 @@ pub(crate) struct PreparedSkillWrite {
     /// The skill's name before and after, when the write renamed it.
     pub rename: Option<(String, String)>,
     /// The old name of a skill a room save renamed: its files stay where
-    /// they are.
+    /// they are. Only a valid skill name: one that is not has no folder of
+    /// its own, so there is nothing to say how to move.
     pub unmoved_rename: Option<String>,
 }
 
@@ -192,7 +193,9 @@ impl SkillWriteFacts {
         };
         if rules == SkillRules::Room {
             return Ok(PreparedSkillWrite {
-                unmoved_rename: renamed.map(|(old, _)| old),
+                unmoved_rename: renamed
+                    .map(|(old, _)| old)
+                    .filter(|old| is_valid_skill_name(old)),
                 ..PreparedSkillWrite::untouched(text)
             });
         }
@@ -305,7 +308,9 @@ impl SkillWriteFacts {
         let mut prepared = PreparedSkillWrite::untouched(text);
         if rules == SkillRules::Restore {
             // Every refusal ran; the text lands as the room holds it.
-            prepared.unmoved_rename = renamed.map(|(old, _)| old);
+            prepared.unmoved_rename = renamed
+                .map(|(old, _)| old)
+                .filter(|old| is_valid_skill_name(old));
             return Ok(prepared);
         }
         if let Some((old, new)) = &renamed {
@@ -1623,6 +1628,41 @@ mod tests {
             receipt["skill_notice"],
             "the files of this skill stay under assets/skills/one/; to move them, set name back to `one` with edit_engram set_frontmatter, then set the new name the same way"
         );
+    }
+
+    #[test]
+    fn a_rename_from_a_name_that_is_not_a_skill_name_rewrites_no_link_and_says_nothing_of_a_folder()
+     {
+        let upper = SKILL
+            .replace("name: one", "name: One")
+            .replace("assets/skills/one/", "assets/skills/foo/");
+        let renamed = upper.replace("name: One", "name: two");
+        let prepared = facts()
+            .prepare(Some(&upper), renamed.clone(), SkillRules::Write)
+            .unwrap();
+        assert_eq!(prepared.text, renamed, "no link is rewritten");
+        assert_eq!(
+            prepared.rename,
+            Some(("One".to_string(), "two".to_string()))
+        );
+        let room = facts()
+            .prepare(Some(&upper), renamed, SkillRules::Room)
+            .unwrap();
+        assert_eq!(room.unmoved_rename, None, "no folder to move");
+    }
+
+    #[test]
+    fn a_create_with_a_name_that_is_not_a_skill_name_is_refused() {
+        let upper = SKILL.replace("name: one", "name: One");
+        let refused = facts()
+            .prepare(None, upper.clone(), SkillRules::Write)
+            .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            invalid_skill_name("One").to_string()
+        );
+        // A room never refuses over it.
+        assert!(facts().prepare(None, upper, SkillRules::Room).is_ok());
     }
 
     #[test]
