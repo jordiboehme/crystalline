@@ -2108,18 +2108,22 @@ fn a_root_relative_link_counts_only_in_the_spelling_the_index_reads() {
         "Run [a](./assets/skills/n/run.sh).",
     );
     assert!(sound.is_empty(), "{sound:?}");
-    for link in [
-        "././assets/skills/n/run.sh",
-        "Assets/skills/n/run.sh",
-        "assets/skills/n/Run.sh",
-    ] {
-        let found = rule_messages(
-            &["assets/skills/n/run.sh"],
-            "agent-skills/n.md",
-            &format!("Run [a]({link})."),
-        );
-        assert_eq!(found.len(), 1, "{link}: {found:?}");
-        assert!(found[0].starts_with("L007"), "{link}: {found:?}");
+    // From a subfolder and from the root alike: from the root the folder
+    // fallback would land on the same path, so it must not apply.
+    for from in ["agent-skills/n.md", "pump.md"] {
+        for link in [
+            "././assets/skills/n/run.sh",
+            "Assets/skills/n/run.sh",
+            "assets/skills/n/Run.sh",
+        ] {
+            let found = rule_messages(
+                &["assets/skills/n/run.sh"],
+                from,
+                &format!("Run [a]({link})."),
+            );
+            assert_eq!(found.len(), 1, "{from} {link}: {found:?}");
+            assert!(found[0].starts_with("L007"), "{from} {link}: {found:?}");
+        }
     }
 }
 

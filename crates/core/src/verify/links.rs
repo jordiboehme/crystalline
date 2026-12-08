@@ -473,7 +473,7 @@ fn check_crystalline_urls(
 /// judged here. A path written from the root into `assets/` is looked up
 /// there first, as attachments are linked from any folder, but only in the
 /// spelling the index counts as a reference (one leading `./`, a lowercase
-/// `assets/`, the file's own letter case); otherwise the
+/// `assets/`, the file's own letter case), and nowhere else; otherwise the
 /// path is resolved against the engram's folder and looked up under the
 /// domain root only: one that climbs out of the domain is reported without
 /// ever being read.
@@ -512,14 +512,17 @@ fn check_file_links(
                 continue;
             }
             // An attachment is linked from the domain root (`assets/...`)
-            // from any folder, but only in the spelling the index counts as
-            // a reference, letter case included; any other path is resolved
-            // against the engram's folder.
-            let rooted = crate::attachment::asset_ref_of_target(&path)
-                .is_some_and(|rel| exists_as_spelled(&domain.root, rel));
-            let present = rooted
-                || resolve_in_domain(own_path, &path)
-                    .is_some_and(|landed| domain.root.join(landed).exists());
+            // from any folder, and counts only in the spelling the index
+            // counts as a reference, letter case included; such a link is
+            // never resolved against the engram's folder, which from the
+            // root would pass another spelling. Any other path is.
+            let present = if crate::attachment::root_relative_into_assets(&path) {
+                crate::attachment::asset_ref_of_target(&path)
+                    .is_some_and(|rel| exists_as_spelled(&domain.root, rel))
+            } else {
+                resolve_in_domain(own_path, &path)
+                    .is_some_and(|landed| domain.root.join(landed).exists())
+            };
             if !present {
                 sink.emit(
                     &file.path,
