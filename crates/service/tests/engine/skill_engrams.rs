@@ -2702,7 +2702,10 @@ async fn a_cross_domain_move_leaves_the_folder_while_another_skill_has_the_name(
         for title in ["first", "second"] {
             std::fs::write(
                 dir.join(format!("agent-skills/{title}.md")),
-                skill_text(title, "name: n\ndescription: The n skill.\nversion: 1.0.0\n"),
+                skill_text(
+                    title,
+                    "name: n\ndescription: The n skill.\nversion: 1.0.0\n",
+                ),
             )
             .unwrap();
         }

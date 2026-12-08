@@ -1631,8 +1631,7 @@ mod tests {
     }
 
     #[test]
-    fn a_rename_from_a_name_that_is_not_a_skill_name_rewrites_no_link_and_says_nothing_of_a_folder()
-     {
+    fn a_rename_from_a_name_that_is_not_a_skill_name_keeps_its_links() {
         let upper = SKILL
             .replace("name: one", "name: One")
             .replace("assets/skills/one/", "assets/skills/foo/");
@@ -1657,10 +1656,7 @@ mod tests {
         let refused = facts()
             .prepare(None, upper.clone(), SkillRules::Write)
             .unwrap_err();
-        assert_eq!(
-            refused.to_string(),
-            invalid_skill_name("One").to_string()
-        );
+        assert_eq!(refused.to_string(), invalid_skill_name("One").to_string());
         // A room never refuses over it.
         assert!(facts().prepare(None, upper, SkillRules::Room).is_ok());
     }
