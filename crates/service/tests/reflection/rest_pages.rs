@@ -194,6 +194,7 @@ async fn the_missed_list_names_a_page_a_run_left_to_its_readers() {
                 outcome: RunOutcome::StoppedAtCap,
                 done: 20,
                 summary: "capped".into(),
+                failure_kind: None,
             },
             &Scope::Unrestricted,
         )

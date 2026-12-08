@@ -62,8 +62,8 @@ async fn store_info_reports_turso_schema_version() {
     // v28 automation lease pull request and written paths,
     // v29 reflection disclosures, v30 wikilink whole target text,
     // v31 reflection reconcile state, v32 reflection covered engrams,
-    // v33 the due set a run started with.
-    assert_eq!(info.schema_version, 33);
+    // v33 the due set a run started with, v34 the failure kind of a run.
+    assert_eq!(info.schema_version, 34);
 }
 
 #[tokio::test]
