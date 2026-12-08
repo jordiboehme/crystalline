@@ -2036,3 +2036,45 @@ fn an_open_status_draws_no_t002() {
         report.issues
     );
 }
+
+#[test]
+fn verify_reports_skill_rules_with_their_paths() {
+    let dir = tempdir().unwrap();
+    write(
+        dir.path(),
+        "MANIFEST.md",
+        "---\ntype: manifest\ntitle: MANIFEST\npermalink: manifest\ntags:\n- manifest\nstatus: current\nrecorded_at: 2026-01-01\ntimestamp: 2026-01-01T00:00:00+00:00\n---\n\n## Scope\n\n- Release tooling\n\n## When to Use\n\n- When cutting a release\n\n## Provisioning\n\n- skills: skills\n",
+    );
+    let skill = |name: &str, version: &str| {
+        format!(
+            "---\ntype: skill\ntitle: {name}\npermalink: {name}\ntags:\n- skills\nstatus: current\nrecorded_at: 2026-01-01\nname: {name}\ndescription: Does {name}.\nversion: {version}\n---\n\n# {name}\n\nWhat the skill does.\n"
+        )
+    };
+    write(
+        dir.path(),
+        "agent-skills/release.md",
+        &skill("release", "1.0"),
+    );
+    write(dir.path(), "assets/skills/ghost/run.sh", "echo ghost\n");
+    write(dir.path(), "skills/hidden.md", &skill("hidden", "1.0.0"));
+
+    let report = verify::verify_paths([dir.path()], &VerifyOptions::default()).unwrap();
+    let mut k: Vec<_> = report
+        .issues
+        .iter()
+        .filter(|i| i.rule.starts_with('K'))
+        .map(|i| (i.rule, i.path.clone()))
+        .collect();
+    k.sort();
+    assert_eq!(
+        k,
+        [
+            ("K003", dir.path().join("agent-skills/release.md")),
+            ("K004", dir.path().join("assets/skills/ghost")),
+            ("K008", dir.path().join("skills/hidden.md")),
+        ],
+        "{:#?}",
+        report.issues
+    );
+    assert_eq!(report.exit_code(), 1, "K008 is an error");
+}

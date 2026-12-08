@@ -73,6 +73,48 @@ pub const VERIFY_RULES: &[VerifyRule] = &[
         "The body does not open with a second frontmatter block.",
     ),
     rule(
+        "K001",
+        "warning",
+        "A skill engram has name, description and version.",
+    ),
+    rule(
+        "K002",
+        "warning",
+        "A skill name follows the Agent Skills rules and its description has at most 1024 characters.",
+    ),
+    rule("K003", "warning", "A skill version is MAJOR.MINOR.PATCH."),
+    rule(
+        "K004",
+        "warning",
+        "Every folder under assets/skills/ belongs to a skill engram of that name.",
+    ),
+    rule(
+        "K005",
+        "error",
+        "A skill holds at most 512 files and 16 MiB.",
+    ),
+    rule("K006", "error", "No two skills in a domain share a name."),
+    rule(
+        "K007",
+        "warning",
+        "The domains checked together serve at most 100 skills, built-ins included.",
+    ),
+    rule(
+        "K008",
+        "error",
+        "No skill engram lives inside a folder the MANIFEST's Provisioning section declares.",
+    ),
+    rule(
+        "K009",
+        "info",
+        "A skill engram that is draft, archived, superseded, retired or past its valid_to is not served.",
+    ),
+    rule(
+        "K010",
+        "warning",
+        "No skill name is served by two of the domains checked together.",
+    ),
+    rule(
         "L001",
         "warning",
         "Every wikilink and relative note link resolves.",
@@ -279,6 +321,7 @@ mod tests {
         ("mod.rs", include_str!("mod.rs")),
         ("quality.rs", include_str!("quality.rs")),
         ("schema_rules.rs", include_str!("schema_rules.rs")),
+        ("skill_rules.rs", include_str!("skill_rules.rs")),
         ("team.rs", include_str!("team.rs")),
         ("temporal.rs", include_str!("temporal.rs")),
     ];
@@ -290,7 +333,7 @@ mod tests {
         for i in 0..bytes.len().saturating_sub(5) {
             let window = &bytes[i..i + 6];
             if window[0] == b'"'
-                && b"ETMLSQ".contains(&window[1])
+                && b"ETMLSQK".contains(&window[1])
                 && window[2..5].iter().all(u8::is_ascii_digit)
                 && window[5] == b'"'
             {
@@ -319,7 +362,7 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(ids, sorted, "id order, each id once");
-        assert_eq!(ids.len(), 70);
+        assert_eq!(ids.len(), 80);
         for rule in VERIFY_RULES {
             assert!(
                 ["error", "warning", "info"].contains(&rule.default),

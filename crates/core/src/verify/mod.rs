@@ -7,7 +7,8 @@
 //! dotfiles and dot-directories) are parsed and checked against the full
 //! rule catalog: `E` (format, plus `E009` on the domain's paths themselves),
 //! `T` (temporal), `M` (manifest and configurable required-file structure),
-//! `L` (links), `S` (schema conformance) and `Q` (quality).
+//! `K` (skill engrams, their folders and the skills served), `L` (links),
+//! `S` (schema conformance) and `Q` (quality).
 //!
 //! Severities are `Error`, `Warning` and `Info`. A domain's
 //! `.crystalline.yaml` can override a rule's severity (including turning it
@@ -30,6 +31,7 @@ mod report;
 mod scanner;
 mod schema_rules;
 mod severity;
+mod skill_rules;
 mod team;
 mod temporal;
 mod util;
@@ -460,6 +462,9 @@ fn run_rules(domains: &[scanner::Domain], options: &VerifyOptions) -> VerifyRepo
         ..Default::default()
     };
 
+    // The names each domain serves, aligned with `domains`, for the skill
+    // rules that need every checked domain at once.
+    let mut served: Vec<Vec<String>> = Vec::with_capacity(domains.len());
     for domain in domains {
         // The team repository rules first, through a sink that reads no
         // domain settings: a `.crystalline.yaml` in the very change they
@@ -496,6 +501,7 @@ fn run_rules(domains: &[scanner::Domain], options: &VerifyOptions) -> VerifyRepo
         manifest_rules::check(domain, &mut sink);
         schema_rules::check(domain, &mut sink);
         format::check_domain(domain, &mut sink);
+        served.push(skill_rules::check(domain, &mut sink));
 
         // Tokenize each file's body once here, aligned by index with
         // `domain.files`, and share the slice with the L- and Q-family rules
@@ -516,6 +522,24 @@ fn run_rules(domains: &[scanner::Domain], options: &VerifyOptions) -> VerifyRepo
             temporal::check(file, &mut sink);
             quality::check(file, domain, lines, &mut sink);
         }
+    }
+
+    for finding in skill_rules::check_across(domains, &served) {
+        let domain = &domains[finding.domain];
+        Sink::new(
+            &mut issues,
+            &mut summary,
+            domain.config.verify.as_ref(),
+            options.strict,
+        )
+        .emit(
+            &domain.root,
+            None,
+            finding.rule,
+            finding.severity,
+            finding.message,
+            finding.fix,
+        );
     }
 
     VerifyReport { summary, issues }
