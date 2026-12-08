@@ -269,7 +269,13 @@ impl Engine {
                     ));
                 }
                 for notice in notices {
-                    crate::warn_once::warn_once(&format!("domain `{domain}`: {notice}"));
+                    // The reader's own notices name the domain already; the
+                    // scan's do not.
+                    if notice.starts_with("domain `") {
+                        crate::warn_once::warn_once(&notice);
+                    } else {
+                        crate::warn_once::warn_once(&format!("domain `{domain}`: {notice}"));
+                    }
                 }
                 skills
             }
