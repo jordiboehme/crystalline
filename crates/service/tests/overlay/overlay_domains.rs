@@ -10869,3 +10869,82 @@ async fn a_draft_left_open_keeps_its_files() {
     );
     assert!(!f.engine.account_drafts("ada").await.unwrap().is_empty());
 }
+
+/// A skill engram `name`, as the file for `agent-skills/<name>.md`.
+fn skill_text(name: &str) -> String {
+    format!(
+        "---\ntype: skill\ntitle: Skill {name}\npermalink: agent-skills/{name}\nname: {name}\ndescription: Does the {name} job.\nversion: 1.0.0\ntags:\n  - team\nstatus: stable\nrecorded_at: 2026-01-03\n---\n\n# Skill {name}\n\nRun it.\n"
+    )
+}
+
+/// The attachment paths `V108` names for one actor of `team`, sorted. An
+/// attachment finding carries its path as the title.
+async fn v108_for(f: &Fixture, scope: &Scope) -> Vec<String> {
+    let v = f
+        .engine
+        .evolve_detect(
+            &crystalline_service::params::EvolveParams {
+                domains: vec!["team".to_string()],
+                rules: vec!["V108".to_string()],
+                limit: Some(50),
+                today: Some("2027-01-01".to_string()),
+                ..Default::default()
+            },
+            scope,
+        )
+        .await
+        .unwrap();
+    let mut out: Vec<String> = v["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+/// A skill engram only the author drafted owns its folder for that author,
+/// so her uploaded files are not orphans in her own sweep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_skill_owns_its_folder_in_the_authors_sweep() {
+    let f = review_fixture().await;
+    f.draft("team", "alice", "agent-skills/n.md", &skill_text("n"))
+        .await;
+    f.file("team", "alice", "assets/skills/n/run.sh", b"echo hi")
+        .await;
+    f.file("team", "alice", "assets/skills/ghost/a.sh", b"echo")
+        .await;
+    assert_eq!(
+        v108_for(&f, &scope_of("alice")).await,
+        vec!["assets/skills/ghost/a.sh".to_string()],
+        "n is owned by her draft, ghost has no owner"
+    );
+}
+
+/// An author whose draft renames a base skill must not be told to delete the
+/// files the team's skill still owns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_that_renames_a_base_skill_keeps_the_base_folder_owned() {
+    let f = review_fixture().await;
+    let dir = f.domain_root("team");
+    std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+    std::fs::create_dir_all(dir.join("assets/skills/n")).unwrap();
+    std::fs::write(dir.join("agent-skills/n.md"), skill_text("n")).unwrap();
+    std::fs::write(dir.join("assets/skills/n/helper.sh"), b"echo").unwrap();
+    f.engine.sync(None).await.unwrap();
+    assert!(v108_for(&f, &scope_of("alice")).await.is_empty());
+
+    // What a room save leaves: the draft names another skill, no file moves.
+    f.draft(
+        "team",
+        "alice",
+        "agent-skills/n.md",
+        &skill_text("n").replace("name: n\n", "name: m\n"),
+    )
+    .await;
+    assert!(
+        v108_for(&f, &scope_of("alice")).await.is_empty(),
+        "the base skill n still owns its folder"
+    );
+}
