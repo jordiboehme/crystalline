@@ -767,3 +767,221 @@ async fn an_optional_engram_the_decision_leaves_out_hides_no_folder_skill() {
         "{alphas:?}"
     );
 }
+
+/// A skills root that is not there (not made yet, or a declaration that
+/// climbs out to a folder nobody made) serves nothing and logs nothing, for
+/// the machine owner and for any other reader: the containment notice is
+/// only for a root that exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_missing_skills_root_logs_no_notice() {
+    let (tmp, engine) = engine_with(&[], &[("eng", &[("alpha", false)])]).await;
+    let ops = tmp.path().join("ops");
+    std::fs::write(
+        ops.join("MANIFEST.md"),
+        format!(
+            "{}\n## Provisioning\n\n- skills: skills\n- skills: ../gone/skills\n",
+            manifest("ops")
+        ),
+    )
+    .unwrap();
+    engine.sync(Some("ops")).await.unwrap();
+    let (logs, _guard) = crate::support::capture_logs();
+    let reader = Scope::User {
+        account: "ada".into(),
+        admin: false,
+    };
+    for scope in [Scope::Unrestricted, reader] {
+        let skills = engine.served_skills(&scope).await.unwrap();
+        assert!(
+            !skills.iter().any(|s| s.prefix == "domain/ops"),
+            "{scope:?}"
+        );
+    }
+    let lines = logs.lines();
+    assert!(
+        !lines.iter().any(|l| l.contains("domain `ops`")),
+        "{lines:?}"
+    );
+}
+
+/// A sink that takes the engine's domain-admin lock inside its notify, the
+/// way a subscriber whose answer registers or removes a domain would, and
+/// records whether it got the lock within a second.
+#[derive(Debug)]
+struct TakesDomainAdmin {
+    engine: std::sync::Weak<Engine>,
+    took: std::sync::Mutex<Vec<bool>>,
+}
+
+#[async_trait::async_trait]
+impl crystalline_service::subscribers::ToolListSink for TakesDomainAdmin {
+    async fn notify_tool_list_changed(&self) -> crystalline_service::subscribers::SinkDelivery {
+        crystalline_service::subscribers::SinkDelivery::Delivered
+    }
+
+    async fn notify_resource_list_changed(&self) -> crystalline_service::subscribers::SinkDelivery {
+        let engine = self.engine.upgrade().expect("the engine is alive");
+        let took = tokio::time::timeout(std::time::Duration::from_secs(1), engine.domain_admin())
+            .await
+            .is_ok();
+        self.took.lock().unwrap().push(took);
+        crystalline_service::subscribers::SinkDelivery::Delivered
+    }
+}
+
+/// The skill announce of a domain removal runs once the removal let go of
+/// its guards: a subscriber that takes the domain-admin lock while it is
+/// told gets it, where an announce under the guard would hold it up for
+/// good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_removal_announces_after_it_let_go_of_its_guards() {
+    let (_tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let sink = Arc::new(TakesDomainAdmin {
+        engine: Arc::downgrade(&engine),
+        took: std::sync::Mutex::new(Vec::new()),
+    });
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    engine
+        .unregister_domain("ops", &Scope::Unrestricted, false, &[])
+        .await
+        .unwrap();
+    assert_eq!(*sink.took.lock().unwrap(), [true]);
+}
+
+/// A domain with an origin whose skills declaration climbs out of the domain
+/// reads its skills from the origin's artifact mirror, the one base besides
+/// the domain folder that counts as inside the domain. So a reader who is
+/// not the machine owner is served them too, with no notice logged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_origin_domains_mirrored_skills_are_served_to_any_reader() {
+    let _scratch = crate::support::ScratchStateDir::acquire();
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("platform");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("MANIFEST.md"),
+        format!(
+            "{}\n## Provisioning\n\n- skills: ../skills\n",
+            manifest("platform")
+        ),
+    )
+    .unwrap();
+    let mirror = crystalline_core::config::origin_state_dir("platform")
+        .unwrap()
+        .join("artifacts/skills/mirrored");
+    std::fs::create_dir_all(&mirror).unwrap();
+    std::fs::write(mirror.join("SKILL.md"), skill_md("mirrored", false)).unwrap();
+    let mut entry = DomainEntry::file(dir);
+    entry.origin = Some(crystalline_core::config::OriginConfig {
+        repo: "acme/platform".into(),
+        path: None,
+        branch: None,
+        poll_secs: None,
+    });
+    entry.provision = Some(Provision::all());
+    let mut cfg = GlobalConfig::default();
+    cfg.domains.insert("platform".to_string(), entry);
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), cfg, None, None));
+    engine.sync(None).await.unwrap();
+
+    let (logs, _guard) = crate::support::capture_logs();
+    let reader = Scope::User {
+        account: "ada".into(),
+        admin: false,
+    };
+    for scope in [Scope::Unrestricted, reader] {
+        let skills = engine.served_skills(&scope).await.unwrap();
+        assert!(
+            skills
+                .iter()
+                .any(|s| s.uri() == "skill://domain/platform/mirrored/SKILL.md"),
+            "{scope:?}: {skills:?}"
+        );
+    }
+    let lines = logs.lines();
+    assert!(
+        !lines.iter().any(|l| l.contains("outside the domain")),
+        "{lines:?}"
+    );
+}
+
+/// A domain registered inside another domain's folder is content of the
+/// outer domain too: the outer index holds its engrams, so a reader of the
+/// outer domain who may not read the inner one already reads them there. A
+/// skills root the outer domain declares inside the inner one lies inside
+/// the outer folder, so that reader is served its skills under the outer
+/// domain's prefix, and never under the inner one's. Decided by this test
+/// (Task 11 sweep): the root rule guards against reaching outside the
+/// declaring domain, and this reaches no further than its own index.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_root_inside_a_nested_domain_is_served_to_a_reader_of_the_outer_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let outer = tmp.path().join("outer");
+    let inner = outer.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::write(
+        outer.join("MANIFEST.md"),
+        format!(
+            "{}\n## Provisioning\n\n- skills: inner/skills\n",
+            manifest("outer")
+        ),
+    )
+    .unwrap();
+    std::fs::write(inner.join("MANIFEST.md"), manifest("inner")).unwrap();
+    std::fs::write(
+        inner.join("note.md"),
+        "---\ntype: note\ntitle: Inner note\npermalink: note\nstatus: current\n---\n\n# Inner note\n\nOnly for inner.\n",
+    )
+    .unwrap();
+    let folder = inner.join("skills/nested");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("SKILL.md"), skill_md("nested", false)).unwrap();
+    let mut cfg = GlobalConfig::default();
+    for (name, dir) in [("outer", &outer), ("inner", &inner)] {
+        let mut entry = DomainEntry::file(dir.clone());
+        entry.provision = Some(Provision::all());
+        cfg.domains.insert(name.to_string(), entry);
+    }
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), cfg, None, None));
+    engine.sync(None).await.unwrap();
+
+    let hides_inner = || {
+        Some(read_limit::Limit {
+            hidden: ["inner".to_string()].into(),
+            unattended: true,
+            ..Default::default()
+        })
+    };
+    // What the outer index already shows that reader.
+    let read = read_limit::within(
+        hides_inner(),
+        engine.read_engram(
+            &crystalline_service::params::ReadParams {
+                identifier: "note".to_string(),
+                domain: Some("outer".to_string()),
+                ..Default::default()
+            },
+            &Scope::Unrestricted,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(read.to_string().contains("Only for inner."), "{read}");
+    let served = read_limit::within(hides_inner(), engine.served_skills(&Scope::Unrestricted))
+        .await
+        .unwrap();
+    let uris: Vec<String> = served.iter().map(ServedSkill::uri).collect();
+    assert!(
+        uris.iter()
+            .any(|u| u == "skill://domain/outer/nested/SKILL.md"),
+        "{uris:?}"
+    );
+    assert!(
+        !uris.iter().any(|u| u.starts_with("skill://domain/inner/")),
+        "{uris:?}"
+    );
+}

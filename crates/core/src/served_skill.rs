@@ -254,9 +254,9 @@ fn parse_parts(uri: &str) -> Option<(String, String, Vec<String>)> {
         DOMAIN_WORD => (skill_prefix_for_domain(segments.get(1)?), &segments[2..]),
         _ => return None,
     };
-    // A decoded separator inside the name or a file segment would read as
-    // a different path than the one the URI shows.
-    if rest.iter().any(|s| s.contains(['/', '\\'])) {
+    // A decoded separator inside the domain, the name or a file segment
+    // would read as a different path than the one the URI shows.
+    if segments[1..].iter().any(|s| s.contains(['/', '\\'])) {
         return None;
     }
     let (name, rest) = rest.split_first()?;
@@ -297,11 +297,11 @@ pub fn skill_frontmatter(skill_md: &str) -> Option<Map<String, Value>> {
     (filled("name") && filled("description")).then_some(map)
 }
 
-/// The mime type a skill file is served under: `text/markdown` for `.md`,
-/// else the attachment table's, else `text/plain` for UTF-8 bytes and
+/// The mime type a skill file is served under: `text/markdown` for a UTF-8
+/// `.md` file, else the attachment table's, else `text/plain` for UTF-8 bytes and
 /// `application/octet-stream` for anything else.
 pub fn skill_file_mime(path: &str, bytes: &[u8]) -> &'static str {
-    if path.to_lowercase().ends_with(".md") {
+    if path.to_lowercase().ends_with(".md") && std::str::from_utf8(bytes).is_ok() {
         return "text/markdown";
     }
     if let Some(mime) = attachment_mime(path) {
@@ -714,8 +714,15 @@ mod tests {
             "skill://domain/eng/x/a%00b",
             "skill://domain/eng/x/%2E%2E%2FSKILL.md",
             "skill://builtin/a%2Fb/SKILL.md",
+            "skill://domain/eng%2Fops/x/SKILL.md",
+            "skill://domain/eng%5Cops/x/SKILL.md",
         ] {
             assert_eq!(parse_skill_uri(bad), None, "{bad}");
+        }
+        // A decoded separator in the domain segment is refused at parse time,
+        // for a directory too.
+        for bad in ["skill://domain/eng%2Fops/x", "skill://domain/eng%5Cops/x/"] {
+            assert_eq!(parse_skill_dir_uri(bad), None, "{bad}");
         }
         for bad in [
             "skill://domain/eng",
@@ -774,6 +781,11 @@ mod tests {
         assert_eq!(
             skill_file_mime("logo.bin", &[0x89, b'P', b'N', b'G', 0, 0xff]),
             "application/octet-stream"
+        );
+        assert_eq!(
+            skill_file_mime("notes/raw.md", &[b'#', b' ', 0xff, 0xfe]),
+            "application/octet-stream",
+            "a .md file that is not UTF-8 goes out as a blob"
         );
     }
 

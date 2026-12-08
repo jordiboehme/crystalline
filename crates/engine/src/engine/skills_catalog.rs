@@ -26,7 +26,15 @@
 //! another domain's skills, or any folder near the server with a skill
 //! shape, to everybody who reads the first one. The owner can read those
 //! folders on disk anyway, so the owner keeps them. A refused root is logged
-//! once ([`crate::warn_once`]).
+//! once ([`crate::warn_once`]). A root that is not there serves nothing and
+//! logs nothing.
+//!
+//! A domain registered inside another domain's folder is content of the
+//! outer domain too: the outer index holds its engrams. So a root the outer
+//! domain declares inside the nested one lies inside the outer domain, and
+//! a reader of the outer domain is served its skills under the outer
+//! domain's prefix even when the nested domain is hidden from that reader.
+//! That reaches no further than the outer index already does.
 //!
 //! The decision is applied before anything is read: an undecided or denied
 //! domain's folder is never opened, a pick reads only the folders it names,
