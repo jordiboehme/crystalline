@@ -158,6 +158,43 @@ After upgrading from a version before this flag existed, an existing registratio
 
 Either way this is an optimisation, not a fix: leaving it alone costs a duplicated routing block and eight listed entries, nothing more. Setting `skills.serve` explicitly to `true` or `false` sidesteps it entirely.
 
+### Skill engrams
+
+A domain can teach a skill as an engram instead of a folder. A skill engram is an engram with `type: skill`. Its files live under `assets/skills/<name>/` and it is served over MCP next to the folder skills, with the same `skills` tool and `skills/list`.
+
+**Shape.** `name`, `description` and `version` are top-level frontmatter keys. The name uses lowercase letters, digits and single hyphens, 1 to 64 characters, and is unique among the skills of one domain (engram and folder skills together). The description is at most 1024 characters. The version is `MAJOR.MINOR.PATCH`. In 0.38.0 a new skill engram without `name` or `description` is refused. A write through `write_engram` passes them in `metadata` as plain keys. The served `SKILL.md` carries `name`, `description` and the other Agent Skills keys, and nests the version under `metadata` by itself.
+
+**Where it lives.** The default folder is `agent-skills/`. A skill engram is never filed in a folder the MANIFEST's `## Provisioning` section declares: a write, an edit to `type: skill` or a `move_engram` into such a folder is refused, and the refusal names the folder and suggests `agent-skills/`. One that arrived through sync is reported as K008.
+
+**Files and folder ownership.** The skill engram owns the whole folder `assets/skills/<name>/`. Every file in it belongs to the skill, linked or not, and the evolve sweep leaves them alone while the engram exists. Upload a file with `write_engram` `path` plus `content` or `base64`. Markdown is allowed there, but a file named `SKILL.md`, `index.md` or `log.md` is refused. HTML, JS and shell files are shown as plain text and never run. A rename of the skill moves its folder. A delete of the skill engram deletes its files. A folder that another skill engram links into is neither taken over nor deleted. In a domain in review mode the move or delete happens in the author's draft only. A rename that lands in an open editor room leaves the files under the old name, and the receipt says how to move them. `edit_engram` `set_frontmatter` accepts `name` and `version` on a skill engram.
+
+**Version.** On create, `version` is `1.0.0`: Crystalline sets it when you leave it out and says so in `skill_notice`. Raise it on every change: patch for a fix, minor for new behaviour, major when the way to use the skill changes. A change that leaves the version as it was still lands, with a `skill_hint` on the receipt. An upload into the skill's folder gets the same hint. A receipt with `skill_findings` names what keeps the skill from being served yet.
+
+**Status.** A skill with status `draft`, `archived`, `superseded` or `retired`, or a `valid_to` before today, is not served. In a domain in review mode a skill is served to its author only until the proposal is merged.
+
+**Links.** Link a skill's files with relative markdown links, such as `assets/skills/<name>/scripts/check.sh` or `scripts/check.sh`, never with wikilinks. When the skill is served, the links are rewritten so they point at the served files.
+
+**Limits.** At most 512 files and 16 MiB per skill. Each file is still capped at 10 MiB.
+
+**Adopt a folder skill.** `crystalline skill adopt <domain> <name>` turns a folder skill into a skill engram: the body and frontmatter become `agent-skills/<name>.md`, the other files move to `assets/skills/<name>/` and the links are rewritten. It prints the plan and asks before it changes anything.
+
+An agent learns to write skill engrams from the `crystalline-capture` skill.
+
+The verify rules for skills are:
+
+| Rule | Severity | What it checks |
+|------|----------|----------------|
+| K001 | error | A skill engram has `name`, `description` and `version`. |
+| K002 | warning | A skill name follows the rules above and the description has at most 1024 characters. |
+| K003 | warning | A skill version is `MAJOR.MINOR.PATCH`. |
+| K004 | warning | Every folder under `assets/skills/` belongs to a skill engram of that name. |
+| K005 | error | A skill holds at most 512 files and 16 MiB. |
+| K006 | error | No two skills in a domain share a name. |
+| K007 | warning | The domains checked together serve at most 100 skills, built-ins included. |
+| K008 | error | No skill engram lives inside a folder the Provisioning section declares. |
+| K009 | info | A skill engram that is not served because of its status or `valid_to`. |
+| K010 | warning | No skill name is served by two of the domains checked together. |
+
 ## Ship tools with a domain
 
 Teaching an agent what a domain knows is half the story. The other half is the working tools that knowledge depends on to act on it: skills, slash commands, subagent definitions and MCP server configs. A domain's `MANIFEST.md` can declare a `## Provisioning` section naming the folders it ships, one bullet per kind:
