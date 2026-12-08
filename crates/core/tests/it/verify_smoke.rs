@@ -1923,8 +1923,6 @@ fn a_link_to_a_skill_markdown_file_is_no_l001() {
     );
 }
 
-/// [`l007_messages`] for both link rules, `L001` and `L007`, each message
-/// led by its rule.
 /// Whether the temporary folder's disk folds letter case.
 fn disk_folds_case() -> bool {
     let dir = tempdir().unwrap();
@@ -1932,6 +1930,8 @@ fn disk_folds_case() -> bool {
     dir.path().join("PROBE").exists()
 }
 
+/// [`l007_messages`] for both link rules, `L001` and `L007`, each message
+/// led by its rule.
 fn rule_messages(extra: &[&str], engram_path: &str, body: &str) -> Vec<String> {
     let dir = tempdir().unwrap();
     let root = dir.path().join("plant");

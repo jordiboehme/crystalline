@@ -116,9 +116,12 @@ pub(crate) fn check(domain: &scanner::Domain, sink: &mut Sink) -> Vec<String> {
         }
     }
 
-    let mut first: BTreeMap<&str, &Holder> = BTreeMap::new();
+    // Keyed by the name in lowercase: `Foo` and `foo` read the one folder
+    // `assets/skills/foo/` on a disk that folds letter case, so they clash.
+    let mut first: BTreeMap<String, &Holder> = BTreeMap::new();
     for holder in &holders {
-        match first.get(holder.name.as_str()) {
+        let key = holder.name.to_ascii_lowercase();
+        match first.get(&key) {
             Some(earlier) => sink.emit(
                 &holder.path,
                 None,
@@ -131,7 +134,7 @@ pub(crate) fn check(domain: &scanner::Domain, sink: &mut Sink) -> Vec<String> {
                 Some("rename one of the two skills".to_string()),
             ),
             None => {
-                first.insert(&holder.name, holder);
+                first.insert(key, holder);
             }
         }
     }
@@ -789,6 +792,29 @@ mod tests {
             .find(|i| i.path.ends_with("tools/skills/x"))
             .expect("the folder skill x is the extra holder");
         assert!(on_x.message.contains("agent-skills/x.md"), "{on_x:?}");
+    }
+
+    #[test]
+    fn a_skill_name_that_differs_from_another_only_in_letter_case_is_k006() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = domain(tmp.path(), "eng", "");
+        write(&root, "agent-skills/foo.md", &good_skill("foo"));
+        write(
+            &root,
+            "agent-skills/upper-foo.md",
+            &skill(
+                "upper-foo",
+                "name: Foo\ndescription: Does Foo.\nversion: 1.0.0\n",
+            ),
+        );
+        let issues = k_issues(&[&root]);
+        let k006: Vec<_> = issues.iter().filter(|i| i.rule == "K006").collect();
+        assert_eq!(k006.len(), 1, "{issues:#?}");
+        assert!(
+            k006[0].path.ends_with("agent-skills/upper-foo.md"),
+            "{k006:?}"
+        );
+        assert!(k006[0].message.contains("agent-skills/foo.md"), "{k006:?}");
     }
 
     #[test]
