@@ -23,6 +23,7 @@ use crystalline_core::served_skill::skills_roots;
 use crystalline_core::skill_engram::{
     AdoptPlan, DEFAULT_SKILL_ENGRAM_FOLDER, SKILL_TYPE, adopt_plan, skill_asset_dir,
 };
+use crystalline_core::text::plural;
 
 /// What `skill adopt` was asked to do.
 pub(crate) struct Args {
@@ -168,9 +169,9 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
             } else {
                 let path = receipt.get("path").and_then(Value::as_str).unwrap_or("");
                 println!(
-                    "adopted skill `{}` as {path} with {} file(s); removed {}",
+                    "adopted skill `{}` as {path} with {}; removed {}",
                     plan.name,
-                    landed.len(),
+                    plural(landed.len(), "file", "files"),
                     shown(&found.domain_root, &found.skill_dir)
                 );
             }
@@ -184,7 +185,9 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
                     json!({ "domain": domain, "identifier": path }),
                 )
                 .await;
-                if removed.is_err() {
+                // A file already gone (deleting the engram took its folder
+                // with it) is not left behind.
+                if removed.is_err() && found.domain_root.join(path).exists() {
                     left.push(path.clone());
                 }
             }
@@ -203,8 +206,12 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
             }
             if !landed.is_empty() {
                 message.push_str(&format!(
-                    " {} uploaded file(s) were removed again.",
-                    landed.len() - left.len()
+                    " {} removed again.",
+                    plural(
+                        landed.len() - left.len(),
+                        "uploaded file was",
+                        "uploaded files were"
+                    )
                 ));
             }
             if !left.is_empty() {

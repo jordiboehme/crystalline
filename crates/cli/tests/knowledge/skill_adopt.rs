@@ -33,9 +33,14 @@ fn seed(work: &Path) -> (PathBuf, PathBuf, PathBuf) {
     write(
         &root,
         "tools/n/SKILL.md",
-        "---\nname: n\ndescription: Runs the checks\nlicense: MIT\nmetadata:\n  owner: ops\n---\n\n# Release checks\n\nRun [check](scripts/check.sh).\n",
+        "---\nname: n\ndescription: Runs the checks\nlicense: MIT\nmetadata:\n  owner: ops\n---\n\n# Release checks\n\nRun [check](scripts/check.sh). Read [the guide](./references/guide.md).\n",
     );
     write(&root, "tools/n/scripts/check.sh", "echo ok\n");
+    write(
+        &root,
+        "tools/n/references/guide.md",
+        "# Guide\n\nStep one.\n",
+    );
     bin()
         .args(["domain", "add", "eng"])
         .arg(&root)
@@ -104,11 +109,33 @@ fn adopt_with_yes_turns_a_folder_skill_into_a_skill_engram() {
     assert!(content.contains("type: skill"), "{content}");
     assert!(content.contains("version: 1.0.0"), "{content}");
     assert!(content.contains("name: n"), "{content}");
+    assert!(
+        content.contains("description: Runs the checks"),
+        "{content}"
+    );
+    assert!(
+        content.contains("[the guide](assets/skills/n/references/guide.md)"),
+        "{content}"
+    );
+    assert!(root.join("assets/skills/n/references/guide.md").is_file());
     assert!(content.contains("owner: ops"), "{content}");
     assert!(
         content.contains("[check](assets/skills/n/scripts/check.sh)"),
         "{content}"
     );
+    // The engram is a whole skill: verify finds no skill problem and no
+    // stray or dangling file.
+    let verify = bin()
+        .arg("verify")
+        .arg(&root)
+        .args(["--format", "json"])
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&verify.stdout);
+    assert!(report.trim_start().starts_with('{'), "verify ran: {report}");
+    for code in ["K00", "K01", "V108", "V007"] {
+        assert!(!report.contains(code), "{code} in {report}");
+    }
     // The plan was printed before anything moved.
     assert!(stdout.contains("agent-skills/"), "{stdout}");
     assert!(
@@ -200,7 +227,7 @@ fn a_failed_adopt_puts_the_folder_skill_back_and_removes_what_landed() {
     assert!(!out.status.success(), "{stdout}\n{stderr}");
     assert!(stderr.contains("already used"), "{stderr}");
     assert!(
-        stderr.contains("1 uploaded file(s) were removed again"),
+        stderr.contains("2 uploaded files were removed again"),
         "{stderr}"
     );
     assert!(stderr.contains("back at tools/n"), "{stderr}");
@@ -250,4 +277,26 @@ fn adopt_refuses_when_files_of_that_skill_are_already_there() {
         "{stderr}"
     );
     assert!(root.join("tools/n/SKILL.md").is_file(), "nothing moved");
+}
+
+#[test]
+fn a_skill_without_a_heading_is_adopted_under_its_name() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+    write(
+        &root,
+        "tools/n/SKILL.md",
+        "---\nname: n\ndescription: Runs the checks\n---\n\nRun [check](scripts/check.sh).\n",
+    );
+
+    let out = adopt(&config, &db, &["--yes"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("as agent-skills/n.md"), "{stdout}");
+    let engram = read(&config, &db, "agent-skills/n");
+    assert!(engram["content"].as_str().unwrap().contains("type: skill"));
 }
