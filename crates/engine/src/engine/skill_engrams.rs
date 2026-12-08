@@ -7,9 +7,10 @@
 //! when it would land in a folder the MANIFEST's `## Provisioning` section
 //! declares (sync would never index it), when it creates a skill or changes
 //! its `version` to something that is not `MAJOR.MINOR.PATCH`, and when it
-//! renames a skill onto a folder that already holds files (unless the
-//! engram already links into that folder: its own files, stranded there by a
-//! room save) or onto a name that is not a valid skill name. A new skill
+//! renames a skill that holds files onto a folder that already holds files
+//! (unless the engram already links into that folder: its own files,
+//! stranded there by a room save) or onto a name that is not a valid skill
+//! name. A new skill
 //! without a version gets `1.0.0`. Missing keys are never refused: they go
 //! to the receipt as `skill_findings`, so an old `type: skill` engram from
 //! before skill engrams existed still edits.
@@ -176,12 +177,16 @@ impl SkillWriteFacts {
                     "skill name `{new}` is not valid: use lowercase letters, digits and single hyphens, at most 64 characters"
                 )));
             }
-            // A folder this engram already links into holds its own files:
-            // a room save renamed the skill and left them there.
+            // Files under the new name are refused only when they would mix
+            // with the skill's own. A folder this engram links into holds its
+            // own files: a room save renamed the skill and left them there.
+            // A skill that holds no files under its name takes the folder
+            // over, as a new skill of that name would.
             let own_folder = before
                 .as_ref()
                 .is_some_and(|b| links_into_skill_folder(&b.body, &self.rel, new));
-            if self.held.contains(new) && !own_folder {
+            let takes_over = own_folder || !self.held.contains(old.as_str());
+            if self.held.contains(new) && !takes_over {
                 return Err(EngineError::Conflict(format!(
                     "assets/skills/{new}/ already holds files that no skill engram owns; delete them or pick another name"
                 )));
@@ -880,6 +885,7 @@ mod tests {
         );
 
         let mut held = facts();
+        held.held.insert("one".to_string());
         held.held.insert("two".to_string());
         let refused = held
             .prepare(Some(SKILL), renamed, SkillRules::Write)
@@ -889,6 +895,30 @@ mod tests {
                 .to_string()
                 .contains("assets/skills/two/ already holds files"),
             "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_rename_takes_over_a_held_folder_when_its_own_files_are_there() {
+        let renamed = SKILL.replace("name: one", "name: two");
+        // The body links into `one`, so a rename back onto `one` is a
+        // return to its own folder, files in `two` or not.
+        let back = SKILL.replace("name: one", "name: two");
+        let mut stranded = facts();
+        stranded.held.insert("one".to_string());
+        stranded.held.insert("two".to_string());
+        stranded
+            .prepare(Some(&back), SKILL.to_string(), SkillRules::Write)
+            .unwrap();
+        // A skill with no files under its name takes an unowned folder over.
+        let mut empty = facts();
+        empty.held.insert("two".to_string());
+        let prepared = empty
+            .prepare(Some(SKILL), renamed, SkillRules::Write)
+            .unwrap();
+        assert_eq!(
+            prepared.rename,
+            Some(("one".to_string(), "two".to_string()))
         );
     }
 }

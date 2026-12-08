@@ -1153,6 +1153,57 @@ async fn renaming_a_skill_back_onto_its_own_stranded_folder_lands() {
     );
 }
 
+/// The literal room case: a room save renamed `one` to `release-c` and left
+/// the files in `assets/skills/one/`, with a body that links nothing there.
+/// Following the room's notice, `name: one` lands (the skill holds no files
+/// under `release-c`, so it takes its folder back), and `release-c` then
+/// moves the files.
+#[tokio::test]
+async fn the_room_notice_steps_move_the_files_after_a_room_rename() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    engine
+        .attachment_write("eng", "assets/skills/one/run.sh", RUN.to_vec())
+        .await
+        .unwrap();
+    let typed = read_file(&dir, "agent-skills/one.md").replace("name: one", "name: release-c");
+    let sessions = CollabSessions::new(engine.clone());
+    let mut joined = sessions.join("eng", "one", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    replace_all(&joined, &doc, &typed).await;
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    let saved = next_control(&mut joined.rx).await;
+    assert!(matches!(saved, Control::Saved { .. }), "{saved:?}");
+    assert_eq!(read_file(&dir, "agent-skills/one.md"), typed);
+
+    let back = engine
+        .edit_engram(&set_key("one", "name", "one"))
+        .await
+        .unwrap();
+    assert!(back.get("skill_files_left").is_none(), "{back}");
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/one/run.sh"]);
+
+    let renamed = engine
+        .edit_engram(&set_key("one", "name", "release-c"))
+        .await
+        .unwrap();
+    assert_eq!(
+        renamed["skill_files_moved"],
+        json!([{"from": "assets/skills/one/run.sh", "to": "assets/skills/release-c/run.sh"}]),
+        "{renamed}"
+    );
+    assert_eq!(
+        listed(&engine, "eng").await,
+        ["assets/skills/release-c/run.sh"]
+    );
+    assert!(dir.join("assets/skills/release-c/run.sh").exists());
+    assert!(!dir.join("assets/skills/one/run.sh").exists());
+}
+
 /// Two skill engrams named `n` came in through a merge; renaming one leaves
 /// the folder to the other.
 #[tokio::test]
