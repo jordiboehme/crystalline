@@ -6378,6 +6378,27 @@ async fn annotation_server(read_only: bool) -> McpServer {
     McpServer::new(engine)
 }
 
+/// A headless run counts every tool outside `HEADLESS_READ_TOOLS` as a
+/// write, so each tool in that list must really only read: it is a real
+/// tool and advertises the read-only hint (`skills` serves the skill text
+/// and carries no annotations).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_headless_read_tools_only_read() {
+    use rmcp::ServerHandler;
+
+    let server = annotation_server(false).await;
+    for name in crystalline_core::automation::HEADLESS_READ_TOOLS {
+        let tool = server
+            .get_tool(name)
+            .unwrap_or_else(|| panic!("{name} is a tool"));
+        if *name == "skills" {
+            continue;
+        }
+        let read_only = tool.annotations.as_ref().and_then(|a| a.read_only_hint);
+        assert_eq!(read_only, Some(true), "{name} only reads");
+    }
+}
+
 /// Every tool advertises exactly the title and the four annotation hints from
 /// the locked table, and never the annotation-level title (only the top-level
 /// `Tool.title`). The engine is read-write, so every row is visible.

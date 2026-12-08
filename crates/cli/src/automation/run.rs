@@ -247,12 +247,12 @@ pub(super) async fn run_one(
     };
     let renewer = keep_renewed(&lease, period);
     tokio::pin!(renewer);
-    let (ended, last) = run_agent(&run, log, renewer.as_mut(), stop.clone()).await;
+    let (ended, last, wrote) = run_agent(&run, log, renewer.as_mut(), stop.clone()).await;
     drop(config);
     let renewing = !matches!(ended, Ended::LeaseLost(_));
 
     let summary = last.as_deref().and_then(parse_run_summary);
-    let (outcome, text) = judge(&ended, summary.as_ref(), args.max_items);
+    let (outcome, text) = judge(&ended, summary.as_ref(), args.max_items, wrote);
     let done = summary.as_ref().map_or(0, |s| s.done);
     let share_it = !args.no_share && matches!(ended, Ended::Exited(_));
 
@@ -560,12 +560,15 @@ where
 ///
 /// `stopped_at_cap` when the summary's `done` reached the cap, `done` when
 /// the agent exited 0 with a summary below it, `failed` otherwise: no
-/// summary, an exit code that is not 0, a stop signal or a lost lease. Never
-/// `done` without a parsed summary.
+/// summary, an exit code that is not 0, a stop signal or a lost lease.
+/// One exception: an agent that exited 0 without a summary and `wrote`
+/// nothing looked and found nothing to do, so its run is `done` and what was
+/// due is left for a person.
 pub(super) fn judge(
     ended: &Ended,
     summary: Option<&RunSummary>,
     max_items: u32,
+    wrote: bool,
 ) -> (RunOutcome, String) {
     let counts = summary.map(|s| {
         let mut text = format!(
@@ -595,6 +598,11 @@ pub(super) fn judge(
             };
             (outcome, text)
         }
+        (None, _, _) if !wrote => (
+            RunOutcome::Done,
+            "The agent ended without a summary block and wrote nothing, so it found nothing to do."
+                .to_string(),
+        ),
         (None, _, _) => (
             RunOutcome::Failed,
             "The agent ended without a summary block.".to_string(),
@@ -785,11 +793,26 @@ fn prune_logs(dir: &Path, prefix: &str) {
 }
 
 /// The text of the session's final answer: the `result` event's `result`,
-/// else the last assistant message's text.
+/// else the last assistant message's text; and whether the agent called a
+/// tool that writes.
 #[derive(Default)]
 pub(super) struct Scan {
     result: Option<String>,
     assistant: Option<String>,
+    wrote: bool,
+}
+
+/// The harness tools that can change a file or run a command.
+const WRITING_HARNESS_TOOLS: &[&str] = &["Bash", "Edit", "MultiEdit", "Write", "NotebookEdit"];
+
+/// Whether a call of the tool `name` may write: a Crystalline tool that is
+/// not in [`HEADLESS_READ_TOOLS`](crystalline_core::automation::HEADLESS_READ_TOOLS),
+/// or a harness tool that edits files or runs a command.
+fn writes(name: &str) -> bool {
+    match name.strip_prefix("mcp__crystalline__") {
+        Some(tool) => !crystalline_core::automation::HEADLESS_READ_TOOLS.contains(&tool),
+        None => WRITING_HARNESS_TOOLS.contains(&name),
+    }
 }
 
 impl Scan {
@@ -804,6 +827,14 @@ impl Scan {
                 }
             }
             Some("assistant") => {
+                let blocks = event["message"]["content"].as_array();
+                if blocks
+                    .into_iter()
+                    .flatten()
+                    .any(|b| b["type"] == "tool_use" && b["name"].as_str().is_some_and(writes))
+                {
+                    self.wrote = true;
+                }
                 let text: Vec<&str> = event["message"]["content"]
                     .as_array()
                     .map(|blocks| {
@@ -822,6 +853,11 @@ impl Scan {
         }
     }
 
+    /// Whether the agent called a tool that may write.
+    pub(super) fn wrote(&self) -> bool {
+        self.wrote
+    }
+
     pub(super) fn last(self) -> Option<String> {
         self.result.or(self.assistant)
     }
@@ -838,18 +874,19 @@ pub(super) fn is_credential_var(name: &str) -> bool {
 }
 
 /// Run the agent to its end, writing its stream to `log`, while `renewer`
-/// keeps the lease. Returns how it ended and the text of its final answer.
+/// keeps the lease. Returns how it ended, the text of its final answer and
+/// whether it called a tool that writes ([`Scan::wrote`]).
 async fn run_agent<R>(
     run: &ClaudeRun,
     log: std::fs::File,
     mut renewer: std::pin::Pin<&mut R>,
     mut stop: watch::Receiver<bool>,
-) -> (Ended, Option<String>)
+) -> (Ended, Option<String>, bool)
 where
     R: std::future::Future<Output = String>,
 {
     if *stop.borrow() {
-        return (Ended::Stopped, None);
+        return (Ended::Stopped, None, false);
     }
     let mut command = tokio::process::Command::from(claude_command(run));
     command
@@ -866,7 +903,7 @@ where
     command.process_group(0);
     let mut child = match command.spawn() {
         Ok(child) => child,
-        Err(e) => return (Ended::Broken(e.to_string()), None),
+        Err(e) => return (Ended::Broken(e.to_string()), None, false),
     };
     let scan = Arc::new(Mutex::new(Scan::default()));
     let reader = child.stdout.take().map(|stdout| {
@@ -905,8 +942,9 @@ where
             abort.abort();
         }
     }
-    let last = std::mem::take(&mut *scan.lock().unwrap()).last();
-    (ended, last)
+    let scan = std::mem::take(&mut *scan.lock().unwrap());
+    let wrote = scan.wrote();
+    (ended, scan.last(), wrote)
 }
 
 /// Stop the agent and everything it started: SIGTERM to its process group,
@@ -1147,25 +1185,81 @@ mod tests {
     #[test]
     fn the_outcome_follows_the_exit_the_summary_and_the_cap() {
         let ok = Ended::Exited(Some(0));
-        let (o, text) = judge(&ok, Some(&summary(3)), 20);
+        let (o, text) = judge(&ok, Some(&summary(3)), 20, true);
         assert_eq!(o, RunOutcome::Done);
         assert_eq!(
             text,
             "Done: 3. Left for a person: 1. Errors: 0.\n\nOne thread waits."
         );
         assert_eq!(
-            judge(&ok, Some(&summary(20)), 20).0,
+            judge(&ok, Some(&summary(20)), 20, true).0,
             RunOutcome::StoppedAtCap
         );
-        assert_eq!(judge(&ok, None, 20).0, RunOutcome::Failed);
-        let (o, text) = judge(&Ended::Exited(Some(3)), Some(&summary(1)), 20);
+        let (o, text) = judge(&Ended::Exited(Some(3)), Some(&summary(1)), 20, true);
         assert_eq!(o, RunOutcome::Failed);
         assert!(text.starts_with("The agent exited with code 3."), "{text}");
         assert_eq!(
-            judge(&Ended::Stopped, Some(&summary(1)), 20).0,
+            judge(&Ended::Stopped, Some(&summary(1)), 20, false).0,
             RunOutcome::Failed
         );
-        assert_eq!(judge(&Ended::Exited(None), None, 20).0, RunOutcome::Failed);
+        assert_eq!(
+            judge(&Ended::Exited(None), None, 20, false).0,
+            RunOutcome::Failed
+        );
+    }
+
+    /// An agent that exits 0 without a summary and wrote nothing looked and
+    /// found nothing to do: `done`, so what was due is left for a person.
+    /// One that wrote something without saying what stays `failed`.
+    #[test]
+    fn no_summary_is_done_only_when_the_agent_wrote_nothing() {
+        let ok = Ended::Exited(Some(0));
+        let (o, text) = judge(&ok, None, 20, false);
+        assert_eq!(o, RunOutcome::Done);
+        assert!(text.contains("without a summary block"), "{text}");
+        assert!(text.contains("wrote nothing"), "{text}");
+        let (o, text) = judge(&ok, None, 20, true);
+        assert_eq!(o, RunOutcome::Failed);
+        assert_eq!(text, "The agent ended without a summary block.");
+        // Not for an agent that did not exit 0.
+        assert_eq!(
+            judge(&Ended::Exited(Some(1)), None, 20, false).0,
+            RunOutcome::Failed
+        );
+    }
+
+    #[test]
+    fn a_write_shaped_tool_call_is_a_write_and_a_read_is_not() {
+        let call = |name: &str| {
+            format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{name}","input":{{}}}}]}}}}"#
+            )
+        };
+        let mut scan = Scan::default();
+        for read in [
+            "mcp__crystalline__skills",
+            "mcp__crystalline__reflect",
+            "mcp__crystalline__read_reflection",
+            "mcp__crystalline__search_engrams",
+            "mcp__crystalline__evolve_engrams",
+            "Read",
+            "Grep",
+            "TodoWrite",
+        ] {
+            scan.read(&call(read));
+        }
+        assert!(!scan.wrote(), "reads are no writes");
+        for write in [
+            "mcp__crystalline__discuss",
+            "mcp__crystalline__write_engram",
+            "mcp__crystalline__a_tool_added_later",
+            "Bash",
+            "Edit",
+        ] {
+            let mut scan = Scan::default();
+            scan.read(&call(write));
+            assert!(scan.wrote(), "{write} is a write");
+        }
     }
 
     #[test]
@@ -1239,7 +1333,7 @@ mod tests {
             (Ended::Exited(Some(3)), Some(summary(1))),
             (Ended::Stopped, Some(summary(1))),
         ] {
-            let (outcome, _) = judge(&ended, summary.as_ref(), 20);
+            let (outcome, _) = judge(&ended, summary.as_ref(), 20, true);
             assert_eq!(exit_code(outcome), 2);
         }
         assert_eq!(exit_code(RunOutcome::Done), 0);
