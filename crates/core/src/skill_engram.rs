@@ -1146,7 +1146,7 @@ pub fn adopt_plan(
         ));
     }
     let skill_md_path = skill_dir.join(SKILL_MD);
-    let text = std::fs::read_to_string(&skill_md_path)
+    let text = read_plain_text(&skill_md_path)
         .map_err(|e| format!("cannot read {}: {e}", skill_md_path.display()))?;
     let parts = crate::frontmatter::split_frontmatter(&text)
         .ok_or_else(|| format!("skill `{name}` has a SKILL.md without frontmatter."))?;
@@ -1194,11 +1194,12 @@ pub fn adopt_plan(
                 let text = match v {
                     // A key with no value says nothing: it is left out.
                     Value::Null => {
-                        if let Some(key) = key {
-                            notes.push(format!(
-                                "metadata key `{key}` has no value, so it is not carried."
-                            ));
-                        }
+                        notes.push(match key {
+                            Some(key) => {
+                                format!("metadata key `{key}` has no value, so it is not carried.")
+                            }
+                            None => "a `metadata` key that is not text is not carried.".to_string(),
+                        });
                         continue;
                     }
                     Value::Number(n) => Some(n.to_string()),
@@ -1384,6 +1385,33 @@ pub fn adopt_plan(
         files,
         notes,
     })
+}
+
+/// The text of the plain file at `path`, read from one handle: on unix the
+/// open refuses a symbolic link (`O_NOFOLLOW`) and does not wait on a named
+/// pipe (`O_NONBLOCK`); elsewhere the path is checked first. The handle's
+/// own metadata must show a plain file.
+fn read_plain_text(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let not_plain = || std::io::Error::other("it is not a plain file");
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(not(unix))]
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return Err(not_plain());
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_plain());
+    }
+    let mut text = String::new();
+    file.read_to_string(&mut text)?;
+    Ok(text)
 }
 
 /// File names a desktop leaves in a folder on its own: they are never part
@@ -2242,7 +2270,7 @@ mod tests {
     #[test]
     fn an_adopt_plan_keeps_a_valid_version_and_defaults_to_1_0_0() {
         let kept = skill_dir(
-            "name: n\ndescription: d\nmetadata:\n  zeta: 1\n  version: 2.3.4\n  alpha: two\n  beta: true\n  empty:\n",
+            "name: n\ndescription: d\nmetadata:\n  zeta: 1\n  version: 2.3.4\n  alpha: two\n  beta: true\n  empty:\n  1:\n",
             "\nBody.\n",
             &[],
         );
@@ -2267,6 +2295,12 @@ mod tests {
         assert!(carried.get("empty").is_none(), "{carried:?}");
         assert!(
             plan.notes.iter().any(|n| n.contains("`empty`")),
+            "{:?}",
+            plan.notes
+        );
+        // So is a key that is not text, with its note, even with no value.
+        assert!(
+            plan.notes.iter().any(|n| n.contains("not text")),
             "{:?}",
             plan.notes
         );
@@ -2348,6 +2382,34 @@ mod tests {
             assert!(err.contains("`team`"), "{nested}: {err}");
             assert!(!err.contains("`priority`"), "{nested}: {err}");
         }
+    }
+
+    /// A SKILL.md that is a named pipe or a symbolic link is refused at
+    /// once: the plan never waits on a pipe or reads through a link.
+    #[cfg(unix)]
+    #[test]
+    fn an_adopt_plan_refuses_a_skill_md_that_is_no_plain_file() {
+        let dir = skill_dir("name: n\ndescription: d\n", "\nBody.\n", &[]);
+        let skill_md = dir.path().join("SKILL.md");
+        let real = dir.path().join("real.md");
+        std::fs::rename(&skill_md, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &skill_md).unwrap();
+        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+        assert!(err.contains("cannot read"), "{err}");
+
+        std::fs::remove_file(&skill_md).unwrap();
+        let c_path = std::ffi::CString::new(skill_md.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let path = dir.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(adopt_plan("n", &path, "agent-skills").map(|_| ()));
+        });
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the plan hung on a named pipe");
+        let err = result.unwrap_err();
+        assert!(err.contains("not a plain file"), "{err}");
     }
 
     #[test]
