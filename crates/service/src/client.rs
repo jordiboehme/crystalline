@@ -3287,7 +3287,11 @@ pub(crate) async fn dispatch_engine(
             v
         }
         "read_engram" => {
-            let p = decode::<ReadParams>(args)?;
+            // Localized first, as the MCP tool does, so a domain named by an
+            // old name or alias reads the domain it has now.
+            let p = engine
+                .localized_for(&decode::<ReadParams>(args)?, &Scope::Unrestricted)
+                .await?;
             // An `assets/` identifier names a file, which is read the way
             // the MCP tool reads it: its bytes as the owner sees the domain.
             if let Some(path) = crate::engine::attachment_identifier(&p.identifier) {
