@@ -29,7 +29,7 @@ pub use model::{
     ArtifactFile, ArtifactListing, ArtifactListingReport, DesiredFile, DesiredMcp, DesiredPayload,
     DesiredSet, DomainArtifacts, McpArtifact, artifact_key, desired_set, harness_supports,
     is_plain_component, list_artifacts, mcp_key, parse_artifact_key, resolve_source_roots,
-    scan_domain,
+    scan_domain, skill_folders,
 };
 pub use receipt::{
     DomainSources, HarnessState, InstalledFile, InstalledMcp, ProvisionReceipt, SourceStamp, load,

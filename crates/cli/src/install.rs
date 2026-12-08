@@ -205,8 +205,9 @@ const PROMPT_HOOK_TIMEOUT_SECS: u64 = 5;
 /// an install from a downloaded release carries the same skills a clone would.
 /// `crystalline-intelligence` is deliberately not managed: it is the single
 /// consolidated skill for Claude Desktop, which has no hooks and installs one
-/// skill at a time. The MCP server serves all seven regardless (see
-/// [`crystalline_core::skills`]); only installation is filtered here.
+/// skill at a time. The MCP server serves the six managed skills regardless
+/// (see [`crystalline_core::skills`]), and its pre-0.38 resource uri still
+/// answers for all seven until 0.39.0; only installation is filtered here.
 pub(crate) fn managed_skills() -> Vec<(&'static str, &'static str)> {
     crystalline_core::SKILL_ASSETS
         .iter()

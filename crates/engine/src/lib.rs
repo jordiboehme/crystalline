@@ -58,6 +58,7 @@ pub mod timing;
 pub mod toon;
 #[cfg(feature = "postgres")]
 pub mod vault;
+pub mod warn_once;
 pub mod web_url;
 
 // The identity crate's modules under the names the moved files already use,

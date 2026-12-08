@@ -33,6 +33,7 @@ mod read_connections;
 mod read_only_domains;
 mod search_coverage;
 mod similar;
+mod skills_catalog;
 #[cfg(unix)]
 mod sync_denied;
 mod sync_forward_refs;

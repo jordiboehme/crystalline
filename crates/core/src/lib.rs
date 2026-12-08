@@ -53,6 +53,7 @@ pub mod reflection;
 pub mod relink;
 pub mod schema;
 pub mod secret_env;
+pub mod served_skill;
 pub mod similarity;
 pub mod skills;
 pub mod tags;
@@ -133,6 +134,7 @@ pub use provision::{
 pub use schema::{
     FieldDecl, FieldType, ScalarType, Schema, SchemaDrift, SchemaIssue, ValidationMode,
 };
+pub use served_skill::{BUILT_IN_SKILL_PREFIX, ServedSkill, SkillFile, SkillOrigin};
 pub use similarity::{
     WORD_BIGRAM_FLOOR, dice_coefficient, near_duplicate, normalize, word_bigram_dice,
 };

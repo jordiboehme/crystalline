@@ -554,6 +554,38 @@ async fn every_operation_the_caching_must_names_carries_its_hints_over_stdio() {
     }
 }
 
+/// A modern peer finds the skills extension in discovery and lists and gets
+/// skills on the modern path. Both answers are private: they vary by caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_modern_peer_lists_and_gets_skills() {
+    let h = Harness::new().await;
+    let mut wire = h.stdio().await;
+
+    let discover = wire.open(modern(1, "server/discover", json!({}))).await;
+    assert!(
+        discover["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]["directoryRead"]
+            == json!(true),
+        "{discover}"
+    );
+    let list = wire.call(modern(2, "skills/list", json!({}))).await;
+    assert!(list["error"].is_null(), "{list}");
+    assert_eq!(list["result"]["resultType"], json!("complete"), "{list}");
+    assert_eq!(list["result"]["cacheScope"], json!("private"), "{list}");
+    let get = wire
+        .call(modern(
+            3,
+            "skills/get",
+            json!({ "uri": "skill://builtin/crystalline-routing/SKILL.md" }),
+        ))
+        .await;
+    assert_eq!(
+        get["result"]["skill"]["uri"],
+        json!("skill://builtin/crystalline-routing/SKILL.md"),
+        "{get}"
+    );
+    assert_eq!(get["result"]["cacheScope"], json!("private"), "{get}");
+}
+
 /// The legacy contrast, on the same binary and the same handler: a peer below
 /// the era carries none of the three fields.
 ///

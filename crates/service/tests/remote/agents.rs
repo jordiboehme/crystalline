@@ -899,3 +899,94 @@ async fn for_an_account_the_loop_header_only_narrows() {
     .await
     .unwrap();
 }
+
+/// **Outside a run an agent is served the built-in skills and nothing
+/// else.** The `skills` tool and `skills/list` leave out the domain skill
+/// `open` ships, and reading it as a resource or with `skills/get` is
+/// refused with the run sentence, while a built-in still reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_outside_a_run_is_served_only_the_built_in_skills() {
+    let server = RemoteServer::start(Options::TOKENS.with_open_skill()).await;
+    let token = agent(&server, "writer", AgentLoops::Evolve).await;
+
+    let index = call(&server, &token, "skills", json!({}), None)
+        .await
+        .unwrap();
+    assert!(!index.contains("open-skill"), "{index}");
+    let err = call(
+        &server,
+        &token,
+        "skills",
+        json!({ "name": "open-skill" }),
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("no skill named 'open-skill'"), "{err}");
+    let listed = payload(&mcp(&server, "skills/list", json!({}), &token, None).await);
+    let listed = listed["result"]["skills"].as_array().unwrap();
+    assert_eq!(listed.len(), 6, "the six built-ins, nothing else");
+    assert!(
+        listed
+            .iter()
+            .all(|s| s["uri"].as_str().unwrap().starts_with("skill://builtin/"))
+    );
+    let read = payload(
+        &mcp(
+            &server,
+            "resources/read",
+            json!({ "uri": "skill://domain/open/open-skill/SKILL.md" }),
+            &token,
+            None,
+        )
+        .await,
+    );
+    assert!(
+        read["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reads only during a run"),
+        "{read}"
+    );
+    let get = payload(
+        &mcp(
+            &server,
+            "skills/get",
+            json!({ "uri": "skill://domain/open/open-skill/SKILL.md" }),
+            &token,
+            None,
+        )
+        .await,
+    );
+    // invalid_request, as `agent_read_refusal` answers.
+    assert_eq!(get["error"]["code"].as_i64(), Some(-32600), "{get}");
+    assert!(
+        get["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("reads only during a run"),
+        "{get}"
+    );
+    let builtin = payload(
+        &mcp(
+            &server,
+            "resources/read",
+            json!({ "uri": "skill://builtin/crystalline-routing/SKILL.md" }),
+            &token,
+            None,
+        )
+        .await,
+    );
+    assert!(builtin["result"]["contents"].is_array(), "{builtin}");
+
+    // An account with the same domain in reach is served the domain skill.
+    let index = server
+        .engine
+        .served_skills(&Scope::User {
+            account: "out".into(),
+            admin: false,
+        })
+        .await
+        .unwrap();
+    assert!(index.iter().any(|s| s.name == "open-skill"));
+}

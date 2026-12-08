@@ -48,14 +48,20 @@
 //! is why the announcement lives on `Engine::configure` and why one test here
 //! drives that seam directly. So a subscriber gets
 //! `notifications/tools/list_changed` on the flip whoever made it, a peer that
-//! opened no stream gets nothing whichever era it speaks, and the resources and
-//! prompts categories are accepted and then stay quiet, because the settings
-//! behind those two lists are frozen at engine construction.
+//! opened no stream gets nothing whichever era it speaks, and the prompts
+//! category is accepted and then stays quiet, because the settings behind that
+//! list are frozen at engine construction. The resources category carries a
+//! moved skill list: a skill change sends
+//! `notifications/resources/list_changed` to each subscriber whose own skill
+//! list moved, and to nobody else.
 
 use std::sync::Arc;
 
 use crate::support::mcp_session::ServedSession;
-use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
+use crate::support::write_provisioned_skill;
+use crystalline_core::config::{
+    DomainEntry, GlobalConfig, Provision, ResponseFormat, ServiceConfig,
+};
 use crystalline_index::TursoStore;
 use crystalline_service::Engine;
 use crystalline_service::engine::ConfigureAction;
@@ -128,8 +134,10 @@ impl Harness {
             "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n",
         )
         .unwrap();
-        cfg.domains
-            .insert("eng".to_string(), DomainEntry::file(dir));
+        // Decided, so a skill written into eng later is served at once.
+        let mut entry = DomainEntry::file(dir);
+        entry.provision = Some(Provision::all());
+        cfg.domains.insert("eng".to_string(), entry);
         cfg.service = Some(ServiceConfig {
             response_format: Some(ResponseFormat::Json),
             ..ServiceConfig::default()
@@ -147,6 +155,11 @@ impl Harness {
         );
         engine.sync(None).await.unwrap();
         Harness { _tmp: tmp, engine }
+    }
+
+    /// The folder the domains of this harness live in.
+    fn root(&self) -> &std::path::Path {
+        self._tmp.path()
     }
 
     /// A connection on the modern lifecycle: the client opens with
@@ -845,13 +858,15 @@ async fn the_advertised_list_changed_capabilities_match_what_a_subscription_acce
     );
 }
 
-/// Of the three lists, only the tool list moves, and only on the one setting
-/// that gates it.
+/// Of the three lists, only the tool list moves on `configure`, and only on
+/// the one setting that gates it.
 ///
-/// The resources and prompts lists read `skills.serve` and `harness_onboarded`,
-/// both fixed before the first request arrives, so they are accepted on a
-/// subscription and then never carry anything. That is the premise behind
-/// sending exactly one notification per flip rather than three.
+/// The prompts list reads `skills.serve` and `harness_onboarded`, both fixed
+/// before the first request arrives. The resources list moves only with the
+/// skills a caller is served (see
+/// `a_subscriber_is_told_when_a_domain_skill_appears`), which neither a flip
+/// nor a new virtual domain touches. That is the premise behind sending
+/// exactly one notification per flip rather than three.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_tool_list_moves_and_only_on_the_setting_that_gates_it() {
     let h = Harness::new().await;
@@ -944,4 +959,62 @@ async fn the_modern_lifecycle_is_what_these_tests_actually_drive() {
         ClientConfig::default().protocol_version >= ProtocolVersion::V_2025_03_26,
         "sanity: the rmcp client default is a real revision"
     );
+}
+
+// --- the skill list, announced per subscriber --------------------------------
+
+const TIDE_TABLES_MD: &[u8] =
+    b"---\nname: tide-tables\ndescription: Reads the tide tables.\n---\n\n# tide-tables\n";
+
+/// A new skill in a decided domain moves a subscriber's skill list, so it is
+/// told on its stream, and a sync that moved nothing tells it nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscriber_is_told_when_a_domain_skill_appears() {
+    let h = Harness::new().await;
+    let (client, _server, recorder) = h.connect_modern().await;
+    let mut sub = client
+        .peer()
+        .listen(
+            SubscriptionFilter::builder()
+                .resources_list_changed()
+                .build(),
+        )
+        .await
+        .unwrap();
+    wait_for_subscribers(&h, 1, "the stream").await;
+    write_provisioned_skill(
+        &h.root().join("eng"),
+        "tide-tables",
+        &[("SKILL.md", TIDE_TABLES_MD)],
+    );
+    h.engine.sync(Some("eng")).await.unwrap();
+    let announced = next_within(&mut sub).await.expect("one notification");
+    assert!(
+        matches!(
+            announced,
+            ServerNotification::ResourceListChangedNotification(_)
+        ),
+        "what is announced is the resource list: {announced:?}"
+    );
+    h.engine.sync(Some("eng")).await.unwrap();
+    assert!(
+        next_within(&mut sub).await.is_none(),
+        "an unchanged set is not announced"
+    );
+    assert!(recorder.seen().is_empty(), "{:?}", recorder.seen());
+}
+
+/// A legacy peer cannot subscribe, so a skill change pushes it nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_peer_is_never_pushed_a_skill_change() {
+    let h = Harness::new().await;
+    let (_client, _server, recorder) = h.connect_legacy().await;
+    write_provisioned_skill(
+        &h.root().join("eng"),
+        "tide-tables",
+        &[("SKILL.md", TIDE_TABLES_MD)],
+    );
+    h.engine.sync(Some("eng")).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(recorder.unsolicited.lock().unwrap().is_empty());
 }

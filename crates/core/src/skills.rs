@@ -9,10 +9,10 @@
 //!
 //! The assets live in core because two very different consumers need the same
 //! bytes. `crystalline install` copies the managed ones into a harness's skills
-//! folder, where the harness loads them itself. The MCP server serves all of
-//! them to a remote client that never runs the CLI at all: as `skill://`
-//! resources, as the `skills` tool's index and full-text reads, and as the
-//! shape a future ratified skills extension would advertise. Keeping the list
+//! folder, where the harness loads them itself. The MCP server serves
+//! the six built-in ones to a remote client that never runs the CLI at all: as
+//! `skill://` resources, as the `skills` tool's index and full-text reads, and
+//! through the Skills extension the server now declares. Keeping the list
 //! here means neither consumer can drift from the other, and core stays static
 //! (no async, no database, no ML) the way the rest of the crate is.
 //!
@@ -21,8 +21,7 @@
 //! Desktop, which has no hooks and installs one skill at a time, so it ships
 //! only as its own zip and is never copied into a harness skills folder beside
 //! the six topical skills - installing both would teach the same lessons twice.
-//! It is still served over MCP like any other: a remote client reading the
-//! skills should see everything this binary knows how to teach.
+//! It is for uploads and is not served over MCP.
 //!
 //! [`SkillAsset::since`] names the release that first shipped a skill. The
 //! session-start upgrade otherwise reads a managed skill missing on disk as a
@@ -143,6 +142,18 @@ mod tests {
                 "{name}: {body}"
             );
         }
+    }
+
+    /// The routing skill names the `skills` tool for the skills a domain
+    /// ships: skill text, not a tool description, is what makes an agent
+    /// call it.
+    #[test]
+    fn the_routing_skill_teaches_reading_domain_skills_with_the_skills_tool() {
+        let routing = skill("crystalline-routing").unwrap().content;
+        assert!(
+            routing.contains("Domains can ship skills of their own. The `skills` tool lists them next to Crystalline's (no arguments), reads one by name, and reads one of its files with name and file."),
+            "the routing skill is what makes an agent find domain skills"
+        );
     }
 
     /// The collaboration skill says what to offer after a refused direct
