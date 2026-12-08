@@ -109,13 +109,17 @@
 //!
 //! One more tool, `provision`, is gated a fourth way, and it splits across
 //! the rule too: hidden read-only, since every action but `status` writes,
-//! and refusing while no registered domain's MANIFEST declares a
-//! `## Provisioning` section (see [`Engine::provisioning_declared`], which
-//! `add_domain` and `update_domain` can flip on the same connection).
-//! `status` is never refused - with nothing declared it answers a real, empty
-//! report, which is how a caller learns there is nothing to decide - and the
-//! three reconciling actions refuse rather than report a success that changed
-//! nothing. See `hidden_provision_tool` and `refused_provision_action`.
+//! and refusing while no domain the caller may see declares a
+//! `## Provisioning` section in its MANIFEST or holds a skill engram (see
+//! [`Engine::provisioning_offered`], which `add_domain` and `update_domain`
+//! can flip on the same connection). `status` is never refused - with
+//! nothing declared it answers a real, empty report, which is how a caller
+//! learns there is nothing to decide - and the other actions refuse rather
+//! than report a success that changed nothing. A signed-in member's allow,
+//! deny, take and skip need no role, since they are kept on its own account;
+//! `apply` and every decision written into `config.yaml` need the instance
+//! admin role. See `hidden_provision_tool`, `provision_role_refusal` and
+//! `refused_provision_action`.
 //!
 //! The shipped agent skills are served here too, so a remote client that never
 //! runs `crystalline install` can still learn how to use Crystalline well:
@@ -806,21 +810,56 @@ fn hidden_provision_tool(read_only: bool) -> bool {
     read_only
 }
 
-/// Whether one `provision` action is refused because no registered domain
-/// declares a `## Provisioning` section.
+/// Whether one `provision` action is refused because nothing the caller may
+/// see is offered for a decision ([`Engine::provisioning_offered`]: a
+/// `## Provisioning` section or a skill engram).
 ///
-/// `status` is never refused: with nothing declared it answers a real, empty
+/// `status` is never refused: with nothing offered it answers a real, empty
 /// report, which is precisely how a caller learns there is nothing to decide.
 /// Every action but `status` is refused, because with
-/// nothing declared they would report success while doing nothing at all.
-fn refused_provision_action(action: &ProvisionAction, provisioning_declared: bool) -> bool {
-    !provisioning_declared && !matches!(action, ProvisionAction::Status)
+/// nothing offered they would report success while doing nothing at all.
+fn refused_provision_action(action: &ProvisionAction, provisioning_offered: bool) -> bool {
+    !provisioning_offered && !matches!(action, ProvisionAction::Status)
+}
+
+/// The role refusal one `provision` action meets for `scope`, if any.
+///
+/// `status` is a read and meets none. A signed-in member's allow, deny, take
+/// and skip are that member's own decision, kept on its account and changing
+/// nothing on this machine, so they need no role; only a headless run is
+/// refused, because a run never changes its owner's decision
+/// (`crystalline_engine::read_limit`). Every other case asks
+/// `instance_change` ([`McpServer::refuse_instance_change`]): `apply`
+/// reconciles artifacts into the harnesses on the machine the daemon runs
+/// on, and a decision by an admin, the open tier or a local session is
+/// written into the same `config.yaml` that `configure set` edits. An agent
+/// is refused there as before; the engine refuses it too, since an agent
+/// goes by its owner's decision.
+fn provision_role_refusal(
+    action: &ProvisionAction,
+    scope: &Scope,
+    instance_change: impl FnOnce() -> Option<&'static str>,
+) -> Option<&'static str> {
+    match action {
+        ProvisionAction::Status => None,
+        ProvisionAction::Allow { .. }
+        | ProvisionAction::Deny { .. }
+        | ProvisionAction::Take { .. }
+        | ProvisionAction::Skip { .. }
+            if matches!(scope, Scope::User { admin: false, .. }) =>
+        {
+            crystalline_engine::read_limit::current()
+                .is_some()
+                .then_some(RUN_INSTANCE_REFUSAL)
+        }
+        _ => instance_change(),
+    }
 }
 
 /// What a refused `provision` action tells the caller: the thing that has to
 /// exist before it can do anything, and the read that reports the state either
 /// way.
-const PROVISION_NOT_DECLARED: &str = "No registered domain declares a '## Provisioning' section in its MANIFEST, so there is nothing to allow, deny, take, skip or reconcile. Add one to a domain's MANIFEST first; provision with action status reports the current state either way.";
+const PROVISION_NOT_DECLARED: &str = "No domain you can see declares a '## Provisioning' section in its MANIFEST or holds a skill engram, so there is nothing to allow, deny, take, skip or reconcile. Add one to a domain's MANIFEST first; provision with action status reports the current state either way.";
 
 /// The MIME type every shipped skill is served with, as a resource and in the
 /// `skills` tool's full read: a `SKILL.md` is plain markdown.
@@ -5033,7 +5072,7 @@ impl McpServer {
     #[tool(
         name = "provision",
         title = "Provision harness artifacts",
-        description = "Provision the skills, commands, agents and MCP servers a domain ships into the user's coding harnesses. A domain declares artifact folders in its MANIFEST; each domain needs a decision from the user before anything installs: all (allow), none (deny) or a pick (take or skip single artifacts named kind/name, for example skills/tide-tables). An artifact the author marks optional installs only when taken. allow installs everything except optional artifacts not taken, and keeps the ones taken; deny installs nothing; both replace a pick. skip on a domain with no decision yet installs everything else. status shows every domain's decision, each artifact as on or off with its optional mark, and pending domains; allow, deny, take and skip record the decision and apply it; apply reconciles updates and removals. Installed artifacts update when the domain's files change and disappear when the domain is denied, removed or the artifact is skipped. Until some registered domain's MANIFEST declares a '## Provisioning' section, status reports an empty state and allow, deny, take, skip and apply refuse and say so.",
+        description = "Provision the skills, commands, agents and MCP servers a domain ships into the user's coding harnesses. A domain declares artifact folders in its MANIFEST; each domain needs a decision from the user before anything installs: all (allow), none (deny) or a pick (take or skip single artifacts named kind/name, for example skills/tide-tables). An artifact the author marks optional installs only when taken. allow installs everything except optional artifacts not taken, and keeps the ones taken; deny installs nothing; both replace a pick. skip on a domain with no decision yet installs everything else. status shows every domain's decision, each artifact as on or off with its optional mark, and pending domains; allow, deny, take and skip record the decision and apply it; apply reconciles updates and removals. Installed artifacts update when the domain's files change and disappear when the domain is denied, removed or the artifact is skipped. On a server you sign in to, allow, deny, take and skip record your own decision on your account there, and it decides which of the domain's skills (skill engrams and skill folders) this server serves you over MCP; the instance admin decides in the server's config.yaml, and apply and the files on the server's own machine stay with the admin. Until a domain you can see declares a '## Provisioning' section in its MANIFEST or holds a skill engram, status reports an empty state and allow, deny, take, skip and apply refuse and say so.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -5098,24 +5137,21 @@ impl McpServer {
         if !matches!(action, ProvisionAction::Status) && self.engine.read_only() {
             return Err(to_error(EngineError::ReadOnly));
         }
-        // Then the role, because allow, deny and apply change what this
-        // instance IS: each writes a provisioning decision into the same
-        // `config.yaml` that `configure set` edits, and `apply` reconciles
-        // artifacts into the harnesses on the machine the daemon runs on. That
-        // is the class [`McpServer::refuse_instance_change`] gates, so it is
-        // gated here too rather than merely being absent from the list of
-        // verbs somebody remembered. `status` is a read and stays open, scoped
-        // to the domains this caller may see like every other listing.
-        if !matches!(action, ProvisionAction::Status)
-            && let Some(refusal) = self.refuse_instance_change(&self.scope_of(&ctx))
+        // Then the role. `status` is a read and stays open, scoped to the
+        // domains this caller may see like every other listing.
+        let scope = self.scope_of(&ctx);
+        if let Some(refusal) =
+            provision_role_refusal(&action, &scope, || self.refuse_instance_change(&scope))
         {
             return refuse(refusal);
         }
         // The declaration gate, which used to hide this tool from the listing
         // and now refuses the actions it would make pointless. `status` is
         // deliberately not one of them: it answers an empty report, which is
-        // how a caller learns there is nothing to decide.
-        if refused_provision_action(&action, self.engine.provisioning_declared()) {
+        // how a caller learns there is nothing to decide. Only what this
+        // caller may see counts, so the gate answers the same for a member
+        // whether or not a domain it cannot see declares.
+        if refused_provision_action(&action, self.engine.provisioning_offered(&scope).await) {
             return refuse(PROVISION_NOT_DECLARED);
         }
         // Only now the name. Deciding about a domain is a way of asking whether
@@ -5128,12 +5164,12 @@ impl McpServer {
         | ProvisionAction::Skip { domain, .. } = &action
         {
             self.engine
-                .require_domain(domain, &self.scope_of(&ctx))
+                .require_domain(domain, &scope)
                 .await
                 .map_err(to_error)?;
         }
         self.engine
-            .provision(&action, &self.scope_of(&ctx))
+            .provision(&action, &scope)
             .await
             .map_err(to_error)
             .and_then(|v| self.ok_list(v))
@@ -9563,6 +9599,69 @@ mod tests {
         }
         for action in [&status, &apply, &allow, &deny, &take, &skip] {
             assert!(!refused_provision_action(action, true), "{action:?}");
+        }
+    }
+
+    /// A member's decision needs no role; `apply`, and every decision by
+    /// anybody else, asks the instance-change gate; `status` asks nothing.
+    #[test]
+    fn the_provision_role_gate_lets_a_member_decide_for_itself() {
+        let domain = || "eng".to_string();
+        let artifacts = || vec!["skills/tide-tables".to_string()];
+        let decisions = [
+            ProvisionAction::Allow { domain: domain() },
+            ProvisionAction::Deny { domain: domain() },
+            ProvisionAction::Take {
+                domain: domain(),
+                artifacts: artifacts(),
+            },
+            ProvisionAction::Skip {
+                domain: domain(),
+                artifacts: artifacts(),
+            },
+        ];
+        let member = Scope::User {
+            account: "ada".to_string(),
+            admin: false,
+        };
+        let gated = || Some("gated");
+        for action in &decisions {
+            assert_eq!(provision_role_refusal(action, &member, gated), None);
+        }
+        assert_eq!(
+            provision_role_refusal(&ProvisionAction::Apply, &member, gated),
+            Some("gated")
+        );
+        let others = [
+            Scope::User {
+                account: "boss".to_string(),
+                admin: true,
+            },
+            Scope::Agent {
+                name: "helper".to_string(),
+                loops: crate::rest::AgentLoops::Both,
+                token_id: 1,
+                token_expires_at: "2099-01-01T00:00:00Z".to_string(),
+            },
+            Scope::Anonymous,
+            Scope::Unrestricted,
+        ];
+        for scope in &others {
+            for action in decisions.iter().chain([&ProvisionAction::Apply]) {
+                assert_eq!(
+                    provision_role_refusal(action, scope, gated),
+                    Some("gated"),
+                    "{scope:?} {action:?}"
+                );
+            }
+        }
+        for scope in others.iter().chain([&member]) {
+            assert_eq!(
+                provision_role_refusal(&ProvisionAction::Status, scope, || {
+                    panic!("status asks no gate")
+                }),
+                None
+            );
         }
     }
 

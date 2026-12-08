@@ -2536,8 +2536,8 @@ async fn the_sweep_and_schema_verbs_answer_nothing_for_a_hidden_domain() {
     );
 
     // Deciding about a domain is itself a way of asking whether it exists, so
-    // `provision` answers this non-admin with the role refusal, which does not
-    // depend on the name (see
+    // `provision` answers this member with the declaration refusal (nothing
+    // here declares provisioning), which does not depend on the name (see
     // `provision_answers_a_hidden_and_an_unknown_domain_alike`).
     let decided = session
         .call_tool(
@@ -2546,7 +2546,7 @@ async fn the_sweep_and_schema_verbs_answer_nothing_for_a_hidden_domain() {
         )
         .await;
     assert!(
-        decided.contains("instance admin") && !decided.contains("not registered"),
+        decided.contains("Provisioning") && !decided.contains("not registered"),
         "provision refuses before it looks at the name:\n{decided}"
     );
 }
@@ -2725,22 +2725,23 @@ async fn update_domain_shows_a_reader_the_feedback_and_pulls_only_for_an_admin()
 }
 
 /// **`provision` allow and deny never tell a hidden domain from an unknown
-/// one.** The checks that do not depend on the name (the instance admin gate,
-/// the nothing-declared gate) answer first and the same whatever name was
-/// passed; only then is the name checked, and a hidden name and an unknown one
-/// get the same bytes there.
+/// one.** The checks that do not depend on the name (the instance admin gate
+/// for `apply`, the nothing-declared gate) answer first and the same whatever
+/// name was passed; only then is the name checked, and a hidden name and an
+/// unknown one get the same bytes there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provision_answers_a_hidden_and_an_unknown_domain_alike() {
     let decide = |name: &str| serde_json::json!({ "action": "allow", "domain": name });
 
-    // A signed-in non-admin: the role gate, for every name.
+    // A signed-in member decides for itself, so it passes the role gate and
+    // meets the declaration gate, for every name.
     let ctx = mcp_ctx(true).await;
     let stranger = ctx.token_for("out").await;
     let session = McpTestSession::open(&ctx.addr, Some(&stranger)).await;
     let hidden = session.call_tool("provision", decide("lab")).await;
     let unknown = session.call_tool("provision", decide("nope")).await;
     let visible = session.call_tool("provision", decide("open")).await;
-    assert!(hidden.contains("instance admin"), "{hidden}");
+    assert!(hidden.contains("Provisioning"), "{hidden}");
     assert_eq!(
         without_name(&hidden, "lab"),
         without_name(&unknown, "nope"),
@@ -2775,6 +2776,272 @@ async fn provision_answers_a_hidden_and_an_unknown_domain_alike() {
         without_name(&unknown, "nope"),
         "the open tier answers alike too"
     );
+}
+
+/// The one folder skill `open` ships in [`provisioning_ctx`].
+const TIDE_SKILL: &[u8] =
+    b"---\nname: tide-tables\ndescription: Reads the harbor's tide tables.\n---\n\n# tide-tables\n";
+
+/// [`mcp_ctx`] with `auth.mcp` on, where `open` declares `## Provisioning`
+/// and ships one folder skill, `tide-tables`, and claude-code is onboarded in
+/// the scratch state directory `state` redirects to. A reconcile on this
+/// machine then lands under the scratch home, never in the developer's own,
+/// and a test can see whether one happened.
+async fn provisioning_ctx(state: &crate::support::ScratchStateDir) -> VisibilityCtx {
+    let receipt = crystalline_core::config::state_dir()
+        .unwrap()
+        .join("installs.json");
+    assert!(receipt.starts_with(state.home()), "{}", receipt.display());
+    std::fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    std::fs::write(
+        &receipt,
+        serde_json::json!({
+            "format": 1,
+            "installs": [{
+                "harness": "claude-code",
+                "scope": "user",
+                "version": "0.0.0",
+                "parts": { "mcp": true, "hooks": true, "skills": true },
+                "skills": []
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let ctx = mcp_ctx(true).await;
+    crate::support::write_provisioned_skill(
+        &ctx.tmp.path().join("open"),
+        "tide-tables",
+        &[("SKILL.md", TIDE_SKILL)],
+    );
+    ctx.engine.sync(None).await.unwrap();
+    ctx
+}
+
+/// The `decision` an answered `provision` `status` reports for `domain`.
+fn status_decision(raw: &str, domain: &str) -> serde_json::Value {
+    let status = answer_of(raw).unwrap_or_else(|e| panic!("status answers: {e}"));
+    status["domains"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["domain"] == domain))
+        .map(|row| row["decision"].clone())
+        .unwrap_or_else(|| panic!("status names {domain}:\n{status}"))
+}
+
+/// **A signed-in member decides for itself over HTTP, and `apply` stays with
+/// the admin.** The member's allow is kept on its own account: `config.yaml`
+/// keeps every byte, nothing is installed on the server's machine, and the
+/// server serves the member the domain's skill from then on. Another member
+/// who decided nothing is served nothing. Hidden and unknown names still get
+/// the same bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_decides_for_itself_over_http_and_apply_stays_admin_only() {
+    let state = crate::support::ScratchStateDir::acquire();
+    let ctx = provisioning_ctx(&state).await;
+    let config_path = ctx.tmp.path().join("config.yaml");
+    let config_before = std::fs::read(&config_path).unwrap();
+    let installed = state.home().join(".claude/skills/tide-tables");
+    let token = ctx.token_for("out").await;
+    let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
+
+    let listed = session.request("skills/list", serde_json::json!({})).await;
+    assert!(
+        listed.contains("crystalline-routing") && !listed.contains("tide-tables"),
+        "an undecided domain serves the member no skill:\n{listed}"
+    );
+
+    let decided = session
+        .call_tool(
+            "provision",
+            serde_json::json!({ "action": "allow", "domain": "open" }),
+        )
+        .await;
+    assert!(
+        decided.contains("decided") && decided.contains("kept on your account"),
+        "{decided}"
+    );
+    assert_eq!(
+        std::fs::read(&config_path).unwrap(),
+        config_before,
+        "a member's decision leaves config.yaml as it was"
+    );
+    assert_eq!(
+        ctx.store.account_provision("out", "open").await.unwrap(),
+        Some(crystalline_core::config::Provision::all()),
+        "it is kept on the member's account"
+    );
+    assert!(
+        !installed.exists(),
+        "and nothing is installed on the server's machine"
+    );
+
+    let status = session
+        .call_tool("provision", serde_json::json!({ "action": "status" }))
+        .await;
+    assert_eq!(status_decision(&status, "open"), "allowed", "{status}");
+
+    let listed = session.request("skills/list", serde_json::json!({})).await;
+    assert!(
+        listed.contains("tide-tables"),
+        "the member is served the skill it allowed:\n{listed}"
+    );
+    let other = ctx.token_for("mem").await;
+    let listed = McpTestSession::open(&ctx.addr, Some(&other))
+        .await
+        .request("skills/list", serde_json::json!({}))
+        .await;
+    assert!(
+        !listed.contains("tide-tables"),
+        "another member's decision is its own:\n{listed}"
+    );
+
+    let applied = session
+        .call_tool("provision", serde_json::json!({ "action": "apply" }))
+        .await;
+    assert!(applied.contains("instance admin"), "{applied}");
+    assert!(!installed.exists(), "{applied}");
+
+    let decide = |name: &str| serde_json::json!({ "action": "allow", "domain": name });
+    let hidden = session.call_tool("provision", decide("lab")).await;
+    let unknown = session.call_tool("provision", decide("nope")).await;
+    assert_eq!(
+        without_name(&hidden, "lab"),
+        without_name(&unknown, "nope"),
+        "a hidden name and an unknown one answer alike"
+    );
+    assert!(!hidden.contains("confidential"), "{hidden}");
+    assert_eq!(
+        ctx.store.account_provisions("out").await.unwrap().len(),
+        1,
+        "and neither is recorded"
+    );
+
+    let denied = session
+        .call_tool(
+            "provision",
+            serde_json::json!({ "action": "deny", "domain": "open" }),
+        )
+        .await;
+    assert!(denied.contains("kept on your account"), "{denied}");
+    assert_eq!(
+        ctx.store.account_provision("out", "open").await.unwrap(),
+        Some(crystalline_core::config::Provision::Deny)
+    );
+    let listed = session.request("skills/list", serde_json::json!({})).await;
+    assert!(!listed.contains("tide-tables"), "{listed}");
+    assert_eq!(std::fs::read(&config_path).unwrap(), config_before);
+}
+
+/// **An admin over HTTP decides for this machine, in `config.yaml`, the same
+/// as the terminal.** No account row is written, the admin is served the
+/// skill, the skill is installed into this machine's onboarded harness, and
+/// `apply` is not refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_over_http_decides_in_config_yaml() {
+    let state = crate::support::ScratchStateDir::acquire();
+    let ctx = provisioning_ctx(&state).await;
+    let token = ctx.token_for("boss").await;
+    let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
+
+    let decided = session
+        .call_tool(
+            "provision",
+            serde_json::json!({ "action": "allow", "domain": "open" }),
+        )
+        .await;
+    assert!(
+        decided.contains("decided") && !decided.contains("kept on your account"),
+        "{decided}"
+    );
+    let saved: GlobalConfig =
+        crystalline_core::config::load_yaml(&ctx.tmp.path().join("config.yaml")).unwrap();
+    assert_eq!(
+        saved.domains["open"].provision,
+        Some(crystalline_core::config::Provision::all()),
+        "the admin's decision is the machine's"
+    );
+    assert!(
+        ctx.store
+            .account_provisions("boss")
+            .await
+            .unwrap()
+            .is_empty(),
+        "and no account row is written"
+    );
+    assert!(
+        state.home().join(".claude/skills/tide-tables").exists(),
+        "the skill is installed into this machine's harness"
+    );
+
+    let listed = session.request("skills/list", serde_json::json!({})).await;
+    assert!(
+        listed.contains("tide-tables"),
+        "the admin is served what config.yaml selects:\n{listed}"
+    );
+
+    let applied = session
+        .call_tool("provision", serde_json::json!({ "action": "apply" }))
+        .await;
+    assert!(
+        !applied.contains("instance admin") && answer_of(&applied).is_ok(),
+        "{applied}"
+    );
+}
+
+/// **A `## Provisioning` section in a domain a member may not see offers that
+/// member nothing.** Only `lab`, which `out` cannot see, declares here, so
+/// `out`'s allow meets the nothing-declared refusal for a visible name and an
+/// unknown one alike, and the tool tells it nothing about `lab`. A member of
+/// `lab` and an admin get past that gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_domains_declaration_offers_a_member_nothing() {
+    // The admin's deny reconciles this machine: keep it in a scratch home.
+    let _state = crate::support::ScratchStateDir::acquire();
+    let ctx = mcp_ctx(true).await;
+    ctx.add_member("lab", "mem", crystalline_service::rest::MemberLevel::Viewer)
+        .await;
+    crate::support::write_provisioned_skill(
+        &ctx.tmp.path().join("lab"),
+        "lab-tool",
+        &[(
+            "SKILL.md",
+            b"---\nname: lab-tool\ndescription: A lab tool.\n---\n\n# lab-tool\n",
+        )],
+    );
+    ctx.engine.sync(None).await.unwrap();
+    let decide = |name: &str| serde_json::json!({ "action": "allow", "domain": name });
+
+    let stranger = ctx.token_for("out").await;
+    let session = McpTestSession::open(&ctx.addr, Some(&stranger)).await;
+    let visible = session.call_tool("provision", decide("open")).await;
+    let hidden = session.call_tool("provision", decide("lab")).await;
+    let unknown = session.call_tool("provision", decide("nope")).await;
+    assert!(visible.contains("## Provisioning"), "{visible}");
+    assert_eq!(
+        without_name(&visible, "open"),
+        without_name(&hidden, "lab"),
+        "{hidden}"
+    );
+    assert_eq!(
+        without_name(&visible, "open"),
+        without_name(&unknown, "nope"),
+        "{unknown}"
+    );
+
+    for who in ["mem", "boss"] {
+        let token = ctx.token_for(who).await;
+        let answer = McpTestSession::open(&ctx.addr, Some(&token))
+            .await
+            .call_tool(
+                "provision",
+                serde_json::json!({ "action": "deny", "domain": "lab" }),
+            )
+            .await;
+        assert!(
+            !answer.contains("## Provisioning") && answer.contains("decided"),
+            "{who} may see lab, so its declaration counts:\n{answer}"
+        );
+    }
 }
 
 /// **An attachment is reachable only inside a domain the caller may see.**
@@ -3066,37 +3333,47 @@ async fn provision_status_hides_a_private_domain_from_the_open_tier_too() {
     );
 }
 
-/// **`provision` allow, deny and apply change this instance, so they need the
-/// instance admin role.**
+/// **`provision` `apply` changes this instance, so it needs the instance admin
+/// role; allow and deny by a member are that member's own decision.**
 ///
-/// A decision is written into the same `config.yaml` a `configure set` writes,
-/// and `apply` then runs the harness CLIs on the machine the daemon runs on -
-/// installing skills, commands, agents and MCP server entries into whoever's
-/// harnesses live there. That is the class `add_domain` and `configure` are
-/// gated as, and it was gated nowhere until this test existed: an authenticated
-/// viewer's or editor's agent could do on the server what the two named verbs
-/// refuse it.
+/// `apply` runs the harness CLIs on the machine the daemon runs on, installing
+/// skills, commands, agents and MCP server entries into whoever's harnesses
+/// live there. That is the class `add_domain` and `configure` are gated as.
+/// A member's allow, deny, take and skip are kept on that member's account
+/// and change nothing on the machine, so they need no role: an editor and a
+/// viewer alike pass the role gate and meet the declaration gate below it
+/// (nothing here declares provisioning). An admin's decision is written into
+/// `config.yaml`, which the admin role already covers.
 ///
 /// `status` is not in the set: it is a read, and it is scoped rather than
 /// refused (see `provision_status_lists_only_the_domains_a_caller_may_see`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn provision_allow_deny_and_apply_need_the_instance_admin_role() {
+async fn provision_apply_needs_the_instance_admin_role_and_a_member_decides_for_itself() {
     let ctx = mcp_ctx(true).await;
-    let actions = [
+    let decisions = [
         serde_json::json!({ "action": "allow", "domain": "open" }),
         serde_json::json!({ "action": "deny", "domain": "open" }),
-        serde_json::json!({ "action": "apply" }),
     ];
+    let apply = serde_json::json!({ "action": "apply" });
 
     for who in ["looker", "out"] {
         let token = ctx.token_for(who).await;
         let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
-        for action in &actions {
-            let refused = session.call_tool("provision", action.clone()).await;
+        let refused = session.call_tool("provision", apply.clone()).await;
+        assert!(
+            refused.contains("instance admin"),
+            "provision apply is refused for {who}, and the refusal names the \
+             role:\n{refused}"
+        );
+        for action in &decisions {
+            let answer = session.call_tool("provision", action.clone()).await;
             assert!(
-                refused.contains("instance admin"),
-                "provision {action} is refused for {who}, and the refusal names \
-                 the role:\n{refused}"
+                !answer.contains("instance admin"),
+                "{who} decides for itself, so {action} is not role gated:\n{answer}"
+            );
+            assert!(
+                answer.contains("## Provisioning"),
+                "and meets the declaration gate:\n{answer}"
             );
         }
     }
@@ -3106,7 +3383,7 @@ async fn provision_allow_deny_and_apply_need_the_instance_admin_role() {
     // rather than in front of everybody.
     let boss = ctx.token_for("boss").await;
     let session = McpTestSession::open(&ctx.addr, Some(&boss)).await;
-    for action in &actions {
+    for action in decisions.iter().chain([&apply]) {
         let answer = session.call_tool("provision", action.clone()).await;
         assert!(
             !answer.contains("instance admin"),

@@ -2501,6 +2501,35 @@ async fn provisioning_is_not_offered_for_a_hidden_domains_skill_engram() {
     sandbox.finish();
 }
 
+/// A `## Provisioning` section offers `provision` only to a caller who may
+/// see the domain that declares it, so a member learns nothing about a
+/// private domain from the tool's yes or no.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provisioning_is_not_offered_for_a_hidden_domains_declaration() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = engine_at(
+        &sandbox.config_path,
+        config_with_harbor(&sandbox.harbor_dir),
+        false,
+    )
+    .await;
+    engine.sync(None).await.unwrap();
+    let (auth, _access) = accounts(&sandbox, &engine).await;
+    assert!(engine.provisioning_declared());
+    assert!(engine.provisioning_offered(&user("ada", false)).await);
+    auth.set_domain_visibility("harbor", true, "boss")
+        .await
+        .unwrap();
+    assert!(engine.provisioning_offered(&Scope::Unrestricted).await);
+    assert!(engine.provisioning_offered(&user("boss", true)).await);
+    assert!(
+        !engine.provisioning_offered(&user("ada", false)).await,
+        "a declaration in a domain ada may not see offers ada nothing"
+    );
+    sandbox.finish();
+}
+
 /// No decision can be recorded on a virtual domain, so its skill engram
 /// offers `provision` nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

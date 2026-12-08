@@ -709,6 +709,11 @@ async fn the_descriptions_of_the_call_time_gated_tools_state_their_condition() {
             "provision's description must name `{word}`: {provision}"
         );
     }
+    assert!(
+        provision.contains("your own decision on your account")
+            && provision.contains("config.yaml"),
+        "provision's description must say where a member's decision and the admin's live: {provision}"
+    );
     for name in ["reflect", "read_reflection", "write_reflection", "discuss"] {
         let text = description(name);
         assert!(

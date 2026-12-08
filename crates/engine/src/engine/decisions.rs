@@ -101,26 +101,37 @@ impl Engine {
     }
 
     /// Whether `provision` has anything to decide about for `scope`: a
-    /// domain declares a `## Provisioning` section
-    /// ([`Engine::provisioning_declared`]) or a domain `scope` may see, and
-    /// that is not virtual (no decision can be recorded there), holds a skill
-    /// engram. One `LIMIT 1` probe per such domain at most, stopped at the
-    /// first that answers yes, and no file read. When the caller's hidden set
-    /// cannot be read, only the declaration counts.
+    /// domain `scope` may see, and that is not virtual (no decision can be
+    /// recorded there), declares a `## Provisioning` section or holds a skill
+    /// engram. A declaration in a domain `scope` may not see counts for
+    /// nothing, so the answer never tells a caller that such a domain exists.
+    /// Each domain's MANIFEST is read first, and only when none declares is
+    /// the store probed, one `LIMIT 1` per domain at most, stopped at the
+    /// first that answers yes. When the caller's hidden set cannot be read,
+    /// nothing is offered (fail closed): the actions refuse with the
+    /// nothing-declared answer and `status` still reads.
     pub async fn provisioning_offered(&self, scope: &Scope) -> bool {
-        if self.provisioning_declared() {
-            return true;
-        }
-        let Ok(hidden) = self.hidden_for(scope).await else {
+        // The screens only: the unregistered half of `hidden_for` names index
+        // rows of no registered domain, which this walk never meets, and
+        // reading it would make the answer hang on the index.
+        let Ok(hidden) = self.hidden_screens(scope).await else {
             return false;
         };
+        let offered: Vec<(String, DomainEntry)> = self
+            .registered_domain_entries()
+            .into_iter()
+            .filter(|(domain, entry)| !entry.is_virtual() && !hidden.contains(domain))
+            .collect();
+        if offered
+            .iter()
+            .any(|(_, entry)| crystalline_core::provision::domain_declares(entry))
+        {
+            return true;
+        }
         let store = self.reader();
-        for (domain, entry) in self.registered_domain_entries() {
-            if entry.is_virtual() || hidden.contains(&domain) {
-                continue;
-            }
+        for (domain, _) in &offered {
             if store
-                .has_engram_of_type(&domain, SKILL_TYPE)
+                .has_engram_of_type(domain, SKILL_TYPE)
                 .await
                 .unwrap_or(false)
             {

@@ -736,10 +736,16 @@ fn count_drift_and_orphaned(state: &HarnessState, desired: &DesiredSet) -> (usiz
 /// unreadable MANIFEST reads as `false` for that domain, the same
 /// never-an-error stance the rest of this module takes.
 pub fn any_domain_declares(global: &GlobalConfig) -> bool {
-    global
-        .domains
-        .values()
-        .any(|entry| read_manifest(entry).is_some_and(|m| m.provisioning().is_some()))
+    global.domains.values().any(domain_declares)
+}
+
+/// Whether `entry`'s MANIFEST declares a `Provisioning` section, read the way
+/// [`any_domain_declares`] reads each domain: the MANIFEST only, `false` for
+/// a virtual domain and for a missing or unreadable file. For a caller that
+/// must weigh each domain on its own, such as one that skips the domains a
+/// reader may not see.
+pub fn domain_declares(entry: &DomainEntry) -> bool {
+    read_manifest(entry).is_some_and(|m| m.provisioning().is_some())
 }
 
 // --- apply ------------------------------------------------------------------
