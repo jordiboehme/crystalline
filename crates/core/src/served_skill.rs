@@ -510,8 +510,9 @@ fn folder_skills_in_as(
 }
 
 /// For a listing that must be whole ([`FolderBytes::SkillMdOnly`]): an
-/// error when a skill folder under `root` cannot be listed or its
-/// `SKILL.md` cannot be looked at. [`skill_folders`] passes over such a
+/// error when a folder under `root` with a valid skill name cannot be listed
+/// or its `SKILL.md` cannot be looked at. Any other folder is passed over,
+/// as serving passes over it. [`skill_folders`] passes over such a
 /// folder as if it held no skill, which a listing of what was seen would
 /// record as absent. A root that cannot be listed is the caller's check.
 fn skill_folders_readable(
@@ -529,6 +530,13 @@ fn skill_folders_readable(
             entry.map_err(|e| unreadable(&format!("the skills folder {}", root.display()), e))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || only.is_some_and(|only| !only.contains(&name)) {
+            continue;
+        }
+        // A name serving never takes as a skill (a valid skill name is also
+        // a plain path component) is passed over however it reads. A valid
+        // name stays checked: a folder that cannot be looked into may hold a
+        // `SKILL.md`.
+        if !is_valid_skill_name(&name) {
             continue;
         }
         let folder = format!("skill folder `{name}`");
@@ -1165,6 +1173,19 @@ mod tests {
             err.contains("`good`") && err.contains("cannot be read"),
             "{err}"
         );
+
+        // A folder whose name serving never takes as a skill is passed over
+        // however it reads, as serving passes over it.
+        for name in ["Scratch", "scratch_notes", "two--hyphens"] {
+            let dir = skills_dir.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            mode(&dir, 0o000);
+        }
+        let with_junk = folder_skill_heads_in("eng", &roots);
+        for name in ["Scratch", "scratch_notes", "two--hyphens"] {
+            mode(&skills_dir.join(name), 0o755);
+        }
+        assert_eq!(with_junk.unwrap().len(), 1);
 
         // A skill folder that cannot be looked into is not a folder without
         // a skill: read as absent, it would be named as new once it reads
