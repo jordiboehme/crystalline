@@ -2802,3 +2802,46 @@ async fn an_upload_hint_finds_its_skill_among_many_names_that_contain_it() {
     let hint = receipt["skill_hint"].as_str().unwrap_or_default();
     assert!(hint.contains("skill `test`"), "{receipt}");
 }
+
+/// The skill list's fingerprint takes a skill engram's files by the digests
+/// their rows record, without reading them: a change of a file's bytes (at
+/// the same size) still moves it and tells the subscriber, and a rewrite
+/// with the same bytes does not.
+#[tokio::test]
+async fn the_skill_list_fingerprint_moves_when_a_skill_file_changes() {
+    let (_tmp, engine, _dir, _scratch) = served_fixture(false).await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    engine
+        .attachment_write("eng", "assets/skills/one/run.sh", b"echo a\n".to_vec())
+        .await
+        .unwrap();
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let upload_run = |content: &'static str| {
+        let engine = engine.clone();
+        async move {
+            engine
+                .upload_attachment(
+                    &upload("assets/skills/one/run.sh", content, true),
+                    &Scope::Unrestricted,
+                    None,
+                )
+                .await
+                .unwrap()
+        }
+    };
+    upload_run("echo b\n").await;
+    assert!(told(&sink, 1).await, "a changed file moves the list");
+    upload_run("echo b\n").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(sink.resources(), 1, "the same bytes again move nothing");
+    let served = engine
+        .served_skill(&Scope::Unrestricted, "domain/eng", "one")
+        .await
+        .unwrap()
+        .expect("the skill is served");
+    let run = served.files.iter().find(|f| f.path == "run.sh").unwrap();
+    assert_eq!(run.bytes, b"echo b\n", "serving still reads the bytes");
+}

@@ -464,6 +464,20 @@ pub(crate) fn unmoved_rename_notice(old: &str) -> String {
     )
 }
 
+/// What a skill engram's served files carry ([`Engine::engram_skills`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkillFileBytes {
+    /// Each file's bytes, read from the store: what `skills/get` and the
+    /// `skills` tool hand out.
+    Read,
+    /// No bytes, only each file's digest as its attachment row records it
+    /// (the generated `SKILL.md` keeps its text): enough for the skill
+    /// list's fingerprint, which goes by the URIs and the digests, and it
+    /// reads no file. A row's digest moves with every change of the file
+    /// the index takes in.
+    DigestsOnly,
+}
+
 /// The guard of a domain's skill name lock ([`Engine::skill_name_guard`]).
 pub(crate) type SkillNameGuard = tokio::sync::OwnedMutexGuard<()>;
 
@@ -535,12 +549,14 @@ impl Engine {
     /// refusal.
     ///
     /// The view decides the version: in review mode the author is served
-    /// her own drafts (text and files), everybody else the team's.
+    /// her own drafts (text and files), everybody else the team's. `bytes`
+    /// decides whether the files are read ([`SkillFileBytes`]).
     pub(crate) async fn engram_skills(
         &self,
         view: &DomainView<'_>,
         only: Option<&[String]>,
         keep: &(dyn Fn(&ServedSkill) -> bool + Sync),
+        bytes: SkillFileBytes,
     ) -> Vec<ServedSkill> {
         let domain = view.domain().to_string();
         let found = match self.skill_engrams_in(view).await {
@@ -610,7 +626,10 @@ impl Engine {
                     desc.path
                 ));
             }
-            match self.engram_skill(view, desc, skill, &name, &rows).await {
+            match self
+                .engram_skill(view, desc, skill, &name, &rows, bytes)
+                .await
+            {
                 Ok(skill) => served.push(skill),
                 Err(reason) => crate::warn_once::warn_once(&format!(
                     "domain `{domain}`: skill engram {} (`{name}`) is not served: it {reason}",
@@ -622,7 +641,10 @@ impl Engine {
     }
 
     /// One servable skill engram as it goes over the wire, or why it is not
-    /// served. `rows` are the attachments this view lists.
+    /// served. `rows` are the attachments this view lists. With
+    /// [`SkillFileBytes::DigestsOnly`] no file is read: each carries the
+    /// digest and size its row records, so a file that could not be read
+    /// is only found out by a read.
     async fn engram_skill(
         &self,
         view: &DomainView<'_>,
@@ -630,6 +652,7 @@ impl Engine {
         skill: &SkillEngram,
         name: &str,
         rows: &[crystalline_index::AttachmentRow],
+        bytes: SkillFileBytes,
     ) -> std::result::Result<ServedSkill, String> {
         let domain = view.domain();
         // One spelling of the folder is the skill's: on a disk that tells
@@ -657,6 +680,18 @@ impl Engine {
         let mut files = Vec::with_capacity(count);
         let mut total: u64 = 0;
         for (path, rel, _) in own {
+            if bytes == SkillFileBytes::DigestsOnly {
+                let sha = rows
+                    .iter()
+                    .find(|row| row.path == path)
+                    .map(|row| format!("sha256:{}", row.sha256));
+                files.push(SkillFile {
+                    path: rel.to_string(),
+                    bytes: Vec::new(),
+                    sha256: sha,
+                });
+                continue;
+            }
             // The row that comes with the bytes describes those bytes, so the
             // digest is the one of what is served.
             let (bytes, row) = view

@@ -83,7 +83,9 @@
 //! - The skill watch treats an engram written in a domain that has skill
 //!   engrams as a possible change (a new engram, or a new title, can
 //!   resolve a link a skill shows as written), so every such write costs
-//!   one fingerprint pass per quiet period while somebody listens. An engram
+//!   one fingerprint pass per quiet period while somebody listens. The pass
+//!   reads the skill engrams' texts and the attachment rows, never the bytes
+//!   of a skill engram's files: their digests come from the rows. An engram
 //!   written in a domain with no skill engram is not read again.
 //! - A hand edit of a domain's `provision` in config.yaml takes effect at the
 //!   next daemon start, and nothing announces it: the running engine keeps
@@ -103,6 +105,7 @@ use crystalline_core::served_skill::{
     skills_roots,
 };
 
+use super::skill_engrams::SkillFileBytes;
 use super::*;
 use crate::scope::Scope;
 use crate::subscribers::{
@@ -115,6 +118,16 @@ impl Engine {
     /// decision selects it (undecided: none). Part 3 picks the decision store
     /// per caller inside this function.
     pub async fn served_skills(&self, scope: &Scope) -> Result<Vec<ServedSkill>> {
+        self.served_skills_as(scope, SkillFileBytes::Read).await
+    }
+
+    /// [`Engine::served_skills`], with the skill engrams' files read or only
+    /// their digests taken ([`SkillFileBytes`]).
+    async fn served_skills_as(
+        &self,
+        scope: &Scope,
+        bytes: SkillFileBytes,
+    ) -> Result<Vec<ServedSkill>> {
         let mut served = built_in_skills();
         let (hidden, domains) = self.skill_domains(scope).await?;
         for (domain, entry) in domains {
@@ -127,7 +140,7 @@ impl Engine {
                 Reach::Everything => None,
             };
             served.extend(
-                self.domain_skills(&domain, &entry, scope, &hidden, only, |skill| {
+                self.domain_skills(&domain, &entry, scope, &hidden, only, bytes, |skill| {
                     selected_by(decision, skill)
                 })
                 .await,
@@ -178,6 +191,7 @@ impl Engine {
                 scope,
                 &hidden,
                 Some(vec![name.to_string()]),
+                SkillFileBytes::Read,
                 |s| selected_by(entry.provision.as_ref(), s),
             )
             .await
@@ -196,8 +210,16 @@ impl Engine {
         let (hidden, domains) = self.skill_domains(scope).await?;
         for (domain, entry) in domains {
             skills.extend(
-                self.domain_skills(&domain, &entry, scope, &hidden, None, |_| true)
-                    .await,
+                self.domain_skills(
+                    &domain,
+                    &entry,
+                    scope,
+                    &hidden,
+                    None,
+                    SkillFileBytes::Read,
+                    |_| true,
+                )
+                .await,
             );
         }
         Ok(skills)
@@ -209,10 +231,20 @@ impl Engine {
     /// and a subscriber's fingerprint go by, so a subscriber is told about
     /// exactly the list it would be answered.
     pub async fn skills_for(&self, audience: &SkillAudience) -> Result<Vec<ServedSkill>> {
+        self.skills_for_as(audience, SkillFileBytes::Read).await
+    }
+
+    /// [`Engine::skills_for`], with the skill engrams' files read or only
+    /// their digests taken ([`SkillFileBytes`]).
+    async fn skills_for_as(
+        &self,
+        audience: &SkillAudience,
+        bytes: SkillFileBytes,
+    ) -> Result<Vec<ServedSkill>> {
         match resolved(audience).await {
             None => Ok(built_in_skills()),
             Some(SkillReader { scope, limit }) => {
-                crate::read_limit::within(limit, self.served_skills(&scope)).await
+                crate::read_limit::within(limit, self.served_skills_as(&scope, bytes)).await
             }
         }
     }
@@ -533,12 +565,15 @@ impl Engine {
     }
 
     /// The fingerprint of the skills `reader` is served (the built-ins only
-    /// for `None`), or `None` (logged) when they cannot be read.
+    /// for `None`), or `None` (logged) when they cannot be read. A skill
+    /// engram's files count by the digest their attachment rows record, so
+    /// no file of one is read ([`SkillFileBytes::DigestsOnly`]); a folder
+    /// skill is read from its folder, as serving reads it.
     async fn skills_fingerprint_of(&self, reader: Option<SkillReader>) -> Option<String> {
         let audience = reader.map_or(SkillAudience::BuiltInsOnly, SkillAudience::Reader);
         // Boxed: every write path that announces would otherwise carry the
         // whole skill read in its own future.
-        match boxed(|| self.skills_for(&audience)).await {
+        match boxed(|| self.skills_for_as(&audience, SkillFileBytes::DigestsOnly)).await {
             Ok(skills) => Some(skills_fingerprint(&skills)),
             Err(e) => {
                 tracing::warn!("reading the skills a subscriber is served failed: {e}");
@@ -558,7 +593,9 @@ impl Engine {
     /// engrams, and between a skill engram and a folder skill (the engram
     /// wins, logged once). So an optional engram the decision leaves out
     /// never hides a skill it serves. A virtual domain has skill
-    /// engrams but no folder.
+    /// engrams but no folder. `bytes` decides whether a skill engram's files
+    /// are read ([`SkillFileBytes`]).
+    #[allow(clippy::too_many_arguments)]
     async fn domain_skills(
         &self,
         domain: &str,
@@ -566,10 +603,11 @@ impl Engine {
         scope: &Scope,
         hidden: &HashSet<String>,
         only: Option<Vec<String>>,
+        bytes: SkillFileBytes,
         keep: impl Fn(&ServedSkill) -> bool + Sync,
     ) -> Vec<ServedSkill> {
         let mut skills: Vec<ServedSkill> = match DomainView::for_read(self, domain, hidden, scope) {
-            Ok(view) => boxed(|| self.engram_skills(&view, only.as_deref(), &keep)).await,
+            Ok(view) => boxed(|| self.engram_skills(&view, only.as_deref(), &keep, bytes)).await,
             Err(e) => {
                 tracing::warn!(domain, "reading the domain's skill engrams failed: {e}");
                 Vec::new()
