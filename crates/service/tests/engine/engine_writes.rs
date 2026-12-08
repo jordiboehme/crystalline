@@ -3063,6 +3063,47 @@ async fn a_cli_write_that_starts_a_close_folder_carries_the_hint() {
     );
 }
 
+/// The data-verb dispatch (the CLI in process, and the daemon's ctl `tool`
+/// command) uploads a file when `write_engram` names a `path`, as the MCP
+/// tool does, and refuses `base64` without one. Before, an upload fell
+/// through to an engram write and was refused for its missing title.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cli_write_with_a_path_uploads_the_file() {
+    let (_tmp, engine) = engine_fixture().await;
+    let agent = crystalline_remote::ForwardedAgent::default();
+    let receipt = crystalline_service::route::run_tool_routed(
+        &engine,
+        "write_engram",
+        serde_json::json!({
+            "domain": "eng",
+            "path": "assets/notes/hello.txt",
+            "base64": "aGk=",
+        }),
+        &agent,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt["path"], "assets/notes/hello.txt", "{receipt}");
+    assert_eq!(receipt["size"], 2, "{receipt}");
+    let (bytes, _) = engine
+        .attachment_read("eng", "assets/notes/hello.txt")
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"hi");
+
+    let err = crystalline_service::route::run_tool_routed(
+        &engine,
+        "write_engram",
+        serde_json::json!({ "domain": "eng", "title": "Bytes", "base64": "aGk=" }),
+        &agent,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("pass path"), "{err}");
+}
+
 /// An unknown status colour is named on the write that made it, at the line
 /// the file holds it on.
 #[tokio::test]
