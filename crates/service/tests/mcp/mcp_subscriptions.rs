@@ -158,7 +158,8 @@ impl Harness {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
             Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(token_store),
+                .with_token_store_dir(token_store)
+                .with_state_dir(root.join("state")),
         );
         engine.sync(None).await.unwrap();
         Harness { _tmp: tmp, engine }
@@ -1318,4 +1319,94 @@ async fn an_unattended_session_is_never_told_about_a_domain_its_limit_hides() {
     expect_list_changed(&mut run, "the unattended session reads eng").await;
     expect_list_changed(&mut owner, "and so does the owner").await;
     assert!(next_within(&mut run).await.is_none(), "once");
+}
+
+/// The stdio twin of the HTTP `a_run_that_ends_while_listening_falls_back_to_the_built_ins`:
+/// a listening session's audience is derived again at every compute. The
+/// owner's interactive session reads like the owner's run while a lease is
+/// live, so a skill in lab (hidden from a run on eng) tells it nothing; once
+/// the lease is given back, the next change in lab tells it, as its list now
+/// holds lab again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_ends_while_a_stdio_session_listens_takes_effect_at_the_next_announce() {
+    use crystalline_core::automation::Loop;
+    let h = Harness::with_private_lab().await;
+    let (_client, _server, mut sub) = subscribe_resources(&h).await;
+    wait_for_subscribers(&h, 1, "the owner's stream").await;
+
+    let taken = h
+        .engine
+        .automation_lease_take(
+            Loop::Evolve,
+            "eng",
+            "cli",
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    let token = taken["token"].as_str().expect("a lease token").to_string();
+    write_skill(&h, "lab", "during-run").await;
+    assert!(
+        next_within(&mut sub).await.is_none(),
+        "during the run on eng, lab is hidden from the session"
+    );
+    write_skill(&h, "eng", "eng-checks").await;
+    expect_list_changed(&mut sub, "the run reads eng").await;
+
+    h.engine
+        .automation_lease_release(
+            Loop::Evolve,
+            "eng",
+            &token,
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    write_skill(&h, "lab", "after-run").await;
+    expect_list_changed(&mut sub, "after the run its list holds lab again").await;
+    assert!(next_within(&mut sub).await.is_none(), "once");
+}
+
+/// A domain renamed while an unattended stdio session listens stays hidden
+/// from it on the live path: its audience is derived again from the
+/// session, and the renamed domain keeps its readers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_domain_renamed_while_a_stdio_run_listens_stays_hidden() {
+    let h = Harness::with_private_lab().await;
+    let (_owner_client, _owner_server, mut owner) = subscribe_resources(&h).await;
+    let (run_client, _run_server, _recorder) = h
+        .connect_modern_to(McpServer::new(h.engine.clone()).with_unattended(true))
+        .await;
+    let mut run = run_client
+        .peer()
+        .listen(
+            SubscriptionFilter::builder()
+                .resources_list_changed()
+                .build(),
+        )
+        .await
+        .unwrap();
+    wait_for_subscribers(&h, 2, "both streams").await;
+
+    h.engine
+        .rename_domain(
+            "lab",
+            "lab2",
+            true,
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    // The rename itself may move the owner's list; drain it.
+    while next_within(&mut owner).await.is_some() {}
+    while next_within(&mut run).await.is_some() {}
+
+    write_skill(&h, "lab2", "lab-checks").await;
+    expect_list_changed(&mut owner, "the owner reads lab2").await;
+    assert!(
+        next_within(&mut run).await.is_none(),
+        "lab2 is lab, hidden from the unattended session"
+    );
+    write_skill(&h, "eng", "eng-checks").await;
+    expect_list_changed(&mut run, "the unattended session reads eng").await;
 }
