@@ -23,24 +23,7 @@ fn seed(work: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let root = work.join("kb");
     let config = work.join("config.yaml");
     let db = work.join("state/index.db");
-    write(
-        &root,
-        "MANIFEST.md",
-        "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n\
-         # eng\n\n## Scope\n\n- Engineering\n\n## When to Use\n\n- When building\n\n\
-         ## Provisioning\n\n- skills: tools\n",
-    );
-    write(
-        &root,
-        "tools/n/SKILL.md",
-        "---\nname: n\ndescription: Runs the checks\nlicense: MIT\nmetadata:\n  owner: ops\n---\n\n# Release checks\n\nRun [check](scripts/check.sh). Read [the guide](./references/guide.md).\n",
-    );
-    write(&root, "tools/n/scripts/check.sh", "echo ok\n");
-    write(
-        &root,
-        "tools/n/references/guide.md",
-        "# Guide\n\nStep one.\n",
-    );
+    seed_files(&root);
     bin()
         .args(["domain", "add", "eng"])
         .arg(&root)
@@ -51,6 +34,28 @@ fn seed(work: &Path) -> (PathBuf, PathBuf, PathBuf) {
         .assert()
         .success();
     (root, config, db)
+}
+
+/// The files of the `eng` domain [`seed`] registers.
+fn seed_files(root: &Path) {
+    write(
+        root,
+        "MANIFEST.md",
+        "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n\
+         # eng\n\n## Scope\n\n- Engineering\n\n## When to Use\n\n- When building\n\n\
+         ## Provisioning\n\n- skills: tools\n",
+    );
+    write(
+        root,
+        "tools/n/SKILL.md",
+        "---\nname: n\ndescription: Runs the checks\nlicense: MIT\nmetadata:\n  owner: ops\n---\n\n# Release checks\n\nRun [check](scripts/check.sh). Read [the guide](./references/guide.md).\n",
+    );
+    write(root, "tools/n/scripts/check.sh", "echo ok\n");
+    write(
+        root,
+        "tools/n/references/guide.md",
+        "# Guide\n\nStep one.\n",
+    );
 }
 
 fn adopt(config: &Path, db: &Path, extra: &[&str]) -> std::process::Output {
@@ -299,4 +304,148 @@ fn a_skill_without_a_heading_is_adopted_under_its_name() {
     assert!(stdout.contains("as agent-skills/n.md"), "{stdout}");
     let engram = read(&config, &db, "agent-skills/n");
     assert!(engram["content"].as_str().unwrap().contains("type: skill"));
+}
+
+#[test]
+fn adopt_names_a_folder_an_earlier_adopt_left_behind() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+    std::fs::rename(root.join("tools/n"), root.join("tools/.adopting-n")).unwrap();
+
+    let out = adopt(&config, &db, &["--yes"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains(".adopting-n"), "{stderr}");
+    assert!(stderr.contains("rename it back to"), "{stderr}");
+    assert!(stderr.contains("assets/skills/n/"), "{stderr}");
+    assert!(
+        root.join("tools/.adopting-n/SKILL.md").is_file(),
+        "untouched"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn adopt_refuses_a_skill_folder_that_is_a_symbolic_link() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+    let elsewhere = work.path().join("elsewhere-n");
+    std::fs::rename(root.join("tools/n"), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("tools/n")).unwrap();
+
+    let out = adopt(&config, &db, &["--yes"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("symbolic link"), "{stderr}");
+    assert!(
+        elsewhere.join("SKILL.md").is_file(),
+        "the target is untouched"
+    );
+    assert!(!root.join("assets").exists(), "nothing uploaded");
+}
+
+#[test]
+fn adopt_refuses_an_engram_folder_it_cannot_write_to() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+    for folder in [
+        "../out",
+        "a/../b",
+        "assets/skills",
+        "Assets",
+        ".hidden",
+        "a/.b",
+    ] {
+        let out = adopt(&config, &db, &["--yes", "--folder", folder]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "{folder}");
+        assert!(stderr.contains("--folder"), "{folder}: {stderr}");
+        assert!(
+            root.join("tools/n/SKILL.md").is_file(),
+            "{folder}: nothing moved"
+        );
+    }
+}
+
+#[test]
+fn adopt_normalises_the_engram_folder() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+
+    let out = adopt(&config, &db, &["--yes", "--folder", "/skills-here//sub/"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        root.join("skills-here/sub/release-checks.md").is_file(),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn adopt_skips_system_files_and_lists_them() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+    write(&root, "tools/n/.DS_Store", "x");
+
+    let out = adopt(&config, &db, &["--yes"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("`.DS_Store`"), "{stdout}");
+    assert!(!root.join("assets/skills/n/.DS_Store").exists());
+    assert!(!root.join("tools/n").exists());
+}
+
+/// Without `--config` and `--db` the command goes through a running daemon,
+/// the way a person runs it.
+#[cfg(unix)]
+#[test]
+fn adopt_works_through_a_running_daemon() {
+    let mut env = crate::daemon_env::DaemonEnv::new("adopt");
+    let root = env.dir.join("kb");
+    // The fixture's files, registered by hand in the config the daemon
+    // reads at the default path.
+    seed_files(&root);
+    let config = env.config_path();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  eng:\n    path: {}\nembeddings:\n  provider: openai-compatible\n  model: stub-model\n",
+            root.display()
+        ),
+    )
+    .unwrap();
+    env.serve();
+
+    let mut cmd = crate::common::crystalline_std();
+    env.apply(&mut cmd);
+    let out = cmd
+        .args(["skill", "adopt", "eng", "n", "--yes"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(!stderr.contains("bypassed"), "{stderr}");
+    assert!(!root.join("tools/n").exists());
+    assert!(root.join("assets/skills/n/scripts/check.sh").is_file());
+    assert!(root.join("agent-skills/release-checks.md").is_file());
+
+    let (ok, read) = env.run(&[
+        "read",
+        "agent-skills/release-checks",
+        "--domain",
+        "eng",
+        "--json",
+    ]);
+    assert!(ok, "{read}");
+    assert!(read.contains("type: skill"), "{read}");
 }

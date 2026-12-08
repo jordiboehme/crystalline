@@ -54,16 +54,11 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
         .unwrap_or(&args.domain)
         .to_string();
     let found = find_skill(&loaded.effective, &domain, &args.name)?;
-    let folder = args
-        .folder
-        .as_deref()
-        .unwrap_or(DEFAULT_SKILL_ENGRAM_FOLDER)
-        .trim_matches('/')
-        .to_string();
+    let folder = engram_folder(args.folder.as_deref())?;
     refuse_provisioned_folder(&found.domain_root, &folder)?;
     let plan = adopt_plan(&args.name, &found.skill_dir, &folder).map_err(|e| anyhow!(e))?;
-    let parked = found.skills_root.join(format!(".adopting-{}", args.name));
-    refuse_leftovers(&found, &plan, &parked)?;
+    let parked = found.skills_root.join(parked_name(&args.name));
+    refuse_leftovers(&found, &plan)?;
 
     // With --json the plan goes to stderr, so stdout stays one JSON value.
     print_plan(&plan, &found, args.json);
@@ -71,12 +66,24 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
         if !std::io::stdin().is_terminal() {
             bail!("stdin is not a terminal, so adopt cannot ask. Run it again with --yes.");
         }
-        print!("adopt skill `{}`? [y/N] ", plan.name);
-        std::io::stdout().flush()?;
+        // Under --json stdout carries only the result, so the question and
+        // the answer to a no go to stderr.
+        let question = format!("adopt skill `{}`? [y/N] ", plan.name);
+        if args.json {
+            eprint!("{question}");
+            std::io::stderr().flush()?;
+        } else {
+            print!("{question}");
+            std::io::stdout().flush()?;
+        }
         let mut answer = String::new();
         std::io::stdin().read_line(&mut answer)?;
         if !matches!(answer.trim(), "y" | "Y") {
-            println!("aborted, nothing changed");
+            if args.json {
+                eprintln!("aborted, nothing changed");
+            } else {
+                println!("aborted, nothing changed");
+            }
             return Ok(());
         }
     }
@@ -97,14 +104,24 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
     };
 
     let mut landed: Vec<String> = Vec::new();
+    let expected_path = expected_engram_path(&plan);
     let outcome: anyhow::Result<Value> = async {
+        // The folder may have changed while the question waited. What is
+        // uploaded is planned again from the parked folder, and has to be
+        // what the person said yes to: a file added since would otherwise be
+        // lost to the removal at the end.
+        unchanged_since(&plan, &parked)?;
         for (path, _) in &plan.files {
-            // The file was moved with its folder: read it from there.
+            // The file was moved with its folder: read it from there, and
+            // only once it shows as a plain file.
             let rel = path
                 .strip_prefix(&skill_asset_dir(&plan.name))
                 .unwrap_or(path);
-            let bytes =
-                std::fs::read(parked.join(rel)).with_context(|| format!("cannot read {rel}"))?;
+            let source = parked.join(rel);
+            if !std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file()) {
+                bail!("{rel} is no longer a plain file");
+            }
+            let bytes = std::fs::read(&source).with_context(|| format!("cannot read {rel}"))?;
             tool(
                 "write_engram",
                 json!({
@@ -130,10 +147,12 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
         )
         .await
         .context("writing the skill engram failed")?;
+        // Without a path in the receipt the engram is looked for where the
+        // plan put it, and removed from there if anything goes wrong.
         let path = receipt
             .get("path")
             .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("the engram write returned no path"))?;
+            .unwrap_or(&expected_path);
         // The folder is only removed once the engram is on disk.
         if !found.domain_root.join(path).is_file() {
             let _ = tool(
@@ -149,6 +168,15 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
 
     match outcome {
         Ok(receipt) => {
+            // A file added during the uploads is kept: the folder stays
+            // parked, and the person is told where.
+            if let Err(why) = unchanged_since(&plan, &parked) {
+                bail!(
+                    "skill `{}` is adopted, but its folder changed during the adoption ({why:#}). It was kept at {}. Check it, carry over what is missing, then remove it.",
+                    plan.name,
+                    parked.display()
+                );
+            }
             std::fs::remove_dir_all(&parked).with_context(|| {
                 format!(
                     "skill `{}` is adopted, but {} could not be removed. Remove it by hand",
@@ -254,6 +282,20 @@ fn find_skill(
     if on_disk.is_empty() {
         bail!("the skills folder of domain `{domain}` is not on disk.");
     }
+    // A folder an earlier adopt parked and never moved on: the skill is
+    // served by neither the folder nor an engram until it is put back.
+    if let Some(parked) = on_disk
+        .iter()
+        .map(|root| root.join(parked_name(name)))
+        .find(|parked| std::fs::symlink_metadata(parked).is_ok())
+    {
+        bail!(
+            "{} is left from an adopt that did not finish. To recover: rename it back to {}, then delete anything under {} in domain `{domain}`. Then run adopt again.",
+            parked.display(),
+            name,
+            skill_asset_dir(name),
+        );
+    }
     let skills_root = on_disk
         .into_iter()
         .find(|root| root.join(name).join("SKILL.md").is_file())
@@ -263,6 +305,33 @@ fn find_skill(
         skills_root,
         domain_root,
     })
+}
+
+/// The engram folder `--folder` names, or `agent-skills`, as a plain
+/// domain-relative path: slashes at either end and doubled ones dropped.
+/// A `.` or `..` segment, a hidden segment, a backslash and a folder under
+/// `assets/` are refused, so nothing moves before the write would refuse.
+fn engram_folder(given: Option<&str>) -> anyhow::Result<String> {
+    let given = given.unwrap_or(DEFAULT_SKILL_ENGRAM_FOLDER);
+    let segments: Vec<&str> = given.split('/').filter(|s| !s.is_empty()).collect();
+    let refuse = |why: &str| {
+        anyhow!(
+            "--folder `{given}` cannot hold a skill engram: {why}. Pick another folder with --folder, for example {DEFAULT_SKILL_ENGRAM_FOLDER}"
+        )
+    };
+    if given.contains('\\') {
+        return Err(refuse("use `/` between folders"));
+    }
+    if segments.iter().any(|s| s.starts_with('.')) {
+        return Err(refuse("a folder name may not start with `.`"));
+    }
+    if segments
+        .first()
+        .is_some_and(|first| first.eq_ignore_ascii_case("assets"))
+    {
+        return Err(refuse("`assets/` holds files, not engrams"));
+    }
+    Ok(segments.join("/"))
 }
 
 /// Refuse an engram folder that lies inside a folder the MANIFEST's
@@ -282,10 +351,16 @@ fn refuse_provisioned_folder(domain_root: &Path, folder: &str) -> anyhow::Result
     Ok(())
 }
 
-/// Refuse a run that would mix with what an earlier one left: files already
-/// under `assets/skills/<name>/` (an upload never replaces one) and a
-/// `.adopting-<name>` folder.
-fn refuse_leftovers(found: &Found, plan: &AdoptPlan, parked: &Path) -> anyhow::Result<()> {
+/// The name the skill folder `name` is parked under while it is adopted.
+/// The skills scan skips it, as it skips every hidden folder.
+fn parked_name(name: &str) -> String {
+    format!(".adopting-{name}")
+}
+
+/// Refuse a run that would mix with files already under
+/// `assets/skills/<name>/`: an upload never replaces one. A parked
+/// `.adopting-<name>` folder is refused earlier, in [`find_skill`].
+fn refuse_leftovers(found: &Found, plan: &AdoptPlan) -> anyhow::Result<()> {
     let assets = found.domain_root.join(skill_asset_dir(&plan.name));
     let holds_files = std::fs::read_dir(&assets).is_ok_and(|mut entries| entries.next().is_some());
     if holds_files {
@@ -294,13 +369,57 @@ fn refuse_leftovers(found: &Found, plan: &AdoptPlan, parked: &Path) -> anyhow::R
             skill_asset_dir(&plan.name)
         );
     }
-    if parked.exists() {
+    Ok(())
+}
+
+/// Where the engram write puts the plan's engram: its folder and the slug of
+/// its title.
+fn expected_engram_path(plan: &AdoptPlan) -> String {
+    let slug = crystalline_core::address::slugify(&plan.title);
+    if plan.engram_folder.is_empty() {
+        format!("{slug}.md")
+    } else {
+        format!("{}/{slug}.md", plan.engram_folder)
+    }
+}
+
+/// Refuse when the folder skill at `dir` no longer gives `plan`: the plan
+/// is built again and compared, files, frontmatter and body.
+fn unchanged_since(plan: &AdoptPlan, dir: &Path) -> anyhow::Result<()> {
+    let again = adopt_plan(&plan.name, dir, &plan.engram_folder).map_err(|e| anyhow!(e))?;
+    let paths = |p: &AdoptPlan| {
+        p.files
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>()
+    };
+    let (before, after) = (paths(plan), paths(&again));
+    if before != after {
+        let added: Vec<&String> = after.iter().filter(|p| !before.contains(p)).collect();
+        let gone: Vec<&String> = before.iter().filter(|p| !after.contains(p)).collect();
         bail!(
-            "{} is left from an earlier adopt. Move it away first.",
-            parked.display()
+            "the skill folder changed after the plan was shown (added: {}; gone: {})",
+            list(&added),
+            list(&gone)
         );
     }
+    if again.title != plan.title || again.body != plan.body || again.metadata != plan.metadata {
+        bail!("SKILL.md changed after the plan was shown");
+    }
     Ok(())
+}
+
+/// `paths` joined with commas, or `none`.
+fn list(paths: &[&String]) -> String {
+    if paths.is_empty() {
+        "none".to_string()
+    } else {
+        paths
+            .iter()
+            .map(|p| p.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 /// `path` relative to the domain root when it lies inside it, else in full.
@@ -323,12 +442,7 @@ fn print_plan(plan: &AdoptPlan, found: &Found, to_stderr: bool) {
         .get("version")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let slug = crystalline_core::address::slugify(&plan.title);
-    let engram = if plan.engram_folder.is_empty() {
-        format!("{slug}.md")
-    } else {
-        format!("{}/{slug}.md", plan.engram_folder)
-    };
+    let engram = expected_engram_path(plan);
     lines.push(format!("adopt skill `{}`:", plan.name));
     lines.push(format!(
         "  engram: {engram} (type skill, version {version})"
@@ -353,6 +467,61 @@ fn print_plan(plan: &AdoptPlan, found: &Found, to_stderr: bool) {
             eprintln!("{line}");
         } else {
             println!("{line}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn skill(dir: &Path) {
+        std::fs::create_dir_all(dir.join("scripts")).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: n\ndescription: d\n---\n\nRun [x](scripts/x.sh).\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("scripts/x.sh"), "x").unwrap();
+    }
+
+    #[test]
+    fn a_folder_that_changed_after_the_plan_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        skill(tmp.path());
+        let plan = adopt_plan("n", tmp.path(), "agent-skills").unwrap();
+        unchanged_since(&plan, tmp.path()).unwrap();
+
+        std::fs::write(tmp.path().join("scripts/new.sh"), "y").unwrap();
+        let err = unchanged_since(&plan, tmp.path()).unwrap_err().to_string();
+        assert!(
+            err.contains("added: assets/skills/n/scripts/new.sh"),
+            "{err}"
+        );
+
+        std::fs::remove_file(tmp.path().join("scripts/new.sh")).unwrap();
+        std::fs::write(
+            tmp.path().join("SKILL.md"),
+            "---\nname: n\ndescription: changed\n---\n\nRun [x](scripts/x.sh).\n",
+        )
+        .unwrap();
+        let err = unchanged_since(&plan, tmp.path()).unwrap_err().to_string();
+        assert!(err.contains("SKILL.md changed"), "{err}");
+
+        skill(tmp.path());
+        std::fs::write(tmp.path().join("tool.exe"), "MZ").unwrap();
+        let err = unchanged_since(&plan, tmp.path()).unwrap_err().to_string();
+        assert!(err.contains("tool.exe"), "{err}");
+    }
+
+    #[test]
+    fn the_engram_folder_is_normalised_and_checked() {
+        assert_eq!(engram_folder(None).unwrap(), "agent-skills");
+        assert_eq!(engram_folder(Some("/a//b/")).unwrap(), "a/b");
+        assert_eq!(engram_folder(Some("")).unwrap(), "");
+        for bad in ["../x", "a/../b", "./a", ".h", "assets", "Assets/x", "a\\b"] {
+            let err = engram_folder(Some(bad)).unwrap_err().to_string();
+            assert!(err.contains("--folder"), "{bad}: {err}");
         }
     }
 }
