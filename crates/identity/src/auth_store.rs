@@ -350,6 +350,25 @@ pub fn normalize_new_account_name(name: &str) -> Result<String> {
     Ok(folded)
 }
 
+/// Whether `folded`, a folded account name, is one of the names no account
+/// may hold ([`crate::OWNER_IDENTITY_NAME`] and [`CREATED_BY_CLI`]).
+fn is_reserved_account_name(folded: &str) -> bool {
+    folded == crate::scope::OWNER_IDENTITY_NAME || folded == CREATED_BY_CLI
+}
+
+/// [`normalize_new_account_name`] for the base of a name derived from a
+/// sign-in (a provider's claims, a proxy header, a linked invite), which is
+/// numbered until it is free: a reserved name is a taken name there, so the
+/// person gets `cli-2` instead of a refused sign-in. A name with the agent
+/// prefix is still refused, since every number of it would carry the prefix.
+pub(crate) fn normalize_derived_account_base(name: &str) -> Result<String> {
+    let folded = normalize_account_name(name)?;
+    if is_reserved_account_name(&folded) {
+        return Ok(folded);
+    }
+    normalize_new_account_name(&folded)
+}
+
 /// The longest display name an account may carry, in characters (not bytes).
 ///
 /// A display name is a label the UI prints in a heading, a byline and a user
@@ -2887,7 +2906,7 @@ impl AuthStore {
     /// The name [`AuthStore::provision_linked_user`] would give a new account
     /// wanting `desired` right now.
     pub async fn free_name_from(&self, desired: &str) -> Result<String> {
-        let base = normalize_new_account_name(desired)?;
+        let base = normalize_derived_account_base(desired)?;
         let _guard = self.lock().await;
         self.free_account_name(&base).await
     }
@@ -3537,7 +3556,7 @@ impl AuthStore {
     ) -> Result<User> {
         let issuer = identity_value(issuer, "issuer")?;
         let subject = identity_value(subject, "subject")?;
-        let base = normalize_new_account_name(desired_name)?;
+        let base = normalize_derived_account_base(desired_name)?;
         let email = email
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -7395,7 +7414,7 @@ impl AuthStore {
 
     /// The first free account name from `base`, `base-2`, `base-3` and so on.
     /// A name an agent holds is not free: accounts and agents share one
-    /// namespace. Called inside a transaction, so the name it found is still
+    /// namespace. A reserved name is never free either. Called inside a transaction, so the name it found is still
     /// free when the insert beside it runs.
     async fn free_account_name(&self, base: &str) -> Result<String> {
         for attempt in 1..=MAX_NAME_ATTEMPTS {
@@ -7404,6 +7423,10 @@ impl AuthStore {
             } else {
                 format!("{base}-{attempt}")
             };
+            // A reserved name is taken by nobody and free for nobody.
+            if is_reserved_account_name(&candidate) {
+                continue;
+            }
             if self
                 .db
                 .query_first(

@@ -8989,6 +8989,58 @@ async fn a_taken_back_redemption_reopens_its_link() {
         .unwrap();
 }
 
+/// A name derived from a sign-in that is reserved (`cli`, `owner`) is a
+/// taken name, not a refusal: the person gets the next number, through a
+/// provider, a proxy and an invite alike. The agent prefix stays refused,
+/// since every number would carry it.
+#[tokio::test]
+async fn a_reserved_derived_name_is_numbered_not_refused() {
+    let (store, _guard) = redemption_store().await;
+    for (issuer, subject, wanted, got) in [
+        ("https://idp.example", "s-cli", "CLI", "cli-2"),
+        ("proxy", "s-owner", "owner", "owner-2"),
+    ] {
+        assert_eq!(store.free_name_from(wanted).await.unwrap(), got);
+        let user = store
+            .provision_linked_user(issuer, subject, wanted, None, None, Role::Editor, 100)
+            .await
+            .unwrap();
+        assert_eq!(user.name, got, "{issuer}");
+    }
+    assert!(
+        store
+            .provision_linked_user("proxy", "s-agent", "agent:x", None, None, Role::Editor, 100)
+            .await
+            .is_err()
+    );
+    let issued = store
+        .create_invite(&domain_invite("ada"), ROOMY)
+        .await
+        .unwrap();
+    let done = store
+        .redeem_invite(
+            &issued.token,
+            InviteRedeemer::Linked {
+                issuer: "https://idp.example",
+                subject: "s-cli-invited",
+                desired_name: "cli",
+                display: None,
+                email: None,
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.user.name, "cli-3", "cli-2 is taken above");
+    // A direct create of the name stays refused.
+    assert!(
+        store
+            .add_user("cli", "Cli", None, Role::Editor, "pw")
+            .await
+            .is_err()
+    );
+}
+
 /// A sign-on identity seen for the first time gets an account with the
 /// link's role, a name of its own and the link, in the same transaction.
 #[tokio::test]
