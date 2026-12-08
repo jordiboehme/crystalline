@@ -9757,6 +9757,7 @@ pub(crate) use review_mode::{folder_may_fold_case, page_folds_case};
 mod index_files_tests;
 mod schemas;
 mod search;
+mod skill_engrams;
 mod skills_catalog;
 mod sources;
 mod sync;

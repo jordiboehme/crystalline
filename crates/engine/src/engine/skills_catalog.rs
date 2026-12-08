@@ -324,7 +324,10 @@ impl Engine {
 /// unattended run whose limit hides a domain is served like any other
 /// reader, or a root outside one domain could carry the hidden domain's
 /// skills into the run, and from there into its pull request.
-fn owner_reads_everywhere(scope: &Scope, limit: Option<&crate::read_limit::Limit>) -> bool {
+pub(super) fn owner_reads_everywhere(
+    scope: &Scope,
+    limit: Option<&crate::read_limit::Limit>,
+) -> bool {
     matches!(scope, Scope::Unrestricted) && limit.is_none_or(|limit| limit.hidden.is_empty())
 }
 

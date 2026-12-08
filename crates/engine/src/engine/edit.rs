@@ -1,6 +1,8 @@
 use super::evolve::FOLDER_PAIR_RULE;
+use super::skill_engrams::{PreparedSkillWrite, SkillRules, is_skill_text, note_skill_write};
 use super::*;
 use crate::collab::session::{Absorbed, ComposeRefused, RoomDoc};
+use crystalline_core::skill_engram::SKILL_TYPE;
 
 /// How many times an edit without an `expected_checksum` is applied to a
 /// virtual engram before a race with another writer is reported: the first
@@ -244,58 +246,101 @@ impl Engine {
         let mut placed_after_section = false;
         let mut manifest_text: Option<String> = None;
         let mut written_text: Option<String> = None;
-        let edited = self
-            .apply_source_edit_staged(
-                &desc,
-                &source,
-                &view,
-                p.expected_checksum.as_deref(),
-                &actor,
-                model.as_deref(),
-                scope,
-                peer,
-                // A set_frontmatter that leaves the engram saying what it
-                // said writes nothing; every other operation writes as sent.
-                p.operation == "set_frontmatter",
-                // An edit that switches the Reflection off closes its rooms
-                // first, while it is still on; the shared body does it just
-                // before it writes, so an edit that lands in an open room
-                // over the MANIFEST leaves it to that room's save. A draft
-                // moves no switch.
-                switch_before == Some(crystalline_core::ReflectionSwitch::On) && overlay.is_none(),
-                |current| {
-                    // The REPORTED model here, not the one resolved against
-                    // this actor: the block this call stamps is held against
-                    // the actor it records (above), and a `verified` entry is
-                    // held against the actor IT records, which only the arm
-                    // that builds it knows.
-                    let (text, stripped, placed) = self.apply_edit(
-                        current,
-                        p,
-                        &desc.permalink,
-                        &actor,
-                        p.model.as_deref(),
-                        ack.as_ref(),
-                    )?;
-                    heading_stripped = stripped;
-                    placed_after_section = placed;
-                    if let Some(facts) = &switch_facts {
-                        super::reflection::screen_switch(current, &text, facts)?;
-                    } else if is_manifest {
-                        // The switch was on when this edit began; one that
-                        // went off meanwhile is not switched on unscreened.
-                        super::reflection::refuse_unscreened_switch_on(current, &text)?;
-                    }
-                    if is_manifest {
-                        manifest_text = Some(text.clone());
-                    } else {
-                        written_text = Some(text.clone());
-                    }
-                    Ok(text)
-                },
+        // A skill engram's rules need facts the text closure cannot await:
+        // gathered up front for an engram the index already calls a skill,
+        // and for any other only when its edited text turns out to be one,
+        // which runs the edit once more with them in hand. Any other edit
+        // pays the one parse `is_skill_text` makes.
+        let mut skill_facts = if desc.engram_type.trim() == SKILL_TYPE {
+            Some(
+                self.skill_write_facts(&view, &desc.path, scope, SkillRules::Write)
+                    .await?,
             )
-            .await
-            .map_err(|failure| failure.error)?;
+        } else {
+            None
+        };
+        let mut skill_note: Option<(String, String, PreparedSkillWrite)> = None;
+        let edited = loop {
+            let mut wants_skill_facts = false;
+            let attempt = self
+                .apply_source_edit_staged(
+                    &desc,
+                    &source,
+                    &view,
+                    p.expected_checksum.as_deref(),
+                    &actor,
+                    model.as_deref(),
+                    scope,
+                    peer,
+                    // A set_frontmatter that leaves the engram saying what it
+                    // said writes nothing; every other operation writes as sent.
+                    p.operation == "set_frontmatter",
+                    // An edit that switches the Reflection off closes its rooms
+                    // first, while it is still on; the shared body does it just
+                    // before it writes, so an edit that lands in an open room
+                    // over the MANIFEST leaves it to that room's save. A draft
+                    // moves no switch.
+                    switch_before == Some(crystalline_core::ReflectionSwitch::On)
+                        && overlay.is_none(),
+                    |current| {
+                        // The REPORTED model here, not the one resolved against
+                        // this actor: the block this call stamps is held against
+                        // the actor it records (above), and a `verified` entry is
+                        // held against the actor IT records, which only the arm
+                        // that builds it knows.
+                        let (text, stripped, placed) = self.apply_edit(
+                            current,
+                            p,
+                            &desc.permalink,
+                            &actor,
+                            p.model.as_deref(),
+                            ack.as_ref(),
+                        )?;
+                        heading_stripped = stripped;
+                        placed_after_section = placed;
+                        if let Some(facts) = &switch_facts {
+                            super::reflection::screen_switch(current, &text, facts)?;
+                        } else if is_manifest {
+                            // The switch was on when this edit began; one that
+                            // went off meanwhile is not switched on unscreened.
+                            super::reflection::refuse_unscreened_switch_on(current, &text)?;
+                        }
+                        let text = match &skill_facts {
+                            Some(facts) => {
+                                let prepared =
+                                    facts.prepare(Some(current), text, SkillRules::Write)?;
+                                let text = prepared.text.clone();
+                                skill_note = Some((current.to_string(), text.clone(), prepared));
+                                text
+                            }
+                            None if is_skill_text(&text) => {
+                                wants_skill_facts = true;
+                                return Err(EngineError::Conflict(
+                                    "this edit makes a skill engram; it is checked again".into(),
+                                ));
+                            }
+                            None => text,
+                        };
+                        if is_manifest {
+                            manifest_text = Some(text.clone());
+                        } else {
+                            written_text = Some(text.clone());
+                        }
+                        Ok(text)
+                    },
+                )
+                .await;
+            match attempt {
+                Ok(edited) => break edited,
+                Err(_) if wants_skill_facts && skill_facts.is_none() => {
+                    skill_facts = Some(
+                        self.skill_write_facts(&view, &desc.path, scope, SkillRules::Write)
+                            .await?,
+                    );
+                }
+                Err(failure) => return Err(failure.error),
+            }
+        };
         // A draft moves no switch: the folder's MANIFEST decides.
         if let Some(before) = switch_before
             && overlay.is_none()
@@ -368,6 +413,9 @@ impl Engine {
                 crystalline_core::lint_engram_source(&text),
                 verify.as_ref(),
             );
+        }
+        if let Some((before, after, prepared)) = &skill_note {
+            note_skill_write(&mut response, Some(before), after, prepared);
         }
         Ok(response)
     }

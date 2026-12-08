@@ -1,0 +1,694 @@
+//! The write rules for skill engrams: a `type: skill` engram whose files live
+//! under `assets/skills/<name>/`. A write, an edit and a save that leave a
+//! skill behind are checked for a taken name, a provisioned folder and a
+//! malformed version; a new skill gets version 1.0.0; and the receipt names
+//! what keeps a skill from being served and when its version was not raised.
+//! A co-editing room's save only notes: it sees half-typed values.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use crystalline_core::config::{
+    DomainEntry, GlobalConfig, ResponseFormat, ReviewMode, ServiceConfig,
+};
+use crystalline_core::skill_engram::SkillEngram;
+use crystalline_index::TursoStore;
+use crystalline_service::collab::control::{self, Control};
+use crystalline_service::collab::session::{CollabSessions, Joined};
+use crystalline_service::params::{EditParams, ReadParams, SaveParams, WriteParams};
+use crystalline_service::{Engine, EngineError, Scope};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use yrs::sync::{Message, MessageReader, SyncMessage};
+use yrs::updates::decoder::{Decode, DecoderV1};
+use yrs::updates::encoder::Encode;
+use yrs::{Doc, GetString, Options, ReadTxn, Text, Transact, Update};
+
+const ALPHA: &str = "---\ntype: engram\ntitle: Alpha\npermalink: alpha\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# Alpha\n\nA rule about alpha.\n";
+
+fn manifest(name: &str, provisioning: Option<&str>) -> String {
+    let provisioning = provisioning
+        .map(|bullets| format!("\n## Provisioning\n\n{bullets}\n"))
+        .unwrap_or_default();
+    format!(
+        "---\ntype: manifest\ntitle: {name}\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# {name}\n\n## Scope\n\n- Everything about {name}\n\n## When to Use\n\n- Route here for {name} questions\n{provisioning}"
+    )
+}
+
+/// A file domain `eng` holding MANIFEST (with `provisioning` bullets when
+/// given) and alpha. `setup` runs on the temp root and the domain folder
+/// before the first sync. The domain reviews changes when `review` is set.
+async fn fixture_with(
+    provisioning: Option<&str>,
+    review: bool,
+    setup: impl FnOnce(&std::path::Path, &std::path::Path),
+) -> (
+    tempfile::TempDir,
+    Arc<Engine>,
+    std::path::PathBuf,
+    crate::support::ScratchStateDir,
+) {
+    let scratch = crate::support::ScratchStateDir::acquire();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let mut cfg = GlobalConfig::default();
+    let dir = root.join("eng");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("MANIFEST.md"), manifest("eng", provisioning)).unwrap();
+    std::fs::write(dir.join("alpha.md"), ALPHA).unwrap();
+    setup(&root, &dir);
+    let mut entry = DomainEntry::file(dir.clone());
+    if review {
+        entry.review = Some(ReviewMode::Overlay);
+    }
+    cfg.domains.insert("eng".to_string(), entry);
+    cfg.service = Some(ServiceConfig {
+        response_format: Some(ResponseFormat::Json),
+        ..ServiceConfig::default()
+    });
+    let config_path = root.join("config.yaml");
+    crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let engine = Arc::new(
+        Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
+            .with_state_dir(root.join("state")),
+    );
+    engine.sync(None).await.unwrap();
+    (tmp, engine, dir, scratch)
+}
+
+async fn fixture() -> (
+    tempfile::TempDir,
+    Arc<Engine>,
+    std::path::PathBuf,
+    crate::support::ScratchStateDir,
+) {
+    fixture_with(None, false, |_, _| {}).await
+}
+
+/// A `write_engram` of a skill engram titled `title` in `agent-skills/`,
+/// carrying `metadata` as its skill keys.
+fn skill(title: &str, metadata: Value) -> WriteParams {
+    WriteParams {
+        path: None,
+        base64: None,
+        domain: "eng".to_string(),
+        title: title.to_string(),
+        content: Some("## Steps\n\nDo it.".to_string()),
+        folder: Some("agent-skills".to_string()),
+        engram_type: Some("skill".to_string()),
+        tags: vec!["eng".to_string()],
+        status: None,
+        metadata: Some(metadata),
+        overwrite: false,
+        share_link: None,
+        model: None,
+        expected_checksum: None,
+    }
+}
+
+/// A valid skill named `name` at version 1.0.0.
+fn full(title: &str, name: &str) -> WriteParams {
+    skill(
+        title,
+        json!({"name": name, "description": format!("The {name} skill."), "version": "1.0.0"}),
+    )
+}
+
+fn edit(identifier: &str, operation: &str) -> EditParams {
+    EditParams {
+        identifier: identifier.to_string(),
+        domain: "eng".to_string(),
+        operation: operation.to_string(),
+        ..EditParams::default()
+    }
+}
+
+fn find_replace(identifier: &str, find: &str, with: &str) -> EditParams {
+    EditParams {
+        find_text: Some(find.to_string()),
+        content: Some(with.to_string()),
+        ..edit(identifier, "find_replace")
+    }
+}
+
+fn alice() -> Scope {
+    Scope::User {
+        account: "alice".to_string(),
+        admin: false,
+    }
+}
+
+fn bob() -> Scope {
+    Scope::User {
+        account: "bob".to_string(),
+        admin: false,
+    }
+}
+
+fn message(e: &EngineError) -> String {
+    e.to_string()
+}
+
+fn read_file(dir: &std::path::Path, rel: &str) -> String {
+    std::fs::read_to_string(dir.join(rel)).unwrap()
+}
+
+fn has_skill_keys(receipt: &Value) -> bool {
+    ["skill_findings", "skill_hint", "skill_notice"]
+        .iter()
+        .any(|key| receipt.get(key).is_some())
+}
+
+#[tokio::test]
+async fn a_skill_engram_write_lands_with_no_skill_keys_on_the_receipt() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let receipt = engine.write_engram(&full("One", "one")).await.unwrap();
+    assert!(!has_skill_keys(&receipt), "{receipt}");
+    assert!(dir.join("agent-skills/one.md").exists());
+}
+
+#[tokio::test]
+async fn a_new_skill_without_version_gets_1_0_0_and_a_notice() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let receipt = engine
+        .write_engram(&skill(
+            "One",
+            json!({"name": "one", "description": "The one skill."}),
+        ))
+        .await
+        .unwrap();
+    let stored = read_file(&dir, "agent-skills/one.md");
+    assert!(stored.contains("\nversion: 1.0.0\n"), "{stored}");
+    let notice = receipt["skill_notice"].as_str().unwrap();
+    assert!(notice.contains("1.0.0"), "{notice}");
+    assert!(notice.contains("`one`"), "{notice}");
+    let parsed = SkillEngram::from_source("agent-skills/one.md", &stored).unwrap();
+    assert_eq!(parsed.version.as_deref(), Some("1.0.0"));
+}
+
+#[tokio::test]
+async fn a_malformed_version_is_refused() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let refused = engine
+        .write_engram(&skill(
+            "One",
+            json!({"name": "one", "description": "d", "version": "1.0"}),
+        ))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    assert!(message(&refused).contains("MAJOR.MINOR.PATCH"), "{refused}");
+    assert!(!dir.join("agent-skills/one.md").exists());
+
+    engine.write_engram(&full("Two", "two")).await.unwrap();
+    let refused = engine
+        .edit_engram(&find_replace("two", "version: 1.0.0", "version: v2"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    assert!(message(&refused).contains("`v2`"), "{refused}");
+    assert!(message(&refused).contains("MAJOR.MINOR.PATCH"), "{refused}");
+    assert!(read_file(&dir, "agent-skills/two.md").contains("version: 1.0.0"));
+}
+
+#[tokio::test]
+async fn an_edit_that_keeps_an_old_malformed_version_lands() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, false, |_, dir| {
+        std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+        std::fs::write(
+            dir.join("agent-skills/old.md"),
+            "---\ntype: skill\ntitle: Old\npermalink: old\nname: old\ndescription: An old skill.\nversion: 2\nstatus: stable\n---\n\n# Old\n\nSteps.\n",
+        )
+        .unwrap();
+    })
+    .await;
+    let receipt = engine
+        .edit_engram(&EditParams {
+            content: Some("More steps.".to_string()),
+            ..edit("old", "append")
+        })
+        .await
+        .unwrap();
+    let findings = receipt["skill_findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| f["code"] == "K003"), "{receipt}");
+    assert!(
+        findings.iter().all(|f| f["message"]
+            .as_str()
+            .unwrap()
+            .contains("is not served until this is fixed")),
+        "{receipt}"
+    );
+    let stored = read_file(&dir, "agent-skills/old.md");
+    assert!(stored.contains("More steps."), "{stored}");
+    assert!(stored.contains("version: 2\n"), "{stored}");
+}
+
+#[tokio::test]
+async fn a_second_skill_with_a_taken_name_is_refused_naming_the_first() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "shared")).await.unwrap();
+    let refused = engine
+        .write_engram(&full("Two", "shared"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    let text = message(&refused);
+    assert!(text.contains("skill name `shared`"), "{text}");
+    assert!(text.contains("agent-skills/one.md"), "{text}");
+    assert!(text.contains("domain `eng`"), "{text}");
+    assert!(!dir.join("agent-skills/two.md").exists());
+}
+
+#[tokio::test]
+async fn a_skill_named_like_a_folder_skill_is_refused() {
+    let (_tmp, engine, _dir, _scratch) = fixture_with(Some("- skills: tools"), false, |_, dir| {
+        std::fs::create_dir_all(dir.join("tools/x")).unwrap();
+        std::fs::write(
+            dir.join("tools/x/SKILL.md"),
+            "---\nname: x\ndescription: The x skill.\n---\n\n# x\n",
+        )
+        .unwrap();
+    })
+    .await;
+    let refused = engine.write_engram(&full("X", "x")).await.unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    let text = message(&refused);
+    assert!(text.contains("folder skill"), "{text}");
+    assert!(text.contains("tools/x"), "{text}");
+}
+
+#[tokio::test]
+async fn a_folder_skill_outside_the_domain_blocks_only_the_owner() {
+    let (_tmp, engine, _dir, _scratch) =
+        fixture_with(Some("- skills: ../tools"), false, |root, _| {
+            std::fs::create_dir_all(root.join("tools/x")).unwrap();
+            std::fs::write(
+                root.join("tools/x/SKILL.md"),
+                "---\nname: x\ndescription: The x skill.\n---\n\n# x\n",
+            )
+            .unwrap();
+        })
+        .await;
+    let refused = engine
+        .write_engram_as(&full("X", "x"), None, &Scope::Unrestricted)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert!(message(&refused).contains("folder skill"), "{refused}");
+
+    let receipt = engine
+        .write_engram_as(&full("X", "x"), None, &alice())
+        .await
+        .unwrap();
+    let text = receipt.to_string();
+    assert!(
+        !text.contains("tools"),
+        "no outside folder is named: {text}"
+    );
+}
+
+#[tokio::test]
+async fn a_skill_engram_in_a_provisioned_folder_is_refused_with_agent_skills_suggested() {
+    let (_tmp, engine, dir, _scratch) =
+        fixture_with(Some("- skills: skills\n- commands: cmds"), false, |_, _| {}).await;
+    for (folder, declared) in [
+        ("skills", "skills"),
+        ("skills/sub", "skills"),
+        ("cmds", "cmds"),
+    ] {
+        let refused = engine
+            .write_engram(&WriteParams {
+                folder: Some(folder.to_string()),
+                ..full("X", "x")
+            })
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+        let text = message(&refused);
+        assert!(text.contains(&format!("`{declared}/`")), "{text}");
+        assert!(text.contains("agent-skills/"), "{text}");
+        assert!(!dir.join(folder).join("x.md").exists());
+    }
+    let plain = engine
+        .write_engram(&WriteParams {
+            folder: Some("skills".to_string()),
+            engram_type: Some("engram".to_string()),
+            ..full("Plain", "plain")
+        })
+        .await;
+    if let Err(e) = plain {
+        assert!(
+            !message(&e).contains("skill engrams cannot live"),
+            "a plain engram is not refused by the skill rule: {e}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_edit_that_turns_an_engram_into_a_skill_is_checked_like_a_create() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let receipt = engine
+        .edit_engram(&find_replace("alpha", "type: engram", "type: skill"))
+        .await
+        .unwrap();
+    let stored = read_file(&dir, "alpha.md");
+    assert!(stored.contains("\nversion: 1.0.0\n"), "{stored}");
+    assert!(
+        receipt["skill_notice"].as_str().unwrap().contains("1.0.0"),
+        "{receipt}"
+    );
+
+    engine.write_engram(&full("One", "taken")).await.unwrap();
+    engine
+        .write_engram(&WriteParams {
+            engram_type: Some("engram".to_string()),
+            ..full("Beta", "taken")
+        })
+        .await
+        .unwrap();
+    let refused = engine
+        .edit_engram(&find_replace("beta", "type: engram", "type: skill"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert!(
+        message(&refused).contains("agent-skills/one.md"),
+        "{refused}"
+    );
+}
+
+#[tokio::test]
+async fn a_skill_without_description_lands_with_findings() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let receipt = engine
+        .write_engram(&skill("One", json!({"name": "one", "version": "1.0.0"})))
+        .await
+        .unwrap();
+    assert_eq!(receipt["skill_findings"][0]["code"], "K001", "{receipt}");
+    assert!(dir.join("agent-skills/one.md").exists());
+}
+
+#[tokio::test]
+async fn an_edit_that_changes_the_body_without_a_raise_carries_a_hint() {
+    let (_tmp, engine, _dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    let receipt = engine
+        .edit_engram(&EditParams {
+            section: Some("Steps".to_string()),
+            content: Some("Do it twice.".to_string()),
+            ..edit("one", "replace_section")
+        })
+        .await
+        .unwrap();
+    let hint = receipt["skill_hint"].as_str().unwrap();
+    assert!(hint.contains("1.0.0"), "{hint}");
+}
+
+#[tokio::test]
+async fn an_edit_that_raises_the_version_carries_no_hint() {
+    let (_tmp, engine, _dir, _scratch) = fixture().await;
+    engine
+        .write_engram(&WriteParams {
+            content: Some("## Steps\n\nWorks with 1.0.0.".to_string()),
+            ..full("One", "one")
+        })
+        .await
+        .unwrap();
+    // Both the version and the body change in one write.
+    let receipt = engine
+        .edit_engram(&find_replace("one", "1.0.0", "1.1.0"))
+        .await
+        .unwrap();
+    assert!(receipt.get("skill_hint").is_none(), "{receipt}");
+    assert!(!has_skill_keys(&receipt), "{receipt}");
+}
+
+#[tokio::test]
+async fn an_edit_of_tags_only_carries_no_hint() {
+    let (_tmp, engine, _dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    let receipt = engine
+        .edit_engram(&EditParams {
+            key: Some("tags".to_string()),
+            values: Some(vec!["eng".to_string(), "more".to_string()]),
+            ..edit("one", "set_frontmatter")
+        })
+        .await
+        .unwrap();
+    assert!(!has_skill_keys(&receipt), "{receipt}");
+}
+
+#[tokio::test]
+async fn an_old_skill_typed_engram_without_name_still_edits() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, false, |_, dir| {
+        std::fs::write(
+            dir.join("legacy.md"),
+            "---\ntype: skill\ntitle: Legacy\npermalink: legacy\nstatus: stable\n---\n\n# Legacy\n\nOld text.\n",
+        )
+        .unwrap();
+    })
+    .await;
+    let receipt = engine
+        .edit_engram(&EditParams {
+            content: Some("New text.".to_string()),
+            ..edit("legacy", "append")
+        })
+        .await
+        .unwrap();
+    let stored = read_file(&dir, "legacy.md");
+    assert!(stored.contains("New text."), "{stored}");
+    assert!(!stored.contains("version:"), "no fill on an edit: {stored}");
+    assert!(receipt.get("skill_notice").is_none(), "{receipt}");
+    assert_eq!(receipt["skill_findings"][0]["code"], "K001", "{receipt}");
+}
+
+#[tokio::test]
+async fn an_overwrite_of_a_skill_keeps_its_own_name() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    engine
+        .write_engram(&WriteParams {
+            overwrite: true,
+            content: Some("## Steps\n\nDo it again.".to_string()),
+            ..skill(
+                "One",
+                json!({"name": "one", "description": "d", "version": "1.0.1"}),
+            )
+        })
+        .await
+        .unwrap();
+    assert!(read_file(&dir, "agent-skills/one.md").contains("Do it again."));
+}
+
+/// The three skill keys land once each, at the top level, and the model reads
+/// them back.
+fn assert_top_level_skill_keys(stored: &str) {
+    let lines: Vec<&str> = stored.lines().collect();
+    let count = |prefix: &str| lines.iter().filter(|l| l.starts_with(prefix)).count();
+    assert_eq!(count("description:"), 1, "{stored}");
+    assert_eq!(count("name: n"), 1, "{stored}");
+    assert_eq!(count("version: 1.0.0"), 1, "{stored}");
+    let parsed = SkillEngram::from_source("agent-skills/n.md", stored).unwrap();
+    assert_eq!(parsed.name.as_deref(), Some("n"));
+    assert_eq!(parsed.description.as_deref(), Some("d"));
+    assert_eq!(parsed.version.as_deref(), Some("1.0.0"));
+}
+
+#[tokio::test]
+async fn skill_keys_passed_as_metadata_land_as_top_level_frontmatter() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine
+        .write_engram(&skill(
+            "N",
+            json!({"name": "n", "description": "d", "version": "1.0.0"}),
+        ))
+        .await
+        .unwrap();
+    assert_top_level_skill_keys(&read_file(&dir, "agent-skills/n.md"));
+}
+
+#[tokio::test]
+async fn skill_keys_in_a_content_frontmatter_block_land_the_same_way() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine
+        .write_engram(&WriteParams {
+            content: Some(
+                "---\nname: n\ndescription: d\nversion: 1.0.0\n---\n\n## Steps\n\nDo it."
+                    .to_string(),
+            ),
+            metadata: None,
+            ..skill("N", Value::Null)
+        })
+        .await
+        .unwrap();
+    assert_top_level_skill_keys(&read_file(&dir, "agent-skills/n.md"));
+}
+
+#[tokio::test]
+async fn a_review_mode_write_checks_names_against_the_authors_view() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, true, |_, _| {}).await;
+    let drafted = engine
+        .write_engram_as(&full("One", "n"), None, &alice())
+        .await
+        .unwrap();
+    assert_eq!(drafted["draft"], true, "{drafted}");
+    assert!(!dir.join("agent-skills/one.md").exists());
+
+    // Bob does not see alice's draft, so her name does not block his.
+    engine
+        .write_engram_as(&full("Bobs", "n"), None, &bob())
+        .await
+        .unwrap();
+    // Alice's own draft blocks her second skill of that name.
+    let refused = engine
+        .write_engram_as(&full("Two", "n"), None, &alice())
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert!(
+        message(&refused).contains("agent-skills/one.md"),
+        "{refused}"
+    );
+}
+
+/// A REST save (Fluid's Mod-S save outside a room) meets the write rules.
+#[tokio::test]
+async fn a_save_outside_a_room_refuses_a_malformed_version() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    let read = engine
+        .read_engram(
+            &ReadParams {
+                identifier: "one".to_string(),
+                domain: Some("eng".to_string()),
+                ..ReadParams::default()
+            },
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    let stored = read_file(&dir, "agent-skills/one.md");
+    let refused = engine
+        .save_engram_joined(
+            &SaveParams {
+                domain: "eng".to_string(),
+                identifier: "one".to_string(),
+                content: stored.replace("version: 1.0.0", "version: 1.1"),
+                expected_checksum: read["checksum"].as_str().unwrap().to_string(),
+            },
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+}
+
+// --- the co-editing room ----------------------------------------------------
+
+fn frame_update(update: Vec<u8>) -> Vec<u8> {
+    Message::Sync(SyncMessage::Update(update)).encode_v1()
+}
+
+fn messages_of(bytes: &[u8]) -> Vec<Message> {
+    let mut decoder = DecoderV1::from(bytes);
+    MessageReader::new(&mut decoder)
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// A JS-shaped client doc, synced against the session.
+async fn sync_client(joined: &Joined) -> Doc {
+    let doc = Doc::with_options(Options {
+        offset_kind: yrs::OffsetKind::Utf16,
+        ..Options::default()
+    });
+    let sv = doc.transact().state_vector();
+    let replies = joined
+        .session
+        .handle_frame(
+            joined.conn,
+            &Message::Sync(SyncMessage::SyncStep1(sv)).encode_v1(),
+        )
+        .await;
+    let Message::Sync(SyncMessage::SyncStep2(update)) = &messages_of(&replies[0])[0] else {
+        panic!("step1 is answered with step2");
+    };
+    doc.transact_mut()
+        .apply_update(Update::decode_v1(update).unwrap())
+        .unwrap();
+    doc
+}
+
+/// Clear the text and refill it with `content`, in one transaction.
+async fn replace_all(joined: &Joined, doc: &Doc, content: &str) {
+    let text = doc.get_or_insert_text("content");
+    let update = {
+        let mut txn = doc.transact_mut();
+        let len = text.get_string(&txn).encode_utf16().count() as u32;
+        text.remove_range(&mut txn, 0, len);
+        text.insert(&mut txn, 0, content);
+        txn.encode_update_v1()
+    };
+    joined
+        .session
+        .handle_frame(joined.conn, &frame_update(update))
+        .await;
+}
+
+/// The next control on this receiver, skipping sync and awareness frames.
+async fn next_control(
+    rx: &mut tokio::sync::broadcast::Receiver<crystalline_service::collab::session::Frame>,
+) -> Control {
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("a control frame arrives in time")
+            .expect("the broadcast channel stays open");
+        let mut decoder = DecoderV1::from(frame.bytes.as_ref());
+        for message in MessageReader::new(&mut decoder).flatten() {
+            if let Message::Custom(control::CONTROL_TAG, payload) = message
+                && let Some(found) = control::decode(&payload)
+            {
+                return found;
+            }
+        }
+    }
+}
+
+/// A room saves on a debounce while somebody types, so it sees a half-typed
+/// `version: 1.1` and a half-typed `name`. Its save lands them as typed: no
+/// refusal, no fill, and the skill's files stay where they are. (The receipt
+/// notes are pinned by the unit tests in `skill_engrams.rs`: a room's receipt
+/// does not reach its clients.)
+#[tokio::test]
+async fn a_room_save_only_notes_and_never_refuses_a_half_typed_version() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    engine
+        .attachment_write("eng", "assets/skills/one/run.sh", b"echo hi\n".to_vec())
+        .await
+        .unwrap();
+    let stored = read_file(&dir, "agent-skills/one.md");
+    let typed = stored
+        .replace("version: 1.0.0", "version: 1.1")
+        .replace("name: one", "name: release-c");
+
+    let sessions = CollabSessions::new(engine.clone());
+    let mut joined = sessions.join("eng", "one", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    replace_all(&joined, &doc, &typed).await;
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    let saved = next_control(&mut joined.rx).await;
+    assert!(matches!(saved, Control::Saved { .. }), "{saved:?}");
+
+    let landed = read_file(&dir, "agent-skills/one.md");
+    assert_eq!(landed, typed, "the room's text lands as typed");
+    assert!(dir.join("assets/skills/one/run.sh").exists());
+    assert!(!dir.join("assets/skills/release-c").exists());
+}
