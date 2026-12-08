@@ -3536,16 +3536,19 @@ pub async fn ctl_if_running(cmd: Value) -> anyhow::Result<Option<Value>> {
     Ok(Some(ctl_exchange(conn, cmd).await?))
 }
 
-/// Every domain skill of the running daemon's server with whether this
-/// machine's decision serves it, for the new-skill notice at session start
-/// ([`crystalline_core::provision::new_skill_notices`]). `None` when no
-/// daemon runs or anything goes wrong: the notice then waits for a later
-/// session, and nothing is recorded as seen. Never starts a daemon and
-/// never opens an index here.
-pub async fn skill_sightings() -> Option<Vec<crystalline_core::provision::SkillSighting>> {
-    let data = ctl_if_running(serde_json::json!({ "v": 1, "cmd": "skill_sightings" }))
-        .await
-        .ok()??;
+/// What the running daemon's server sees for the new-skill notice at
+/// session start ([`crystalline_core::provision::new_skill_notices`]): every
+/// domain it looked at and every domain skill in them, with whether this
+/// machine's decision serves it. Asks only a daemon that is already there
+/// ([`ctl_if_running_passive`]: no takeover, no spawn) and waits at most
+/// `wait` for the answer. `None` when no daemon runs, the wait runs out or
+/// anything goes wrong: the notice then waits for a later session, and
+/// nothing is recorded as seen. Never opens an index here.
+pub async fn skill_sightings(
+    wait: std::time::Duration,
+) -> Option<crystalline_core::provision::SkillSightings> {
+    let asked = ctl_if_running_passive(serde_json::json!({ "v": 1, "cmd": "skill_sightings" }));
+    let data = tokio::time::timeout(wait, asked).await.ok()?.ok()??;
     serde_json::from_value(data.get("sightings")?.clone()).ok()
 }
 

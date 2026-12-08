@@ -486,6 +486,40 @@ pub(crate) fn unmoved_rename_notice(old: &str) -> String {
     )
 }
 
+/// The files of the skill engram `name` among `rows` (the attachments its
+/// view lists), as `(path, path inside the skill, size)`, or why they cannot
+/// be served: folders that differ only in letter case, or more than
+/// [`over_skill_limits`] allows by the sizes the rows record. Reads no file,
+/// so a caller that must not read skill bytes (the new-skill notice) checks
+/// a skill engram exactly as serving checks it before its first read.
+pub(super) fn engram_skill_files<'a>(
+    name: &str,
+    rows: &'a [crystalline_index::AttachmentRow],
+) -> std::result::Result<Vec<(&'a str, &'a str, u64)>, String> {
+    // One spelling of the folder is the skill's: on a disk that tells
+    // letter case apart `foo/` and `Foo/` are two folders.
+    let folder = skill_folder_spelling(name, rows.iter().map(|row| row.path.as_str()));
+    if let Some(clash) = folder.clash_text() {
+        return Err(format!(
+            "has its files in folders that differ only in letter case ({clash}); keep one of them"
+        ));
+    }
+    let own: Vec<(&str, &str, u64)> = rows
+        .iter()
+        .filter(|row| folder.holds(&row.path))
+        .filter_map(|row| {
+            file_in_skill(&row.path, name).map(|rel| (row.path.as_str(), rel, row.size))
+        })
+        .collect();
+    // Counted as an upload into the folder counts them: the files alone,
+    // the generated SKILL.md not among them.
+    let listed: u64 = own.iter().map(|(_, _, size)| size).sum();
+    if let Some(reason) = over_skill_limits(own.len(), listed) {
+        return Err(reason);
+    }
+    Ok(own)
+}
+
 /// What a skill engram's served files carry ([`Engine::engram_skills`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkillFileBytes {
@@ -677,28 +711,8 @@ impl Engine {
         bytes: SkillFileBytes,
     ) -> std::result::Result<ServedSkill, String> {
         let domain = view.domain();
-        // One spelling of the folder is the skill's: on a disk that tells
-        // letter case apart `foo/` and `Foo/` are two folders.
-        let folder = skill_folder_spelling(name, rows.iter().map(|row| row.path.as_str()));
-        if let Some(clash) = folder.clash_text() {
-            return Err(format!(
-                "has its files in folders that differ only in letter case ({clash}); keep one of them"
-            ));
-        }
-        let own: Vec<(&str, &str, u64)> = rows
-            .iter()
-            .filter(|row| folder.holds(&row.path))
-            .filter_map(|row| {
-                file_in_skill(&row.path, name).map(|rel| (row.path.as_str(), rel, row.size))
-            })
-            .collect();
-        // Counted as an upload into the folder counts them: the files alone,
-        // the generated SKILL.md not among them.
-        let listed: u64 = own.iter().map(|(_, _, size)| size).sum();
+        let own = engram_skill_files(name, rows)?;
         let count = own.len();
-        if let Some(reason) = over_skill_limits(count, listed) {
-            return Err(reason);
-        }
         let mut files = Vec::with_capacity(count);
         let mut total: u64 = 0;
         for (path, rel, _) in own {

@@ -2598,6 +2598,7 @@ async fn sightings_of(engine: &Engine, domain: &str) -> Vec<Seen> {
         .skill_sightings()
         .await
         .unwrap()
+        .skills
         .into_iter()
         .filter(|s| s.domain == domain)
         .map(|s| (s.name, s.served, s.author))
@@ -2621,7 +2622,8 @@ async fn skill_sightings_name_every_domain_skill_with_the_machines_selection() {
     let author = generated_by(&sandbox.harbor_dir, "knot-tying");
 
     let all = engine.skill_sightings().await.unwrap();
-    assert!(all.iter().all(|s| s.domain == "harbor"), "{all:?}");
+    assert_eq!(all.domains, ["harbor"]);
+    assert!(all.skills.iter().all(|s| s.domain == "harbor"), "{all:?}");
     assert_eq!(
         sightings_of(&engine, "harbor").await,
         vec![
@@ -2764,14 +2766,122 @@ async fn the_control_socket_answers_skill_sightings() {
     )
     .await;
     assert_eq!(answer["ok"], true, "{answer}");
-    let sightings: Vec<crystalline_core::provision::SkillSighting> =
+    let sightings: crystalline_core::provision::SkillSightings =
         serde_json::from_value(answer["data"]["sightings"].clone()).unwrap();
     assert_eq!(sightings, engine.skill_sightings().await.unwrap());
     assert!(
         sightings
+            .skills
             .iter()
             .any(|s| s.name == "tide-tables" && s.served && s.author.is_none()),
         "{sightings:?}"
     );
+    sandbox.finish();
+}
+
+/// Write `count` one-byte files into the asset folder of the skill engram
+/// `name`, more than a skill may carry when `count` is over the limit.
+fn write_skill_assets(dir: &Path, name: &str, count: usize) {
+    for i in 0..count {
+        write(dir, &format!("assets/skills/{name}/f{i}.txt"), "x");
+    }
+}
+
+/// A skill engram over the skill limits is not served, so it is sighted as
+/// not served, by the sizes its attachment rows record and no read of its
+/// bytes. Where a folder skill shares its name, the folder skill is what
+/// serving falls back to, so the sighting is served with no author.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_over_limit_skill_engram_is_sighted_as_not_served() {
+    use crystalline_core::served_skill::{SKILL_FILE_LIMIT, SkillOrigin};
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, Some(Provision::all())).await;
+    // knot-tying: a required skill engram with too many files.
+    write_skill_engram_file(&sandbox.harbor_dir, "knot-tying", false);
+    write_skill_assets(&sandbox.harbor_dir, "knot-tying", SKILL_FILE_LIMIT + 1);
+    // tide-tables: a required skill engram with too many files beside the
+    // required folder skill.
+    write_skill_engram_file(&sandbox.harbor_dir, "tide-tables", false);
+    write_skill_assets(&sandbox.harbor_dir, "tide-tables", SKILL_FILE_LIMIT + 1);
+    // A required skill engram within the limits is served.
+    write_skill_engram_file(&sandbox.harbor_dir, "rope-splicing", false);
+    write_skill_assets(&sandbox.harbor_dir, "rope-splicing", 2);
+    engine.sync(None).await.unwrap();
+
+    let served = engine.served_skills(&Scope::Unrestricted).await.unwrap();
+    let origin = |name: &str| {
+        served
+            .iter()
+            .find(|s| s.name == name)
+            .map(|s| matches!(s.origin, SkillOrigin::Engram { .. }))
+    };
+    assert_eq!(origin("knot-tying"), None);
+    assert_eq!(origin("tide-tables"), Some(false));
+    assert_eq!(origin("rope-splicing"), Some(true));
+
+    let sightings = sightings_of(&engine, "harbor").await;
+    let of = |name: &str| sightings.iter().find(|s| s.0 == name).cloned().unwrap();
+    assert!(!of("knot-tying").1, "{sightings:?}");
+    assert_eq!(of("tide-tables"), seen("tide-tables", true, None));
+    assert!(of("rope-splicing").1, "{sightings:?}");
+    sandbox.finish();
+}
+
+/// A skill that appears while its domain is denied is seen, so allowing
+/// the domain later says nothing about it. One that appears after the
+/// allow is new.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_seen_while_its_domain_was_denied_is_not_new_once_allowed() {
+    use crystalline_core::harness::HarnessKind;
+    use crystalline_core::provision::new_skill_notices;
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, Some(Provision::Deny)).await;
+    let seen_path = sandbox.work.path().join("skills-seen.json");
+    let say = |sightings| new_skill_notices(&seen_path, HarnessKind::ClaudeCode, &sightings);
+
+    assert!(say(engine.skill_sightings().await.unwrap()).is_empty());
+    write_skill_engram_file(&sandbox.harbor_dir, "knot-tying", false);
+    engine.sync(None).await.unwrap();
+    assert!(say(engine.skill_sightings().await.unwrap()).is_empty());
+
+    engine
+        .provision(&allow("harbor"), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert!(say(engine.skill_sightings().await.unwrap()).is_empty());
+
+    write_skill_engram_file(&sandbox.harbor_dir, "rope-splicing", false);
+    engine.sync(None).await.unwrap();
+    assert_eq!(
+        say(engine.skill_sightings().await.unwrap()),
+        ["New skill `rope-splicing` in `harbor`."]
+    );
+    sandbox.finish();
+}
+
+/// A listing that cannot be whole is no listing: a skills folder that
+/// cannot be read fails it, and the control socket answers an error, which
+/// the client reads as no sightings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_skills_folder_fails_the_sightings() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = Arc::new(served_harbor(&sandbox, Some(Provision::all())).await);
+    let skills = sandbox.harbor_dir.join("skills");
+    std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let listed = engine.skill_sightings().await;
+    let answer = crystalline_service::control::answer_for_test(
+        engine.clone(),
+        &serde_json::json!({ "v": 1, "cmd": "skill_sightings" }),
+    )
+    .await;
+    std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let err = listed.unwrap_err().to_string();
+    assert!(err.contains("cannot be read"), "{err}");
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(answer["data"].is_null(), "{answer}");
     sandbox.finish();
 }

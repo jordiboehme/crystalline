@@ -1,17 +1,28 @@
 //! The new-skill notice at session start: one line per skill that appeared
 //! in a domain this machine's decision serves, said once per harness.
 //!
-//! The daemon lists every domain skill of this server with whether the
-//! machine's decision selects it ([`SkillSighting`]). This module keeps, per
-//! harness, the set of skills already seen in `<state_dir>/skills-seen.json`
-//! and turns the sightings into notices ([`new_skill_notices`]).
+//! The daemon lists every domain of this server it looked at and every
+//! domain skill in them, with whether the machine's decision selects it
+//! ([`SkillSightings`]). This module keeps, per harness, the domains and
+//! the skills already seen in `<state_dir>/skills-seen.json` and turns the
+//! sightings into notices ([`new_skill_notices`]).
 //!
 //! Every sighting is recorded as seen, also one the decision leaves out: a
 //! skill that was denied, skipped or not yet decided raises no notice when
 //! its domain is allowed or it is taken later, because the person just chose
-//! it. Only a skill that appears while its domain serves it is new. A seen
-//! list that is missing, cannot be parsed or has no entry for the harness is
-//! seeded silently, so a first session never floods.
+//! it. Only a skill that appears while its domain serves it is new, and only
+//! in a domain this harness has seen before: a domain that is new to the
+//! harness (just added, joined or allowed) is seeded silently, since the
+//! person knows what they just brought in. A seen list that is missing,
+//! cannot be parsed or has no entry for the harness is seeded silently too,
+//! so a first session never floods.
+//!
+//! A seen list from another format version, or one that cannot be read for
+//! another reason than not being there, is left as it is and nothing is
+//! said: a newer binary's list survives a downgrade. The list is read and
+//! written without a lock, like the provisioning receipt: two sessions that
+//! start at the same moment can both say one notice, or one of them can
+//! lose the other's additions, which then repeats that notice once.
 //!
 //! A domain of a connected server is not covered: that server serves its
 //! own skills, and this machine's decision does not reach them.
@@ -56,12 +67,30 @@ impl SkillSighting {
     }
 }
 
+/// What the daemon saw: every domain it looked at, also one without a
+/// skill, and every domain skill in them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillSightings {
+    pub domains: Vec<String>,
+    pub skills: Vec<SkillSighting>,
+}
+
 /// The seen list on disk.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct SeenSkills {
     v: u32,
     #[serde(default)]
-    harnesses: BTreeMap<String, BTreeSet<String>>,
+    harnesses: BTreeMap<String, SeenByHarness>,
+}
+
+/// What one harness has seen.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct SeenByHarness {
+    #[serde(default)]
+    domains: BTreeSet<String>,
+    /// `<domain>/<name>`.
+    #[serde(default)]
+    skills: BTreeSet<String>,
 }
 
 /// `<state_dir>/skills-seen.json`, beside provisions.json.
@@ -69,41 +98,77 @@ pub fn seen_skills_path() -> anyhow::Result<PathBuf> {
     Ok(config::state_dir()?.join("skills-seen.json"))
 }
 
-/// The seen list at `path`, `None` when it is missing, cannot be read or
-/// parsed, or carries another format.
-fn load(path: &Path) -> Option<SeenSkills> {
-    let bytes = std::fs::read(path).ok()?;
-    let seen: SeenSkills = serde_json::from_slice(&bytes).ok()?;
-    (seen.v == FORMAT).then_some(seen)
+/// The seen list at a path, as [`load`] finds it.
+enum Loaded {
+    /// A list of this format.
+    Seen(SeenSkills),
+    /// No list, or one that does not parse: start a new one.
+    Fresh,
+    /// Another format version, or a read error: leave it alone.
+    Foreign,
 }
 
-/// One notice per served sighting this harness has not seen; records every
-/// sighting as seen. A missing file, a corrupt file or no entry for
-/// `harness` seeds silently and returns nothing. The notices follow the
-/// order of `sightings`. When the list cannot be written, no notice is
-/// returned, so the next session tries again.
+fn load(path: &Path) -> Loaded {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Fresh,
+        Err(_) => return Loaded::Foreign,
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Loaded::Fresh;
+    };
+    if let Some(v) = value.get("v").and_then(serde_json::Value::as_u64)
+        && v != u64::from(FORMAT)
+    {
+        return Loaded::Foreign;
+    }
+    match serde_json::from_value::<SeenSkills>(value) {
+        Ok(seen) if seen.v == FORMAT => Loaded::Seen(seen),
+        _ => Loaded::Fresh,
+    }
+}
+
+/// One notice per served skill this harness has not seen, in a domain it
+/// has seen; records every domain and every skill of `sightings` as seen.
+/// A missing file, a corrupt file, no entry for `harness` or a domain new
+/// to it seeds silently. The notices follow the order of
+/// `sightings.skills`. A list of another format or one that cannot be read
+/// is left alone and nothing is said; when the list cannot be written, no
+/// notice is returned, so the next session tries again.
 pub fn new_skill_notices(
     seen_path: &Path,
     harness: HarnessKind,
-    sightings: &[SkillSighting],
+    sightings: &SkillSightings,
 ) -> Vec<String> {
-    let mut seen = load(seen_path).unwrap_or(SeenSkills {
-        v: FORMAT,
-        harnesses: BTreeMap::new(),
-    });
+    let mut seen = match load(seen_path) {
+        Loaded::Seen(seen) => seen,
+        Loaded::Fresh => SeenSkills {
+            v: FORMAT,
+            harnesses: BTreeMap::new(),
+        },
+        Loaded::Foreign => return Vec::new(),
+    };
     let known = seen.harnesses.remove(harness.id());
     let mut notices = Vec::new();
     let mut said = HashSet::new();
     if let Some(known) = &known {
-        for sighting in sightings {
+        for sighting in &sightings.skills {
             let key = sighting.key();
-            if sighting.served && !known.contains(&key) && said.insert(key) {
+            if sighting.served
+                && known.domains.contains(&sighting.domain)
+                && !known.skills.contains(&key)
+                && said.insert(key)
+            {
                 notices.push(sighting.notice());
             }
         }
     }
     let mut now = known.unwrap_or_default();
-    now.extend(sightings.iter().map(SkillSighting::key));
+    now.domains.extend(sightings.domains.iter().cloned());
+    now.domains
+        .extend(sightings.skills.iter().map(|s| s.domain.clone()));
+    now.skills
+        .extend(sightings.skills.iter().map(SkillSighting::key));
     seen.harnesses.insert(harness.id().to_string(), now);
     let Ok(mut text) = serde_json::to_string_pretty(&seen) else {
         return Vec::new();
@@ -128,10 +193,32 @@ mod tests {
         }
     }
 
-    fn seen_for(path: &Path, harness: HarnessKind) -> Vec<String> {
+    /// The sightings of `skills`, every domain they name looked at, plus
+    /// `empty` domains with no skill.
+    fn seen_now(skills: &[SkillSighting], empty: &[&str]) -> SkillSightings {
+        let mut domains: Vec<String> = skills.iter().map(|s| s.domain.clone()).collect();
+        domains.extend(empty.iter().map(|d| d.to_string()));
+        domains.sort();
+        domains.dedup();
+        SkillSightings {
+            domains,
+            skills: skills.to_vec(),
+        }
+    }
+
+    fn notices(path: &Path, harness: HarnessKind, skills: &[SkillSighting]) -> Vec<String> {
+        new_skill_notices(path, harness, &seen_now(skills, &[]))
+    }
+
+    /// Seed `harness` with the domains `domains`, no skill in them.
+    fn seed(path: &Path, harness: HarnessKind, domains: &[&str]) {
+        assert!(new_skill_notices(path, harness, &seen_now(&[], domains)).is_empty());
+    }
+
+    fn seen_for(path: &Path, harness: HarnessKind, field: &str) -> Vec<String> {
         let seen: serde_json::Value =
             serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-        seen["harnesses"][harness.id()]
+        seen["harnesses"][harness.id()][field]
             .as_array()
             .unwrap()
             .iter()
@@ -147,10 +234,14 @@ mod tests {
             sighting("team", "release-checks", None, true),
             sighting("team", "old", None, true),
         ];
-        assert!(new_skill_notices(&path, HarnessKind::ClaudeCode, &sightings).is_empty());
+        assert!(notices(&path, HarnessKind::ClaudeCode, &sightings).is_empty());
         assert_eq!(
-            seen_for(&path, HarnessKind::ClaudeCode),
+            seen_for(&path, HarnessKind::ClaudeCode, "skills"),
             vec!["team/old", "team/release-checks"]
+        );
+        assert_eq!(
+            seen_for(&path, HarnessKind::ClaudeCode, "domains"),
+            vec!["team"]
         );
         let seen: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -162,7 +253,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("skills-seen.json");
         let old = sighting("team", "old", None, true);
-        new_skill_notices(&path, HarnessKind::ClaudeCode, std::slice::from_ref(&old));
+        notices(&path, HarnessKind::ClaudeCode, std::slice::from_ref(&old));
         let sightings = [
             old,
             sighting(
@@ -173,19 +264,19 @@ mod tests {
             ),
         ];
         assert_eq!(
-            new_skill_notices(&path, HarnessKind::ClaudeCode, &sightings),
+            notices(&path, HarnessKind::ClaudeCode, &sightings),
             vec!["New skill `release-checks` in `team`, written by `claude-code/2.1-for-ada`."]
         );
-        assert!(new_skill_notices(&path, HarnessKind::ClaudeCode, &sightings).is_empty());
+        assert!(notices(&path, HarnessKind::ClaudeCode, &sightings).is_empty());
     }
 
     #[test]
     fn a_folder_skill_is_named_without_an_author() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("skills-seen.json");
-        new_skill_notices(&path, HarnessKind::ClaudeCode, &[]);
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
         assert_eq!(
-            new_skill_notices(
+            notices(
                 &path,
                 HarnessKind::ClaudeCode,
                 &[sighting("harbor", "tide-tables", None, true)]
@@ -198,9 +289,9 @@ mod tests {
     fn a_skill_the_decision_leaves_out_gives_no_notice_now_or_later() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("skills-seen.json");
-        new_skill_notices(&path, HarnessKind::ClaudeCode, &[]);
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
         assert!(
-            new_skill_notices(
+            notices(
                 &path,
                 HarnessKind::ClaudeCode,
                 &[sighting("harbor", "storm-charts", None, false)]
@@ -208,7 +299,7 @@ mod tests {
             .is_empty()
         );
         assert!(
-            new_skill_notices(
+            notices(
                 &path,
                 HarnessKind::ClaudeCode,
                 &[sighting("harbor", "storm-charts", None, true)]
@@ -221,41 +312,109 @@ mod tests {
     fn each_harness_keeps_its_own_seen_list() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("skills-seen.json");
-        new_skill_notices(&path, HarnessKind::ClaudeCode, &[]);
-        new_skill_notices(&path, HarnessKind::Codex, &[]);
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
+        seed(&path, HarnessKind::Codex, &["harbor"]);
         let new = [sighting("harbor", "tide-tables", None, true)];
         assert_eq!(
-            new_skill_notices(&path, HarnessKind::ClaudeCode, &new),
+            notices(&path, HarnessKind::ClaudeCode, &new),
             vec!["New skill `tide-tables` in `harbor`."]
         );
         assert_eq!(
-            new_skill_notices(&path, HarnessKind::Codex, &new),
+            notices(&path, HarnessKind::Codex, &new),
             vec!["New skill `tide-tables` in `harbor`."]
         );
-        assert!(new_skill_notices(&path, HarnessKind::ClaudeCode, &new).is_empty());
-        assert!(new_skill_notices(&path, HarnessKind::Codex, &new).is_empty());
+        assert!(notices(&path, HarnessKind::ClaudeCode, &new).is_empty());
+        assert!(notices(&path, HarnessKind::Codex, &new).is_empty());
     }
 
     #[test]
     fn a_new_harness_or_a_corrupt_file_seeds_silently() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("skills-seen.json");
-        new_skill_notices(&path, HarnessKind::ClaudeCode, &[]);
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
         let new = [sighting("harbor", "tide-tables", None, true)];
-        assert!(new_skill_notices(&path, HarnessKind::Codex, &new).is_empty());
+        assert!(notices(&path, HarnessKind::Codex, &new).is_empty());
         assert_eq!(
-            seen_for(&path, HarnessKind::Codex),
+            seen_for(&path, HarnessKind::Codex, "skills"),
             vec!["harbor/tide-tables"]
         );
         // Claude Code's own list is kept beside Codex's.
-        assert!(seen_for(&path, HarnessKind::ClaudeCode).is_empty());
+        assert!(seen_for(&path, HarnessKind::ClaudeCode, "skills").is_empty());
 
         std::fs::write(&path, "not json {").unwrap();
-        assert!(new_skill_notices(&path, HarnessKind::ClaudeCode, &new).is_empty());
+        assert!(notices(&path, HarnessKind::ClaudeCode, &new).is_empty());
         assert_eq!(
-            seen_for(&path, HarnessKind::ClaudeCode),
+            seen_for(&path, HarnessKind::ClaudeCode, "skills"),
             vec!["harbor/tide-tables"]
         );
+    }
+
+    /// A domain just added or allowed brings its skills in silently, even
+    /// a whole team domain: the person knows what they brought in. A skill
+    /// that appears in it later is new.
+    #[test]
+    fn a_domain_new_to_the_harness_is_seeded_silently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skills-seen.json");
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
+        let team = [
+            sighting("team", "release-checks", None, true),
+            sighting("team", "deploy", Some("human:ada"), true),
+        ];
+        assert!(notices(&path, HarnessKind::ClaudeCode, &team).is_empty());
+        let mut later = team.to_vec();
+        later.push(sighting("team", "rollback", None, true));
+        assert_eq!(
+            notices(&path, HarnessKind::ClaudeCode, &later),
+            vec!["New skill `rollback` in `team`."]
+        );
+    }
+
+    /// A domain that was looked at with no skill in it is seen: its first
+    /// skill is new.
+    #[test]
+    fn the_first_skill_of_a_seen_empty_domain_is_new() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skills-seen.json");
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
+        assert_eq!(
+            notices(
+                &path,
+                HarnessKind::ClaudeCode,
+                &[sighting("harbor", "tide-tables", None, true)]
+            ),
+            vec!["New skill `tide-tables` in `harbor`."]
+        );
+    }
+
+    /// A list from another format version, as after a downgrade, is left
+    /// as it is and nothing is said.
+    #[test]
+    fn a_list_of_another_format_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skills-seen.json");
+        let newer = r#"{"v":2,"harnesses":{"claude-code":{"whatever":true}}}"#;
+        std::fs::write(&path, newer).unwrap();
+        let new = [sighting("harbor", "tide-tables", None, true)];
+        assert!(notices(&path, HarnessKind::ClaudeCode, &new).is_empty());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), newer);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_list_that_cannot_be_read_is_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skills-seen.json");
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
+        seed(&path, HarnessKind::Codex, &["harbor"]);
+        let before = std::fs::read(&path).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let new = [sighting("harbor", "tide-tables", None, true)];
+        let said = notices(&path, HarnessKind::ClaudeCode, &new);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(said.is_empty(), "{said:?}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 
     #[cfg(unix)]
@@ -266,16 +425,16 @@ mod tests {
         let state = dir.path().join("state");
         std::fs::create_dir_all(&state).unwrap();
         let path = state.join("skills-seen.json");
-        new_skill_notices(&path, HarnessKind::ClaudeCode, &[]);
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
         // The list stays readable, but no file can be made beside it.
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
         let new = [sighting("harbor", "tide-tables", None, true)];
-        let notices = new_skill_notices(&path, HarnessKind::ClaudeCode, &new);
+        let said = notices(&path, HarnessKind::ClaudeCode, &new);
         std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert!(notices.is_empty(), "{notices:?}");
+        assert!(said.is_empty(), "{said:?}");
         // The next session that can write says it.
         assert_eq!(
-            new_skill_notices(&path, HarnessKind::ClaudeCode, &new),
+            notices(&path, HarnessKind::ClaudeCode, &new),
             vec!["New skill `tide-tables` in `harbor`."]
         );
     }

@@ -2034,6 +2034,24 @@ fn a_new_skill_is_named_once_at_session_start_through_a_running_daemon() {
     };
     let seen_path = env.state_dir().join("skills-seen.json");
 
+    // A prompt that fails after the routing is built (an unknown domain
+    // filter) records nothing, so no notice is lost to it.
+    let mut cmd = crate::common::crystalline_std();
+    env.apply(&mut cmd);
+    let failed = cmd
+        .args([
+            "prompt",
+            "system",
+            "--harness",
+            "claude-code",
+            "--domain",
+            "nope",
+        ])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(!seen_path.exists(), "a failed prompt records nothing");
+
     let (_, first) = prompt();
     assert!(
         !first.contains("New skill"),
@@ -2042,7 +2060,7 @@ fn a_new_skill_is_named_once_at_session_start_through_a_running_daemon() {
     let seen: Value = serde_json::from_slice(&std::fs::read(&seen_path).unwrap()).unwrap();
     assert_eq!(
         seen["harnesses"]["claude-code"],
-        json!(["harbor/tide-tables"]),
+        json!({ "domains": ["harbor"], "skills": ["harbor/tide-tables"] }),
         "{seen}"
     );
 
@@ -2062,5 +2080,86 @@ fn a_new_skill_is_named_once_at_session_start_through_a_running_daemon() {
     let (_, fourth) = prompt();
     assert!(!fourth.contains("New skill"), "{fourth}");
 
+    // A domain added and allowed brings its skills in silently: the person
+    // knows what they just added. A skill that appears in it later is new.
+    let team_dir = env.dir.join("kb-team");
+    write_manifest(&team_dir, "- skills: skills\n");
+    let team_skill = |name: &str| {
+        write(
+            &team_dir,
+            &format!("skills/{name}/SKILL.md"),
+            &format!("---\nname: {name}\ndescription: The {name} skill.\n---\n\nUse it.\n"),
+        );
+    };
+    team_skill("release-checks");
+    team_skill("deploy");
+    let (ok, out) = env.run(&["domain", "add", "team", team_dir.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    let (ok, out) = env.run(&["provision", "allow", "team"]);
+    assert!(ok, "{out}");
+    let (_, fifth) = prompt();
+    assert!(
+        !fifth.contains("New skill"),
+        "a new domain is seeded silently: {fifth}"
+    );
+    team_skill("rollback");
+    let (_, sixth) = prompt();
+    let named: Vec<&str> = sixth.lines().filter(|l| l.contains("New skill")).collect();
+    assert_eq!(named, ["New skill `rollback` in `team`."], "{sixth}");
+
     env.shutdown();
+}
+
+/// A daemon that takes the connection and never answers (hung) holds no
+/// session start up: the new-skill notice asks it passively, waits a
+/// bounded time, says nothing, records nothing and never starts a daemon
+/// of its own.
+#[test]
+fn a_hung_daemon_never_holds_up_the_new_skill_notice_and_none_is_started() {
+    // A short base, so the socket path stays inside the platform limit.
+    let dir = PathBuf::from("/tmp").join(format!("cqp-hung-{}", crate::common::unique_suffix()));
+    let home = dir.join("home");
+    let bin_dir = dir.join("bin");
+    let harbor_dir = dir.join("kb-harbor");
+    write_install_receipt(&home);
+    write_harbor(&harbor_dir);
+    write_shim(&bin_dir, "claude", &dir.join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+
+    let state = home.join("state/crystalline");
+    std::fs::create_dir_all(&state).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(state.join("service.sock")).unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            // Taken, never answered.
+            held.push(stream);
+        }
+    });
+
+    let start = std::time::Instant::now();
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["prompt", "system", "--harness", "claude-code"])
+        .output()
+        .unwrap();
+    let elapsed = start.elapsed();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("New skill"), "{stderr}");
+    assert!(
+        !state.join("skills-seen.json").exists(),
+        "nothing is recorded without an answer"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(6),
+        "a hung daemon must not make the person wait: {elapsed:?}"
+    );
+    assert!(
+        !state.join("service.json").exists(),
+        "no daemon was started"
+    );
+    let started = crate::common::processes_under(&dir).expect("the process scan runs");
+    assert!(started.is_empty(), "no daemon was started: {started:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

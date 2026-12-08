@@ -14,11 +14,12 @@ use std::path::PathBuf;
 use crystalline_core::config::{DomainEntry, Provision};
 use crystalline_core::manifest::ArtifactType;
 use crystalline_core::provision::{
-    ArtifactListing, ArtifactListingReport, SelectionChange, SkillSighting,
+    ArtifactListing, ArtifactListingReport, SelectionChange, SkillSighting, SkillSightings,
 };
-use crystalline_core::served_skill::{ServedSkill, folder_skill_heads_in, skills_roots};
+use crystalline_core::served_skill::{FolderSkillHead, folder_skill_heads_in, skills_roots};
 use crystalline_core::skill_engram::{LinkAddresses, SKILL_TYPE, served_from_engram};
 
+use super::skill_engrams::engram_skill_files;
 use super::*;
 use crate::scope::{DecisionHolder, Scope};
 
@@ -207,7 +208,13 @@ impl Engine {
         let Ok(view) = DomainView::for_read(self, domain, hidden, scope) else {
             return Ok(Vec::new());
         };
-        let mut found = self.skill_engrams_in(&view).await?;
+        self.skill_engram_rows_in(&view).await
+    }
+
+    /// [`Engine::skill_engram_rows`] through a view the caller holds.
+    async fn skill_engram_rows_in(&self, view: &DomainView<'_>) -> Result<Vec<SkillEngramRow>> {
+        let domain = view.domain();
+        let mut found = self.skill_engrams_in(view).await?;
         found.sort_by(|a, b| a.0.path.cmp(&b.0.path));
         let today = crystalline_core::time::today_utc();
         let mut rows = Vec::new();
@@ -236,29 +243,40 @@ impl Engine {
         Ok(rows)
     }
 
-    /// Every domain skill of this server with `served` from the Machine
-    /// decision, one sighting per domain and name. Built-ins excluded. The
-    /// new-skill notice at session start asks for it through the control
-    /// socket, so it reads no skill file but a folder skill's `SKILL.md`
-    /// (for its name, description and mark, the checks serving makes before
-    /// it reads the rest) and the skill engram texts.
+    /// Every domain this server's machine decision covers and every domain
+    /// skill in them, with `served` from the Machine decision, one sighting
+    /// per domain and name. Built-ins excluded. The new-skill notice at
+    /// session start asks for it through the control socket, so it reads no
+    /// skill file but a folder skill's `SKILL.md` (for its name, description
+    /// and mark, the checks serving makes before it reads the rest), the
+    /// skill engram texts and the attachment rows of a domain with a
+    /// selected skill engram (their recorded sizes, no bytes).
     ///
     /// Read as [`Scope::Unrestricted`] outside any read limit, over every
     /// registered domain that is not virtual (a virtual domain cannot carry
     /// a decision, so it serves no domain skill) and that no connected
     /// server shadows. A shared name is weighed as serving weighs it
-    /// (`domain_skills`): the decision first, then a selected skill engram
-    /// wins over the folder skill. The author is the served engram's
-    /// `generated.by`; a served folder skill has none. A sighting nothing
-    /// serves names the first engram's author, if any; no notice reads it.
+    /// (`domain_skills`, `engram_skills`): the decision first, then the
+    /// selected skill engram at the smallest path, which is served unless
+    /// its files break the skill limits by their recorded sizes; only when
+    /// no skill engram is served is a selected folder skill. The author is
+    /// the served engram's `generated.by`; a served folder skill has none.
+    /// A sighting nothing serves names the first engram's author, if any;
+    /// no notice reads it.
     ///
-    /// Any error fails the whole listing: a partial list would record too
-    /// little as seen, and the rest would read as new later.
-    pub async fn skill_sightings(&self) -> Result<Vec<SkillSighting>> {
+    /// The one difference to serving: a skill engram whose file cannot be
+    /// read is sighted as served, since finding that out takes a read of
+    /// its bytes.
+    ///
+    /// A read error fails the whole listing (a domain view, the engram
+    /// texts, the attachment rows, a skills root or a `SKILL.md` that
+    /// cannot be read): a partial list would record too little as seen,
+    /// and the rest would read as new later.
+    pub async fn skill_sightings(&self) -> Result<SkillSightings> {
         crate::read_limit::lifted(self.skill_sightings_unlimited()).await
     }
 
-    async fn skill_sightings_unlimited(&self) -> Result<Vec<SkillSighting>> {
+    async fn skill_sightings_unlimited(&self) -> Result<SkillSightings> {
         let scope = Scope::Unrestricted;
         let hidden = self.hidden_for(&scope).await?;
         let entries: Vec<(String, DomainEntry)> = self
@@ -275,7 +293,7 @@ impl Engine {
         // The machine owner, outside any limit, reads every skills root
         // wherever it lies, as `folder_skills` does for it.
         let roots: Vec<(String, DomainEntry)> = entries.clone();
-        let folders: Vec<Vec<ServedSkill>> = tokio::task::spawn_blocking(move || {
+        let folders: Vec<Vec<FolderSkillHead>> = tokio::task::spawn_blocking(move || {
             roots
                 .iter()
                 .map(|(domain, entry)| {
@@ -285,17 +303,23 @@ impl Engine {
                         .collect();
                     folder_skill_heads_in(domain, &roots)
                 })
-                .collect()
+                .collect::<std::result::Result<Vec<_>, String>>()
         })
         .await
-        .map_err(|e| EngineError::Internal(e.to_string()))?;
+        .map_err(|e| EngineError::Internal(e.to_string()))?
+        .map_err(EngineError::Internal)?;
 
-        let mut sightings = Vec::new();
+        let mut sightings = SkillSightings::default();
         for ((domain, _), folders) in entries.iter().zip(folders) {
+            sightings.domains.push(domain.clone());
             let decision = decisions.get(domain);
             let selects =
                 |key: &str, optional: bool| decision.is_some_and(|p| p.selects(key, optional));
-            let engrams = self.skill_engram_rows(domain, &scope, &hidden).await?;
+            let view = DomainView::for_read(self, domain, &hidden, &scope)?;
+            let engrams = self.skill_engram_rows_in(&view).await?;
+            // The rows' recorded sizes, read once and only when a selected
+            // skill engram needs its limits checked.
+            let mut attachments = None;
             let names: BTreeSet<&str> = folders
                 .iter()
                 .map(|f| f.name.as_str())
@@ -303,17 +327,27 @@ impl Engine {
                 .collect();
             for name in names {
                 let mut named = engrams.iter().filter(|r| r.name == name);
-                let served_engram = named.clone().find(|r| selects(&r.key, r.optional));
-                let folder_served = folders
-                    .iter()
-                    .find(|f| f.name == name)
-                    .is_some_and(|f| selects(&f.provision_key(), f.is_optional()));
+                let served_engram = match named.clone().find(|r| selects(&r.key, r.optional)) {
+                    Some(row) => {
+                        if attachments.is_none() {
+                            attachments = Some(view.attachments().await?);
+                        }
+                        let rows = attachments.as_deref().unwrap_or_default();
+                        engram_skill_files(name, rows).is_ok().then_some(row)
+                    }
+                    None => None,
+                };
+                let folder_served = served_engram.is_none()
+                    && folders
+                        .iter()
+                        .find(|f| f.name == name)
+                        .is_some_and(|f| selects(&f.provision_key(), f.optional));
                 let author = match served_engram {
                     Some(row) => row.author.clone(),
                     None if folder_served => None,
                     None => named.next().and_then(|row| row.author.clone()),
                 };
-                sightings.push(SkillSighting {
+                sightings.skills.push(SkillSighting {
                     domain: domain.clone(),
                     name: name.to_string(),
                     author,
