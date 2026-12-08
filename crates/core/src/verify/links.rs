@@ -540,33 +540,37 @@ fn check_file_links(
     }
 }
 
-/// Whether the domain-relative `rel` names a plain file under `root` the
-/// way the index holds it: the `assets` folder in any letter case, as the
-/// index folds it, and every other segment spelled exactly as written, so a
-/// disk that folds case does not pass a spelling the index never holds. A
-/// `.` or `..` segment never matches.
+/// Whether the domain-relative `rel` (as [`asset_ref_of_target`] gives it,
+/// so it starts with the lowercase `assets/`) names a plain file under
+/// `root` the way the index holds it. The `assets` folder is opened by its
+/// canonical name and the disk answers, as in [`indexed_asset_path`]: a
+/// disk that folds case finds an `Assets/` folder there, which the index
+/// folds too, and a disk that tells case apart finds only `assets/`, the one
+/// folder the index reads. Every later segment must be spelled exactly as
+/// written, letter case included, so a disk that folds case does not pass a
+/// spelling the index never holds. A `.` or `..` segment never matches.
+///
+/// [`asset_ref_of_target`]: crate::attachment::asset_ref_of_target
+/// [`indexed_asset_path`]: crate::attachment::indexed_asset_path
 fn exists_as_spelled(root: &std::path::Path, rel: &str) -> bool {
-    let mut dir = root.to_path_buf();
-    for (at, segment) in rel.split('/').enumerate() {
+    let Some(rest) = rel.strip_prefix(crate::attachment::ASSETS_PREFIX) else {
+        return false;
+    };
+    let mut dir = root.join(crate::attachment::ASSETS_FOLDER);
+    for segment in rest.split('/') {
         if segment.is_empty() || segment == "." || segment == ".." {
             return false;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return false;
         };
-        let found = entries.flatten().find_map(|entry| {
-            let name = entry.file_name().to_str()?.to_string();
-            let matches = if at == 0 {
-                name.eq_ignore_ascii_case(segment)
-            } else {
-                name == segment
-            };
-            matches.then_some(name)
-        });
-        let Some(name) = found else {
+        if !entries
+            .flatten()
+            .any(|entry| entry.file_name().to_str() == Some(segment))
+        {
             return false;
-        };
-        dir.push(name);
+        }
+        dir.push(segment);
     }
     dir.is_file()
 }

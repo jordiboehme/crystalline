@@ -1925,6 +1925,13 @@ fn a_link_to_a_skill_markdown_file_is_no_l001() {
 
 /// [`l007_messages`] for both link rules, `L001` and `L007`, each message
 /// led by its rule.
+/// Whether the temporary folder's disk folds letter case.
+fn disk_folds_case() -> bool {
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("probe"), "").unwrap();
+    dir.path().join("PROBE").exists()
+}
+
 fn rule_messages(extra: &[&str], engram_path: &str, body: &str) -> Vec<String> {
     let dir = tempdir().unwrap();
     let root = dir.path().join("plant");
@@ -2108,14 +2115,30 @@ fn a_root_relative_link_counts_only_in_the_spelling_the_index_reads() {
         "Run [a](./assets/skills/n/run.sh).",
     );
     assert!(sound.is_empty(), "{sound:?}");
-    // The index folds the case of the `assets` folder on disk, so a file in
-    // `Assets/` is linked as `assets/...` and is sound.
+    // A file on disk in `Assets/`, linked as `assets/...`: where the disk
+    // folds case the index folds the folder and holds the file, so the link
+    // is sound; where it tells case apart the index skips `Assets/`, so the
+    // same link draws L007.
     let folded = rule_messages(
         &["Assets/skills/n/run.sh"],
         "agent-skills/n.md",
         "Run [a](assets/skills/n/run.sh).",
     );
-    assert!(folded.is_empty(), "{folded:?}");
+    if disk_folds_case() {
+        assert!(folded.is_empty(), "{folded:?}");
+    } else {
+        assert_eq!(folded.len(), 1, "{folded:?}");
+        assert!(folded[0].starts_with("L007"), "{folded:?}");
+        // With both folders on disk, the index reads only `assets/`: a file
+        // that is only in `Assets/` draws L007, one in `assets/` is sound.
+        let both = rule_messages(
+            &["assets/skills/n/keep.sh", "Assets/skills/n/run.sh"],
+            "agent-skills/n.md",
+            "Run [a](assets/skills/n/run.sh) and [b](assets/skills/n/keep.sh).",
+        );
+        assert_eq!(both.len(), 1, "{both:?}");
+        assert!(both[0].contains("assets/skills/n/run.sh"), "{both:?}");
+    }
     // From a subfolder and from the root alike: from the root the folder
     // fallback would land on the same path, so it must not apply.
     for from in ["agent-skills/n.md", "pump.md"] {
