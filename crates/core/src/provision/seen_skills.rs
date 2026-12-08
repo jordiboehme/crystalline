@@ -17,6 +17,15 @@
 //! cannot be parsed or has no entry for the harness is seeded silently too,
 //! so a first session never floods.
 //!
+//! A domain can also be seen before its skills arrive: an origin before its
+//! first pull, a domain whose skills folder is filled later, or one whose
+//! index has not taken in its skill engrams yet. So in a domain the harness
+//! has seen with no skill at all, two or more served skills that appear at
+//! once are seeded silently as well; a single one is new and named. The
+//! cost: two skills written into such a domain between two sessions are
+//! not named. In a domain the harness has seen a skill in, every new
+//! served skill is named, however many arrive at once.
+//!
 //! A seen list from another format version, or one that cannot be read for
 //! another reason than not being there, is left as it is and nothing is
 //! said: a newer binary's list survives a downgrade. The list is read and
@@ -131,7 +140,9 @@ fn load(path: &Path) -> Loaded {
 /// One notice per served skill this harness has not seen, in a domain it
 /// has seen; records every domain and every skill of `sightings` as seen.
 /// A missing file, a corrupt file, no entry for `harness` or a domain new
-/// to it seeds silently. The notices follow the order of
+/// to it seeds silently, and so do two or more new served skills at once
+/// in a domain the harness has seen with no skill. The notices follow the
+/// order of
 /// `sightings.skills`. A list of another format or one that cannot be read
 /// is left alone and nothing is said; when the list cannot be written, no
 /// notice is returned, so the next session tries again.
@@ -150,18 +161,34 @@ pub fn new_skill_notices(
     };
     let known = seen.harnesses.remove(harness.id());
     let mut notices = Vec::new();
-    let mut said = HashSet::new();
     if let Some(known) = &known {
-        for sighting in &sightings.skills {
-            let key = sighting.key();
-            if sighting.served
-                && known.domains.contains(&sighting.domain)
-                && !known.skills.contains(&key)
-                && said.insert(key)
-            {
-                notices.push(sighting.notice());
-            }
+        let mut said = HashSet::new();
+        let fresh: Vec<&SkillSighting> = sightings
+            .skills
+            .iter()
+            .filter(|sighting| {
+                sighting.served
+                    && known.domains.contains(&sighting.domain)
+                    && !known.skills.contains(&sighting.key())
+                    && said.insert(sighting.key())
+            })
+            .collect();
+        // A domain name holds no `/`, so the part of a key before the first
+        // one is its domain.
+        let had_skills: HashSet<&str> = known
+            .skills
+            .iter()
+            .filter_map(|key| key.split_once('/').map(|(domain, _)| domain))
+            .collect();
+        let mut new_in: BTreeMap<&str, usize> = BTreeMap::new();
+        for sighting in &fresh {
+            *new_in.entry(sighting.domain.as_str()).or_default() += 1;
         }
+        notices = fresh
+            .iter()
+            .filter(|s| had_skills.contains(s.domain.as_str()) || new_in[s.domain.as_str()] == 1)
+            .map(|s| s.notice())
+            .collect();
     }
     let mut now = known.unwrap_or_default();
     now.domains.extend(sightings.domains.iter().cloned());
@@ -383,6 +410,75 @@ mod tests {
                 HarnessKind::ClaudeCode,
                 &[sighting("harbor", "tide-tables", None, true)]
             ),
+            vec!["New skill `tide-tables` in `harbor`."]
+        );
+    }
+
+    /// A domain seen while its skills had not arrived yet (an origin before
+    /// its first pull, a skills folder filled later) brings them in
+    /// silently when several arrive at once; one that comes after them is
+    /// new.
+    #[test]
+    fn several_skills_at_once_in_a_seen_empty_domain_are_seeded_silently() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skills-seen.json");
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
+        let mut pulled = vec![
+            sighting("harbor", "tide-tables", None, true),
+            sighting("harbor", "storm-charts", None, true),
+            sighting("harbor", "knot-tying", Some("human:ada"), true),
+        ];
+        assert!(notices(&path, HarnessKind::ClaudeCode, &pulled).is_empty());
+        assert_eq!(
+            seen_for(&path, HarnessKind::ClaudeCode, "skills"),
+            vec!["harbor/knot-tying", "harbor/storm-charts", "harbor/tide-tables"]
+        );
+        pulled.push(sighting("harbor", "rope-splicing", None, true));
+        assert_eq!(
+            notices(&path, HarnessKind::ClaudeCode, &pulled),
+            vec!["New skill `rope-splicing` in `harbor`."]
+        );
+    }
+
+    /// The silent seeding is only for a domain seen with no skill: where
+    /// the harness has seen a skill, every new one is named, however many
+    /// arrive at once.
+    #[test]
+    fn several_skills_at_once_in_a_domain_with_a_seen_skill_are_each_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skills-seen.json");
+        let old = sighting("harbor", "old", None, true);
+        notices(&path, HarnessKind::ClaudeCode, std::slice::from_ref(&old));
+        let sightings = [
+            old,
+            sighting("harbor", "tide-tables", None, true),
+            sighting("harbor", "storm-charts", None, true),
+            sighting("harbor", "knot-tying", None, true),
+        ];
+        assert_eq!(
+            notices(&path, HarnessKind::ClaudeCode, &sightings),
+            vec![
+                "New skill `tide-tables` in `harbor`.",
+                "New skill `storm-charts` in `harbor`.",
+                "New skill `knot-tying` in `harbor`.",
+            ]
+        );
+    }
+
+    /// Only served skills count towards "several at once": one served skill
+    /// beside skills the decision leaves out is named.
+    #[test]
+    fn skills_the_decision_leaves_out_do_not_make_a_first_skill_several() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skills-seen.json");
+        seed(&path, HarnessKind::ClaudeCode, &["harbor"]);
+        let sightings = [
+            sighting("harbor", "tide-tables", None, true),
+            sighting("harbor", "storm-charts", None, false),
+            sighting("harbor", "knot-tying", None, false),
+        ];
+        assert_eq!(
+            notices(&path, HarnessKind::ClaudeCode, &sightings),
             vec!["New skill `tide-tables` in `harbor`."]
         );
     }

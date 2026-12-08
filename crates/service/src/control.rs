@@ -1055,7 +1055,9 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
         }
         // Every domain skill of this server with whether the machine's
         // decision serves it, for the new-skill notice `prompt system`
-        // prints at session start. Reads no skill file but `SKILL.md`.
+        // prints at session start. Reads no skill file but `SKILL.md`; a
+        // selected skill engram's files are opened, not read. A domain that
+        // cannot be listed is left out with a warning, not an error.
         "skill_sightings" => match shared.engine.skill_sightings().await {
             Ok(sightings) => (envelope_ok(json!({ "sightings": sightings })), false),
             Err(e) => (envelope_err(e.to_string()), false),

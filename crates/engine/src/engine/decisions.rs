@@ -19,7 +19,7 @@ use crystalline_core::provision::{
 use crystalline_core::served_skill::{FolderSkillHead, folder_skill_heads_in, skills_roots};
 use crystalline_core::skill_engram::{LinkAddresses, SKILL_TYPE, served_from_engram};
 
-use super::skill_engrams::engram_skill_files;
+use super::skill_engrams::{engram_skill_files, probe_engram_skill_files};
 use super::*;
 use crate::scope::{DecisionHolder, Scope};
 
@@ -269,7 +269,8 @@ impl Engine {
     /// skill file but a folder skill's `SKILL.md` (for its name, description
     /// and mark, the checks serving makes before it reads the rest), the
     /// skill engram texts and the attachment rows of a domain with a
-    /// selected skill engram (their recorded sizes, no bytes).
+    /// selected skill engram (their recorded sizes, no bytes); that
+    /// engram's own files are opened, never read.
     ///
     /// Read as [`Scope::Unrestricted`] outside any read limit, over every
     /// registered domain that is not virtual (a virtual domain cannot carry
@@ -283,14 +284,20 @@ impl Engine {
     /// A sighting nothing serves names the first engram's author, if any;
     /// no notice reads it.
     ///
-    /// The one difference to serving: a skill engram whose file cannot be
-    /// read is sighted as served, since finding that out takes a read of
-    /// its bytes.
+    /// A selected skill engram's files are opened, not read, and held to
+    /// the skill limits by their size on disk, as the skill list's
+    /// fingerprint holds them (`probe_engram_skill_files`), so one whose
+    /// file serving cannot open is sighted as not served. The
+    /// one difference to serving left: an error that shows only while a
+    /// file's bytes are read, after an open that worked.
     ///
-    /// A read error fails the whole listing (a domain view, the engram
-    /// texts, the attachment rows, a skills root or a `SKILL.md` that
-    /// cannot be read): a partial list would record too little as seen,
-    /// and the rest would read as new later.
+    /// A read error in one domain (its view, its engram texts, its
+    /// attachment rows, a skills root or a `SKILL.md` that cannot be read)
+    /// leaves that domain out whole, in neither `domains` nor `skills`, with
+    /// a warning logged once: a part of a domain would record too little as
+    /// seen, and the rest would read as new later. Every other domain is
+    /// listed. Only a failure to read which domains this server serves
+    /// fails the whole listing.
     pub async fn skill_sightings(&self) -> Result<SkillSightings> {
         crate::read_limit::lifted(self.skill_sightings_unlimited()).await
     }
@@ -312,67 +319,107 @@ impl Engine {
         // The machine owner, outside any limit, reads every skills root
         // wherever it lies, as `folder_skills` does for it.
         let roots: Vec<(String, DomainEntry)> = entries.clone();
-        let folders: Vec<Vec<FolderSkillHead>> = tokio::task::spawn_blocking(move || {
-            roots
-                .iter()
-                .map(|(domain, entry)| {
-                    let roots: Vec<PathBuf> = skills_roots(domain, entry)
-                        .into_iter()
-                        .filter(|root| root.exists())
-                        .collect();
-                    folder_skill_heads_in(domain, &roots)
-                })
-                .collect::<std::result::Result<Vec<_>, String>>()
-        })
-        .await
-        .map_err(|e| EngineError::Internal(e.to_string()))?
-        .map_err(EngineError::Internal)?;
+        let folders: Vec<std::result::Result<Vec<FolderSkillHead>, String>> =
+            tokio::task::spawn_blocking(move || {
+                roots
+                    .iter()
+                    .map(|(domain, entry)| {
+                        let roots: Vec<PathBuf> = skills_roots(domain, entry)
+                            .into_iter()
+                            .filter(|root| root.exists())
+                            .collect();
+                        folder_skill_heads_in(domain, &roots)
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(|e| EngineError::Internal(e.to_string()))?;
 
         let mut sightings = SkillSightings::default();
         for ((domain, _), folders) in entries.iter().zip(folders) {
-            sightings.domains.push(domain.clone());
-            let decision = decisions.get(domain);
-            let selects =
-                |key: &str, optional: bool| decision.is_some_and(|p| p.selects(key, optional));
-            let view = DomainView::for_read(self, domain, &hidden, &scope)?;
-            let engrams = self.skill_engram_rows_in(&view).await?;
-            // The rows' recorded sizes, read once and only when a selected
-            // skill engram needs its limits checked.
-            let mut attachments = None;
-            let names: BTreeSet<&str> = folders
-                .iter()
-                .map(|f| f.name.as_str())
-                .chain(engrams.iter().map(|r| r.name.as_str()))
-                .collect();
-            for name in names {
-                let mut named = engrams.iter().filter(|r| r.name == name);
-                let served_engram = match named.clone().find(|r| selects(&r.key, r.optional)) {
-                    Some(row) => {
-                        if attachments.is_none() {
-                            attachments = Some(view.attachments().await?);
-                        }
-                        let rows = attachments.as_deref().unwrap_or_default();
-                        engram_skill_files(name, rows).is_ok().then_some(row)
-                    }
-                    None => None,
-                };
-                let folder_served = served_engram.is_none()
-                    && folders
-                        .iter()
-                        .find(|f| f.name == name)
-                        .is_some_and(|f| selects(&f.provision_key(), f.optional));
-                let author = match served_engram {
-                    Some(row) => row.author.clone(),
-                    None if folder_served => None,
-                    None => named.next().and_then(|row| row.author.clone()),
-                };
-                sightings.skills.push(SkillSighting {
-                    domain: domain.clone(),
-                    name: name.to_string(),
-                    author,
-                    served: served_engram.is_some() || folder_served,
-                });
+            let found = match folders {
+                Ok(folders) => {
+                    self.domain_sightings(domain, decisions.get(domain), &hidden, &folders)
+                        .await
+                }
+                Err(e) => Err(EngineError::Internal(e)),
+            };
+            match found {
+                Ok(skills) => {
+                    sightings.domains.push(domain.clone());
+                    sightings.skills.extend(skills);
+                }
+                // Left out whole, so nothing of it is recorded as seen; a
+                // domain seen before loses nothing (the seen list only
+                // grows), and one never seen is seeded silently once it
+                // reads again.
+                Err(e) => crate::warn_once::warn_once(&format!(
+                    "the new-skill notice leaves out domain `{domain}`, as its skills cannot be listed: {e}"
+                )),
             }
+        }
+        Ok(sightings)
+    }
+
+    /// The sightings of one domain for [`Engine::skill_sightings`]: every
+    /// skill engram and folder skill (`folders`, its folder skill heads) of
+    /// it, one per name, with `served` from the machine's `decision`. Any
+    /// read error is an error for this domain alone.
+    async fn domain_sightings(
+        &self,
+        domain: &str,
+        decision: Option<&Provision>,
+        hidden: &HashSet<String>,
+        folders: &[FolderSkillHead],
+    ) -> Result<Vec<SkillSighting>> {
+        let selects =
+            |key: &str, optional: bool| decision.is_some_and(|p| p.selects(key, optional));
+        let view = DomainView::for_read(self, domain, hidden, &Scope::Unrestricted)?;
+        let engrams = self.skill_engram_rows_in(&view).await?;
+        // The rows' recorded sizes, read once and only when a selected
+        // skill engram needs its limits checked.
+        let mut attachments = None;
+        let names: BTreeSet<&str> = folders
+            .iter()
+            .map(|f| f.name.as_str())
+            .chain(engrams.iter().map(|r| r.name.as_str()))
+            .collect();
+        let mut sightings = Vec::with_capacity(names.len());
+        for name in names {
+            let mut named = engrams.iter().filter(|r| r.name == name);
+            let served_engram = match named.clone().find(|r| selects(&r.key, r.optional)) {
+                Some(row) => {
+                    if attachments.is_none() {
+                        attachments = Some(view.attachments().await?);
+                    }
+                    let rows = attachments.as_deref().unwrap_or_default();
+                    // Serving's own checks before and at the read: the
+                    // limits by the recorded sizes, then every file opened
+                    // (not read) and held to the limits by its size on disk.
+                    let servable = match engram_skill_files(name, rows) {
+                        Ok(own) => probe_engram_skill_files(&view, &own).await.is_ok(),
+                        Err(_) => false,
+                    };
+                    servable.then_some(row)
+                }
+                None => None,
+            };
+            let folder_served = served_engram.is_none()
+                && folders
+                    .iter()
+                    .find(|f| f.name == name)
+                    .is_some_and(|f| selects(&f.provision_key(), f.optional));
+            let author = match served_engram {
+                Some(row) => row.author.clone(),
+                None if folder_served => None,
+                None => named.next().and_then(|row| row.author.clone()),
+            };
+            sightings.push(SkillSighting {
+                domain: domain.to_string(),
+                name: name.to_string(),
+                author,
+                served: served_engram.is_some() || folder_served,
+            });
         }
         Ok(sightings)
     }

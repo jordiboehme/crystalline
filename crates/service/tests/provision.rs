@@ -1890,7 +1890,6 @@ async fn a_subscribed_members_list_follows_their_own_decision() {
 /// a subscriber is served, and out of its fingerprint too, so both ways are
 /// announced: when the file stops being readable, and when it can be read
 /// again. The fingerprint opens the file but reads none of its bytes.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_skill_file_that_cannot_be_read_moves_the_fingerprint_both_ways() {
     use std::os::unix::fs::PermissionsExt;
@@ -3025,15 +3024,31 @@ async fn a_skill_seen_while_its_domain_was_denied_is_not_new_once_allowed() {
     sandbox.finish();
 }
 
-/// A listing that cannot be whole is no listing: a skills folder that
-/// cannot be read fails it, and the control socket answers an error, which
-/// the client reads as no sightings.
+/// A domain whose skills cannot all be listed is left out of the sightings
+/// whole (in neither `domains` nor `skills`), and every other domain is
+/// still listed, so one broken folder never turns the notice off for the
+/// rest. Once the folder reads again, the domain is new to the harness and
+/// is seeded silently.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unreadable_skills_folder_fails_the_sightings() {
+async fn an_unreadable_skills_folder_leaves_only_its_domain_out_of_the_sightings() {
+    use crystalline_core::harness::HarnessKind;
+    use crystalline_core::provision::new_skill_notices;
     use std::os::unix::fs::PermissionsExt;
     let _guard = HOME_LOCK.lock().await;
     let sandbox = Sandbox::new();
-    let engine = Arc::new(served_harbor(&sandbox, Some(Provision::all())).await);
+    let cove_dir = sandbox.work.path().join("kb-cove");
+    write_skill_engram_file(&cove_dir, "rope-splicing", false);
+    let mut cfg = config_with_harbor(&sandbox.harbor_dir);
+    cfg.domains
+        .insert("cove".to_string(), DomainEntry::file(&cove_dir));
+    for domain in ["harbor", "cove"] {
+        cfg.domains.get_mut(domain).unwrap().provision = Some(Provision::all());
+    }
+    let engine = Arc::new(engine_at(&sandbox.config_path, cfg, false).await);
+    engine.sync(None).await.unwrap();
+    let seen_path = sandbox.work.path().join("skills-seen.json");
+    let say = |sightings| new_skill_notices(&seen_path, HarnessKind::ClaudeCode, &sightings);
+
     let skills = sandbox.harbor_dir.join("skills");
     std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o000)).unwrap();
     let listed = engine.skill_sightings().await;
@@ -3043,9 +3058,58 @@ async fn an_unreadable_skills_folder_fails_the_sightings() {
     )
     .await;
     std::fs::set_permissions(&skills, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let err = listed.unwrap_err().to_string();
-    assert!(err.contains("cannot be read"), "{err}");
-    assert_eq!(answer["ok"], false, "{answer}");
-    assert!(answer["data"].is_null(), "{answer}");
+    let listed = listed.unwrap();
+    assert_eq!(listed.domains, ["cove"], "{listed:?}");
+    assert!(
+        listed
+            .skills
+            .iter()
+            .all(|s| s.domain == "cove" && s.name == "rope-splicing" && s.served),
+        "{listed:?}"
+    );
+    assert_eq!(listed.skills.len(), 1, "{listed:?}");
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert!(say(listed).is_empty(), "the first session seeds silently");
+
+    // harbor reads again: it is new to the harness, so it is seeded
+    // silently, and a skill that appears in cove later is named.
+    assert!(say(engine.skill_sightings().await.unwrap()).is_empty());
+    write_skill_engram_file(&cove_dir, "knot-tying", false);
+    engine.sync(None).await.unwrap();
+    assert_eq!(
+        say(engine.skill_sightings().await.unwrap()),
+        ["New skill `knot-tying` in `cove`."]
+    );
+    sandbox.finish();
+}
+
+/// A selected skill engram with a file serving cannot open is sighted as
+/// not served, as serving leaves it out; once the file opens again it is
+/// served. The sightings open the file but read none of its bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_engram_with_a_file_that_cannot_be_opened_is_sighted_as_not_served() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, Some(Provision::all())).await;
+    write_skill_engram_file(&sandbox.harbor_dir, "rope-splicing", false);
+    write_skill_assets(&sandbox.harbor_dir, "rope-splicing", 1);
+    engine.sync(None).await.unwrap();
+    let served = |sightings: Vec<Seen>| {
+        sightings
+            .into_iter()
+            .find(|(name, ..)| name == "rope-splicing")
+            .map(|(_, served, _)| served)
+    };
+    assert_eq!(served(sightings_of(&engine, "harbor").await), Some(true));
+
+    let file = sandbox.harbor_dir.join("assets/skills/rope-splicing/f0.txt");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let sighted = served(sightings_of(&engine, "harbor").await);
+    let serving = domain_skill_names(&engine, &Scope::Unrestricted).await;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(sighted, Some(false));
+    assert!(!serving.contains(&"rope-splicing".to_string()), "{serving:?}");
+    assert_eq!(served(sightings_of(&engine, "harbor").await), Some(true));
     sandbox.finish();
 }
