@@ -132,6 +132,8 @@ pub(crate) fn display_names(skills: &[ServedSkill]) -> Vec<String> {
     skills
         .iter()
         .map(|skill| {
+            // The built-in clause keeps `crystalline-intelligence` bare for
+            // the built-in. Remove in 0.39.0.
             let shared = count.get(skill.name.as_str()).copied().unwrap_or(0) > 1
                 || crystalline_core::skill(&skill.name).is_some();
             match skill.origin {
