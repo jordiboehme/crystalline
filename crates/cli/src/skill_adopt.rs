@@ -361,18 +361,50 @@ fn parked_name(name: &str) -> String {
 }
 
 /// Refuse a run that would mix with files already under
-/// `assets/skills/<name>/`: an upload never replaces one. A parked
-/// `.adopting-<name>` folder is refused earlier, in [`find_skill`].
+/// `assets/skills/<name>/`, in any letter case of its three segments, as the
+/// index reads a skill's path: an upload never replaces one, and on a disk
+/// that tells case apart `Assets/Skills/N/` would hold the skill's files
+/// beside the adopted ones. The first spelling that holds an entry is
+/// named. A parked `.adopting-<name>` folder is refused earlier, in
+/// [`find_skill`].
 fn refuse_leftovers(found: &Found, plan: &AdoptPlan) -> anyhow::Result<()> {
-    let assets = found.domain_root.join(skill_asset_dir(&plan.name));
-    let holds_files = std::fs::read_dir(&assets).is_ok_and(|mut entries| entries.next().is_some());
-    if holds_files {
-        bail!(
-            "{} already holds files. Delete them or adopt the skill under another name.",
-            skill_asset_dir(&plan.name)
-        );
+    let mut folders = vec![(found.domain_root.clone(), String::new())];
+    for segment in ["assets", "skills", plan.name.as_str()] {
+        folders = folders
+            .iter()
+            .flat_map(|(dir, rel)| {
+                dirs_named(dir, segment)
+                    .into_iter()
+                    .map(move |(path, name)| (path, format!("{rel}{name}/")))
+            })
+            .collect();
+    }
+    for (dir, rel) in folders {
+        if std::fs::read_dir(&dir).is_ok_and(|mut entries| entries.next().is_some()) {
+            bail!("{rel} already holds files. Delete them or adopt the skill under another name.");
+        }
     }
     Ok(())
+}
+
+/// The folders in `dir` whose name is `name` in any letter case, each with
+/// its name as the disk spells it, sorted. None when `dir` cannot be read.
+fn dirs_named(dir: &Path, name: &str) -> Vec<(PathBuf, String)> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<(PathBuf, String)> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|entry| {
+            let spelled = entry.file_name().to_string_lossy().into_owned();
+            spelled
+                .eq_ignore_ascii_case(name)
+                .then(|| (entry.path(), spelled))
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 /// Where the engram write puts the plan's engram: its folder and the slug of

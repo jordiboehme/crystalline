@@ -284,6 +284,25 @@ fn adopt_refuses_when_files_of_that_skill_are_already_there() {
     assert!(root.join("tools/n/SKILL.md").is_file(), "nothing moved");
 }
 
+/// Files under another spelling of the folder (`Assets/Skills/N/`) are
+/// the skill's files too, as the index reads them: adopt names that
+/// spelling and moves nothing.
+#[test]
+fn adopt_refuses_when_another_spelling_of_the_folder_holds_files() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+    write(&root, "Assets/Skills/N/old.txt", "left over\n");
+
+    let out = adopt(&config, &db, &["--yes"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("Assets/Skills/N/ already holds files"),
+        "{stderr}"
+    );
+    assert!(root.join("tools/n/SKILL.md").is_file(), "nothing moved");
+}
+
 #[test]
 fn a_skill_without_a_heading_is_adopted_under_its_name() {
     let work = tempfile::tempdir().unwrap();
