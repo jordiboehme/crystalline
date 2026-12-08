@@ -2116,8 +2116,13 @@ fn a_new_skill_is_named_once_at_session_start_through_a_running_daemon() {
 /// of its own.
 #[test]
 fn a_hung_daemon_never_holds_up_the_new_skill_notice_and_none_is_started() {
-    // A short base, so the socket path stays inside the platform limit.
-    let dir = PathBuf::from("/tmp").join(format!("cqp-hung-{}", crate::common::unique_suffix()));
+    // A short base, so the socket path stays inside the platform limit. The
+    // folder goes with the guard, also when an assertion fails.
+    let guard = tempfile::Builder::new()
+        .prefix("cqp-hung-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = guard.path().to_path_buf();
     let home = dir.join("home");
     let bin_dir = dir.join("bin");
     let harbor_dir = dir.join("kb-harbor");
@@ -2138,13 +2143,22 @@ fn a_hung_daemon_never_holds_up_the_new_skill_notice_and_none_is_started() {
         }
     });
 
+    // Its own bound, far below the runner's: a regression that waits on the
+    // hung daemon has the child killed and fails here with a message
+    // instead of hanging.
+    let bound = std::time::Duration::from_secs(15);
     let start = std::time::Instant::now();
     let out = provision_cmd(&home, &bin_dir)
         .args(["prompt", "system", "--harness", "claude-code"])
+        .timeout(bound)
         .output()
         .unwrap();
     let elapsed = start.elapsed();
     let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        elapsed < bound,
+        "prompt system still waited on a hung daemon after {bound:?}: {stderr}"
+    );
     assert!(out.status.success(), "{stderr}");
     assert!(!stderr.contains("New skill"), "{stderr}");
     assert!(
@@ -2161,5 +2175,4 @@ fn a_hung_daemon_never_holds_up_the_new_skill_notice_and_none_is_started() {
     );
     let started = crate::common::processes_under(&dir).expect("the process scan runs");
     assert!(started.is_empty(), "no daemon was started: {started:?}");
-    let _ = std::fs::remove_dir_all(&dir);
 }
