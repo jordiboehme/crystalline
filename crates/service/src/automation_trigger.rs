@@ -27,9 +27,14 @@
 //! - While the loop backs off after failed runs, nothing; the slot looks
 //!   again every [`RATE_LIMIT`] and sends what it was owed once the wait
 //!   ends.
-//! - While the loop is held after two runs that wrote without a summary on
+//! - While the loop is held after two runs that wrote without finishing on
 //!   the same items, nothing; the work that waits counts as none, so the
 //!   next change sends as new work does.
+//!
+//! The look reads the status as the machine owner: the trigger does not
+//! know which agent or account takes the webhook, so a runner that may read
+//! less of the domain can be sent work it does not see. docs/automation.md
+//! says so and how to avoid it.
 //!
 //! Reflect sends again whenever a look finds people still waiting (any
 //! event arms one), held only by the cap below; evolve sends again only on
