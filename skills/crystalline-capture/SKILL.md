@@ -123,6 +123,8 @@ Exceptionally valuable knowledge - a hard-won debugging insight, the decision th
 
 A skill engram is an engram with `type: skill`. Pass `name`, `description` and `version` in the `write_engram` `metadata` parameter as plain keys, never as a nested `metadata:` mapping (the served SKILL.md nests the version by itself). A new skill engram needs `name` and `description`: without them the write is refused, and verify reports the missing field as K001, an error.
 
+The optional Agent Skills keys go into the `metadata` parameter the same way: `license` (text), `compatibility` (text, at most 500 characters) and `allowed-tools` (one text of tool names separated by spaces, such as `Bash Read`, never a list). Extra keys of your own go into a nested `metadata` mapping with text values only. A key of the wrong shape keeps the skill from being served, and verify reports it as K002.
+
 File it in `agent-skills/`. Never file it in a folder the MANIFEST's Provisioning section lists: Crystalline refuses that.
 
 On create set `version: 1.0.0` (Crystalline sets it when you forget and says so in `skill_notice`). Raise it on every change: patch for a fix, minor for new behaviour, major when the way to use the skill changes. A receipt with `skill_hint` means you forgot. An upload into the skill's folder is a change too.

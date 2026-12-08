@@ -80,7 +80,7 @@ pub const VERIFY_RULES: &[VerifyRule] = &[
     rule(
         "K002",
         "warning",
-        "A skill name follows the Agent Skills rules and its description has at most 1024 characters.",
+        "A skill name follows the Agent Skills rules, its description has at most 1024 characters, and its license, compatibility, allowed-tools and metadata have the Agent Skills shape.",
     ),
     rule("K003", "warning", "A skill version is MAJOR.MINOR.PATCH."),
     rule(

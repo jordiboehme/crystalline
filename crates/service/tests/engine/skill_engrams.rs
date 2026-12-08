@@ -415,6 +415,32 @@ async fn a_skill_without_description_lands_with_findings() {
 }
 
 #[tokio::test]
+async fn a_skill_with_a_listed_allowed_tools_lands_with_a_k002_finding() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let receipt = engine
+        .write_engram(&skill(
+            "One",
+            json!({
+                "name": "one",
+                "description": "The one skill.",
+                "version": "1.0.0",
+                "allowed-tools": ["Bash", "Read"],
+            }),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(receipt["skill_findings"][0]["code"], "K002", "{receipt}");
+    assert!(
+        receipt["skill_findings"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("`allowed-tools`"),
+        "{receipt}"
+    );
+    assert!(dir.join("agent-skills/one.md").exists());
+}
+
+#[tokio::test]
 async fn an_edit_that_changes_the_body_without_a_raise_carries_a_hint() {
     let (_tmp, engine, _dir, _scratch) = fixture().await;
     engine.write_engram(&full("One", "one")).await.unwrap();

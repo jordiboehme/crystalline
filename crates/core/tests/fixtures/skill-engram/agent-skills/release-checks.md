@@ -13,15 +13,12 @@ description: 'Runs the release checks before a tag: version pins, notes file and
 version: 1.2.0
 license: MIT
 compatibility: Needs bash and git
-allowed-tools:
-- Bash
-- Read
+allowed-tools: Bash Read
 metadata:
   provision: optional
   owner: ops
-  review:
-    every: 90d
-    by: [release-team, ops]
+  review-every: 90d
+  reviewed-by: release-team ops
 ---
 
 # Release checks

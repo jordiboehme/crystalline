@@ -162,7 +162,7 @@ Either way this is an optimisation, not a fix: leaving it alone costs a duplicat
 
 A domain can teach a skill as an engram instead of a folder. A skill engram is an engram with `type: skill`. Its files live under `assets/skills/<name>/` and it is served over MCP next to the folder skills, with the same `skills` tool and `skills/list`.
 
-**Shape.** `name`, `description` and `version` are top-level frontmatter keys. The name uses lowercase letters, digits and single hyphens, 1 to 64 characters, and is unique among the skills of one domain (engram and folder skills together). The description is at most 1024 characters. The version is `MAJOR.MINOR.PATCH`. In 0.38.0 a new skill engram without `name` or `description` is refused. A write through `write_engram` passes them in `metadata` as plain keys. The served `SKILL.md` carries `name`, `description` and the other Agent Skills keys, and nests the version under `metadata` by itself.
+**Shape.** `name`, `description` and `version` are top-level frontmatter keys. The name uses lowercase letters, digits and single hyphens, 1 to 64 characters, and is unique among the skills of one domain (engram and folder skills together). The description is at most 1024 characters. The version is `MAJOR.MINOR.PATCH`. The optional Agent Skills keys are checked too: `license` is text that is not empty, `compatibility` is text of 1 to 500 characters, `allowed-tools` is one text of tool names separated by spaces (not a list), and `metadata` maps text keys to text values. In 0.38.0 a new skill engram without `name` or `description` is refused. A write through `write_engram` passes them in `metadata` as plain keys. The served `SKILL.md` carries `name`, `description` and the other Agent Skills keys, and nests the version under `metadata` by itself.
 
 **Where it lives.** The recommended folder is `agent-skills/`; a write without a folder lands at the root. A skill engram is never filed in a folder the MANIFEST's `## Provisioning` section declares: a write, an edit to `type: skill` or a `move_engram` into such a folder is refused, and the refusal names the folder and suggests `agent-skills/`. One that arrived through sync is reported as K008.
 
@@ -185,7 +185,7 @@ The verify rules for skills are:
 | Rule | Severity | What it checks |
 |------|----------|----------------|
 | K001 | error | A skill engram has `name`, `description` and `version`. |
-| K002 | warning | A skill name follows the rules above and the description has at most 1024 characters. |
+| K002 | warning | A skill name follows the rules above, the description has at most 1024 characters, and `license`, `compatibility`, `allowed-tools` and `metadata` have the shape above. |
 | K003 | warning | A skill version is `MAJOR.MINOR.PATCH`. |
 | K004 | warning | Every folder under `assets/skills/` belongs to a skill engram of that name. |
 | K005 | error | A skill holds at most 512 files and 16 MiB. |

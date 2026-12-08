@@ -519,3 +519,36 @@ async fn a_skill_engram_wins_its_name_and_the_smaller_path_wins_between_engrams(
         .unwrap();
     assert!(matches!(alpha.origin, SkillOrigin::Engram { .. }));
 }
+
+/// A skill engram whose optional Agent Skills key has the wrong shape (here
+/// `allowed-tools` as a list) carries a `K002` finding, so it is not served;
+/// the same engram with the tools as one text is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_engram_with_a_listed_allowed_tools_is_not_served() {
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let eng = tmp.path().join("eng");
+    let with_tools = |name: &str, tools: &str| {
+        skill_engram_md(name, &format!("agent-skills/{name}"))
+            .replace("version: 1.0.0\n", &format!("version: 1.0.0\n{tools}"))
+    };
+    std::fs::create_dir_all(eng.join("agent-skills")).unwrap();
+    std::fs::write(
+        eng.join("agent-skills/listed.md"),
+        with_tools("listed", "allowed-tools:\n- Bash\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        eng.join("agent-skills/spaced.md"),
+        with_tools("spaced", "allowed-tools: Bash Read\n"),
+    )
+    .unwrap();
+    engine.sync(Some("eng")).await.unwrap();
+    let skills = engine.served_skills(&Scope::Unrestricted).await.unwrap();
+    let names: Vec<&str> = skills
+        .iter()
+        .filter(|s| s.prefix == "domain/eng")
+        .map(|s| s.name.as_str())
+        .collect();
+    assert!(names.contains(&"spaced"), "{names:?}");
+    assert!(!names.contains(&"listed"), "{names:?}");
+}

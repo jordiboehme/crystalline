@@ -42,6 +42,8 @@ pub const SKILLS_ASSET_ROOT: &str = "assets/skills/";
 pub const FIRST_SKILL_VERSION: &str = "1.0.0";
 /// The most characters a skill `description` may have.
 pub const SKILL_DESCRIPTION_LIMIT: usize = 1024;
+/// The most characters a skill `compatibility` may have.
+pub const SKILL_COMPATIBILITY_LIMIT: usize = 500;
 
 /// The file every served skill opens with.
 const SKILL_MD: &str = "SKILL.md";
@@ -147,6 +149,9 @@ pub struct SkillEngram {
     /// Frontmatter `metadata` in its written order, empty when absent or not
     /// a mapping.
     pub metadata: IndexMap<String, YamlValue>,
+    /// Frontmatter `metadata` as written, so a value that is no mapping is
+    /// still a finding.
+    metadata_written: Option<YamlValue>,
     /// The body as written, frontmatter excluded.
     pub body: String,
     /// The domain-relative path of the engram file.
@@ -158,8 +163,8 @@ pub struct SkillEngram {
 /// One key problem that keeps a skill engram from being served.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkillFinding {
-    /// `K001` a missing key, `K002` a malformed name or description, `K003`
-    /// a malformed version.
+    /// `K001` a missing key, `K002` a malformed name, description or
+    /// optional Agent Skills key, `K003` a malformed version.
     pub code: &'static str,
     pub message: String,
 }
@@ -196,6 +201,82 @@ fn blank(value: Option<&str>) -> bool {
     value.is_none_or(|s| s.trim().is_empty())
 }
 
+/// `K002` findings for the optional Agent Skills keys of a skill, in the
+/// order they are served: `license` must be non-empty text,
+/// `compatibility` text of 1 to [`SKILL_COMPATIBILITY_LIMIT`] characters,
+/// `allowed-tools` one text of tool names separated by spaces (not a list),
+/// and `metadata` a mapping whose values are all text (the first key that
+/// is not is named). A key that is absent is fine. A `metadata.version` is
+/// left out: the skill's own `version` takes its place when served. YAML
+/// keys are always read as text.
+pub fn optional_key_findings(
+    license: Option<&YamlValue>,
+    compatibility: Option<&YamlValue>,
+    allowed_tools: Option<&YamlValue>,
+    metadata: Option<&YamlValue>,
+) -> Vec<SkillFinding> {
+    let mut findings = Vec::new();
+    if let Some(license) = license
+        && license.as_str().is_none_or(|s| s.trim().is_empty())
+    {
+        findings.push(SkillFinding::new(
+            "K002",
+            "the skill `license` must be text that is not empty, such as MIT".to_string(),
+        ));
+    }
+    if let Some(compatibility) = compatibility {
+        match compatibility.as_str() {
+            Some(text) if !text.trim().is_empty() => {
+                let count = text.chars().count();
+                if count > SKILL_COMPATIBILITY_LIMIT {
+                    findings.push(SkillFinding::new(
+                        "K002",
+                        format!(
+                            "the skill `compatibility` has {count} characters, more than the {SKILL_COMPATIBILITY_LIMIT} a skill may carry"
+                        ),
+                    ));
+                }
+            }
+            _ => findings.push(SkillFinding::new(
+                "K002",
+                format!(
+                    "the skill `compatibility` must be text of 1 to {SKILL_COMPATIBILITY_LIMIT} characters"
+                ),
+            )),
+        }
+    }
+    if let Some(tools) = allowed_tools
+        && tools.as_str().is_none()
+    {
+        findings.push(SkillFinding::new(
+            "K002",
+            "the skill `allowed-tools` must be one text of tool names separated by spaces, such as `Bash Read`, not a list".to_string(),
+        ));
+    }
+    match metadata {
+        None => {}
+        Some(YamlValue::Mapping(map)) => {
+            if let Some(key) = map
+                .iter()
+                .find(|(k, v)| k.as_str() != "version" && v.as_str().is_none())
+                .map(|(k, _)| k)
+            {
+                findings.push(SkillFinding::new(
+                    "K002",
+                    format!(
+                        "the skill `metadata` key `{key}` must have a text value; put a number or a date in quotes"
+                    ),
+                ));
+            }
+        }
+        Some(_) => findings.push(SkillFinding::new(
+            "K002",
+            "the skill `metadata` must be a mapping of text keys to text values".to_string(),
+        )),
+    }
+    findings
+}
+
 impl SkillEngram {
     /// The skill engram `source` holds at the domain-relative `path`. `None`
     /// when the source does not parse or its type is not `skill`.
@@ -219,6 +300,7 @@ impl SkillEngram {
                 .and_then(YamlValue::as_mapping)
                 .cloned()
                 .unwrap_or_default(),
+            metadata_written: value("metadata"),
             description: front.description,
             status: front.status.unwrap_or_default(),
             valid_to: front.valid_to,
@@ -229,9 +311,11 @@ impl SkillEngram {
     }
 
     /// The key problems that keep this engram from being served, in the
-    /// order `name`, `description`, `version`: `K001` for a missing key,
-    /// `K002` for a name [`is_valid_skill_name`] refuses or a description
-    /// over [`SKILL_DESCRIPTION_LIMIT`] characters, `K003` for a version
+    /// order `name`, `description`, `version`, then the optional Agent
+    /// Skills keys: `K001` for a missing key, `K002` for a name
+    /// [`is_valid_skill_name`] refuses, a description over
+    /// [`SKILL_DESCRIPTION_LIMIT`] characters or an optional key of the
+    /// wrong shape ([`optional_key_findings`]), `K003` for a version
     /// [`SkillVersion::parse`] refuses.
     pub fn findings(&self) -> Vec<SkillFinding> {
         let mut findings = Vec::new();
@@ -282,6 +366,12 @@ impl SkillEngram {
             }
             _ => {}
         }
+        findings.extend(optional_key_findings(
+            self.license.as_ref(),
+            self.compatibility.as_ref(),
+            self.allowed_tools.as_ref(),
+            self.metadata_written.as_ref(),
+        ));
         findings
     }
 
@@ -926,6 +1016,29 @@ pub fn adopt_plan(
         ));
     }
 
+    // The engram would not be served with an optional key of the wrong
+    // shape, so the folder skill stays until SKILL.md is fixed. A
+    // `metadata` that is no mapping is not carried at all (a note below).
+    let yaml = |key: &str| get(key).cloned().map(YamlValue::from_backend);
+    let shape = optional_key_findings(
+        yaml("license").as_ref(),
+        yaml("compatibility").as_ref(),
+        yaml("allowed-tools").as_ref(),
+        yaml("metadata")
+            .filter(|m| m.as_mapping().is_some())
+            .as_ref(),
+    );
+    if !shape.is_empty() {
+        return Err(format!(
+            "SKILL.md of skill `{name}` has frontmatter a skill engram cannot be served with:\n{}\nFix SKILL.md, then run adopt again.",
+            shape
+                .iter()
+                .map(|f| format!("  - {}", f.message))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+
     let mut notes = Vec::new();
     let json = |key: &str, value: &Value| {
         serde_json::to_value(value)
@@ -1158,7 +1271,7 @@ mod tests {
         recorded_at: 2026-12-01\n\
         salience: 6\n\
         metadata:\n  provision: optional\n  owner: ops\n\
-        allowed-tools:\n- Bash\n\
+        allowed-tools: Bash Read\n\
         license: MIT\n\
         version: 1.2.0\n\
         description: Runs the release checks\n\
@@ -1330,6 +1443,102 @@ mod tests {
         let bad_version = with("version: 1.2.0", "version: 1.0");
         assert_eq!(bad_version.findings()[0].code, "K003");
         assert!(bad_version.findings()[0].message.contains("1.0"));
+    }
+
+    /// The codes and messages of `skill`'s findings.
+    fn found(skill: &SkillEngram) -> Vec<(&'static str, String)> {
+        skill
+            .findings()
+            .into_iter()
+            .map(|f| (f.code, f.message))
+            .collect()
+    }
+
+    #[test]
+    fn the_optional_agent_skills_keys_are_checked_under_k002() {
+        // Valid: a string of 1 to 500 characters, a non-empty license,
+        // space-separated tools and a mapping of text to text.
+        assert!(skill().findings().is_empty(), "{:?}", skill().findings());
+        let compat = |value: &str| {
+            with(
+                "license: MIT\n",
+                &format!("license: MIT\ncompatibility: {value}\n"),
+            )
+        };
+        assert!(compat("Needs git").findings().is_empty());
+        assert!(compat(&"c".repeat(500)).findings().is_empty());
+
+        // compatibility: too long, empty, not text.
+        let long = found(&compat(&"c".repeat(501)));
+        assert_eq!(long.len(), 1, "{long:?}");
+        assert_eq!(long[0].0, "K002");
+        assert!(long[0].1.contains("`compatibility`") && long[0].1.contains("501"));
+        let empty = found(&compat("''"));
+        assert_eq!(empty[0].0, "K002", "{empty:?}");
+        assert!(empty[0].1.contains("`compatibility`"), "{empty:?}");
+        let listed = found(&compat("[git]"));
+        assert_eq!(listed[0].0, "K002", "{listed:?}");
+        assert!(listed[0].1.contains("`compatibility`"), "{listed:?}");
+
+        // license: empty or not text.
+        for bad in [
+            "license: ''",
+            "license: '  '",
+            "license: [MIT]",
+            "license: 3",
+        ] {
+            let findings = found(&with("license: MIT", bad));
+            assert_eq!(findings.len(), 1, "{bad}: {findings:?}");
+            assert_eq!(findings[0].0, "K002", "{bad}");
+            assert!(findings[0].1.contains("`license`"), "{bad}: {findings:?}");
+        }
+
+        // allowed-tools: a list is not a string.
+        let listed = found(&with(
+            "allowed-tools: Bash Read",
+            "allowed-tools:\n- Bash\n- Read",
+        ));
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].0, "K002");
+        assert!(
+            listed[0].1.contains("`allowed-tools`") && listed[0].1.contains("spaces"),
+            "{listed:?}"
+        );
+
+        // metadata: not a mapping, or a value that is not text.
+        let scalar = found(&with(
+            "metadata:\n  provision: optional\n  owner: ops",
+            "metadata: optional",
+        ));
+        assert_eq!(scalar.len(), 1, "{scalar:?}");
+        assert_eq!(scalar[0].0, "K002");
+        assert!(scalar[0].1.contains("`metadata`"), "{scalar:?}");
+        let number = found(&with(
+            "  owner: ops",
+            "  owner: ops\n  priority: 2\n  team: [a]",
+        ));
+        assert_eq!(
+            number.len(),
+            1,
+            "the first key that is not text: {number:?}"
+        );
+        assert!(number[0].1.contains("`priority`"), "{number:?}");
+        let nested = found(&with("  owner: ops", "  owner:\n    team: ops"));
+        assert!(nested[0].1.contains("`owner`"), "{nested:?}");
+        // A metadata.version gives way to the skill's own version when served,
+        // so its type is no finding.
+        assert!(
+            with("  owner: ops", "  owner: ops\n  version: 2")
+                .findings()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_skill_with_an_optional_key_finding_is_not_servable() {
+        let today = Day::from_ymd(2026, 12, 7).unwrap();
+        let listed = with("allowed-tools: Bash Read", "allowed-tools:\n- Bash\n- Read");
+        assert!(!listed.is_servable(today));
     }
 
     #[test]
@@ -1719,7 +1928,7 @@ mod tests {
     #[test]
     fn an_adopt_plan_keeps_a_valid_version_and_defaults_to_1_0_0() {
         let kept = skill_dir(
-            "name: n\ndescription: d\nmetadata:\n  zeta: 1\n  version: 2.3.4\n  alpha: two\n",
+            "name: n\ndescription: d\nmetadata:\n  zeta: '1'\n  version: 2.3.4\n  alpha: two\n",
             "\nBody.\n",
             &[],
         );
@@ -1727,7 +1936,7 @@ mod tests {
         assert_eq!(plan.metadata["version"], "2.3.4");
         let carried = plan.metadata["metadata"].as_object().unwrap();
         assert!(carried.get("version").is_none(), "{carried:?}");
-        assert_eq!(carried.get("zeta"), Some(&serde_json::json!(1)));
+        assert_eq!(carried.get("zeta"), Some(&serde_json::json!("1")));
         assert_eq!(carried.get("alpha"), Some(&serde_json::json!("two")));
         // JSON sorts the keys (serde_json's preserve_order is off in this
         // workspace), so the engram holds them alphabetically, not as written.
@@ -1787,6 +1996,22 @@ mod tests {
 
         let dir = skill_dir("name: N_bad\ndescription: d\n", "\nBody.\n", &[]);
         assert!(adopt_plan("N_bad", dir.path(), "agent-skills").is_err());
+
+        // An optional key the engram could not be served with.
+        let dir = skill_dir(
+            "name: n\ndescription: d\nallowed-tools:\n- Bash\n",
+            "\nBody.\n",
+            &[],
+        );
+        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+        assert!(err.contains("`allowed-tools`"), "{err}");
+        let dir = skill_dir(
+            "name: n\ndescription: d\nmetadata:\n  priority: 2\n",
+            "\nBody.\n",
+            &[],
+        );
+        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+        assert!(err.contains("`priority`"), "{err}");
     }
 
     #[test]
