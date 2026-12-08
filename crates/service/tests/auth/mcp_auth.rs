@@ -2818,6 +2818,13 @@ async fn provisioning_ctx(state: &crate::support::ScratchStateDir) -> Visibility
     ctx
 }
 
+/// Serializes the tests that look into the scratch harness folder. Under
+/// plain `cargo test` the tests of this binary share one scratch home, so an
+/// admin's install would otherwise show up in a member's "nothing is
+/// installed" check. Under nextest each test owns its process and this lock
+/// is free.
+static HARNESS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// The `decision` an answered `provision` `status` reports for `domain`.
 fn status_decision(raw: &str, domain: &str) -> serde_json::Value {
     let status = answer_of(raw).unwrap_or_else(|e| panic!("status answers: {e}"));
@@ -2836,6 +2843,7 @@ fn status_decision(raw: &str, domain: &str) -> serde_json::Value {
 /// the same bytes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_member_decides_for_itself_over_http_and_apply_stays_admin_only() {
+    let _harness = HARNESS_LOCK.lock().await;
     let state = crate::support::ScratchStateDir::acquire();
     let ctx = provisioning_ctx(&state).await;
     let config_path = ctx.tmp.path().join("config.yaml");
@@ -2938,6 +2946,7 @@ async fn a_member_decides_for_itself_over_http_and_apply_stays_admin_only() {
 /// `apply` is not refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_admin_over_http_decides_in_config_yaml() {
+    let _harness = HARNESS_LOCK.lock().await;
     let state = crate::support::ScratchStateDir::acquire();
     let ctx = provisioning_ctx(&state).await;
     let token = ctx.token_for("boss").await;
@@ -2995,6 +3004,7 @@ async fn an_admin_over_http_decides_in_config_yaml() {
 /// `lab` and an admin get past that gate.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hidden_domains_declaration_offers_a_member_nothing() {
+    let _harness = HARNESS_LOCK.lock().await;
     // The admin's deny reconciles this machine: keep it in a scratch home.
     let _state = crate::support::ScratchStateDir::acquire();
     let ctx = mcp_ctx(true).await;
