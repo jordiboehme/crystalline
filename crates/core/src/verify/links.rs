@@ -540,26 +540,33 @@ fn check_file_links(
     }
 }
 
-/// Whether the domain-relative `rel` names a plain file under `root` with
-/// every segment spelled exactly as written, letter case included, so a
+/// Whether the domain-relative `rel` names a plain file under `root` the
+/// way the index holds it: the `assets` folder in any letter case, as the
+/// index folds it, and every other segment spelled exactly as written, so a
 /// disk that folds case does not pass a spelling the index never holds. A
 /// `.` or `..` segment never matches.
 fn exists_as_spelled(root: &std::path::Path, rel: &str) -> bool {
     let mut dir = root.to_path_buf();
-    for segment in rel.split('/') {
+    for (at, segment) in rel.split('/').enumerate() {
         if segment.is_empty() || segment == "." || segment == ".." {
             return false;
         }
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return false;
         };
-        if !entries
-            .flatten()
-            .any(|entry| entry.file_name().to_str() == Some(segment))
-        {
+        let found = entries.flatten().find_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            let matches = if at == 0 {
+                name.eq_ignore_ascii_case(segment)
+            } else {
+                name == segment
+            };
+            matches.then_some(name)
+        });
+        let Some(name) = found else {
             return false;
-        }
-        dir.push(segment);
+        };
+        dir.push(name);
     }
     dir.is_file()
 }

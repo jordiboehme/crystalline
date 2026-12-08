@@ -2108,6 +2108,14 @@ fn a_root_relative_link_counts_only_in_the_spelling_the_index_reads() {
         "Run [a](./assets/skills/n/run.sh).",
     );
     assert!(sound.is_empty(), "{sound:?}");
+    // The index folds the case of the `assets` folder on disk, so a file in
+    // `Assets/` is linked as `assets/...` and is sound.
+    let folded = rule_messages(
+        &["Assets/skills/n/run.sh"],
+        "agent-skills/n.md",
+        "Run [a](assets/skills/n/run.sh).",
+    );
+    assert!(folded.is_empty(), "{folded:?}");
     // From a subfolder and from the root alike: from the root the folder
     // fallback would land on the same path, so it must not apply.
     for from in ["agent-skills/n.md", "pump.md"] {
