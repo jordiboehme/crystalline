@@ -104,6 +104,9 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
     };
 
     let mut landed: Vec<String> = Vec::new();
+    // What each upload carried, by its path in the skill folder, so a file
+    // edited after its upload is never removed with its newer bytes.
+    let mut uploaded: Vec<(String, String)> = Vec::new();
     let expected_path = expected_engram_path(&plan);
     let outcome: anyhow::Result<Value> = async {
         // The folder may have changed while the question waited. What is
@@ -112,16 +115,14 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
         // lost to the removal at the end.
         unchanged_since(&plan, &parked)?;
         for (path, _) in &plan.files {
-            // The file was moved with its folder: read it from there, and
-            // only once it shows as a plain file.
+            // The file was moved with its folder: read it from there, from
+            // a handle that never follows a link.
             let rel = path
                 .strip_prefix(&skill_asset_dir(&plan.name))
                 .unwrap_or(path);
-            let source = parked.join(rel);
-            if !std::fs::symlink_metadata(&source).is_ok_and(|meta| meta.is_file()) {
-                bail!("{rel} is no longer a plain file");
-            }
-            let bytes = std::fs::read(&source).with_context(|| format!("cannot read {rel}"))?;
+            let bytes =
+                read_plain_file(&parked.join(rel)).with_context(|| format!("cannot read {rel}"))?;
+            uploaded.push((rel.to_string(), crate::receipt::sha256_hex(&bytes)));
             tool(
                 "write_engram",
                 json!({
@@ -170,7 +171,9 @@ pub(crate) async fn run(args: Args) -> anyhow::Result<()> {
         Ok(receipt) => {
             // A file added during the uploads is kept: the folder stays
             // parked, and the person is told where.
-            if let Err(why) = unchanged_since(&plan, &parked) {
+            if let Err(why) =
+                unchanged_since(&plan, &parked).and_then(|()| unchanged_content(&uploaded, &parked))
+            {
                 bail!(
                     "skill `{}` is adopted, but its folder changed during the adoption ({why:#}). It was kept at {}. Check it, carry over what is missing, then remove it.",
                     plan.name,
@@ -409,6 +412,50 @@ fn unchanged_since(plan: &AdoptPlan, dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The bytes of the plain file at `path`, read from one handle that does
+/// not follow a link: on unix the open itself refuses a link
+/// (`O_NOFOLLOW`), elsewhere the path is checked first. The handle's own
+/// metadata must show a plain file.
+fn read_plain_file(path: &Path) -> anyhow::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    #[cfg(not(unix))]
+    if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        bail!("{} is not a plain file", path.display());
+    }
+    let mut file = options.open(path).map_err(|e| {
+        anyhow!(
+            "{} is not a plain file that can be read: {e}",
+            path.display()
+        )
+    })?;
+    if !file.metadata()?.is_file() {
+        bail!("{} is not a plain file", path.display());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Refuse when a file in `dir` no longer holds the bytes its upload
+/// carried: `uploaded` is each file's path in the skill folder with the
+/// sha256 of what was uploaded.
+fn unchanged_content(uploaded: &[(String, String)], dir: &Path) -> anyhow::Result<()> {
+    for (rel, sent) in uploaded {
+        let now = read_plain_file(&dir.join(rel)).map(|bytes| crate::receipt::sha256_hex(&bytes));
+        if now.ok().as_ref() != Some(sent) {
+            bail!("{rel} changed after it was uploaded");
+        }
+    }
+    Ok(())
+}
+
 /// `paths` joined with commas, or `none`.
 fn list(paths: &[&String]) -> String {
     if paths.is_empty() {
@@ -523,5 +570,38 @@ mod tests {
             let err = engram_folder(Some(bad)).unwrap_err().to_string();
             assert!(err.contains("--folder"), "{bad}: {err}");
         }
+    }
+
+    #[test]
+    fn a_plain_file_is_read_and_a_link_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "hi").unwrap();
+        assert_eq!(read_plain_file(&tmp.path().join("a.txt")).unwrap(), b"hi");
+        assert!(read_plain_file(tmp.path()).is_err(), "a folder is no file");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(tmp.path().join("a.txt"), tmp.path().join("b.txt")).unwrap();
+            let err = read_plain_file(&tmp.path().join("b.txt"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("plain file"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_file_edited_after_its_upload_is_noticed() {
+        let tmp = tempfile::tempdir().unwrap();
+        skill(tmp.path());
+        let uploaded = vec![(
+            "scripts/x.sh".to_string(),
+            crate::receipt::sha256_hex(&read_plain_file(&tmp.path().join("scripts/x.sh")).unwrap()),
+        )];
+        unchanged_content(&uploaded, tmp.path()).unwrap();
+
+        std::fs::write(tmp.path().join("scripts/x.sh"), "newer").unwrap();
+        let err = unchanged_content(&uploaded, tmp.path())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("scripts/x.sh"), "{err}");
     }
 }
