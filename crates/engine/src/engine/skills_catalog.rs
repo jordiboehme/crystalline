@@ -299,7 +299,7 @@ impl Engine {
     }
 
     /// Start the skill watch for `engine`, once: a task that looks at every
-    /// change the store commits (each one passes [`Engine::announce`], and
+    /// change the store commits (each one passes `Engine::announce`, and
     /// each domain file write, delete and move passes `after_asset_change`)
     /// and runs [`Engine::announce_skills_changed`] when one can move a
     /// skill list. This is the one place that hears the writers with no
@@ -309,7 +309,7 @@ impl Engine {
     /// save into a draft. `listen` starts it with the first subscription;
     /// nothing is collected while nobody listens.
     ///
-    /// The task waits until no change came for [`SKILL_WATCH_QUIET`], so a
+    /// The task waits until no change came for `SKILL_WATCH_QUIET`, so a
     /// write made of several steps (a rename moves the engram, then its
     /// files) is looked at once it is done, and the writers' own announces
     /// have usually told the subscriber already; the fingerprint then shows
