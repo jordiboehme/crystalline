@@ -50,7 +50,8 @@ async fn fixture_with(reviewing: &[&str]) -> (tempfile::TempDir, Arc<Engine>) {
 }
 
 /// [`fixture`], with `lab` shipping the folder skill `lab-only` and decided
-/// `true` in config.yaml, so only read access decides who is served it.
+/// `true` in config.yaml and in every account's own rows, so only read
+/// access decides who is served it.
 async fn fixture_with_skills() -> (tempfile::TempDir, Arc<Engine>) {
     fixture_built(&[], true).await
 }
@@ -140,6 +141,13 @@ async fn fixture_full(
     }
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    // Every account goes by its own decision, so each holds the machine's:
+    // these tests are about who may read a domain, not about who decided.
+    let decisions: Vec<(String, Provision)> = cfg
+        .domains
+        .iter()
+        .filter_map(|(name, entry)| Some((name.clone(), entry.provision.clone()?)))
+        .collect();
     let store = TursoStore::open_in_memory().await.unwrap();
     // A state directory, so a reviewing domain reaches its overlay journal.
     let engine = Arc::new(
@@ -169,7 +177,16 @@ async fn fixture_full(
     auth.upsert_domain_member("lab", "ed", MemberLevel::Editor, None, "keeper")
         .await
         .unwrap();
-    engine.set_domain_access(Arc::new(DomainAccess::new(auth)));
+    let access = DomainAccess::new(auth);
+    for account in ["keeper", "mem", "out", "ed"] {
+        for (domain, decision) in &decisions {
+            access
+                .set_provision_decision(account, domain, decision)
+                .await
+                .unwrap();
+        }
+    }
+    engine.set_domain_access(Arc::new(access));
     (tmp, engine)
 }
 

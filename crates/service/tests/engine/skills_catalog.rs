@@ -790,6 +790,13 @@ async fn a_missing_skills_root_logs_no_notice() {
     )
     .unwrap();
     engine.sync(Some("ops")).await.unwrap();
+    crate::support::accounts_deciding(
+        &engine,
+        &tmp.path().join("web-auth.db"),
+        &["ada"],
+        &[("eng", Provision::all()), ("ops", Provision::all())],
+    )
+    .await;
     let (logs, _guard) = crate::support::capture_logs();
     let reader = Scope::User {
         account: "ada".into(),
@@ -891,6 +898,13 @@ async fn an_origin_domains_mirrored_skills_are_served_to_any_reader() {
     let store = TursoStore::open_in_memory().await.unwrap();
     let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), cfg, None, None));
     engine.sync(None).await.unwrap();
+    crate::support::accounts_deciding(
+        &engine,
+        &tmp.path().join("web-auth.db"),
+        &["ada"],
+        &[("platform", Provision::all())],
+    )
+    .await;
 
     let (logs, _guard) = crate::support::capture_logs();
     let reader = Scope::User {
