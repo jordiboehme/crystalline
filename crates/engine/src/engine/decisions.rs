@@ -8,11 +8,15 @@
 //! (fail closed), while the machine's callers and an admin still read
 //! `config.yaml`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 
 use crystalline_core::config::{DomainEntry, Provision};
 use crystalline_core::manifest::ArtifactType;
-use crystalline_core::provision::{ArtifactListing, ArtifactListingReport, SelectionChange};
+use crystalline_core::provision::{
+    ArtifactListing, ArtifactListingReport, SelectionChange, SkillSighting,
+};
+use crystalline_core::served_skill::{ServedSkill, folder_skill_heads_in, skills_roots};
 use crystalline_core::skill_engram::{LinkAddresses, SKILL_TYPE, served_from_engram};
 
 use super::*;
@@ -175,14 +179,38 @@ impl Engine {
         scope: &Scope,
         hidden: &HashSet<String>,
     ) -> Result<Vec<ArtifactListing>> {
+        let mut rows: BTreeMap<String, ArtifactListing> = BTreeMap::new();
+        // The smaller path wins a shared name, as serving decides it.
+        for row in self.skill_engram_rows(domain, scope, hidden).await? {
+            rows.entry(row.key.clone())
+                .or_insert_with(|| ArtifactListing {
+                    kind: ArtifactType::Skills,
+                    key: row.key,
+                    name: row.name,
+                    optional: row.optional,
+                });
+        }
+        Ok(rows.into_values().collect())
+    }
+
+    /// Every skill engram `domain` serves today through `scope`'s view, in
+    /// path order, a shared name once per engram: what serving weighs
+    /// before the decision filter and the clash. Only the engram texts are
+    /// read, never a file of a skill. A domain `scope` may not see, or one
+    /// that is not registered, has none.
+    async fn skill_engram_rows(
+        &self,
+        domain: &str,
+        scope: &Scope,
+        hidden: &HashSet<String>,
+    ) -> Result<Vec<SkillEngramRow>> {
         let Ok(view) = DomainView::for_read(self, domain, hidden, scope) else {
             return Ok(Vec::new());
         };
         let mut found = self.skill_engrams_in(&view).await?;
-        // The smaller path wins a shared name, as serving decides it.
         found.sort_by(|a, b| a.0.path.cmp(&b.0.path));
         let today = crystalline_core::time::today_utc();
-        let mut rows: BTreeMap<String, ArtifactListing> = BTreeMap::new();
+        let mut rows = Vec::new();
         for (_, skill) in found {
             if !skill.is_servable(today) {
                 continue;
@@ -190,23 +218,110 @@ impl Engine {
             let Some(name) = skill.name.clone() else {
                 continue;
             };
-            // The decision filter reads a probe without files; the listing
-            // reads the same one, so the two never disagree on a mark.
+            // The decision filter reads a probe without files; the rows
+            // read the same one, so the two never disagree on a mark.
             let probe = served_from_engram(
                 domain,
                 &skill,
                 skill.skill_md(domain, &LinkAddresses::new()),
                 Vec::new(),
             );
-            rows.entry(probe.provision_key())
-                .or_insert_with(|| ArtifactListing {
-                    kind: ArtifactType::Skills,
-                    key: probe.provision_key(),
-                    name,
-                    optional: probe.is_optional(),
-                });
+            rows.push(SkillEngramRow {
+                key: probe.provision_key(),
+                name,
+                optional: probe.is_optional(),
+                author: skill.author,
+            });
         }
-        Ok(rows.into_values().collect())
+        Ok(rows)
+    }
+
+    /// Every domain skill of this server with `served` from the Machine
+    /// decision, one sighting per domain and name. Built-ins excluded. The
+    /// new-skill notice at session start asks for it through the control
+    /// socket, so it reads no skill file but a folder skill's `SKILL.md`
+    /// (for its name, description and mark, the checks serving makes before
+    /// it reads the rest) and the skill engram texts.
+    ///
+    /// Read as [`Scope::Unrestricted`] outside any read limit, over every
+    /// registered domain that is not virtual (a virtual domain cannot carry
+    /// a decision, so it serves no domain skill) and that no connected
+    /// server shadows. A shared name is weighed as serving weighs it
+    /// (`domain_skills`): the decision first, then a selected skill engram
+    /// wins over the folder skill. The author is the served engram's
+    /// `generated.by`; a served folder skill has none. A sighting nothing
+    /// serves names the first engram's author, if any; no notice reads it.
+    ///
+    /// Any error fails the whole listing: a partial list would record too
+    /// little as seen, and the rest would read as new later.
+    pub async fn skill_sightings(&self) -> Result<Vec<SkillSighting>> {
+        crate::read_limit::lifted(self.skill_sightings_unlimited()).await
+    }
+
+    async fn skill_sightings_unlimited(&self) -> Result<Vec<SkillSighting>> {
+        let scope = Scope::Unrestricted;
+        let hidden = self.hidden_for(&scope).await?;
+        let entries: Vec<(String, DomainEntry)> = self
+            .registered_domain_entries()
+            .into_iter()
+            .filter(|(domain, entry)| !entry.is_virtual() && !hidden.contains(domain))
+            .collect();
+        let decisions = self
+            .decisions_among(
+                &DecisionHolder::Machine,
+                entries.iter().map(|(d, e)| (d, e)),
+            )
+            .await?;
+        // The machine owner, outside any limit, reads every skills root
+        // wherever it lies, as `folder_skills` does for it.
+        let roots: Vec<(String, DomainEntry)> = entries.clone();
+        let folders: Vec<Vec<ServedSkill>> = tokio::task::spawn_blocking(move || {
+            roots
+                .iter()
+                .map(|(domain, entry)| {
+                    let roots: Vec<PathBuf> = skills_roots(domain, entry)
+                        .into_iter()
+                        .filter(|root| root.exists())
+                        .collect();
+                    folder_skill_heads_in(domain, &roots)
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| EngineError::Internal(e.to_string()))?;
+
+        let mut sightings = Vec::new();
+        for ((domain, _), folders) in entries.iter().zip(folders) {
+            let decision = decisions.get(domain);
+            let selects =
+                |key: &str, optional: bool| decision.is_some_and(|p| p.selects(key, optional));
+            let engrams = self.skill_engram_rows(domain, &scope, &hidden).await?;
+            let names: BTreeSet<&str> = folders
+                .iter()
+                .map(|f| f.name.as_str())
+                .chain(engrams.iter().map(|r| r.name.as_str()))
+                .collect();
+            for name in names {
+                let mut named = engrams.iter().filter(|r| r.name == name);
+                let served_engram = named.clone().find(|r| selects(&r.key, r.optional));
+                let folder_served = folders
+                    .iter()
+                    .find(|f| f.name == name)
+                    .is_some_and(|f| selects(&f.provision_key(), f.is_optional()));
+                let author = match served_engram {
+                    Some(row) => row.author.clone(),
+                    None if folder_served => None,
+                    None => named.next().and_then(|row| row.author.clone()),
+                };
+                sightings.push(SkillSighting {
+                    domain: domain.clone(),
+                    name: name.to_string(),
+                    author,
+                    served: served_engram.is_some() || folder_served,
+                });
+            }
+        }
+        Ok(sightings)
     }
 
     /// What a decision about `domain` can name: the folder listing
@@ -379,6 +494,17 @@ impl Engine {
     pub(super) fn nobody_decision_refusal() -> EngineError {
         EngineError::Forbidden(NOBODY_HOLDS_A_DECISION.to_string())
     }
+}
+
+/// One skill engram as [`Engine::skill_engram_rows`] lists it.
+struct SkillEngramRow {
+    /// `skills/<name>`.
+    key: String,
+    name: String,
+    /// The frontmatter mark, read as the decision filter reads it.
+    optional: bool,
+    /// Frontmatter `generated.by`.
+    author: Option<String>,
 }
 
 /// `listing` with the skill engram rows added, the skills first and sorted

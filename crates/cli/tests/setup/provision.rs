@@ -1050,6 +1050,30 @@ fn prompt_survives_corrupt_receipt_with_one_advisory() {
     );
 }
 
+/// The new-skill notice needs a running daemon's listing. Without one, a
+/// session start with a harness says nothing about new skills and records
+/// nothing as seen, so a later session with a daemon seeds the list.
+#[test]
+fn prompt_without_a_daemon_says_nothing_about_new_skills_and_records_nothing() {
+    let (work, home, bin_dir, harbor_dir) = setup("prompt-seen");
+    let log = work.path().join("claude.log");
+    write_shim(&bin_dir, "claude", &log);
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["prompt", "system", "--harness", "claude-code"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "prompt system must succeed: {stderr}");
+    assert!(!stderr.contains("New skill"), "{stderr}");
+    assert!(
+        !home.join("state/crystalline/skills-seen.json").exists(),
+        "no seen list without a daemon's listing"
+    );
+}
+
 #[test]
 fn prompt_json_format_stays_notice_free() {
     let (work, home, bin_dir, harbor_dir) = setup("prompt-json");
@@ -1966,4 +1990,77 @@ fn a_misspelt_skill_is_refused_by_name_when_the_index_cannot_be_asked() {
             && err.contains("so only the skills in the domain's folders were checked."),
         "the answer says the index was not asked: {err}"
     );
+}
+
+/// `prompt system --harness <id>` with a running daemon: the first session
+/// seeds the seen list silently, a skill that appears later in an allowed
+/// domain is named once on stderr, an optional one nobody took is never
+/// named, and stdout (what the agent reads) never carries the notice.
+#[test]
+fn a_new_skill_is_named_once_at_session_start_through_a_running_daemon() {
+    let mut env = crate::daemon_env::DaemonEnv::new("seen");
+    let harbor_dir = env.dir.join("kb-harbor");
+    write_manifest(&harbor_dir, "- skills: skills\n");
+    let skill = |name: &str, mark: &str| {
+        write(
+            &harbor_dir,
+            &format!("skills/{name}/SKILL.md"),
+            &format!("---\nname: {name}\ndescription: The {name} skill.\n{mark}---\n\nUse it.\n"),
+        );
+    };
+    skill("tide-tables", "");
+    write_install_receipt(&env.dir);
+    let config = env.config_path();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  harbor:\n    path: {}\n    provision: true\nembeddings:\n  provider: openai-compatible\n  model: stub-model\n",
+            harbor_dir.display()
+        ),
+    )
+    .unwrap();
+    env.serve();
+    let prompt = || {
+        let mut cmd = crate::common::crystalline_std();
+        env.apply(&mut cmd);
+        let out = cmd
+            .args(["prompt", "system", "--harness", "claude-code"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy_owned(out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        (String::from_utf8_lossy_owned(out.stdout), stderr)
+    };
+    let seen_path = env.state_dir().join("skills-seen.json");
+
+    let (_, first) = prompt();
+    assert!(
+        !first.contains("New skill"),
+        "the first session seeds silently: {first}"
+    );
+    let seen: Value = serde_json::from_slice(&std::fs::read(&seen_path).unwrap()).unwrap();
+    assert_eq!(
+        seen["harnesses"]["claude-code"],
+        json!(["harbor/tide-tables"]),
+        "{seen}"
+    );
+
+    skill("knot-tying", "");
+    skill("storm-charts", "metadata:\n  provision: optional\n");
+    let (out, second) = prompt();
+    let named: Vec<&str> = second.lines().filter(|l| l.contains("New skill")).collect();
+    assert_eq!(named, ["New skill `knot-tying` in `harbor`."], "{second}");
+    assert!(!out.contains("New skill"), "never on stdout: {out}");
+
+    let (_, third) = prompt();
+    assert!(!third.contains("New skill"), "said once: {third}");
+
+    // Taking the optional skill later raises no notice: it was seen.
+    let (ok, out) = env.run(&["provision", "take", "harbor", "skills/storm-charts"]);
+    assert!(ok, "{out}");
+    let (_, fourth) = prompt();
+    assert!(!fourth.contains("New skill"), "{fourth}");
+
+    env.shutdown();
 }

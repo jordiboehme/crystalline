@@ -1,11 +1,11 @@
 //! Engine-level tests for `Engine::provision`: allow persists the decision
 //! into the config file this engine owns and returns a report, and a
-//! read-only instance refuses allow but still answers status. There is no
-//! ctl-level (socket) test harness in this crate yet (`control.rs` has no
-//! dedicated test file - see `tests/domains/configure.rs`'s own note), so this
-//! exercises the engine method directly, one layer below the ctl
-//! `provision` command that just forwards to it and serializes the same
-//! report `Engine::provision` already returns.
+//! read-only instance refuses allow but still answers status. Most tests
+//! exercise the engine method directly, one layer below the ctl `provision`
+//! command that just forwards to it and serializes the same report
+//! `Engine::provision` already returns; the `skill_sightings` command is
+//! also asked through `control::answer_for_test`, the seam the socket's
+//! verbs are driven through.
 //!
 //! Unix only: `install_receipt_path`/`receipt_path`/a harness's artifact
 //! base all resolve from `HOME`/`XDG_STATE_HOME`, so every test here
@@ -2575,5 +2575,203 @@ async fn provisioning_is_not_offered_for_a_virtual_domains_skill_engram() {
         "the skill engram is there"
     );
     assert!(!engine.provisioning_offered(&Scope::Unrestricted).await);
+    sandbox.finish();
+}
+
+/// The `generated.by` of the one skill engram file `name` under `dir`.
+fn generated_by(dir: &Path, name: &str) -> String {
+    let path = dir.join("agent-skills").join(format!("{name}.md"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+    crystalline_core::parse::parse_engram(&text)
+        .unwrap()
+        .frontmatter
+        .generated
+        .expect("a written engram carries its provenance")
+        .by
+}
+
+/// A sighting as the test reads it: name, served, author.
+type Seen = (String, bool, Option<String>);
+
+async fn sightings_of(engine: &Engine, domain: &str) -> Vec<Seen> {
+    engine
+        .skill_sightings()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|s| s.domain == domain)
+        .map(|s| (s.name, s.served, s.author))
+        .collect()
+}
+
+fn seen(name: &str, served: bool, author: Option<&str>) -> Seen {
+    (name.to_string(), served, author.map(str::to_string))
+}
+
+/// Every domain skill of this server is sighted with whether the machine's
+/// own decision selects it: a required folder skill under allow is served,
+/// an optional one nobody took is not, and an optional skill engram nobody
+/// took is not either, named with its author. No built-in is among them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skill_sightings_name_every_domain_skill_with_the_machines_selection() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, Some(Provision::all())).await;
+    write_knot_tying(&engine).await;
+    let author = generated_by(&sandbox.harbor_dir, "knot-tying");
+
+    let all = engine.skill_sightings().await.unwrap();
+    assert!(all.iter().all(|s| s.domain == "harbor"), "{all:?}");
+    assert_eq!(
+        sightings_of(&engine, "harbor").await,
+        vec![
+            seen("knot-tying", false, Some(&author)),
+            seen("storm-charts", false, None),
+            seen("tide-tables", true, None),
+        ]
+    );
+
+    // A take serves the two optional skills.
+    engine
+        .provision(
+            &take("harbor", &["skills/knot-tying", "skills/storm-charts"]),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        sightings_of(&engine, "harbor").await,
+        vec![
+            seen("knot-tying", true, Some(&author)),
+            seen("storm-charts", true, None),
+            seen("tide-tables", true, None),
+        ]
+    );
+    sandbox.finish();
+}
+
+/// A skill engram and a folder skill of one name give one sighting, served
+/// as serving resolves the clash: the decision first, then the engram wins.
+/// The author is the engram's only when the engram is the one served. A
+/// folder skill serving cannot serve (no description) is no sighting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_name_is_sighted_once_as_the_machine_is_served() {
+    use crystalline_core::served_skill::SkillOrigin;
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, Some(Provision::all())).await;
+    // tide-tables: a required folder skill and an optional skill engram.
+    write_skill_engram_file(&sandbox.harbor_dir, "tide-tables", true);
+    write(
+        &sandbox.harbor_dir,
+        "agent-skills/tide-tables.md",
+        &std::fs::read_to_string(sandbox.harbor_dir.join("agent-skills/tide-tables.md"))
+            .unwrap()
+            .replacen(
+                "recorded_at: 2026-12-01\n",
+                "recorded_at: 2026-12-01\ngenerated:\n  by: human:ada\n  at: 2026-12-01T10:00:00+00:00\n",
+                1,
+            ),
+    );
+    // A folder skill serving leaves out: its SKILL.md has no description.
+    write(
+        &sandbox.harbor_dir,
+        "skills/broken-oar/SKILL.md",
+        "---\nname: broken-oar\n---\n\nNo description.\n",
+    );
+    engine.sync(None).await.unwrap();
+    let origin = |skills: Vec<crystalline_core::ServedSkill>, name: &str| {
+        skills
+            .into_iter()
+            .find(|s| s.name == name)
+            .map(|s| matches!(s.origin, SkillOrigin::Engram { .. }))
+    };
+
+    // Allow: the optional engram is left out, so the folder skill is served.
+    assert_eq!(
+        origin(
+            engine.served_skills(&Scope::Unrestricted).await.unwrap(),
+            "tide-tables"
+        ),
+        Some(false)
+    );
+    let sightings = sightings_of(&engine, "harbor").await;
+    assert!(
+        sightings.contains(&seen("tide-tables", true, None)),
+        "{sightings:?}"
+    );
+    assert_eq!(
+        sightings
+            .iter()
+            .filter(|(name, ..)| name == "tide-tables")
+            .count(),
+        1
+    );
+    assert!(
+        !sightings.iter().any(|(name, ..)| name == "broken-oar"),
+        "{sightings:?}"
+    );
+
+    // A take serves the engram, and the sighting carries its author.
+    engine
+        .provision(
+            &take("harbor", &["skills/tide-tables"]),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        origin(
+            engine.served_skills(&Scope::Unrestricted).await.unwrap(),
+            "tide-tables"
+        ),
+        Some(true)
+    );
+    assert!(sightings_of(&engine, "harbor").await.contains(&seen(
+        "tide-tables",
+        true,
+        Some("human:ada")
+    )),);
+    sandbox.finish();
+}
+
+/// An undecided domain sights its skills, none of them served.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undecided_domain_sights_its_skills_unserved() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, None).await;
+    assert_eq!(
+        sightings_of(&engine, "harbor").await,
+        vec![
+            seen("storm-charts", false, None),
+            seen("tide-tables", false, None)
+        ]
+    );
+    sandbox.finish();
+}
+
+/// The control socket answers `skill_sightings` with the engine's listing,
+/// in the shape `client::skill_sightings` reads.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_control_socket_answers_skill_sightings() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = Arc::new(served_harbor(&sandbox, Some(Provision::all())).await);
+    let answer = crystalline_service::control::answer_for_test(
+        engine.clone(),
+        &serde_json::json!({ "v": 1, "cmd": "skill_sightings" }),
+    )
+    .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    let sightings: Vec<crystalline_core::provision::SkillSighting> =
+        serde_json::from_value(answer["data"]["sightings"].clone()).unwrap();
+    assert_eq!(sightings, engine.skill_sightings().await.unwrap());
+    assert!(
+        sightings
+            .iter()
+            .any(|s| s.name == "tide-tables" && s.served && s.author.is_none()),
+        "{sightings:?}"
+    );
     sandbox.finish();
 }

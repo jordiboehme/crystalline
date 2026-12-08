@@ -22,6 +22,7 @@
 pub mod model;
 pub mod receipt;
 pub mod reconcile;
+pub mod seen_skills;
 pub mod select;
 pub(crate) mod translate;
 
@@ -38,6 +39,7 @@ pub use receipt::{
 pub use reconcile::{
     ActionStatus, ArtifactAction, DeferringMcpRunner, McpOutcome, McpRunner, reconcile_harness,
 };
+pub use seen_skills::{SkillSighting, new_skill_notices, seen_skills_path};
 pub use select::{SelectionChange, SelectionOutcome, change_selection};
 pub use translate::{Agent, Command};
 

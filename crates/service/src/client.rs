@@ -3536,6 +3536,19 @@ pub async fn ctl_if_running(cmd: Value) -> anyhow::Result<Option<Value>> {
     Ok(Some(ctl_exchange(conn, cmd).await?))
 }
 
+/// Every domain skill of the running daemon's server with whether this
+/// machine's decision serves it, for the new-skill notice at session start
+/// ([`crystalline_core::provision::new_skill_notices`]). `None` when no
+/// daemon runs or anything goes wrong: the notice then waits for a later
+/// session, and nothing is recorded as seen. Never starts a daemon and
+/// never opens an index here.
+pub async fn skill_sightings() -> Option<Vec<crystalline_core::provision::SkillSighting>> {
+    let data = ctl_if_running(serde_json::json!({ "v": 1, "cmd": "skill_sightings" }))
+        .await
+        .ok()??;
+    serde_json::from_value(data.get("sightings")?.clone()).ok()
+}
+
 /// Send a ctl command the way this process may: outside an app package this
 /// is [`ctl_if_running`], a running daemon's answer or `None`, and the
 /// caller falls back to its local path as before.

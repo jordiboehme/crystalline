@@ -6641,9 +6641,31 @@ fn run_prompt(
         .unwrap_or_default();
     reconcile_notices.extend(session_notices);
 
+    // The new-skill notice: one line per skill that appeared in a domain
+    // this machine's decision serves, once per harness. The listing comes
+    // from a running daemon only (one control round trip, no index opened
+    // here, no skill file read); without one, or on any error, nothing is
+    // said and nothing is recorded as seen, so a later session catches up.
+    // A configuration override or a database flag names another store than
+    // the daemon's, so it skips the notice too.
+    if let Some(kind) = harness
+        .as_deref()
+        .and_then(crystalline_core::harness::HarnessKind::from_id)
+        && config_path.is_none()
+        && db.is_none()
+        && let Some(sightings) =
+            on_runtime_value(crystalline_service::skill_sightings).unwrap_or_default()
+        && let Ok(seen_path) = crystalline_core::provision::seen_skills_path()
+    {
+        reconcile_notices.extend(crystalline_core::provision::new_skill_notices(
+            &seen_path, kind, &sightings,
+        ));
+    }
+
     // Virtual domains have no MANIFEST on disk; their routing bullets come from
-    // the daemon (warm) or a direct store read. The all-file common case never
-    // opens a runtime, so it stays as fast and deterministic as before.
+    // the daemon (warm) or a direct store read. The all-file common case opens
+    // no runtime for them; only the new-skill notice above may have opened
+    // one, for a single control round trip.
     let virtual_routing = if global.domains.values().any(|e| e.is_virtual()) {
         // Owned copies: the future moves onto the runtime worker thread. The
         // raw --config override rides along so it bypasses the daemon just like

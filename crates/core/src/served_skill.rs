@@ -418,7 +418,7 @@ pub fn folder_skills_in(
                 ));
                 continue;
             }
-            match read_folder_skill(domain, &folder, &files) {
+            match read_folder_skill(domain, &folder, &files, FolderBytes::All) {
                 Ok(skill) => {
                     skills.insert(folder, skill);
                 }
@@ -429,6 +429,39 @@ pub fn folder_skills_in(
         }
     }
     (skills.into_values().collect(), notices)
+}
+
+/// The folder skills under `roots` that [`folder_skills_in`] serves, each
+/// carrying its `SKILL.md` alone: the same folders, the same checks (the
+/// name, the limits on the sizes on disk, the frontmatter), but no other
+/// file of a skill is read. For a caller that needs only the names and the
+/// marks, such as the new-skill notice at session start. A skill whose
+/// other files change between this listing and a serving read may still be
+/// left out there.
+pub fn folder_skill_heads_in(domain: &str, roots: &[PathBuf]) -> Vec<ServedSkill> {
+    let mut skills: BTreeMap<String, ServedSkill> = BTreeMap::new();
+    let mut notices = Vec::new();
+    for root in roots {
+        for (folder, files) in skill_folders(root, None, &mut notices) {
+            if skills.contains_key(&folder) {
+                continue;
+            }
+            if let Ok(skill) = read_folder_skill(domain, &folder, &files, FolderBytes::SkillMdOnly)
+            {
+                skills.insert(folder, skill);
+            }
+        }
+    }
+    skills.into_values().collect()
+}
+
+/// Which files of a skill folder [`read_folder_skill`] reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FolderBytes {
+    /// Every file, as serving needs them.
+    All,
+    /// Only `SKILL.md`, enough for the name, the description and the mark.
+    SkillMdOnly,
 }
 
 /// Why a skill of `files` files and `bytes` bytes is over
@@ -453,11 +486,13 @@ pub fn over_skill_limits(files: usize, bytes: u64) -> Option<String> {
 /// One skill folder as a [`ServedSkill`], or why it is not served. The
 /// sizes on disk are checked against [`SKILL_BYTE_LIMIT`] before any file is
 /// read, and the bytes read are checked again. A file that cannot be read is
-/// left out, as the provisioning scan leaves it out.
+/// left out, as the provisioning scan leaves it out. With
+/// [`FolderBytes::SkillMdOnly`] every check runs but only `SKILL.md` is read.
 fn read_folder_skill(
     domain: &str,
     folder: &str,
     files: &[(String, PathBuf)],
+    bytes_read: FolderBytes,
 ) -> Result<ServedSkill, String> {
     if !is_valid_skill_name(folder) {
         return Err(
@@ -481,6 +516,9 @@ fn read_folder_skill(
     let mut served = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
     for (path, source) in files {
+        if bytes_read == FolderBytes::SkillMdOnly && path != SKILL_MD {
+            continue;
+        }
         let Ok(bytes) = std::fs::read(source) else {
             continue;
         };
@@ -927,6 +965,59 @@ mod tests {
                 .iter()
                 .any(|n| n.contains("`good`") && n.contains("already")),
             "{notices:?}"
+        );
+    }
+
+    #[test]
+    fn folder_skill_heads_list_what_serving_serves_reading_only_skill_md() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let entry = domain_with_skills(dir);
+        let skills_dir = dir.join("skills");
+        write(
+            &skills_dir.join("good/SKILL.md"),
+            skill_md("good").as_bytes(),
+        );
+        write(&skills_dir.join("good/notes.md"), b"notes\n");
+        write(
+            &skills_dir.join("picked/SKILL.md"),
+            b"---\nname: picked\ndescription: Reads picked\nmetadata:\n  provision: optional\n---\n\nbody\n",
+        );
+        write(
+            &skills_dir.join("nodesc/SKILL.md"),
+            b"---\nname: nodesc\n---\n\nbody\n",
+        );
+        write(
+            &skills_dir.join("mismatch/SKILL.md"),
+            skill_md("other").as_bytes(),
+        );
+        write(&skills_dir.join("big/SKILL.md"), skill_md("big").as_bytes());
+        for i in 0..SKILL_FILE_LIMIT {
+            write(&skills_dir.join(format!("big/f{i}.txt")), b"x");
+        }
+
+        let roots = skills_roots("eng", &entry);
+        let (served, _) = folder_skills_in("eng", &roots, None);
+        let heads = folder_skill_heads_in("eng", &roots);
+        let named = |skills: &[ServedSkill]| -> Vec<(String, bool)> {
+            skills
+                .iter()
+                .map(|s| (s.name.clone(), s.is_optional()))
+                .collect()
+        };
+        assert_eq!(named(&heads), named(&served));
+        assert_eq!(
+            named(&heads),
+            [("good".to_string(), false), ("picked".to_string(), true)]
+        );
+        let good = heads.iter().find(|s| s.name == "good").unwrap();
+        assert_eq!(
+            good.files
+                .iter()
+                .map(|f| f.path.as_str())
+                .collect::<Vec<_>>(),
+            [SKILL_MD],
+            "no file but SKILL.md is read"
         );
     }
 
