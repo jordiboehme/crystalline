@@ -1891,3 +1891,38 @@ async fn a_split_of_a_skill_engram_is_announced() {
     let md = String::from_utf8(skill.files[0].bytes.clone()).unwrap();
     assert!(!md.contains("Why it is done."), "{md}");
 }
+
+/// A skill's `SKILL.md` carries the address of every engram it links, so a
+/// move of a linked engram moves the skill's digest. The move announces on
+/// the change bus as a moved engram, and the skill watch reads every move
+/// again, so the subscriber is told and its list carries the new digest.
+#[tokio::test]
+async fn a_move_of_a_linked_engram_is_announced_with_the_new_digest() {
+    let (_tmp, engine, _dir, _scratch) = served_fixture(false).await;
+    let mut params = full("One", "one");
+    params.content = Some("## Steps\n\nRead [alpha](../alpha.md) first.".to_string());
+    engine.write_engram(&params).await.unwrap();
+    let digest = |engine: Arc<Engine>| async move {
+        let skill = engine
+            .served_skill(&Scope::Unrestricted, "domain/eng", "one")
+            .await
+            .unwrap()
+            .expect("served");
+        String::from_utf8(skill.files[0].bytes.clone()).unwrap()
+    };
+    let before = digest(engine.clone()).await;
+    assert!(before.contains("crystalline://eng/alpha"), "{before}");
+    Engine::watch_skill_changes(&engine);
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let mut moved = move_to("alpha", "lore/alpha.md", None);
+    moved.permalink = Some("lore/alpha".to_string());
+    engine
+        .move_engram(&moved, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert!(told(&sink, 1).await, "the move is announced");
+    assert_ne!(digest(engine.clone()).await, before);
+}
