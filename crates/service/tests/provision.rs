@@ -1743,6 +1743,64 @@ async fn a_member_made_agent_is_served_its_creators_rows() {
     sandbox.finish();
 }
 
+/// An agent whose creator was removed, and an agent whose own row is gone,
+/// hold no decision, so they are served no domain skill, also where the
+/// machine allows the domain and the creator had decided.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_with_no_creator_or_no_row_is_served_no_domain_skill() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, Some(Provision::all())).await;
+    let (auth, access) = accounts(&sandbox, &engine).await;
+    auth.add_user("cy", "cy", None, Role::Editor, "pw12345678")
+        .await
+        .unwrap();
+    for (name, by) in [("aide", "ada"), ("scout", "cy")] {
+        auth.add_agent(
+            name,
+            None,
+            crystalline_service::rest::AgentLoops::Both,
+            by,
+            "",
+            86_400,
+        )
+        .await
+        .unwrap();
+    }
+    for account in ["ada", "cy"] {
+        access
+            .set_provision_decision(account, "harbor", &Provision::all())
+            .await
+            .unwrap();
+    }
+    for name in ["aide", "scout"] {
+        assert_eq!(
+            domain_skill_names(&engine, &agent(name)).await,
+            names(&["tide-tables"]),
+            "{name} goes by its creator's rows"
+        );
+    }
+
+    auth.remove_user("ada").await.unwrap();
+    auth.remove_agent("scout").await.unwrap();
+    for name in ["aide", "scout"] {
+        assert_eq!(
+            domain_skill_names(&engine, &agent(name)).await,
+            Vec::<String>::new(),
+            "{name}"
+        );
+        assert!(
+            engine
+                .served_skill(&agent(name), "domain/harbor", "tide-tables")
+                .await
+                .unwrap()
+                .is_none(),
+            "{name}"
+        );
+    }
+    sandbox.finish();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn served_skill_refuses_a_skill_the_callers_decision_leaves_out() {
     let _guard = HOME_LOCK.lock().await;
@@ -1825,6 +1883,50 @@ async fn a_subscribed_members_list_follows_their_own_decision() {
 
     engine.announce_skills_changed().await;
     assert_eq!(member.resources(), 1, "nothing moved since");
+    sandbox.finish();
+}
+
+/// A skill engram file that cannot be read leaves the skill out of the list
+/// a subscriber is served, and out of its fingerprint too, so both ways are
+/// announced: when the file stops being readable, and when it can be read
+/// again. The fingerprint opens the file but reads none of its bytes.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_file_that_cannot_be_read_moves_the_fingerprint_both_ways() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, Some(Provision::all())).await;
+    write_skill_engram_file(&sandbox.harbor_dir, "rope-splicing", false);
+    write_skill_assets(&sandbox.harbor_dir, "rope-splicing", 1);
+    engine.sync(None).await.unwrap();
+    let sink = Arc::new(CountingSink::default());
+    let _s = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let file = sandbox.harbor_dir.join("assets/skills/rope-splicing/f0.txt");
+    let serves_it = || async {
+        domain_skill_names(&engine, &Scope::Unrestricted)
+            .await
+            .contains(&"rope-splicing".to_string())
+    };
+    assert!(serves_it().await);
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    engine.announce_skills_changed().await;
+    let unreadable = (sink.resources(), serves_it().await);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        unreadable,
+        (1, false),
+        "the skill left the list, and the subscriber was told"
+    );
+
+    engine.announce_skills_changed().await;
+    assert_eq!(sink.resources(), 2, "it came back, and the subscriber was told");
+    assert!(serves_it().await);
+    engine.announce_skills_changed().await;
+    assert_eq!(sink.resources(), 2, "nothing moved since");
     sandbox.finish();
 }
 
@@ -2575,6 +2677,68 @@ async fn provisioning_is_not_offered_for_a_virtual_domains_skill_engram() {
         "the skill engram is there"
     );
     assert!(!engine.provisioning_offered(&Scope::Unrestricted).await);
+    sandbox.finish();
+}
+
+/// An account row for a virtual domain (no decision can be recorded there,
+/// so it can only come from before the domain turned virtual or from a door
+/// that skips the check) is ignored: the member is served none of that
+/// domain's skill engrams, by the list or by a single read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_row_for_a_virtual_domain_serves_nothing() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let mut cfg = config_with_harbor(&sandbox.harbor_dir);
+    cfg.domains
+        .insert("notes".to_string(), DomainEntry::virtual_domain());
+    let engine = engine_at(&sandbox.config_path, cfg, false).await;
+    engine.sync(None).await.unwrap();
+    engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: "notes".to_string(),
+            title: "Knot tying".to_string(),
+            content: Some("## Steps\n\nTie the knot.".to_string()),
+            folder: Some("agent-skills".to_string()),
+            engram_type: Some("skill".to_string()),
+            tags: vec!["notes".to_string()],
+            status: None,
+            metadata: Some(serde_json::json!({
+                "name": "knot-tying",
+                "description": "Ties knots.",
+                "version": "1.0.0",
+            })),
+            overwrite: false,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    let (_auth, access) = accounts(&sandbox, &engine).await;
+    // The store's own door: the engine refuses this decision.
+    access
+        .set_provision_decision("ada", "notes", &Provision::all())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        domain_skill_names(&engine, &user("ada", false)).await,
+        Vec::<String>::new()
+    );
+    assert!(
+        engine
+            .served_skill(&user("ada", false), "domain/notes", "knot-tying")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        domain_skill_names(&engine, &Scope::Unrestricted).await,
+        Vec::<String>::new(),
+        "the machine, undecided there, is served none of it either"
+    );
     sandbox.finish();
 }
 

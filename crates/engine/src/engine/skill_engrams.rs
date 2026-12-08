@@ -520,6 +520,31 @@ pub(super) fn engram_skill_files<'a>(
     Ok(own)
 }
 
+/// Whether serving could read every file of a skill engram (`own`, from
+/// [`engram_skill_files`]), without reading a byte: each file is opened and
+/// its size taken ([`DomainView::attachment_probe`]), and the sizes on disk
+/// are held to [`over_skill_limits`] as serving holds the bytes it read. A
+/// file that cannot be opened, or one that grew past the limits since the
+/// index took its row, is refused with the reason serving gives. Only an
+/// error that shows while the bytes are read, after an open that worked,
+/// is found out by a read alone.
+pub(super) async fn probe_engram_skill_files(
+    view: &DomainView<'_>,
+    own: &[(&str, &str, u64)],
+) -> std::result::Result<(), String> {
+    let mut total: u64 = 0;
+    for (path, _, _) in own {
+        total += view
+            .attachment_probe(path)
+            .await
+            .map_err(|e| format!("has a file {path} that cannot be read ({e})"))?;
+        if let Some(reason) = over_skill_limits(own.len(), total) {
+            return Err(reason);
+        }
+    }
+    Ok(())
+}
+
 /// What a skill engram's served files carry ([`Engine::engram_skills`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SkillFileBytes {
@@ -528,9 +553,11 @@ pub(crate) enum SkillFileBytes {
     Read,
     /// No bytes, only each file's digest as its attachment row records it
     /// (the generated `SKILL.md` keeps its text): enough for the skill
-    /// list's fingerprint, which goes by the URIs and the digests, and it
-    /// reads no file. A row's digest moves with every change of the file
-    /// the index takes in.
+    /// list's fingerprint, which goes by the URIs and the digests. It reads
+    /// no file, but opens each one and takes its size, so a skill serving
+    /// leaves out because a file cannot be opened or is over the limits is
+    /// left out here too. A row's digest moves with every change of the
+    /// file the index takes in.
     DigestsOnly,
 }
 
@@ -698,9 +725,12 @@ impl Engine {
 
     /// One servable skill engram as it goes over the wire, or why it is not
     /// served. `rows` are the attachments this view lists. With
-    /// [`SkillFileBytes::DigestsOnly`] no file is read: each carries the
-    /// digest and size its row records, so a file that could not be read
-    /// is only found out by a read.
+    /// [`SkillFileBytes::DigestsOnly`] no file is read: each is opened and
+    /// its size taken ([`DomainView::attachment_probe`]), so a file serving
+    /// cannot open, or one that grew past the limits, leaves the skill out
+    /// here as it does there, and each carries the digest its row records.
+    /// Only an error that shows while the bytes are read, after an open
+    /// that worked, is found out by a read alone.
     async fn engram_skill(
         &self,
         view: &DomainView<'_>,
@@ -715,6 +745,9 @@ impl Engine {
         let count = own.len();
         let mut files = Vec::with_capacity(count);
         let mut total: u64 = 0;
+        if bytes == SkillFileBytes::DigestsOnly {
+            probe_engram_skill_files(view, &own).await?;
+        }
         for (path, rel, _) in own {
             if bytes == SkillFileBytes::DigestsOnly {
                 let sha = rows

@@ -295,6 +295,55 @@ impl Engine {
         }
     }
 
+    /// Whether [`Engine::asset_read_in`] would get at the file, without
+    /// reading a byte of it: the same path checks, the same miss, the same
+    /// size ceiling from the file's metadata, and an open of the file (no
+    /// read), so a file that cannot be opened (its permissions, an I/O
+    /// error) fails here as it fails there. Answers the size on disk. A
+    /// virtual domain's file counts by its row (its blob is written with
+    /// it, so reading it is the only way to find it gone), and its size is
+    /// the row's. An error that shows only while the bytes are read, after
+    /// an open that worked, is not seen here.
+    pub(crate) async fn asset_probe_in(
+        &self,
+        home: AssetHome,
+        domain: &str,
+        path: &str,
+    ) -> Result<u64> {
+        validate_attachment_path(path)?;
+        let (domain_id, source) = self.domain_source(domain).await?;
+        match (home, &source) {
+            (AssetHome::Engram | AssetHome::Reflection, ContentSource::File { root }) => {
+                let abs = contained_asset_path(root, &home.on_disk_rel(root, path))?;
+                let io = |e: std::io::Error| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        EngineError::NotFound(home.missing(domain, path))
+                    } else {
+                        EngineError::Io {
+                            path: abs.display().to_string(),
+                            source: e,
+                        }
+                    }
+                };
+                let meta = std::fs::metadata(&abs).map_err(io)?;
+                if meta.len() > crystalline_core::MAX_ATTACHMENT_BYTES {
+                    return Err(EngineError::Invalid(over_cap_error(path, meta.len())));
+                }
+                std::fs::File::open(&abs).map_err(io)?;
+                Ok(meta.len())
+            }
+            (AssetHome::Engram, ContentSource::Virtual) => {
+                let store = self.store.lock().await;
+                let row = store
+                    .get_asset(home.table(), domain_id, path)
+                    .await?
+                    .ok_or_else(|| EngineError::NotFound(home.missing(domain, path)))?;
+                Ok(row.size)
+            }
+            (AssetHome::Reflection, ContentSource::Virtual) => Err(home.no_virtual()),
+        }
+    }
+
     /// Create or replace one file of `home`, returning the row that now
     /// describes it and whether the path held no file before.
     ///

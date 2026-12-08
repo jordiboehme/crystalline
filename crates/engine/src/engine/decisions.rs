@@ -93,6 +93,16 @@ impl Engine {
     /// `entries`, the same snapshot, so a call reads the configuration once
     /// and never weighs one entry against another copy's decision. Any other
     /// holder reads its own store once.
+    ///
+    /// An account's answer covers `entries` only, and never a virtual
+    /// domain: no decision can be recorded there (`set_domain_provision`
+    /// refuses it, and so does a decision on an account), so an account row
+    /// that names one anyway (written before the domain turned virtual, or
+    /// through a door that skips the check) is ignored. A member is then
+    /// never served a virtual domain's skill engrams through a row the
+    /// `provision` tool could not have written. The machine's decision there
+    /// can only be written into `config.yaml` by hand, and it is kept as
+    /// written.
     pub(crate) async fn decisions_among<'a>(
         &self,
         holder: &DecisionHolder,
@@ -103,7 +113,16 @@ impl Engine {
                 .into_iter()
                 .filter_map(|(domain, entry)| Some((domain.clone(), entry.provision.clone()?)))
                 .collect()),
-            other => self.decisions_for(other).await,
+            other => {
+                let decidable: HashSet<&String> = entries
+                    .into_iter()
+                    .filter(|(_, entry)| !entry.is_virtual())
+                    .map(|(domain, _)| domain)
+                    .collect();
+                let mut decisions = self.decisions_for(other).await?;
+                decisions.retain(|domain, _| decidable.contains(domain));
+                Ok(decisions)
+            }
         }
     }
 

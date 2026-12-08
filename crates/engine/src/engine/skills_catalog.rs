@@ -80,13 +80,23 @@
 //!   announced: the auth store has no hook into the engine. A subscriber
 //!   whose access changed is told at the next announce for another reason,
 //!   or when it subscribes again.
+//! - A change of whose decision a reader goes by
+//!   ([`crate::scope::DecisionHolder`]) without a decision written is not
+//!   announced either: an agent's creator disabled, enabled again, made
+//!   admin, demoted or removed, or the agent's own row deleted, while the
+//!   agent listens. The holder is read again at every compute, so the
+//!   listener is told at the next announce for another reason, or when it
+//!   subscribes again.
 //! - The skill watch treats an engram written in a domain that has skill
 //!   engrams as a possible change (a new engram, or a new title, can
 //!   resolve a link a skill shows as written), so every such write costs
 //!   one fingerprint pass per quiet period while somebody listens. The pass
 //!   reads the skill engrams' texts and the attachment rows, never the bytes
-//!   of a skill engram's files: their digests come from the rows. An engram
-//!   written in a domain with no skill engram is not read again.
+//!   of a skill engram's files: their digests come from the rows, and each
+//!   file is only opened and its size taken, so a file serving cannot read
+//!   leaves its skill out of the fingerprint as it leaves it out of the
+//!   list. An engram written in a domain with no skill engram is not read
+//!   again.
 //! - A hand edit of a domain's `provision` in config.yaml takes effect at the
 //!   next daemon start, and nothing announces it: the running engine keeps
 //!   its startup snapshot ahead of the file (`registered_domain_entries`,
@@ -156,12 +166,12 @@ impl Engine {
 
     /// One skill by URI prefix and name, under the same rules as
     /// [`Engine::served_skills`] (the caller's own decision); `None` for an
-    /// unknown, unreadable or unselected one. A built-in is answered without touching a domain, and
-    /// a domain skill reads only its own domain, after the same visibility
-    /// check and the decision: the skill engram texts (the name is in the
-    /// text) but only the files of the one of that name, and only the folder
-    /// of that name, so a single read never scans a whole skills folder, let
-    /// alone every domain.
+    /// unknown, unreadable or unselected one. A built-in is answered without
+    /// touching a domain, and a domain skill reads only its own domain,
+    /// after the same visibility check and the decision: the skill engram
+    /// texts (the name is in the text) but only the files of the one of that
+    /// name, and only the folder of that name, so a single read never scans
+    /// a whole skills folder, let alone every domain.
     pub async fn served_skill(
         &self,
         scope: &Scope,
@@ -578,8 +588,9 @@ impl Engine {
     /// The fingerprint of the skills `reader` is served (the built-ins only
     /// for `None`), or `None` (logged) when they cannot be read. A skill
     /// engram's files count by the digest their attachment rows record, so
-    /// no file of one is read ([`SkillFileBytes::DigestsOnly`]); a folder
-    /// skill is read from its folder, as serving reads it.
+    /// no file of one is read, but each is opened, so one serving cannot
+    /// read leaves its skill out here too ([`SkillFileBytes::DigestsOnly`]);
+    /// a folder skill is read from its folder, as serving reads it.
     async fn skills_fingerprint_of(&self, reader: Option<SkillReader>) -> Option<String> {
         let audience = reader.map_or(SkillAudience::BuiltInsOnly, SkillAudience::Reader);
         // Boxed: every write path that announces would otherwise carry the
@@ -838,7 +849,7 @@ async fn resolved(audience: &SkillAudience) -> Option<SkillReader> {
 
 /// The decision filter: an undecided domain serves none of its skills, a
 /// decided one the skills its decision selects. The decision is the caller's
-/// own ([`Engine::decisions_for`]).
+/// own, read once per call ([`Engine::decisions_among`]).
 fn selected_by(decision: Option<&Provision>, skill: &ServedSkill) -> bool {
     decision.is_some_and(|p| p.selects(&skill.provision_key(), skill.is_optional()))
 }
