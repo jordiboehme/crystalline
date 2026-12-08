@@ -1454,3 +1454,175 @@ async fn a_cross_domain_move_onto_an_existing_skill_folder_is_refused() {
     );
     assert_eq!(listed(&engine, "ops").await, ["assets/skills/n/other.sh"]);
 }
+
+// --- fix round: a folder another skill links into is not taken over -------
+
+/// A skill `x` at `agent-skills/x.md` named `name`, whose body links into
+/// `assets/skills/one/` (a room save renamed it and left the files), with
+/// `assets/skills/one/run.sh` on disk.
+fn stranded_x(dir: &std::path::Path, name: &str) {
+    std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+    std::fs::write(
+        dir.join("agent-skills/x.md"),
+        format!("---\ntype: skill\ntitle: X\npermalink: x\nname: {name}\ndescription: The x skill.\nversion: 1.0.0\nstatus: stable\n---\n\n# X\n\nRun [it](../assets/skills/one/run.sh).\n"),
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("assets/skills/one")).unwrap();
+    std::fs::write(dir.join("assets/skills/one/run.sh"), RUN).unwrap();
+}
+
+#[tokio::test]
+async fn a_rename_does_not_take_over_a_folder_another_skill_links_into() {
+    let (_tmp, engine, dir, _scratch) =
+        fixture_with(None, false, |_, dir| stranded_x(dir, "release-c")).await;
+    engine.write_engram(&full("Y", "y")).await.unwrap();
+    let refused = engine
+        .edit_engram(&set_key("y", "name", "one"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert!(message(&refused).contains("agent-skills/x.md"), "{refused}");
+    assert!(read_file(&dir, "agent-skills/y.md").contains("\nname: y\n"));
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/one/run.sh"]);
+}
+
+#[tokio::test]
+async fn a_new_skill_does_not_take_over_a_folder_another_skill_links_into() {
+    let (_tmp, engine, dir, _scratch) =
+        fixture_with(None, false, |_, dir| stranded_x(dir, "release-c")).await;
+    let refused = engine.write_engram(&full("New", "one")).await.unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert!(message(&refused).contains("agent-skills/x.md"), "{refused}");
+    assert!(!dir.join("agent-skills/new.md").exists());
+}
+
+/// A skill named `one` came in beside `x` (whose name is not even a valid
+/// skill name) through a merge. Deleting `one` keeps the files `x` links.
+#[tokio::test]
+async fn deleting_a_skill_keeps_a_folder_another_skill_links_into() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, false, |_, dir| {
+        stranded_x(dir, "Bad Name");
+        std::fs::write(
+            dir.join("agent-skills/one.md"),
+            "---\ntype: skill\ntitle: One\npermalink: one\nname: one\ndescription: The one skill.\nversion: 1.0.0\nstatus: stable\n---\n\n# One\n\nSteps.\n",
+        )
+        .unwrap();
+    })
+    .await;
+    let receipt = engine.delete_engram(&delete("one")).await.unwrap();
+    assert!(receipt.get("skill_files_deleted").is_none(), "{receipt}");
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/one/run.sh"]);
+    assert!(dir.join("assets/skills/one/run.sh").exists());
+}
+
+/// A rename back onto the skill's own stranded folder brings its new files
+/// along; one that would take the joined folder past the limits is refused.
+#[tokio::test]
+async fn a_rename_back_over_the_skill_limits_is_refused() {
+    let (_tmp, engine, dir, _scratch) =
+        fixture_with(None, false, |_, dir| stranded_x(dir, "release-c")).await;
+    for (path, size) in [
+        ("assets/skills/one/big.txt", 9 * 1024 * 1024),
+        ("assets/skills/release-c/more.txt", 8 * 1024 * 1024),
+    ] {
+        engine
+            .attachment_write("eng", path, vec![0u8; size])
+            .await
+            .unwrap();
+    }
+    let refused = engine
+        .edit_engram(&set_key("x", "name", "one"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    assert!(
+        message(&refused).contains("skill `one` would hold"),
+        "{refused}"
+    );
+    assert!(read_file(&dir, "agent-skills/x.md").contains("\nname: release-c\n"));
+    assert!(dir.join("assets/skills/release-c/more.txt").exists());
+}
+
+/// A write that lands live in an open room renames the skill there, but the
+/// stored text still has the old name, so the files stay and the receipt
+/// says how to move them once the room saved.
+#[tokio::test]
+async fn a_write_that_lands_live_leaves_the_files_and_says_how_to_move_them() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    let sessions = CollabSessions::new(engine.clone());
+    engine.set_collab_sessions(&sessions);
+    let mut joined = sessions.join("eng", "agent-skills/n", None).await.unwrap();
+    let _doc = sync_client(&joined).await;
+
+    let receipt = engine
+        .write_engram(&WriteParams {
+            overwrite: true,
+            content: Some("## Steps\n\nRun [the script](../assets/skills/n/run.sh).".to_string()),
+            ..full("N", "m")
+        })
+        .await
+        .unwrap();
+    assert_eq!(receipt["landed"], "live", "{receipt}");
+    assert!(receipt.get("skill_files_moved").is_none(), "{receipt}");
+    assert_eq!(
+        receipt["skill_notice"],
+        "the files of this skill stay under assets/skills/n/; to move them, set name back to `n` with edit_engram set_frontmatter, then set the new name the same way"
+    );
+    assert_eq!(
+        listed(&engine, "eng").await,
+        ["assets/skills/n/notes.txt", "assets/skills/n/run.sh"]
+    );
+
+    // The room saves the new name; the notice's two steps then move them.
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    // The write's compose is announced to the room first.
+    let mut saved = next_control(&mut joined.rx).await;
+    while matches!(saved, Control::Merged) {
+        saved = next_control(&mut joined.rx).await;
+    }
+    assert!(matches!(saved, Control::Saved { .. }), "{saved:?}");
+    assert!(read_file(&dir, "agent-skills/n.md").contains("\nname: m\n"));
+    engine
+        .edit_engram(&set_key("n", "name", "n"))
+        .await
+        .unwrap();
+    engine
+        .edit_engram(&set_key("n", "name", "m"))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed(&engine, "eng").await,
+        ["assets/skills/m/notes.txt", "assets/skills/m/run.sh"]
+    );
+}
+
+/// A cross-domain move into a domain that takes no writes is refused for
+/// that, ahead of the provisioned-folder refusal.
+#[tokio::test]
+async fn a_cross_domain_move_into_a_read_only_domain_names_that_first() {
+    let (_tmp, engine, dir, _scratch) = fixture_in(None, false, true, |_, _| {}).await;
+    skill_with_files(&engine, "N", "n").await;
+    let ops = dir.parent().unwrap().join("ops");
+    std::fs::write(
+        ops.join("MANIFEST.md"),
+        manifest("ops", Some("- skills: skills"))
+            .replace("status: current", "status: current\nread_only: on"),
+    )
+    .unwrap();
+    let refused = engine
+        .move_engram(
+            &move_to("n", "skills/n.md", Some("ops")),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, EngineError::DomainReadOnly(_)),
+        "{refused:?}"
+    );
+}

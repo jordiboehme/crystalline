@@ -14,7 +14,7 @@
 //! addresses from the index and hands them in.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use indexmap::IndexMap;
 use serde_yaml_ng::{Mapping, Value};
@@ -713,6 +713,23 @@ pub fn links_into_skill_folder(body: &str, engram_path: &str, name: &str) -> boo
     found.get()
 }
 
+/// Every skill folder `body`, the body of the engram at `engram_path`, links
+/// into: `x` for a link to `assets/skills/x/...` in any spelling
+/// [`links_into_skill_folder`] reads. Fenced and inline code do not count.
+pub fn linked_skill_folders(body: &str, engram_path: &str) -> BTreeSet<String> {
+    let found: RefCell<BTreeSet<String>> = RefCell::new(BTreeSet::new());
+    map_body(body, &|link| {
+        if let Link::Path(path) = link
+            && let Target::Asset(asset) = classify(path, engram_path, "")
+            && let Some(name) = skill_name_of_asset(&asset)
+        {
+            found.borrow_mut().insert(name.to_string());
+        }
+        None
+    });
+    found.into_inner()
+}
+
 /// A served `SKILL.md` body adopted as a skill engram named `name`: every
 /// skill-relative link (`scripts/check.sh`, `./references/guide.md`) points
 /// at `assets/skills/<name>/...`. A URL, an absolute path, a path that
@@ -1091,6 +1108,16 @@ mod tests {
         assert_eq!(
             out,
             "[a](ASSETS/skills/new/a.sh) [b](../Assets/skills/new/b.sh) [d](assets/skills/new/d.sh) [e](assets/skills/new/e.sh)"
+        );
+    }
+
+    #[test]
+    fn linked_skill_folders_names_every_folder_a_body_links_into() {
+        let body = "[a](../assets/skills/one/a.sh) [b](assets/skills/two/b.sh) [c](assets/x.png) `[d](assets/skills/three/d.sh)`";
+        let found = linked_skill_folders(body, "agent-skills/x.md");
+        assert_eq!(
+            found.into_iter().collect::<Vec<_>>(),
+            ["one".to_string(), "two".to_string()]
         );
     }
 

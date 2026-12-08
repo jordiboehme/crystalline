@@ -310,10 +310,25 @@ impl Engine {
             ReflectionMode::declared(self.reflection_switch(&dest_domain)),
         )?;
         let cross = dest_domain != p.domain;
+        // A move into another domain writes there too, so it is counted there
+        // for the whole move: a rename of the destination waits for it, and a
+        // destination a rename has paused is waited for first.
+        let _dest_ticket = if cross {
+            Some(self.enter_write(&dest_domain).await?)
+        } else {
+            None
+        };
+        // The source was checked by its write view; a move into another
+        // domain writes there too, so the destination is asked the same way,
+        // inside its ticket and before anything is written at either end.
+        if cross {
+            self.refuse_read_only_domain(&dest_domain, scope).await?;
+        }
         // A skill engram never lands in a folder the destination's MANIFEST
         // provisions (sync would not index it there), in a draft either, so
-        // this stands ahead of the overlay branch. Read only for an engram
-        // the index calls a skill.
+        // this stands ahead of the overlay branch, and after the write
+        // screens of both ends, so a destination that takes no writes says
+        // that first. Read only for an engram the index calls a skill.
         let skill_text = if src.engram_type.trim() == crystalline_core::skill_engram::SKILL_TYPE {
             view.text_at(&src_source, &src).await?
         } else {
@@ -334,20 +349,6 @@ impl Engine {
                 scope,
             )
             .await?;
-        }
-        // A move into another domain writes there too, so it is counted there
-        // for the whole move: a rename of the destination waits for it, and a
-        // destination a rename has paused is waited for first.
-        let _dest_ticket = if cross {
-            Some(self.enter_write(&dest_domain).await?)
-        } else {
-            None
-        };
-        // The source was checked by its write view; a move into another
-        // domain writes there too, so the destination is asked the same way,
-        // inside its ticket and before anything is written at either end.
-        if cross {
-            self.refuse_read_only_domain(&dest_domain, scope).await?;
         }
         let new_permalink = Self::moved_permalink(&src, &dest_rel, p.permalink.as_deref())?;
         let in_place = !cross && dest_rel == src.path;

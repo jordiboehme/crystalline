@@ -707,17 +707,16 @@ impl Engine {
                     // end by
                     // `a_virtual_manifest_replaced_in_its_room_reaches_the_routing_cache`.
                     //
-                    // A rename's files move now: the text in the room links
-                    // into the new folder already, and the room's own save
-                    // never moves them.
-                    self.finish_skill_rename(
-                        &view,
-                        &path,
-                        skill_write.as_ref().map(|(_, prepared)| prepared),
-                        &mut receipt,
-                        change_label(scope),
-                    )
-                    .await;
+                    // A rename's files stay where they are: the stored text
+                    // keeps the old name until the room saves, and that save
+                    // may never come (a conflict, a closed tab). The receipt
+                    // says how to move them, as the room's save notes.
+                    if let Some((_, prepared)) = &skill_write
+                        && let Some((old, _)) = &prepared.rename
+                    {
+                        receipt["skill_notice"] =
+                            json!(super::skill_engrams::unmoved_rename_notice(old));
+                    }
                     return Ok(receipt);
                 }
                 // Somebody typed after the look: the text the token named is

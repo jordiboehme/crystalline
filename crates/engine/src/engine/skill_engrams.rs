@@ -26,15 +26,16 @@
 //! while another skill engram still has the name. A move inside a domain
 //! leaves them alone: the folder follows the name, not the path.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use crystalline_core::provision::skill_folders;
 use crystalline_core::served_skill::{
     contained_skills_root, is_valid_skill_name, over_skill_limits, skills_roots,
 };
 use crystalline_core::skill_engram::{
-    FIRST_SKILL_VERSION, SKILL_TYPE, SkillEngram, SkillVersion, links_into_skill_folder,
-    rewrite_skill_folder_links, skill_asset_dir, skill_name_of_asset, version_hint,
+    FIRST_SKILL_VERSION, SKILL_TYPE, SkillEngram, SkillVersion, linked_skill_folders,
+    links_into_skill_folder, rewrite_skill_folder_links, skill_asset_dir, skill_name_of_asset,
+    version_hint,
 };
 
 use super::attachments::FileOf;
@@ -92,8 +93,12 @@ pub(crate) struct SkillWriteFacts {
     names: BTreeMap<String, String>,
     /// The provisioned folder `rel` lies in, domain-relative.
     provisioned: Option<String>,
-    /// The skill names whose `assets/skills/<name>/` holds files.
-    held: BTreeSet<String>,
+    /// The skill names whose `assets/skills/<name>/` holds files, with how
+    /// many and how many bytes.
+    held: BTreeMap<String, (usize, u64)>,
+    /// The skill folders another skill engram links into: name -> where
+    /// that engram lives. Its files are that engram's, whatever its name.
+    linked: BTreeMap<String, String>,
 }
 
 /// The refusal for a skill engram that would land in `folder`, a folder the
@@ -168,6 +173,18 @@ impl SkillWriteFacts {
                 "version `{version}` is not MAJOR.MINOR.PATCH (three numbers, like 1.0.0)"
             )));
         }
+        // A folder another skill engram links into holds that engram's
+        // files, whatever names say: a room save may have renamed it away.
+        // A new skill or a rename never takes such a folder over.
+        if let Some(name) = new_name
+            && (create || renamed.is_some())
+            && self.held.contains_key(name)
+            && let Some(at) = self.linked.get(name)
+        {
+            return Err(EngineError::Conflict(format!(
+                "assets/skills/{name}/ holds the files of skill engram {at}, which links into it; pick another name"
+            )));
+        }
         let mut prepared = PreparedSkillWrite::untouched(text);
         if let Some((old, new)) = &renamed {
             // The folder a rename moves the files into is named after the
@@ -185,11 +202,23 @@ impl SkillWriteFacts {
             let own_folder = before
                 .as_ref()
                 .is_some_and(|b| links_into_skill_folder(&b.body, &self.rel, new));
-            let takes_over = own_folder || !self.held.contains(old.as_str());
-            if self.held.contains(new) && !takes_over {
-                return Err(EngineError::Conflict(format!(
-                    "assets/skills/{new}/ already holds files that no skill engram owns; delete them or pick another name"
-                )));
+            let takes_over = own_folder || !self.held.contains_key(old.as_str());
+            if let Some((files, bytes)) = self.held.get(new.as_str()) {
+                if !takes_over {
+                    return Err(EngineError::Conflict(format!(
+                        "assets/skills/{new}/ already holds files that no skill engram owns; delete them or pick another name"
+                    )));
+                }
+                // The skill's own files join the folder it takes back, so
+                // the two together meet the skill limits.
+                let (own_files, own_bytes) =
+                    self.held.get(old.as_str()).copied().unwrap_or_default();
+                let (files, bytes) = (files + own_files, bytes + own_bytes);
+                if let Some(reason) = over_skill_limits(files, bytes) {
+                    return Err(EngineError::Invalid(format!(
+                        "skill `{new}` would hold {files} files and {bytes} bytes: {reason}"
+                    )));
+                }
             }
             if let Some(parts) = crystalline_core::frontmatter::split_frontmatter(&prepared.text) {
                 let body = rewrite_skill_folder_links(parts.body, &self.rel, old, new);
@@ -253,10 +282,16 @@ pub(crate) fn note_skill_write(
             ),
         });
     } else if let Some(old) = &prepared.unmoved_rename {
-        receipt["skill_notice"] = json!(format!(
-            "the files of this skill stay under assets/skills/{old}/; to move them, set name back to `{old}` with edit_engram set_frontmatter, then set the new name the same way"
-        ));
+        receipt["skill_notice"] = json!(unmoved_rename_notice(old));
     }
+}
+
+/// What a rename that left the skill's files under `assets/skills/<old>/`
+/// tells the writer: how to move them.
+pub(crate) fn unmoved_rename_notice(old: &str) -> String {
+    format!(
+        "the files of this skill stay under assets/skills/{old}/; to move them, set name back to `{old}` with edit_engram set_frontmatter, then set the new name the same way"
+    )
 }
 
 impl Engine {
@@ -268,25 +303,62 @@ impl Engine {
         &self,
         view: &DomainView<'_>,
     ) -> Result<Vec<(EngramDescriptor, SkillEngram)>> {
+        Ok(self
+            .skill_typed_texts_in(view)
+            .await?
+            .into_iter()
+            .filter_map(|(desc, text)| {
+                SkillEngram::from_source(&desc.path, &text).map(|skill| (desc, skill))
+            })
+            .collect())
+    }
+
+    /// Every engram this view shows whose index row says `type: skill`, with
+    /// its text as this view reads it, whether or not that text still reads
+    /// as a skill engram.
+    async fn skill_typed_texts_in(
+        &self,
+        view: &DomainView<'_>,
+    ) -> Result<Vec<(EngramDescriptor, String)>> {
         let domain = view.domain();
         let source = self.content_source(domain)?;
         let base = self
             .reader()
             .list_engrams(domain, None, Some(SKILL_TYPE))
             .await?;
-        let mut skills = Vec::new();
+        let mut texts = Vec::new();
         for desc in view.list_over(base).await? {
             if desc.engram_type.trim() != SKILL_TYPE {
                 continue;
             }
-            let Some(text) = view.text_at(&source, &desc).await? else {
-                continue;
-            };
-            if let Some(skill) = SkillEngram::from_source(&desc.path, &text) {
-                skills.push((desc, skill));
+            if let Some(text) = view.text_at(&source, &desc).await? {
+                texts.push((desc, text));
             }
         }
-        Ok(skills)
+        Ok(texts)
+    }
+
+    /// The skill folders the skill-typed engrams this view shows link into,
+    /// except the engram at `except_path`: folder name -> where the first
+    /// such engram lives. Read from each body as written, so an engram whose
+    /// name is missing or not valid, or a text that does not read as a skill
+    /// any more, still keeps the folder it links.
+    pub(crate) async fn skill_folder_linkers(
+        &self,
+        view: &DomainView<'_>,
+        except_path: &str,
+    ) -> Result<BTreeMap<String, String>> {
+        let mut linked = BTreeMap::new();
+        for (desc, text) in self.skill_typed_texts_in(view).await? {
+            if desc.path == except_path {
+                continue;
+            }
+            let body = parse_engram(&text).map_or(text, |engram| engram.body);
+            for name in linked_skill_folders(&body, &desc.path) {
+                linked.entry(name).or_insert_with(|| desc.path.clone());
+            }
+        }
+        Ok(linked)
     }
 
     /// Every skill name this view shows in the domain except the engram at
@@ -385,12 +457,14 @@ impl Engine {
             return Ok(facts);
         }
         facts.names = self.skill_names_besides(view, rel, scope).await?;
-        facts.held = view
-            .attachments()
-            .await?
-            .iter()
-            .filter_map(|row| skill_name_of_asset(&row.path).map(str::to_string))
-            .collect();
+        for row in view.attachments().await? {
+            if let Some(name) = skill_name_of_asset(&row.path) {
+                let held = facts.held.entry(name.to_string()).or_default();
+                held.0 += 1;
+                held.1 += row.size;
+            }
+        }
+        facts.linked = self.skill_folder_linkers(view, rel).await?;
         Ok(facts)
     }
 
@@ -614,7 +688,8 @@ impl Engine {
     /// After the delete of a skill engram whose text was `deleted_text` at
     /// `deleted_path`: delete every file `view` shows under its
     /// `assets/skills/<name>/`, unless another skill `view` shows still has
-    /// the name ([`Engine::skill_names_besides`]). `None` when the text is
+    /// the name ([`Engine::skill_names_besides`]) or another skill engram
+    /// links into the folder ([`Engine::skill_folder_linkers`]). `None` when the text is
     /// not a named skill or the name is still held. In review mode each
     /// deletion is a tombstone in the author's draft. No file tells the
     /// skill list subscribers; the caller does that once.
@@ -636,6 +711,10 @@ impl Engine {
             .skill_names_besides(view, deleted_path, scope)
             .await?
             .contains_key(&name)
+            || self
+                .skill_folder_linkers(view, deleted_path)
+                .await?
+                .contains_key(&name)
         {
             return Ok(None);
         }
@@ -752,11 +831,16 @@ impl Engine {
                 }
             }
             Ok(None) => {}
-            Err(e) => SkillFiles {
-                left: vec![(desc.path.clone(), e.to_string())],
-                ..SkillFiles::default()
+            Err(e) => {
+                let dir = SkillEngram::from_source(&desc.path, text)
+                    .and_then(|skill| present(skill.name.as_ref()).map(skill_asset_dir))
+                    .unwrap_or_else(|| desc.path.clone());
+                SkillFiles {
+                    left: vec![(dir, e.to_string())],
+                    ..SkillFiles::default()
+                }
+                .note(receipt)
             }
-            .note(receipt),
         }
         // The skill list lost an entry, whether or not a file went.
         self.announce_skills_changed().await;
@@ -841,7 +925,7 @@ mod tests {
             .replace("version: 1.0.0", "version: 1.1")
             .replace("name: one", "name: release-c");
         let mut facts = facts();
-        facts.held.insert("release-c".to_string());
+        facts.held.insert("release-c".to_string(), (1, 1));
         let prepared = facts
             .prepare(Some(SKILL), typed.clone(), SkillRules::Room)
             .unwrap();
@@ -885,8 +969,8 @@ mod tests {
         );
 
         let mut held = facts();
-        held.held.insert("one".to_string());
-        held.held.insert("two".to_string());
+        held.held.insert("one".to_string(), (1, 1));
+        held.held.insert("two".to_string(), (1, 1));
         let refused = held
             .prepare(Some(SKILL), renamed, SkillRules::Write)
             .unwrap_err();
@@ -905,14 +989,14 @@ mod tests {
         // return to its own folder, files in `two` or not.
         let back = SKILL.replace("name: one", "name: two");
         let mut stranded = facts();
-        stranded.held.insert("one".to_string());
-        stranded.held.insert("two".to_string());
+        stranded.held.insert("one".to_string(), (1, 1));
+        stranded.held.insert("two".to_string(), (1, 1));
         stranded
             .prepare(Some(&back), SKILL.to_string(), SkillRules::Write)
             .unwrap();
         // A skill with no files under its name takes an unowned folder over.
         let mut empty = facts();
-        empty.held.insert("two".to_string());
+        empty.held.insert("two".to_string(), (1, 1));
         let prepared = empty
             .prepare(Some(SKILL), renamed, SkillRules::Write)
             .unwrap();
