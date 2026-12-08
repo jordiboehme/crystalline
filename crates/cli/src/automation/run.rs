@@ -252,7 +252,7 @@ pub(super) async fn run_one(
     let renewing = !matches!(ended, Ended::LeaseLost(_));
 
     let summary = last.as_deref().and_then(parse_run_summary);
-    let (outcome, text) = judge(&ended, summary.as_ref(), args.max_items, session);
+    let (outcome, text, failure_kind) = judge(&ended, summary.as_ref(), args.max_items, session);
     let done = summary.as_ref().map_or(0, |s| s.done);
     let share_it = !args.no_share && matches!(ended, Ended::Exited(_));
 
@@ -273,12 +273,15 @@ pub(super) async fn run_one(
             Some(_) => format!("{RUN_NOT_SHARED}\n\n{text}"),
             None => text.clone(),
         };
-        let report = json!({
+        let mut report = json!({
             "started_at": started.rfc3339(),
             "outcome": outcome,
             "done": done,
             "summary": recorded_summary,
         });
+        if let Some(kind) = failure_kind {
+            report["failure_kind"] = json!(kind);
+        }
         (
             share,
             share_error,
@@ -566,14 +569,18 @@ where
 /// looked and found nothing to do, so its run is `done` and what was due
 /// is left for a person. A failed run whose session ended in success and
 /// whose agent wrote without a summary is the deterministic kind: its text
-/// starts with [`NO_SUMMARY_AFTER_WRITES`], and two of them on the same
-/// items hold the loop. Every other failure is transient.
+/// starts with [`NO_SUMMARY_AFTER_WRITES`]. So is a run whose agent wrote
+/// and then reached its turn limit, whatever its exit code: its text starts
+/// with [`MAX_TURNS_AFTER_WRITES`]. Two deterministic runs on the same items
+/// hold the loop. Every other failure is transient. The third value is the
+/// failure kind the run is recorded with, `None` for a run that did not
+/// fail.
 pub(super) fn judge(
     ended: &Ended,
     summary: Option<&RunSummary>,
     max_items: u32,
     session: Session,
-) -> (RunOutcome, String) {
+) -> (RunOutcome, String, Option<FailureKind>) {
     let counts = summary.map(|s| {
         let mut text = format!(
             "Done: {}. Left for a person: {}. Errors: {}.",
@@ -593,6 +600,7 @@ pub(super) fn judge(
         Ended::LeaseLost(_) => Some("Another run took the lease.".to_string()),
         Ended::Broken(e) => Some(format!("The agent could not run: {e}")),
     };
+    let transient = |text: String| (RunOutcome::Failed, text, Some(FailureKind::Transient));
     match (why, summary, counts) {
         (None, Some(s), Some(text)) => {
             let outcome = if s.done >= u64::from(max_items) {
@@ -600,25 +608,39 @@ pub(super) fn judge(
             } else {
                 RunOutcome::Done
             };
-            (outcome, text)
+            (outcome, text, None)
         }
-        (None, _, _) if !session.succeeded => (
-            RunOutcome::Failed,
+        // The turn limit cuts the same work at the same place on every try.
+        (why, _, counts)
+            if session.max_turns && session.wrote && matches!(ended, Ended::Exited(_)) =>
+        {
+            let mut text = MAX_TURNS_AFTER_WRITES.to_string();
+            for part in [why, counts].into_iter().flatten() {
+                text.push_str("\n\n");
+                text.push_str(&part);
+            }
+            (RunOutcome::Failed, text, Some(FailureKind::Deterministic))
+        }
+        (None, _, _) if !session.succeeded => transient(
             "The agent ended without a summary block, and its session did not end in success."
                 .to_string(),
         ),
-        (None, _, _) if session.wrote => (RunOutcome::Failed, NO_SUMMARY_AFTER_WRITES.to_string()),
-        (None, _, _) if !session.read_queue => (
+        (None, _, _) if session.wrote => (
             RunOutcome::Failed,
+            NO_SUMMARY_AFTER_WRITES.to_string(),
+            Some(FailureKind::Deterministic),
+        ),
+        (None, _, _) if !session.read_queue => transient(
             "The agent ended without a summary block and never read its queue.".to_string(),
         ),
         (None, _, _) => (
             RunOutcome::Done,
             "The agent read its queue, wrote nothing and ended without a summary block, so it found nothing to do."
                 .to_string(),
+            None,
         ),
-        (Some(why), _, Some(text)) => (RunOutcome::Failed, format!("{why}\n\n{text}")),
-        (Some(why), _, None) => (RunOutcome::Failed, why),
+        (Some(why), _, Some(text)) => transient(format!("{why}\n\n{text}")),
+        (Some(why), _, None) => transient(why),
     }
 }
 
@@ -708,6 +730,7 @@ impl Lease<'_> {
             "outcome": RunOutcome::Failed,
             "done": 0,
             "summary": format!("The run could not start: {e:#}"),
+            "failure_kind": FailureKind::Transient,
         });
         if let Err(record) = self.record(&report, stop).await {
             eprintln!("Recording the failed run failed too: {record:#}");
@@ -812,6 +835,8 @@ pub(super) struct Scan {
     wrote: bool,
     /// The session's `result` event said success.
     succeeded: bool,
+    /// The session's `result` event said the agent reached its turn limit.
+    max_turns: bool,
     /// The Crystalline tools the agent called, without their prefix.
     called: std::collections::BTreeSet<String>,
 }
@@ -825,6 +850,8 @@ pub(super) struct Session {
     wrote: bool,
     /// The agent called its loop's queue tool ([`queue_tool`]).
     read_queue: bool,
+    /// The session ended at its turn limit (`error_max_turns`).
+    max_turns: bool,
 }
 
 /// The Crystalline tool that hands the `lp` loop its queue.
@@ -862,6 +889,7 @@ impl Scan {
         match event["type"].as_str() {
             Some("result") => {
                 self.succeeded = event["subtype"] == "success" && event["is_error"] == false;
+                self.max_turns = event["subtype"] == "error_max_turns";
                 if let Some(text) = event["result"].as_str() {
                     self.result = Some(text.to_string());
                 }
@@ -905,6 +933,7 @@ impl Scan {
             succeeded: self.succeeded,
             wrote: self.wrote,
             read_queue: self.called.contains(queue_tool(lp)),
+            max_turns: self.max_turns,
         }
     }
 
@@ -1239,6 +1268,7 @@ mod tests {
             succeeded: true,
             wrote,
             read_queue,
+            max_turns: false,
         }
     }
 
@@ -1246,7 +1276,7 @@ mod tests {
     fn the_outcome_follows_the_exit_the_summary_and_the_cap() {
         let ok = Ended::Exited(Some(0));
         let wrote = session(true, true);
-        let (o, text) = judge(&ok, Some(&summary(3)), 20, wrote);
+        let (o, text, _) = judge(&ok, Some(&summary(3)), 20, wrote);
         assert_eq!(o, RunOutcome::Done);
         assert_eq!(
             text,
@@ -1256,7 +1286,7 @@ mod tests {
             judge(&ok, Some(&summary(20)), 20, wrote).0,
             RunOutcome::StoppedAtCap
         );
-        let (o, text) = judge(&Ended::Exited(Some(3)), Some(&summary(1)), 20, wrote);
+        let (o, text, _) = judge(&Ended::Exited(Some(3)), Some(&summary(1)), 20, wrote);
         assert_eq!(o, RunOutcome::Failed);
         assert!(text.starts_with("The agent exited with code 3."), "{text}");
         assert_eq!(
@@ -1277,12 +1307,12 @@ mod tests {
     #[test]
     fn no_summary_is_done_only_when_the_agent_read_its_queue_and_wrote_nothing() {
         let ok = Ended::Exited(Some(0));
-        let (o, text) = judge(&ok, None, 20, session(false, true));
+        let (o, text, _) = judge(&ok, None, 20, session(false, true));
         assert_eq!(o, RunOutcome::Done);
         assert!(text.contains("without a summary block"), "{text}");
         assert!(text.contains("wrote nothing"), "{text}");
 
-        let (o, text) = judge(&ok, None, 20, session(false, false));
+        let (o, text, _) = judge(&ok, None, 20, session(false, false));
         assert_eq!(o, RunOutcome::Failed, "never read its queue");
         assert!(text.contains("never read its queue"), "{text}");
         assert!(
@@ -1291,7 +1321,7 @@ mod tests {
         );
 
         for read_queue in [false, true] {
-            let (o, text) = judge(&ok, None, 20, session(true, read_queue));
+            let (o, text, _) = judge(&ok, None, 20, session(true, read_queue));
             assert_eq!(o, RunOutcome::Failed);
             assert!(
                 text.starts_with(NO_SUMMARY_AFTER_WRITES),
@@ -1307,8 +1337,9 @@ mod tests {
             succeeded: false,
             wrote: false,
             read_queue: true,
+            max_turns: false,
         };
-        let (o, text) = judge(&ok, None, 20, broke);
+        let (o, text, _) = judge(&ok, None, 20, broke);
         assert_eq!(o, RunOutcome::Failed);
         assert!(
             !text.starts_with(NO_SUMMARY_AFTER_WRITES),
@@ -1327,11 +1358,18 @@ mod tests {
             succeeded: false,
             wrote: true,
             read_queue: true,
+            max_turns: false,
         };
         let deterministic = |ended: &Ended, s: Session| {
-            let (o, text) = judge(ended, None, 20, s);
+            let (o, text, kind) = judge(ended, None, 20, s);
             assert_eq!(o, RunOutcome::Failed);
-            text.starts_with(NO_SUMMARY_AFTER_WRITES)
+            assert_eq!(
+                text.starts_with(NO_SUMMARY_AFTER_WRITES),
+                kind == Some(FailureKind::Deterministic),
+                "{text}"
+            );
+            assert!(kind.is_some(), "a failed run names its kind");
+            kind == Some(FailureKind::Deterministic)
         };
         assert!(deterministic(&Ended::Exited(Some(0)), wrote));
         assert!(!deterministic(&Ended::Exited(Some(0)), broke));
@@ -1347,6 +1385,42 @@ mod tests {
         {
             assert!(!deterministic(ended, wrote), "case {i}");
         }
+    }
+
+    /// An agent that wrote and then reached its turn limit fails the same
+    /// way on every try: deterministic, whatever its exit code. One that
+    /// reached the limit without writing is transient, and a run that did
+    /// not fail has no kind.
+    #[test]
+    fn the_turn_limit_after_writes_is_deterministic() {
+        let at_limit = |wrote: bool| Session {
+            succeeded: false,
+            wrote,
+            read_queue: true,
+            max_turns: true,
+        };
+        for ended in [Ended::Exited(Some(0)), Ended::Exited(Some(1))] {
+            let (o, text, kind) = judge(&ended, None, 20, at_limit(true));
+            assert_eq!(o, RunOutcome::Failed);
+            assert_eq!(kind, Some(FailureKind::Deterministic), "{text}");
+            assert!(text.starts_with(MAX_TURNS_AFTER_WRITES), "{text}");
+            let (_, _, kind) = judge(&ended, None, 20, at_limit(false));
+            assert_eq!(kind, Some(FailureKind::Transient));
+        }
+        let (_, _, kind) = judge(&Ended::Stopped, None, 20, at_limit(true));
+        assert_eq!(kind, Some(FailureKind::Transient), "a stop is no limit");
+        let (o, _, kind) = judge(
+            &Ended::Exited(Some(0)),
+            Some(&summary(1)),
+            20,
+            session(true, true),
+        );
+        assert_eq!((o, kind), (RunOutcome::Done, None));
+
+        let mut scan = Scan::default();
+        scan.read(r#"{"type":"result","subtype":"error_max_turns","is_error":true}"#);
+        let s = scan.session(Loop::Evolve);
+        assert!(s.max_turns && !s.succeeded);
     }
 
     #[test]
@@ -1489,7 +1563,7 @@ mod tests {
             (Ended::Exited(Some(3)), Some(summary(1))),
             (Ended::Stopped, Some(summary(1))),
         ] {
-            let (outcome, _) = judge(&ended, summary.as_ref(), 20, session(true, true));
+            let (outcome, _, _) = judge(&ended, summary.as_ref(), 20, session(true, true));
             assert_eq!(exit_code(outcome), 2);
         }
         assert_eq!(exit_code(RunOutcome::Done), 0);

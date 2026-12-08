@@ -6,7 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use crystalline_core::automation::{
-    HELD_AFTER_FAILURES_REASON, Loop, NO_SUMMARY_AFTER_WRITES, RunOutcome, RunReport,
+    FailureKind, HELD_AFTER_FAILURES_REASON, Loop, NO_SUMMARY_AFTER_WRITES, RunOutcome, RunReport,
 };
 use crystalline_core::config::{GitHubConfig, GlobalConfig};
 use crystalline_core::time::{self, OffsetStamp};
@@ -129,6 +129,7 @@ fn report(outcome: RunOutcome, done: u64, summary: &str) -> RunReport {
         outcome,
         done,
         summary: summary.to_string(),
+        failure_kind: None,
     }
 }
 
@@ -1787,8 +1788,8 @@ async fn an_agent_takes_at_most_thirty_leases_in_ten_minutes() {
 /// The status reason while the hold lasts.
 const HELD: &str = HELD_AFTER_FAILURES_REASON;
 
-/// Record a run on `eng` at `now` that failed with `summary`.
-async fn record_failed(fx: &Fx, now: OffsetStamp, summary: &str) {
+/// Record a run on `eng` at `now` that failed with `summary` and `kind`.
+async fn record_failed_as(fx: &Fx, now: OffsetStamp, summary: &str, kind: Option<FailureKind>) {
     fx.engine.set_automation_now(Some(now));
     let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
     record(
@@ -1796,15 +1797,64 @@ async fn record_failed(fx: &Fx, now: OffsetStamp, summary: &str) {
         Loop::Reflect,
         "eng",
         &token,
-        report(RunOutcome::Failed, 0, summary),
+        RunReport {
+            failure_kind: kind,
+            ..report(RunOutcome::Failed, 0, summary)
+        },
     )
     .await;
+}
+
+/// Record a run on `eng` at `now` that failed the transient way with
+/// `summary`.
+async fn record_failed(fx: &Fx, now: OffsetStamp, summary: &str) {
+    record_failed_as(fx, now, summary, Some(FailureKind::Transient)).await;
 }
 
 /// Record a run on `eng` at `now` that failed the deterministic way: the
 /// agent's session ended in success, and it wrote without a summary.
 async fn failed_at(fx: &Fx, now: OffsetStamp) {
-    record_failed(fx, now, NO_SUMMARY_AFTER_WRITES).await;
+    record_failed_as(
+        fx,
+        now,
+        NO_SUMMARY_AFTER_WRITES,
+        Some(FailureKind::Deterministic),
+    )
+    .await;
+}
+
+/// The hold reads the failure kind a run was recorded with, never its
+/// summary: two runs whose summary reads like the deterministic marker but
+/// that were recorded transient, or with no kind at all, hold nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_hold_trusts_the_failure_kind_and_not_the_summary() {
+    for kind in [None, Some(FailureKind::Transient)] {
+        let fx = reflecting().await;
+        open_thread(&fx, "aaaa1111", "Still true?").await;
+        record_failed_as(&fx, start(), NO_SUMMARY_AFTER_WRITES, kind).await;
+        let second = start() + time::seconds(360);
+        record_failed_as(&fx, second, NO_SUMMARY_AFTER_WRITES, kind).await;
+        fx.engine
+            .set_automation_now(Some(second + time::seconds(601)));
+        let s = status(&fx.engine, Loop::Reflect).await;
+        assert_eq!(s["due"], true, "{kind:?}: {s}");
+        assert_eq!(s["reason"], Value::Null, "{kind:?}: {s}");
+    }
+    // A kind sent with an outcome that is not failed is not kept.
+    let fx = reflecting().await;
+    let token = take(&fx.engine, Loop::Reflect, "eng", "cli").await;
+    let answer = record(
+        &fx.engine,
+        Loop::Reflect,
+        "eng",
+        &token,
+        RunReport {
+            failure_kind: Some(FailureKind::Deterministic),
+            ..report(RunOutcome::Done, 1, "Done: 1.")
+        },
+    )
+    .await;
+    assert_eq!(answer["run"]["failure_kind"], Value::Null, "{answer}");
 }
 
 /// The status of `lp` on `eng` with `force`, as `run --force` asks for it.

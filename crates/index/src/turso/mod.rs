@@ -1277,6 +1277,7 @@ fn automation_run_of(r: &Row) -> Result<AutomationRun> {
             Some(text) => serde_json::from_str(&text)?,
             None => Vec::new(),
         },
+        failure_kind: cell_text(r, 12),
     })
 }
 
@@ -3546,7 +3547,7 @@ impl ReadStore for TursoStore {
         let rows = query_all(
             &self.conn,
             "SELECT started_at, ended_at, runner, account, outcome, done, \"left\", \
-             judgment_waiting, summary, pr_url, left_items, due_at_start FROM automation_run \
+             judgment_waiting, summary, pr_url, left_items, due_at_start, failure_kind FROM automation_run \
              WHERE domain_id=?1 AND loop_kind=?2 ORDER BY id DESC LIMIT ?3",
             vec![
                 Value::Integer(domain.0),
@@ -5147,8 +5148,8 @@ impl Store for TursoStore {
             .execute(
                 "INSERT INTO automation_run(domain_id, loop_kind, started_at, ended_at, runner, \
                  account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items, \
-                 due_at_start) \
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 due_at_start, failure_kind) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 vec![
                     Value::Integer(domain.0),
                     Value::Text(loop_kind.to_string()),
@@ -5164,6 +5165,7 @@ impl Store for TursoStore {
                     opt_text(&run.pr_url),
                     Value::Text(left_items),
                     Value::Text(due_at_start),
+                    opt_text(&run.failure_kind),
                 ],
             )
             .await?;

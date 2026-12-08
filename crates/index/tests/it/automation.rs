@@ -285,6 +285,8 @@ fn run(n: usize) -> AutomationRun {
                 version: "v2".to_string(),
             },
         ],
+        // Read back as written, and absent on the odd runs.
+        failure_kind: n.is_multiple_of(2).then(|| "deterministic".to_string()),
     }
 }
 
