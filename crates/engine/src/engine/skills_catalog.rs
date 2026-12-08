@@ -191,7 +191,8 @@ impl Engine {
     /// read is logged and left as it was, so it is compared again next time.
     ///
     /// Called at the end of a sync, of a domain removal and of a provisioning
-    /// decision. Part 2 calls it after a skill engram write, Part 3 after a
+    /// decision. Part 2 calls it after a skill engram write and after a skill
+    /// file upload or delete under `assets/skills/`, Part 3 after a
     /// decision change in the auth store. See the module doc for what it
     /// does not see.
     pub async fn announce_skills_changed(&self) {

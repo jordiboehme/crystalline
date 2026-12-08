@@ -72,6 +72,9 @@ impl Engine {
             if draft {
                 receipt["draft"] = json!(true);
             }
+            if let Some(hint) = self.skill_file_hint(&view, &path).await {
+                receipt["skill_hint"] = json!(hint);
+            }
             return Ok(receipt);
         }
         let (desc, source) = match view.resolve(&p.identifier).await {

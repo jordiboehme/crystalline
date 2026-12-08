@@ -122,7 +122,9 @@ impl Engine {
     /// The receipt is `{domain, path, mime, size, sha256, created}` with
     /// `draft: true` when the file landed in an overlay, and
     /// `unchanged: true` when the path already showed exactly these bytes
-    /// and nothing was written.
+    /// and nothing was written. A changed file under `assets/skills/<name>/`
+    /// whose skill engram exists adds `skill_hint`, naming the version to
+    /// raise.
     pub async fn upload_attachment(
         &self,
         p: &WriteParams,
@@ -168,6 +170,11 @@ impl Engine {
         }
         if written.unchanged {
             receipt["unchanged"] = json!(true);
+        } else if crystalline_core::skill_engram::skill_name_of_asset(&written.row.path).is_some() {
+            let view = DomainView::for_write_joined(self, &p.domain, scope, join).await?;
+            if let Some(hint) = self.skill_file_hint(&view, &written.row.path).await {
+                receipt["skill_hint"] = json!(hint);
+            }
         }
         Ok(receipt)
     }

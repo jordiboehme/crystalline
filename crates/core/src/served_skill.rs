@@ -439,12 +439,12 @@ pub fn folder_skills_in(
 pub fn over_skill_limits(files: usize, bytes: u64) -> Option<String> {
     if files > SKILL_FILE_LIMIT {
         return Some(format!(
-            "has {files} files, more than the {SKILL_FILE_LIMIT} a skill may carry"
+            "has {files} files, more than the {SKILL_FILE_LIMIT} files a skill may carry"
         ));
     }
     if bytes > SKILL_BYTE_LIMIT {
         return Some(format!(
-            "holds more than the {SKILL_BYTE_LIMIT} bytes a skill may carry"
+            "holds more than the 16 MiB ({SKILL_BYTE_LIMIT} bytes) a skill may carry"
         ));
     }
     None
@@ -1026,9 +1026,10 @@ mod tests {
     fn the_skill_limits_are_512_files_and_16_mib() {
         assert_eq!(over_skill_limits(512, 16 * 1024 * 1024), None);
         let files = over_skill_limits(513, 0).expect("over the file limit");
-        assert!(files.contains("512"), "{files}");
+        assert!(files.contains("512 files"), "{files}");
         let bytes = over_skill_limits(1, 16 * 1024 * 1024 + 1).expect("over the byte limit");
         assert!(bytes.contains(&SKILL_BYTE_LIMIT.to_string()), "{bytes}");
+        assert!(bytes.contains("16 MiB"), "{bytes}");
     }
 
     #[test]

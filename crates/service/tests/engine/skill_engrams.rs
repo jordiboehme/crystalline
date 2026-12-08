@@ -15,7 +15,7 @@ use crystalline_core::skill_engram::SkillEngram;
 use crystalline_index::TursoStore;
 use crystalline_service::collab::control::{self, Control};
 use crystalline_service::collab::session::{CollabSessions, Joined};
-use crystalline_service::params::{EditParams, ReadParams, SaveParams, WriteParams};
+use crystalline_service::params::{DeleteParams, EditParams, ReadParams, SaveParams, WriteParams};
 use crystalline_service::{Engine, EngineError, Scope};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
@@ -691,4 +691,223 @@ async fn a_room_save_only_notes_and_never_refuses_a_half_typed_version() {
     assert_eq!(landed, typed, "the room's text lands as typed");
     assert!(dir.join("assets/skills/one/run.sh").exists());
     assert!(!dir.join("assets/skills/release-c").exists());
+}
+
+// --- skill files: the limits and the version hint ------------------------
+
+/// A text `write_engram` upload of `path` holding `content`.
+fn upload(path: &str, content: &str, overwrite: bool) -> WriteParams {
+    WriteParams {
+        path: Some(path.to_string()),
+        base64: None,
+        domain: "eng".to_string(),
+        title: String::new(),
+        content: Some(content.to_string()),
+        folder: None,
+        engram_type: None,
+        tags: Vec::new(),
+        status: None,
+        metadata: None,
+        overwrite,
+        share_link: None,
+        model: None,
+        expected_checksum: None,
+    }
+}
+
+/// Upload `count` small files into `assets/skills/<name>/` as `scope`.
+async fn upload_many(engine: &Engine, name: &str, count: usize, scope: &Scope) {
+    for i in 0..count {
+        engine
+            .upload_attachment(
+                &upload(&format!("assets/skills/{name}/f{i}.txt"), "x", false),
+                scope,
+                None,
+            )
+            .await
+            .unwrap_or_else(|e| panic!("upload {i}: {e}"));
+    }
+}
+
+const MIB: usize = 1024 * 1024;
+
+#[tokio::test]
+async fn the_513th_file_of_a_skill_is_refused() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    upload_many(&engine, "release-checks", 512, &Scope::Unrestricted).await;
+    let refused = engine
+        .upload_attachment(
+            &upload("assets/skills/release-checks/last.txt", "x", false),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    assert!(message(&refused).contains("512 files"), "{refused}");
+    assert!(message(&refused).contains("release-checks"), "{refused}");
+    assert!(!dir.join("assets/skills/release-checks/last.txt").exists());
+    // Another skill's folder has its own count.
+    engine
+        .upload_attachment(
+            &upload("assets/skills/other/a.txt", "x", false),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_file_that_takes_a_skill_past_16_mib_is_refused() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let eight = "a".repeat(8 * MIB);
+    for name in ["one", "two"] {
+        engine
+            .upload_attachment(
+                &upload(&format!("assets/skills/big/{name}.txt"), &eight, false),
+                &Scope::Unrestricted,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let refused = engine
+        .upload_attachment(
+            &upload("assets/skills/big/three.txt", &"b".repeat(1024), false),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    assert!(message(&refused).contains("16 MiB"), "{refused}");
+    assert!(!dir.join("assets/skills/big/three.txt").exists());
+}
+
+#[tokio::test]
+async fn replacing_a_file_counts_its_new_size_only() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let eight = "a".repeat(8 * MIB);
+    for name in ["one", "two"] {
+        engine
+            .upload_attachment(
+                &upload(&format!("assets/skills/big/{name}.txt"), &eight, false),
+                &Scope::Unrestricted,
+                None,
+            )
+            .await
+            .unwrap();
+    }
+    let other = "c".repeat(8 * MIB);
+    engine
+        .upload_attachment(
+            &upload("assets/skills/big/one.txt", &other, true),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(read_file(&dir, "assets/skills/big/one.txt"), other);
+}
+
+#[tokio::test]
+async fn an_upload_into_a_skill_folder_names_the_version_to_raise() {
+    let (_tmp, engine, _dir, _scratch) = fixture().await;
+    engine
+        .write_engram(&full("Release checks", "release-checks"))
+        .await
+        .unwrap();
+    let receipt = engine
+        .upload_attachment(
+            &upload("assets/skills/release-checks/run.sh", "echo hi\n", false),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap();
+    let hint = receipt["skill_hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("release-checks"), "{receipt}");
+    assert!(hint.contains("1.0.0"), "{receipt}");
+    assert!(hint.contains("`release-checks`"), "{receipt}");
+
+    // A delete of a skill file names the version to raise as well.
+    let deleted = engine
+        .delete_engram(&DeleteParams {
+            identifier: "assets/skills/release-checks/run.sh".to_string(),
+            domain: "eng".to_string(),
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    let hint = deleted["skill_hint"].as_str().unwrap_or_default();
+    assert!(
+        hint.contains("release-checks") && hint.contains("1.0.0"),
+        "{deleted}"
+    );
+}
+
+#[tokio::test]
+async fn an_unchanged_upload_or_one_with_no_skill_engram_has_no_hint() {
+    let (_tmp, engine, _dir, _scratch) = fixture().await;
+    engine
+        .write_engram(&full("Release checks", "release-checks"))
+        .await
+        .unwrap();
+    let file = upload("assets/skills/release-checks/run.sh", "echo hi\n", true);
+    engine
+        .upload_attachment(&file, &Scope::Unrestricted, None)
+        .await
+        .unwrap();
+    let again = engine
+        .upload_attachment(&file, &Scope::Unrestricted, None)
+        .await
+        .unwrap();
+    assert_eq!(again["unchanged"], true, "{again}");
+    assert!(again.get("skill_hint").is_none(), "{again}");
+
+    let orphan = engine
+        .upload_attachment(
+            &upload("assets/skills/orphan/run.sh", "echo hi\n", false),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(orphan.get("skill_hint").is_none(), "{orphan}");
+    let plain = engine
+        .upload_attachment(
+            &upload("assets/notes.txt", "hi", false),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(plain.get("skill_hint").is_none(), "{plain}");
+}
+
+#[tokio::test]
+async fn limits_count_the_authors_draft_files_in_review_mode() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, true, |_, _| {}).await;
+    upload_many(&engine, "release-checks", 512, &alice()).await;
+    assert!(!dir.join("assets/skills/release-checks/f0.txt").exists());
+    let refused = engine
+        .upload_attachment(
+            &upload("assets/skills/release-checks/last.txt", "x", false),
+            &alice(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(message(&refused).contains("512 files"), "{refused}");
+    // Bob does not see alice's drafts, so his upload is his first file.
+    let landed = engine
+        .upload_attachment(
+            &upload("assets/skills/release-checks/last.txt", "x", false),
+            &bob(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(landed["draft"], true, "{landed}");
 }

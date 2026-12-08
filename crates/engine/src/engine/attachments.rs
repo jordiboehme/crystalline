@@ -170,6 +170,12 @@ impl Engine {
     /// says `unchanged`, and no file, row, change or pending mark follows. A
     /// retry after a timeout is safe that way. `draft` then says where those
     /// bytes are: this actor's own file, or the folder's reviewed one.
+    ///
+    /// A file under `assets/skills/<name>/` is refused when it would take
+    /// that skill past its file or byte limit, as this view counts them
+    /// ([`Engine::refuse_over_skill_limits`]); a landed one tells the skill
+    /// list subscribers ([`Engine::announce_skills_changed`]), and so does a
+    /// landed delete of one.
     pub(crate) async fn attachment_write_in(
         &self,
         view: &DomainView<'_>,
@@ -190,6 +196,9 @@ impl Engine {
                 bytes.len() as u64,
             )));
         }
+        self.refuse_over_skill_limits(view, path, bytes.len() as u64)
+            .await?;
+        let skill_file = crystalline_core::skill_engram::skill_name_of_asset(path).is_some();
         if view.actor().is_some() {
             let put = if create_only {
                 view.put_file_if_absent(path, &bytes).await?
@@ -200,6 +209,9 @@ impl Engine {
             // started, and only her choice in `origin_resolve` moves it.
             if !put.unchanged {
                 crate::maintenance::record_pending(view.domain());
+                if skill_file {
+                    self.announce_skills_changed().await;
+                }
             }
             return Ok(WrittenAttachment {
                 row: put.row,
@@ -227,6 +239,9 @@ impl Engine {
                 Some(row.sha256.clone()),
                 actor_label,
             );
+            if skill_file {
+                self.announce_skills_changed().await;
+            }
         }
         Ok(WrittenAttachment {
             row,
@@ -325,14 +340,20 @@ impl Engine {
         self.refuse_read_only_domain(view.domain(), &crate::scope::Scope::Unrestricted)
             .await?;
         validate_attachment_path(path)?;
-        if view.actor().is_some() {
+        let skill_file = crystalline_core::skill_engram::skill_name_of_asset(path).is_some();
+        let draft = if view.actor().is_some() {
             view.tombstone_file(path).await?;
             crate::maintenance::record_pending(view.domain());
-            return Ok(true);
+            true
+        } else {
+            self.attachment_delete(view.domain(), path).await?;
+            self.announce_attachment(view.domain(), path, None, actor_label);
+            false
+        };
+        if skill_file {
+            self.announce_skills_changed().await;
         }
-        self.attachment_delete(view.domain(), path).await?;
-        self.announce_attachment(view.domain(), path, None, actor_label);
-        Ok(false)
+        Ok(draft)
     }
 
     /// The view-taking delete above under the acting scope.

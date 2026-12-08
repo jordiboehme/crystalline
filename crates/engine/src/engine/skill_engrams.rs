@@ -19,7 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crystalline_core::provision::skill_folders;
-use crystalline_core::served_skill::{contained_skills_root, skills_roots};
+use crystalline_core::served_skill::{contained_skills_root, over_skill_limits, skills_roots};
 use crystalline_core::skill_engram::{
     FIRST_SKILL_VERSION, SKILL_TYPE, SkillEngram, SkillVersion, rewrite_skill_folder_links,
     skill_name_of_asset, version_hint,
@@ -381,6 +381,70 @@ impl Engine {
                         .is_some_and(|rest| rest.starts_with('/'))
             })
             .min_by_key(String::len)
+    }
+
+    /// Refuse a write of `new_len` bytes at the attachment `path` that would
+    /// take its skill (`assets/skills/<name>/`) past the limits
+    /// [`over_skill_limits`] sets. The skill's files are counted through
+    /// `view`, so in review mode the author's own drafts count and other
+    /// authors' do not. A file the write replaces counts with its new size
+    /// only. A replacement that grows nothing is let through, so a skill that
+    /// came in over the limits (through a sync) can still shrink. A path
+    /// outside a skill folder is not checked.
+    pub(crate) async fn refuse_over_skill_limits(
+        &self,
+        view: &DomainView<'_>,
+        path: &str,
+        new_len: u64,
+    ) -> Result<()> {
+        let Some(name) = skill_name_of_asset(path) else {
+            return Ok(());
+        };
+        let mut files = 1usize;
+        let mut bytes = new_len;
+        let mut replaced = None;
+        for row in view.attachments().await? {
+            if skill_name_of_asset(&row.path) != Some(name) {
+                continue;
+            }
+            if row.path == path {
+                replaced = Some(row.size);
+                continue;
+            }
+            files += 1;
+            bytes += row.size;
+        }
+        let Some(reason) = over_skill_limits(files, bytes) else {
+            return Ok(());
+        };
+        if replaced.is_some_and(|old| new_len <= old) {
+            return Ok(());
+        }
+        Err(EngineError::Invalid(format!(
+            "skill `{name}` would hold {files} files and {bytes} bytes: {reason}"
+        )))
+    }
+
+    /// The hint a landed change of the skill file `path` carries: the skill
+    /// engram that owns its folder in `view`, its version and where to raise
+    /// it. `None` for a path outside a skill folder or a folder no skill
+    /// engram owns; a failed read is no hint either, since the change itself
+    /// already landed.
+    pub(crate) async fn skill_file_hint(
+        &self,
+        view: &DomainView<'_>,
+        path: &str,
+    ) -> Option<String> {
+        let name = skill_name_of_asset(path)?;
+        let skills = self.skill_engrams_in(view).await.ok()?;
+        let (desc, skill) = skills
+            .into_iter()
+            .find(|(_, skill)| present(skill.name.as_ref()) == Some(name))?;
+        let version = present(skill.version.as_ref()).unwrap_or("not set");
+        Some(format!(
+            "a file of skill `{name}` changed: raise its version (now {version}) with edit_engram on `{}`",
+            desc.permalink
+        ))
     }
 
     /// What a skill write of `rel` does to `text` before it lands, with
