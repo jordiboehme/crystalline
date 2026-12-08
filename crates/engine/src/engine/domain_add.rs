@@ -1065,8 +1065,8 @@ impl Engine {
             return Err(EngineError::ReadOnly);
         }
         self.refuse_hidden_admin(name, scope).await?;
-        let _admin = self.domain_admin().await;
-        let _fence = self.fence_joins().await;
+        let admin = self.domain_admin().await;
+        let fence = self.fence_joins().await;
         self.require_domain_owner(name, scope).await?;
         if let Some(conflict) = self.env_domain_conflict(name) {
             return Err(conflict);
@@ -1155,6 +1155,11 @@ impl Engine {
             map.insert("drafts_swept".to_string(), Value::from(drafts_swept));
         }
         // The domain's skills left every subscriber's list that had them.
+        // Announced once both guards are let go: the announcement reads
+        // every subscriber's skills and sends to every stream, and neither
+        // may hold up the next registry change or join.
+        drop(fence);
+        drop(admin);
         self.announce_skills_changed().await;
         Ok(report)
     }

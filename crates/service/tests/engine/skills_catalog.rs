@@ -330,6 +330,31 @@ async fn an_announce_tells_a_subscriber_once_when_its_skills_move() {
     assert_eq!(sink.tools(), 0, "a skill change is no tool change");
 }
 
+/// Removing a domain that serves a skill moves the list of every
+/// subscriber that was served it, and the subscriber is told. The
+/// announcement runs after the removal let go of its domain guards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn removing_a_domain_with_a_served_skill_tells_a_subscriber() {
+    let (_tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let sink = Arc::new(Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    engine
+        .unregister_domain("ops", &Scope::Unrestricted, false, &[])
+        .await
+        .unwrap();
+    assert_eq!(sink.resources(), 1);
+    let uris: Vec<String> = engine
+        .served_skills(&Scope::Unrestricted)
+        .await
+        .unwrap()
+        .iter()
+        .map(ServedSkill::uri)
+        .collect();
+    assert!(!uris.iter().any(|u| u.contains("/ops/")), "{uris:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_announce_inside_a_read_limit_is_fingerprinted_without_it() {
     let (_tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
