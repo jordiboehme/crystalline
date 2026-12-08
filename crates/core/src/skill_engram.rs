@@ -1,0 +1,1195 @@
+//! Skill engrams: an engram of `type: skill` whose files live under
+//! `assets/skills/<name>/`, served over MCP as a skill next to the folder
+//! skills a MANIFEST declares.
+//!
+//! This module holds the rules a skill engram is read and served by, and
+//! nothing that needs a store: which keys it carries ([`SkillEngram`]), what
+//! keeps it from being served ([`SkillEngram::findings`],
+//! [`is_served_status`]), the `SKILL.md` it is served as
+//! ([`SkillEngram::skill_md`], the same bytes for the same engram in every
+//! release), how its links read once the body is served from the skill's own
+//! folder ([`rewrite_links_to_skill`]) and the two rewrites a rename and an
+//! adoption need ([`rewrite_skill_folder_links`],
+//! [`rewrite_links_to_assets`]). The engine reads the files and the link
+//! addresses from the index and hands them in.
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+
+use indexmap::IndexMap;
+use serde_yaml_ng::{Mapping, Value};
+
+use crate::YamlValue;
+use crate::address::{SCHEME, path_permalink};
+use crate::attachment::{canonical_asset_path, is_under_assets};
+use crate::index::escape_link_url;
+use crate::linked::reference_definition;
+use crate::parse::{FenceTracker, parse_engram};
+use crate::reflection::links::{code_spans, decode_target, read_destination};
+use crate::served_skill::{
+    ServedSkill, SkillFile, SkillOrigin, is_valid_skill_name, skill_prefix_for_domain,
+};
+use crate::time::Day;
+
+/// The `type` a skill engram carries.
+pub const SKILL_TYPE: &str = "skill";
+/// The folder skill engrams are written to unless a caller names another.
+pub const DEFAULT_SKILL_ENGRAM_FOLDER: &str = "agent-skills/";
+/// The folder under which every skill engram keeps its files, one folder per
+/// skill name.
+pub const SKILLS_ASSET_ROOT: &str = "assets/skills/";
+/// The version a new skill engram starts at.
+pub const FIRST_SKILL_VERSION: &str = "1.0.0";
+/// The most characters a skill `description` may have.
+pub const SKILL_DESCRIPTION_LIMIT: usize = 1024;
+
+/// The file every served skill opens with.
+const SKILL_MD: &str = "SKILL.md";
+/// The statuses that keep a skill engram from being served, compared
+/// trimmed and ASCII lowercased.
+const UNSERVED_STATUSES: [&str; 4] = ["draft", "archived", "superseded", "retired"];
+
+/// The folder that holds the files of the skill `name`:
+/// `assets/skills/<name>/`.
+pub fn skill_asset_dir(name: &str) -> String {
+    format!("{SKILLS_ASSET_ROOT}{name}/")
+}
+
+/// Whether the domain-relative path `rel` lies under `assets/skills/`. The
+/// `assets` segment is matched in any case, as every asset check matches it.
+pub fn is_skill_path(rel: &str) -> bool {
+    canonical_asset_path(rel).is_some_and(|path| {
+        path.strip_prefix(SKILLS_ASSET_ROOT)
+            .is_some_and(|rest| !rest.is_empty())
+    })
+}
+
+/// The skill name an asset path belongs to: `assets/skills/x/a.sh` gives
+/// `x`. `None` when the path is not under `assets/skills/` or names no file
+/// below a skill folder (`assets/skills/x`, `assets/skills/guide.md`).
+pub fn skill_name_of_asset(rel: &str) -> Option<&str> {
+    let (first, rest) = rel.split_once('/')?;
+    if !is_under_assets(first) {
+        return None;
+    }
+    let rest = rest.strip_prefix("skills/")?;
+    let (name, below) = rest.split_once('/')?;
+    (!name.is_empty() && !below.is_empty()).then_some(name)
+}
+
+/// Whether a skill engram with `status` and `valid_to` is served on
+/// `today`: not when its status is `draft`, `archived`, `superseded` or
+/// `retired` (trimmed, ASCII case folded), and not when `valid_to` lies
+/// before today. A `valid_to` of today is still served.
+pub fn is_served_status(status: &str, valid_to: Option<Day>, today: Day) -> bool {
+    let status = status.trim().to_ascii_lowercase();
+    !UNSERVED_STATUSES.contains(&status.as_str()) && valid_to.is_none_or(|end| end >= today)
+}
+
+/// A skill version: `MAJOR.MINOR.PATCH`, three non-negative integers with no
+/// prefix and no suffix. Ordered by number, so `1.10.0` is above `1.9.9`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SkillVersion {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+}
+
+impl SkillVersion {
+    /// The version `s` names, or `None` when it is not exactly three
+    /// dot-separated runs of ASCII digits.
+    pub fn parse(s: &str) -> Option<Self> {
+        let mut parts = s.split('.');
+        let mut number = || -> Option<u64> {
+            let part = parts.next()?;
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            part.parse().ok()
+        };
+        let version = SkillVersion {
+            major: number()?,
+            minor: number()?,
+            patch: number()?,
+        };
+        parts.next().is_none().then_some(version)
+    }
+
+    /// `MAJOR.MINOR.PATCH`.
+    pub fn render(&self) -> String {
+        format!("{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// One skill engram as its frontmatter and body give it. The served keys
+/// are kept as written; [`SkillEngram::findings`] says which of them keep it
+/// from being served.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillEngram {
+    /// Frontmatter `name`, the skill's name and its folder under
+    /// `assets/skills/`.
+    pub name: Option<String>,
+    pub description: Option<String>,
+    /// Frontmatter `version` as text, also when YAML read it as a number.
+    pub version: Option<String>,
+    /// Frontmatter `status`, empty when absent.
+    pub status: String,
+    pub valid_to: Option<Day>,
+    pub license: Option<YamlValue>,
+    pub compatibility: Option<YamlValue>,
+    /// Frontmatter `allowed-tools`.
+    pub allowed_tools: Option<YamlValue>,
+    /// Frontmatter `metadata` in its written order, empty when absent or not
+    /// a mapping.
+    pub metadata: IndexMap<String, YamlValue>,
+    /// The body as written, frontmatter excluded.
+    pub body: String,
+    /// The domain-relative path of the engram file.
+    pub path: String,
+    /// Frontmatter `permalink`, else the one the path gives.
+    pub permalink: String,
+}
+
+/// One key problem that keeps a skill engram from being served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillFinding {
+    /// `K001` a missing key, `K002` a malformed name or description, `K003`
+    /// a malformed version.
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl SkillFinding {
+    fn new(code: &'static str, message: String) -> Self {
+        SkillFinding { code, message }
+    }
+}
+
+/// Engram link targets mapped to their `crystalline://` address. A wikilink
+/// is keyed by its target as written; a relative `.md` link by its
+/// domain-relative path, so `../notes/howto.md` from `agent-skills/` is
+/// keyed as `notes/howto.md`. The engine fills it from the index; a target
+/// missing here is served as written.
+pub type LinkAddresses = BTreeMap<String, String>;
+
+/// The text of a scalar frontmatter value: a string as it is, a number or a
+/// boolean as YAML writes it (`1.0` stays `1.0`). `None` for anything else.
+fn scalar_text(value: &YamlValue) -> Option<String> {
+    match value {
+        YamlValue::String(s) => Some(s.clone()),
+        YamlValue::Int(_) | YamlValue::Float(_) | YamlValue::Bool(_) => {
+            serde_yaml_ng::to_string(&value.to_backend())
+                .ok()
+                .map(|s| s.trim_end().to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Whether a frontmatter text is absent or blank.
+fn blank(value: Option<&str>) -> bool {
+    value.is_none_or(|s| s.trim().is_empty())
+}
+
+impl SkillEngram {
+    /// The skill engram `source` holds at the domain-relative `path`. `None`
+    /// when the source does not parse or its type is not `skill`.
+    pub fn from_source(path: &str, source: &str) -> Option<SkillEngram> {
+        let engram = parse_engram(source).ok()?;
+        let front = engram.frontmatter;
+        if front.engram_type.trim() != SKILL_TYPE {
+            return None;
+        }
+        let text = |key: &str| front.extra.get(key).and_then(scalar_text);
+        let value = |key: &str| front.extra.get(key).cloned();
+        Some(SkillEngram {
+            name: text("name"),
+            version: text("version"),
+            license: value("license"),
+            compatibility: value("compatibility"),
+            allowed_tools: value("allowed-tools"),
+            metadata: front
+                .extra
+                .get("metadata")
+                .and_then(YamlValue::as_mapping)
+                .cloned()
+                .unwrap_or_default(),
+            description: front.description,
+            status: front.status.unwrap_or_default(),
+            valid_to: front.valid_to,
+            permalink: front.permalink.unwrap_or_else(|| path_permalink(path)),
+            body: engram.body,
+            path: path.to_string(),
+        })
+    }
+
+    /// The key problems that keep this engram from being served, in the
+    /// order `name`, `description`, `version`: `K001` for a missing key,
+    /// `K002` for a name [`is_valid_skill_name`] refuses or a description
+    /// over [`SKILL_DESCRIPTION_LIMIT`] characters, `K003` for a version
+    /// [`SkillVersion::parse`] refuses.
+    pub fn findings(&self) -> Vec<SkillFinding> {
+        let mut findings = Vec::new();
+        match self.name.as_deref() {
+            name if blank(name) => findings.push(SkillFinding::new(
+                "K001",
+                "a skill engram needs a `name`: lowercase letters, digits and single hyphens, at most 64 characters".to_string(),
+            )),
+            Some(name) if !is_valid_skill_name(name) => findings.push(SkillFinding::new(
+                "K002",
+                format!(
+                    "skill name `{name}` is not valid: use lowercase letters, digits and single hyphens, at most 64 characters"
+                ),
+            )),
+            _ => {}
+        }
+        match self.description.as_deref() {
+            description if blank(description) => findings.push(SkillFinding::new(
+                "K001",
+                "a skill engram needs a `description`: say what the skill does and when to use it"
+                    .to_string(),
+            )),
+            Some(description) if description.chars().count() > SKILL_DESCRIPTION_LIMIT => {
+                findings.push(SkillFinding::new(
+                    "K002",
+                    format!(
+                        "the skill `description` has {} characters, more than the {SKILL_DESCRIPTION_LIMIT} a skill may carry",
+                        description.chars().count()
+                    ),
+                ))
+            }
+            _ => {}
+        }
+        match self.version.as_deref() {
+            version if blank(version) => findings.push(SkillFinding::new(
+                "K001",
+                format!(
+                    "a skill engram needs a `version` in the form MAJOR.MINOR.PATCH, such as {FIRST_SKILL_VERSION}"
+                ),
+            )),
+            Some(version) if SkillVersion::parse(version).is_none() => {
+                findings.push(SkillFinding::new(
+                    "K003",
+                    format!(
+                        "skill version `{version}` is not MAJOR.MINOR.PATCH: use three numbers such as {FIRST_SKILL_VERSION}"
+                    ),
+                ))
+            }
+            _ => {}
+        }
+        findings
+    }
+
+    /// Whether this engram is served on `today`: no findings and a status
+    /// and `valid_to` [`is_served_status`] accepts.
+    pub fn is_servable(&self, today: Day) -> bool {
+        self.findings().is_empty() && is_served_status(&self.status, self.valid_to, today)
+    }
+
+    /// The `SKILL.md` this engram is served as. The frontmatter carries only
+    /// `name`, `description`, `license`, `compatibility`, `allowed-tools`
+    /// and `metadata`, in that order, absent keys skipped; `metadata` opens
+    /// with `version` and then holds the engram's own `metadata` keys in
+    /// their written order (a `version` among them gives way). The body is
+    /// [`rewrite_links_to_skill`]'s, with LF line endings and one trailing
+    /// newline. Same input, same bytes.
+    pub fn skill_md(&self, domain: &str, addresses: &LinkAddresses) -> String {
+        let key = |k: &str| Value::String(k.to_string());
+        let mut front = Mapping::new();
+        if let Some(name) = &self.name {
+            front.insert(key("name"), Value::String(name.clone()));
+        }
+        if let Some(description) = &self.description {
+            front.insert(key("description"), Value::String(description.clone()));
+        }
+        for (k, v) in [
+            ("license", &self.license),
+            ("compatibility", &self.compatibility),
+            ("allowed-tools", &self.allowed_tools),
+        ] {
+            if let Some(v) = v {
+                front.insert(key(k), v.to_backend());
+            }
+        }
+        let mut metadata = Mapping::new();
+        if let Some(version) = &self.version {
+            metadata.insert(key("version"), Value::String(version.clone()));
+        }
+        for (k, v) in &self.metadata {
+            if k != "version" {
+                metadata.insert(key(k), v.to_backend());
+            }
+        }
+        if !metadata.is_empty() {
+            front.insert(key("metadata"), Value::Mapping(metadata));
+        }
+        let yaml = serde_yaml_ng::to_string(&Value::Mapping(front)).unwrap_or_default();
+        let body = rewrite_links_to_skill(
+            &self.body,
+            &self.path,
+            self.name.as_deref().unwrap_or_default(),
+            domain,
+            addresses,
+        )
+        .replace("\r\n", "\n");
+        format!("---\n{yaml}---\n{}\n", body.trim_end_matches('\n'))
+    }
+}
+
+/// One link a body rewrite hands to its map.
+enum Link<'a> {
+    /// A Markdown or HTML link target: decoded, without its `#fragment` or
+    /// title.
+    Path(&'a str),
+    /// A wikilink target as written, without its alias.
+    Wiki(&'a str),
+}
+
+/// What a link target names, read from an engram at `engram_path`.
+enum Target {
+    /// A file in the folder of the skill named: its path inside the folder.
+    Own(String),
+    /// Any other file under `assets/`: its canonical domain-relative path.
+    Asset(String),
+    /// Another engram's file (`.md`): its domain-relative path.
+    Note(String),
+    /// A URL, an absolute path, a bare fragment or a path that climbs out of
+    /// the domain or names no engram.
+    Other,
+}
+
+/// `rel` joined onto `folder` with `.` and `..` segments resolved, or
+/// `None` when it climbs out of the domain.
+fn resolve(folder: &str, rel: &str) -> Option<String> {
+    let mut segments: Vec<&str> = folder.split('/').filter(|s| !s.is_empty()).collect();
+    for segment in rel.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop()?;
+            }
+            other => segments.push(other),
+        }
+    }
+    Some(segments.join("/"))
+}
+
+/// The folder of a domain-relative file path, empty at the root.
+fn folder_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+
+/// Whether a decoded target is not a domain path at all: empty (a bare
+/// fragment), absolute, or a URL (`https:`, `mailto:`, `crystalline:`; a
+/// colon before the first slash opens a scheme).
+fn is_external(path: &str) -> bool {
+    path.is_empty()
+        || path.starts_with('/')
+        || path.split('/').next().is_some_and(|h| h.contains(':'))
+}
+
+/// What the decoded `path` names, read from the engram at `engram_path`
+/// whose skill is `name`. An asset target is tried domain-root relative
+/// first (`assets/...`), then relative to the engram's folder.
+fn classify(path: &str, engram_path: &str, name: &str) -> Target {
+    if is_external(path) {
+        return Target::Other;
+    }
+    let path = path.strip_prefix("./").unwrap_or(path);
+    let resolved = resolve(folder_of(engram_path), path);
+    let asset =
+        canonical_asset_path(path).or_else(|| resolved.as_deref().and_then(canonical_asset_path));
+    if let Some(asset) = asset {
+        return match asset.strip_prefix(&skill_asset_dir(name)) {
+            Some(rest) if !rest.is_empty() => Target::Own(rest.to_string()),
+            _ => Target::Asset(asset),
+        };
+    }
+    match resolved {
+        Some(note) if note.to_ascii_lowercase().ends_with(".md") => Target::Note(note),
+        _ => Target::Other,
+    }
+}
+
+/// A link destination with its `#fragment`, escaped for Markdown.
+fn written(mut dest: String, fragment: Option<&str>) -> String {
+    if let Some(fragment) = fragment {
+        dest.push('#');
+        dest.push_str(fragment);
+    }
+    escape_link_url(&dest)
+}
+
+/// Escape the characters that would end a Markdown link text early.
+fn link_text(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
+/// Walk `body` one line at a time: fenced lines kept as they are, every
+/// other line through [`map_line`]. Every byte outside a rewritten target is
+/// kept, CR included.
+fn map_body(body: &str, map: &dyn Fn(Link<'_>) -> Option<String>) -> String {
+    let mut fence = FenceTracker::new();
+    let mut out = String::with_capacity(body.len());
+    for (index, raw) in body.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if fence.in_fence(raw.strip_suffix('\r').unwrap_or(raw)) {
+            out.push_str(raw);
+        } else {
+            out.push_str(&map_line(raw, map));
+        }
+    }
+    out
+}
+
+/// The kinds of link a line scan stops at.
+#[derive(Clone, Copy)]
+enum Token {
+    /// `[[`
+    Wiki,
+    /// `](`
+    Inline,
+    /// `src=` or `href=` with the length of the attribute name and `=`.
+    Attribute(usize),
+}
+
+/// The first HTML `src=` or `href=` at or after `from` that follows ASCII
+/// whitespace and opens a quoted value: its offset and the length of the
+/// name with its `=`.
+fn next_attribute(line: &str, from: usize) -> Option<(usize, usize)> {
+    ["src=", "href="]
+        .iter()
+        .filter_map(|attribute| {
+            line[from..]
+                .match_indices(attribute)
+                .map(|(at, _)| from + at)
+                .find(|&at| {
+                    at > 0
+                        && line.as_bytes()[at - 1].is_ascii_whitespace()
+                        && matches!(
+                            line.as_bytes().get(at + attribute.len()),
+                            Some(b'"' | b'\'')
+                        )
+                })
+                .map(|at| (at, attribute.len()))
+        })
+        .min()
+}
+
+/// The next link token at or after `from`, by position.
+fn next_token(line: &str, from: usize) -> Option<(usize, Token)> {
+    let wiki = line[from..].find("[[").map(|at| (from + at, Token::Wiki));
+    let inline = line[from..].find("](").map(|at| (from + at, Token::Inline));
+    let attribute = next_attribute(line, from).map(|(at, len)| (at, Token::Attribute(len)));
+    [wiki, inline, attribute]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(at, _)| *at)
+}
+
+/// One body line outside fenced code with every link target put through
+/// `map`, which answers the new target or `None` to keep it as written. A
+/// reference definition line has its one target mapped; any other line has
+/// its inline links and images, its HTML `src` and `href` values and its
+/// wikilinks mapped, left to right, except inside inline code. A mapped
+/// Markdown target keeps its `#fragment` and title; a mapped wikilink becomes
+/// `[label](address)`, the label its alias or else its target.
+fn map_line(line: &str, map: &dyn Fn(Link<'_>) -> Option<String>) -> String {
+    if let Some((start, end, raw)) = reference_definition(line) {
+        let (path, fragment) = decode_target(raw);
+        return match map(Link::Path(&path)) {
+            Some(dest) => format!(
+                "{}{}{}",
+                &line[..start],
+                written(dest, fragment),
+                &line[end..]
+            ),
+            None => line.to_string(),
+        };
+    }
+    let spans = code_spans(line);
+    let in_code = |at: usize| spans.iter().any(|(s, e)| (*s..*e).contains(&at));
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0;
+    while let Some((at, token)) = next_token(line, cursor) {
+        match token {
+            Token::Wiki => {
+                let inner = at + 2;
+                let Some(close) = line[inner..].find("]]").map(|c| inner + c) else {
+                    out.push_str(&line[cursor..inner]);
+                    cursor = inner;
+                    continue;
+                };
+                out.push_str(&line[cursor..at]);
+                cursor = close + 2;
+                let text = &line[inner..close];
+                let (target, alias) = match text.split_once('|') {
+                    Some((target, alias)) => (target.trim(), Some(alias.trim())),
+                    None => (text.trim(), None),
+                };
+                let address = if in_code(at) || target.is_empty() || text.contains('[') {
+                    None
+                } else {
+                    map(Link::Wiki(target))
+                };
+                match address {
+                    Some(address) => {
+                        let label = alias.filter(|a| !a.is_empty()).unwrap_or(target);
+                        out.push_str(&format!(
+                            "[{}]({})",
+                            link_text(label),
+                            escape_link_url(&address)
+                        ));
+                    }
+                    None => out.push_str(&line[at..cursor]),
+                }
+            }
+            Token::Inline => {
+                let open = at + 2;
+                out.push_str(&line[cursor..open]);
+                cursor = open;
+                if in_code(at) {
+                    continue;
+                }
+                let Some(dest) = read_destination(line, open) else {
+                    continue;
+                };
+                match map(Link::Path(&dest.path)) {
+                    Some(target) => {
+                        out.push_str(&written(target, dest.fragment));
+                        out.push_str(dest.rest);
+                    }
+                    None => out.push_str(&line[open..dest.close]),
+                }
+                cursor = dest.close;
+            }
+            Token::Attribute(len) => {
+                let value = at + len + 1;
+                let quote = line.as_bytes()[at + len] as char;
+                out.push_str(&line[cursor..value]);
+                cursor = value;
+                if in_code(at) {
+                    continue;
+                }
+                let Some(end) = line[value..].find(quote).map(|e| value + e) else {
+                    continue;
+                };
+                let (path, fragment) = decode_target(&line[value..end]);
+                match map(Link::Path(&path)) {
+                    Some(mut target) => {
+                        if let Some(fragment) = fragment {
+                            target.push('#');
+                            target.push_str(fragment);
+                        }
+                        out.push_str(&target);
+                    }
+                    None => out.push_str(&line[value..end]),
+                }
+                cursor = end;
+            }
+        }
+    }
+    out.push_str(&line[cursor..]);
+    out
+}
+
+/// The engram link targets in `body` that need an address, in order of
+/// first appearance and each once: every wikilink target as written and
+/// every relative `.md` link outside `assets/` as its domain-relative path,
+/// read from the engram at `engram_path`. Fenced code and inline code are
+/// left out.
+pub fn engram_link_targets(body: &str, engram_path: &str) -> Vec<String> {
+    let found: RefCell<Vec<String>> = RefCell::new(Vec::new());
+    let record = |target: String| {
+        let mut found = found.borrow_mut();
+        if !found.contains(&target) {
+            found.push(target);
+        }
+    };
+    map_body(body, &|link| {
+        match link {
+            Link::Wiki(target) => record(target.to_string()),
+            Link::Path(path) => {
+                if let Target::Note(note) = classify(path, engram_path, "") {
+                    record(note);
+                }
+            }
+        }
+        None
+    });
+    found.into_inner()
+}
+
+/// The body of the skill engram at `engram_path` as it is served from the
+/// skill `name`'s own folder: a link into `assets/skills/<name>/` becomes
+/// relative to the skill (`scripts/check.sh`), a link to any other asset
+/// becomes `crystalline://<domain>/assets/...`, and an engram link becomes
+/// its address from `addresses`. A URL, an absolute path, a target missing
+/// from `addresses` and anything in fenced or inline code stay as written.
+pub fn rewrite_links_to_skill(
+    body: &str,
+    engram_path: &str,
+    name: &str,
+    domain: &str,
+    addresses: &LinkAddresses,
+) -> String {
+    map_body(body, &|link| match link {
+        Link::Wiki(target) => addresses.get(target).cloned(),
+        Link::Path(path) => match classify(path, engram_path, name) {
+            Target::Own(rest) => Some(rest),
+            Target::Asset(asset) => Some(format!("{SCHEME}{domain}/{asset}")),
+            Target::Note(note) => addresses.get(&note).cloned(),
+            Target::Other => None,
+        },
+    })
+}
+
+/// The body of the skill engram at `engram_path` once its skill is renamed
+/// from `old` to `new`: every link into `assets/skills/<old>/` points into
+/// `assets/skills/<new>/`, spelled as it was (domain-root or engram
+/// relative). Every other link stays as written.
+pub fn rewrite_skill_folder_links(body: &str, engram_path: &str, old: &str, new: &str) -> String {
+    map_body(body, &|link| {
+        let Link::Path(path) = link else {
+            return None;
+        };
+        if !matches!(classify(path, engram_path, old), Target::Own(_)) {
+            return None;
+        }
+        let mut segments: Vec<&str> = path.split('/').collect();
+        let at = segments
+            .windows(3)
+            .position(|w| w[0].eq_ignore_ascii_case("assets") && w[1] == "skills" && w[2] == old)?;
+        segments[at + 2] = new;
+        Some(segments.join("/"))
+    })
+}
+
+/// A served `SKILL.md` body adopted as a skill engram named `name`: every
+/// skill-relative link (`scripts/check.sh`, `./references/guide.md`) points
+/// at `assets/skills/<name>/...`. A URL, an absolute path, a path that
+/// climbs (`../x.md`), one already under `assets/` and every wikilink stay
+/// as written.
+pub fn rewrite_links_to_assets(body: &str, name: &str) -> String {
+    map_body(body, &|link| {
+        let Link::Path(path) = link else {
+            return None;
+        };
+        if is_external(path) || path.starts_with("..") || path.starts_with('#') {
+            return None;
+        }
+        let path = path.strip_prefix("./").unwrap_or(path);
+        if is_under_assets(path) {
+            return None;
+        }
+        let inside = resolve("", path).filter(|p| !p.is_empty())?;
+        Some(format!("{}{inside}", skill_asset_dir(name)))
+    })
+}
+
+/// The hint a write gets when it changed what `after` serves but did not
+/// raise its version: `None` when there was no skill before, when the served
+/// text (its `metadata.version` aside) is unchanged, or when the version
+/// went up. A change to a key `SKILL.md` does not carry (tags, status) never
+/// hints.
+pub fn version_hint(before: Option<&SkillEngram>, after: &SkillEngram) -> Option<String> {
+    let before = before?;
+    let served = |skill: &SkillEngram| {
+        let mut unversioned = skill.clone();
+        unversioned.version = None;
+        unversioned.skill_md("", &LinkAddresses::new())
+    };
+    if served(before) == served(after) {
+        return None;
+    }
+    let parse = |skill: &SkillEngram| skill.version.as_deref().and_then(SkillVersion::parse);
+    let unraised = match (parse(before), parse(after)) {
+        (Some(before), Some(after)) => after <= before,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    unraised.then(|| {
+        format!(
+            "this write changed skill `{}` but its version is still {}: raise version (patch for a fix, minor for new behaviour, major when the way to use the skill changes)",
+            after.name.as_deref().unwrap_or_default(),
+            after.version.as_deref().unwrap_or_default(),
+        )
+    })
+}
+
+/// The skill engram `skill` of `domain` as it goes over the wire:
+/// `skill_md` first, then `files` sorted by path (a `SKILL.md` among them is
+/// dropped, the generated one wins).
+pub fn served_from_engram(
+    domain: &str,
+    skill: &SkillEngram,
+    skill_md: String,
+    files: Vec<SkillFile>,
+) -> ServedSkill {
+    let mut files: Vec<SkillFile> = files.into_iter().filter(|f| f.path != SKILL_MD).collect();
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+    files.insert(
+        0,
+        SkillFile {
+            path: SKILL_MD.to_string(),
+            bytes: skill_md.into_bytes(),
+            sha256: None,
+        },
+    );
+    ServedSkill {
+        prefix: skill_prefix_for_domain(domain),
+        name: skill.name.clone().unwrap_or_default(),
+        description: skill.description.clone().unwrap_or_default(),
+        origin: SkillOrigin::Engram {
+            domain: domain.to_string(),
+            permalink: skill.permalink.clone(),
+            version: skill.version.clone().unwrap_or_default(),
+        },
+        files,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::served_skill::{SkillFile, SkillOrigin};
+    use crate::time::Day;
+
+    const SKILL: &str = "---\n\
+        type: skill\n\
+        title: Release checks\n\
+        tags:\n- release\n\
+        status: stable\n\
+        permalink: agent-skills/release-checks\n\
+        recorded_at: 2026-12-01\n\
+        salience: 6\n\
+        metadata:\n  provision: optional\n  owner: ops\n\
+        allowed-tools:\n- Bash\n\
+        license: MIT\n\
+        version: 1.2.0\n\
+        description: Runs the release checks\n\
+        name: release-checks\n\
+        ---\n\n# Release checks\n\nRun [check](../assets/skills/release-checks/scripts/check.sh).\n";
+
+    fn skill() -> SkillEngram {
+        SkillEngram::from_source("agent-skills/release-checks.md", SKILL).unwrap()
+    }
+
+    fn with(old: &str, new: &str) -> SkillEngram {
+        assert!(SKILL.contains(old), "{old}");
+        SkillEngram::from_source(
+            "agent-skills/release-checks.md",
+            &SKILL.replacen(old, new, 1),
+        )
+        .unwrap()
+    }
+
+    fn front_of(md: &str) -> serde_yaml_ng::Mapping {
+        let parts = crate::frontmatter::split_frontmatter(md).unwrap();
+        serde_yaml_ng::from_str(parts.yaml).unwrap()
+    }
+
+    fn keys(map: &serde_yaml_ng::Mapping) -> Vec<String> {
+        map.keys()
+            .map(|k| k.as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_asset_dir_and_the_name_of_an_asset_agree() {
+        assert_eq!(
+            skill_asset_dir("release-checks"),
+            "assets/skills/release-checks/"
+        );
+        assert_eq!(
+            skill_name_of_asset("assets/skills/release-checks/scripts/check.sh"),
+            Some("release-checks")
+        );
+        assert_eq!(skill_name_of_asset("assets/skills/release-checks"), None);
+        assert_eq!(skill_name_of_asset("assets/skills/guide.md"), None);
+        assert_eq!(skill_name_of_asset("assets/diagrams/a.png"), None);
+        assert!(is_skill_path("assets/skills/x/a.md") && !is_skill_path("assets/skillsets/a.md"));
+        assert_eq!(DEFAULT_SKILL_ENGRAM_FOLDER, "agent-skills/");
+        assert_eq!(SKILLS_ASSET_ROOT, "assets/skills/");
+        assert_eq!(SKILL_TYPE, "skill");
+    }
+
+    #[test]
+    fn a_version_is_exactly_three_numbers() {
+        assert_eq!(
+            SkillVersion::parse("1.2.3"),
+            Some(SkillVersion {
+                major: 1,
+                minor: 2,
+                patch: 3
+            })
+        );
+        for bad in [
+            "1.2",
+            "v1.2.3",
+            "1.2.3-rc1",
+            "1.2.3.4",
+            "01.2.3x",
+            "",
+            "1..3",
+            "+1.2.3",
+        ] {
+            assert_eq!(SkillVersion::parse(bad), None, "{bad}");
+        }
+        assert!(SkillVersion::parse("1.10.0") > SkillVersion::parse("1.9.9"));
+        assert_eq!(SkillVersion::parse("1.2.3").unwrap().render(), "1.2.3");
+        assert!(SkillVersion::parse(FIRST_SKILL_VERSION).is_some());
+    }
+
+    #[test]
+    fn only_current_skills_are_served() {
+        let today = Day::from_ymd(2026, 12, 7).unwrap();
+        for s in ["stable", "Active", ""] {
+            assert!(is_served_status(s, None, today), "{s}");
+        }
+        for s in ["draft", "Archived", " superseded ", "retired"] {
+            assert!(!is_served_status(s, None, today), "{s}");
+        }
+        assert!(
+            is_served_status("stable", Some(today), today),
+            "valid_to today is still served"
+        );
+        assert!(!is_served_status(
+            "stable",
+            Some(Day::from_ymd(2026, 12, 6).unwrap()),
+            today
+        ));
+    }
+
+    #[test]
+    fn a_skill_engram_reads_its_keys_and_only_type_skill_counts() {
+        assert_eq!(
+            SkillEngram::from_source("a.md", &SKILL.replacen("type: skill", "type: engram", 1)),
+            None
+        );
+        assert_eq!(SkillEngram::from_source("a.md", "no frontmatter"), None);
+        let s = skill();
+        assert_eq!(s.name.as_deref(), Some("release-checks"));
+        assert_eq!(s.description.as_deref(), Some("Runs the release checks"));
+        assert_eq!(s.version.as_deref(), Some("1.2.0"));
+        assert_eq!(s.status, "stable");
+        assert_eq!(s.valid_to, None);
+        assert_eq!(s.license, Some(crate::YamlValue::String("MIT".into())));
+        assert_eq!(s.permalink, "agent-skills/release-checks");
+        assert_eq!(s.path, "agent-skills/release-checks.md");
+        assert_eq!(
+            s.metadata.keys().collect::<Vec<_>>(),
+            ["provision", "owner"]
+        );
+        assert!(s.body.contains("# Release checks"));
+        let dated = with("status: stable\n", "status: stable\nvalid_to: 2026-12-31\n");
+        assert_eq!(dated.valid_to, Day::from_ymd(2026, 12, 31));
+        // A version YAML reads as a number keeps its text.
+        assert_eq!(
+            with("version: 1.2.0", "version: 1.0").version.as_deref(),
+            Some("1.0")
+        );
+        // Without a permalink the path decides it.
+        let bare = SkillEngram::from_source(
+            "agent-skills/Release Checks.md",
+            "---\ntype: skill\n---\nbody\n",
+        )
+        .unwrap();
+        assert_eq!(bare.permalink, "agent-skills/release-checks");
+    }
+
+    #[test]
+    fn findings_name_each_missing_or_malformed_key() {
+        assert!(skill().findings().is_empty());
+        let bare = SkillEngram::from_source("a.md", "---\ntype: skill\n---\nbody\n").unwrap();
+        let codes: Vec<&str> = bare.findings().iter().map(|f| f.code).collect();
+        assert_eq!(codes, ["K001", "K001", "K001"]);
+        let messages: Vec<String> = bare.findings().into_iter().map(|f| f.message).collect();
+        assert!(messages[0].contains("`name`"), "{messages:?}");
+        assert!(messages[1].contains("`description`"), "{messages:?}");
+        assert!(messages[2].contains("`version`"), "{messages:?}");
+
+        let bad_name = with("name: release-checks", "name: Bad_Name");
+        assert_eq!(bad_name.findings()[0].code, "K002");
+        assert!(bad_name.findings()[0].message.contains("Bad_Name"));
+
+        let long = "d".repeat(1025);
+        let bad_description = with(
+            "description: Runs the release checks",
+            &format!("description: {long}"),
+        );
+        assert_eq!(bad_description.findings()[0].code, "K002");
+        assert!(bad_description.findings()[0].message.contains("1024"));
+        let at_limit = with(
+            "description: Runs the release checks",
+            &format!("description: {}", "d".repeat(1024)),
+        );
+        assert!(at_limit.findings().is_empty());
+
+        let bad_version = with("version: 1.2.0", "version: 1.0");
+        assert_eq!(bad_version.findings()[0].code, "K003");
+        assert!(bad_version.findings()[0].message.contains("1.0"));
+    }
+
+    #[test]
+    fn a_servable_skill_has_no_findings_and_a_current_status() {
+        let today = Day::from_ymd(2026, 12, 7).unwrap();
+        assert!(skill().is_servable(today));
+        assert!(!with("status: stable", "status: draft").is_servable(today));
+        assert!(!with("version: 1.2.0", "version: 1.0").is_servable(today));
+    }
+
+    #[test]
+    fn links_are_rewritten_for_serving() {
+        let body = "Run [check](../assets/skills/release-checks/scripts/check.sh) or [the same](assets/skills/release-checks/scripts/check.sh#top).\n\
+                    See [other](assets/skills/other/x.sh), [pic](assets/pic.png), [[Release Notes]] and [n](../notes/howto.md).\n\
+                    [ref]: ../assets/skills/release-checks/references/guide.md\n\
+                    <img src=\"../assets/skills/release-checks/img/flow.png\">\n\
+                    [[Unknown Page]] [web](https://x.y/a.sh)\n\
+                    ```\n[fenced](assets/skills/release-checks/scripts/check.sh)\n```\n";
+        let addresses = LinkAddresses::from([
+            (
+                "Release Notes".into(),
+                "crystalline://eng/release-notes".into(),
+            ),
+            (
+                "notes/howto.md".into(),
+                "crystalline://eng/notes/howto".into(),
+            ),
+        ]);
+        let out = rewrite_links_to_skill(
+            body,
+            "agent-skills/release-checks.md",
+            "release-checks",
+            "eng",
+            &addresses,
+        );
+        assert!(
+            out.contains("[check](scripts/check.sh)")
+                && out.contains("[the same](scripts/check.sh#top)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("[ref]: references/guide.md") && out.contains("src=\"img/flow.png\""),
+            "{out}"
+        );
+        assert!(
+            out.contains("(crystalline://eng/assets/skills/other/x.sh)")
+                && out.contains("(crystalline://eng/assets/pic.png)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("[Release Notes](crystalline://eng/release-notes)"),
+            "{out}"
+        );
+        assert!(out.contains("[n](crystalline://eng/notes/howto)"), "{out}");
+        assert!(
+            out.contains("[[Unknown Page]]") && out.contains("(https://x.y/a.sh)"),
+            "unresolved and external links stay: {out}"
+        );
+        assert!(
+            out.contains("[fenced](assets/skills/release-checks/scripts/check.sh)"),
+            "fenced code is left alone: {out}"
+        );
+        assert_eq!(
+            engram_link_targets(body, "agent-skills/release-checks.md"),
+            ["Release Notes", "notes/howto.md", "Unknown Page"]
+        );
+    }
+
+    #[test]
+    fn rewriting_keeps_aliases_titles_code_spans_and_line_endings() {
+        let body = "[[Release Notes|the notes]] `[x](assets/skills/n/a.sh)` [t](assets/skills/n/a.sh \"Title\")\r\n";
+        let addresses = LinkAddresses::from([(
+            "Release Notes".into(),
+            "crystalline://eng/release-notes".into(),
+        )]);
+        let out = rewrite_links_to_skill(body, "agent-skills/n.md", "n", "eng", &addresses);
+        assert_eq!(
+            out,
+            "[the notes](crystalline://eng/release-notes) `[x](assets/skills/n/a.sh)` [t](a.sh \"Title\")\r\n"
+        );
+    }
+
+    #[test]
+    fn a_rename_rewrites_only_the_own_folder_links() {
+        let out = rewrite_skill_folder_links(
+            "[a](assets/skills/old/a.sh) [b](../assets/skills/old/b.sh) [c](assets/skills/older/c.sh) <img src=\"assets/skills/old/i.png\">\n```\n[f](assets/skills/old/a.sh)\n```\n",
+            "agent-skills/x.md",
+            "old",
+            "new",
+        );
+        assert!(
+            out.contains("(assets/skills/new/a.sh)")
+                && out.contains("(../assets/skills/new/b.sh)")
+                && out.contains("(assets/skills/older/c.sh)")
+                && out.contains("src=\"assets/skills/new/i.png\"")
+                && out.contains("[f](assets/skills/old/a.sh)"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn rewriting_back_is_the_inverse_for_skill_relative_links() {
+        let body = "[check](scripts/check.sh) [web](https://x.y/a.sh) [abs](/etc/x) [up](../x.md) [dot](./references/guide.md#a) [[Page]]";
+        let out = rewrite_links_to_assets(body, "n");
+        assert!(
+            out.contains("[check](assets/skills/n/scripts/check.sh)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("[dot](assets/skills/n/references/guide.md#a)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("(https://x.y/a.sh)")
+                && out.contains("(/etc/x)")
+                && out.contains("(../x.md)")
+                && out.contains("[[Page]]"),
+            "{out}"
+        );
+        let served =
+            rewrite_links_to_skill(&out, "agent-skills/n.md", "n", "eng", &LinkAddresses::new());
+        assert!(served.contains("[check](scripts/check.sh)"), "{served}");
+    }
+
+    #[test]
+    fn the_generated_skill_md_has_a_fixed_key_order_and_the_version_in_metadata() {
+        let skill = skill();
+        let md = skill.skill_md("eng", &LinkAddresses::new());
+        let front = front_of(&md);
+        assert_eq!(
+            keys(&front),
+            [
+                "name",
+                "description",
+                "license",
+                "allowed-tools",
+                "metadata"
+            ]
+        );
+        let metadata = front["metadata"].as_mapping().unwrap();
+        assert_eq!(keys(metadata), ["version", "provision", "owner"]);
+        assert_eq!(front["metadata"]["version"].as_str(), Some("1.2.0"));
+        for absent in [
+            "tags:",
+            "permalink:",
+            "salience",
+            "status:",
+            "title:",
+            "recorded_at",
+        ] {
+            assert!(!md.contains(absent), "{absent} in {md}");
+        }
+        let body = crate::frontmatter::split_frontmatter(&md).unwrap().body;
+        assert!(body.contains("scripts/check.sh") && !body.contains("assets/skills/"));
+        assert!(md.ends_with(".\n") && !md.ends_with("\n\n"));
+        assert_eq!(
+            skill.skill_md("eng", &LinkAddresses::new()),
+            md,
+            "same input, same bytes"
+        );
+        // A version YAML would read as a number is quoted, and a `version`
+        // the engram's own metadata carries gives way to the engram's.
+        let quoted =
+            with("version: 1.2.0", "version: '1.0'").skill_md("eng", &LinkAddresses::new());
+        assert_eq!(
+            front_of(&quoted)["metadata"]["version"].as_str(),
+            Some("1.0")
+        );
+        let shadow = with("  owner: ops\n", "  owner: ops\n  version: 9.9.9\n")
+            .skill_md("eng", &LinkAddresses::new());
+        assert_eq!(
+            front_of(&shadow)["metadata"]["version"].as_str(),
+            Some("1.2.0")
+        );
+        assert_eq!(
+            keys(front_of(&shadow)["metadata"].as_mapping().unwrap()),
+            ["version", "provision", "owner"]
+        );
+        // CRLF bodies are served with LF.
+        let crlf = SkillEngram::from_source(
+            "agent-skills/release-checks.md",
+            &SKILL.replace('\n', "\r\n"),
+        )
+        .unwrap()
+        .skill_md("eng", &LinkAddresses::new());
+        assert_eq!(crlf, md);
+    }
+
+    #[test]
+    fn the_version_hint_fires_only_for_a_change_without_a_raise() {
+        let before = skill();
+        assert_eq!(version_hint(None, &before), None);
+        assert_eq!(version_hint(Some(&before), &skill()), None);
+        let changed = with("# Release checks", "# Release checks, now faster");
+        let hint = version_hint(Some(&before), &changed).expect("a hint");
+        assert!(
+            hint.contains("release-checks") && hint.contains("1.2.0"),
+            "{hint}"
+        );
+        let raised = SkillEngram::from_source(
+            "agent-skills/release-checks.md",
+            &SKILL
+                .replacen("# Release checks", "# Release checks, now faster", 1)
+                .replacen("version: 1.2.0", "version: 1.2.1", 1),
+        )
+        .unwrap();
+        assert_eq!(version_hint(Some(&before), &raised), None);
+        let not_served = with("tags:\n- release\n", "tags:\n- ops\n");
+        assert_eq!(version_hint(Some(&before), &not_served), None);
+        let status = with("status: stable", "status: draft");
+        assert_eq!(version_hint(Some(&before), &status), None);
+        let lowered = SkillEngram::from_source(
+            "agent-skills/release-checks.md",
+            &SKILL
+                .replacen("# Release checks", "# Release checks, now faster", 1)
+                .replacen("version: 1.2.0", "version: 1.1.9", 1),
+        )
+        .unwrap();
+        assert!(version_hint(Some(&before), &lowered).is_some());
+        let broken = SkillEngram::from_source(
+            "agent-skills/release-checks.md",
+            &SKILL
+                .replacen("# Release checks", "# Release checks, now faster", 1)
+                .replacen("version: 1.2.0", "version: 1.3", 1),
+        )
+        .unwrap();
+        assert!(version_hint(Some(&before), &broken).is_some());
+    }
+
+    #[test]
+    fn a_served_engram_skill_has_skill_md_first_and_files_by_path() {
+        let skill = skill();
+        let md = skill.skill_md("eng", &LinkAddresses::new());
+        let file = |path: &str| SkillFile {
+            path: path.to_string(),
+            bytes: path.as_bytes().to_vec(),
+            sha256: Some(format!("sha256:{path}")),
+        };
+        let served =
+            served_from_engram("eng", &skill, md.clone(), vec![file("b.sh"), file("a.sh")]);
+        let paths: Vec<&str> = served.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, ["SKILL.md", "a.sh", "b.sh"]);
+        assert_eq!(served.files[0].sha256, None);
+        assert_eq!(served.files[0].bytes, md.as_bytes());
+        assert_eq!(
+            served.origin,
+            SkillOrigin::Engram {
+                domain: "eng".into(),
+                permalink: "agent-skills/release-checks".into(),
+                version: "1.2.0".into(),
+            }
+        );
+        assert_eq!(served.prefix, "domain/eng");
+        assert_eq!(served.name, "release-checks");
+        assert_eq!(served.description, "Runs the release checks");
+        assert_eq!(served.uri(), "skill://domain/eng/release-checks/SKILL.md");
+        assert_eq!(served.version().as_deref(), Some("1.2.0"));
+        assert!(served.is_optional());
+    }
+}

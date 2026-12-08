@@ -55,6 +55,7 @@ pub mod schema;
 pub mod secret_env;
 pub mod served_skill;
 pub mod similarity;
+pub mod skill_engram;
 pub mod skills;
 pub mod tags;
 pub mod temporal;

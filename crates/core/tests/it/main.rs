@@ -22,6 +22,7 @@ mod reconcile;
 mod reflection_asset_corpus;
 mod roundtrip;
 mod schema;
+mod skill_golden;
 mod structure;
 mod time_boundary;
 mod translate;

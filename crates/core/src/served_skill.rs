@@ -431,6 +431,25 @@ pub fn folder_skills_in(
     (skills.into_values().collect(), notices)
 }
 
+/// Why a skill of `files` files and `bytes` bytes is over
+/// [`SKILL_FILE_LIMIT`] or [`SKILL_BYTE_LIMIT`], or `None` when it is
+/// within both. The file count is checked first. The one place the limit
+/// rule lives: folder skills, skill engrams and uploads into a skill folder
+/// all ask here.
+pub fn over_skill_limits(files: usize, bytes: u64) -> Option<String> {
+    if files > SKILL_FILE_LIMIT {
+        return Some(format!(
+            "has {files} files, more than the {SKILL_FILE_LIMIT} a skill may carry"
+        ));
+    }
+    if bytes > SKILL_BYTE_LIMIT {
+        return Some(format!(
+            "holds more than the {SKILL_BYTE_LIMIT} bytes a skill may carry"
+        ));
+    }
+    None
+}
+
 /// One skill folder as a [`ServedSkill`], or why it is not served. The
 /// sizes on disk are checked against [`SKILL_BYTE_LIMIT`] before any file is
 /// read, and the bytes read are checked again. A file that cannot be read is
@@ -446,20 +465,13 @@ fn read_folder_skill(
                 .to_string(),
         );
     }
-    if files.len() > SKILL_FILE_LIMIT {
-        return Err(format!(
-            "has {} files, more than the {SKILL_FILE_LIMIT} a skill may carry",
-            files.len()
-        ));
-    }
-    let too_big = || format!("holds more than the {SKILL_BYTE_LIMIT} bytes a skill may carry");
     let on_disk: u64 = files
         .iter()
         .filter_map(|(_, source)| std::fs::metadata(source).ok())
         .map(|meta| meta.len())
         .sum();
-    if on_disk > SKILL_BYTE_LIMIT {
-        return Err(too_big());
+    if let Some(reason) = over_skill_limits(files.len(), on_disk) {
+        return Err(reason);
     }
     let mut served = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
@@ -468,8 +480,8 @@ fn read_folder_skill(
             continue;
         };
         total += bytes.len() as u64;
-        if total > SKILL_BYTE_LIMIT {
-            return Err(too_big());
+        if let Some(reason) = over_skill_limits(files.len(), total) {
+            return Err(reason);
         }
         served.push(SkillFile {
             path: path.clone(),
@@ -1003,6 +1015,15 @@ mod tests {
         let (all, notices) = folder_skills_in("eng", &roots, None);
         assert_eq!(all.len(), 2);
         assert!(notices.iter().any(|n| n.contains("broken")), "{notices:?}");
+    }
+
+    #[test]
+    fn the_skill_limits_are_512_files_and_16_mib() {
+        assert_eq!(over_skill_limits(512, 16 * 1024 * 1024), None);
+        let files = over_skill_limits(513, 0).expect("over the file limit");
+        assert!(files.contains("512"), "{files}");
+        let bytes = over_skill_limits(1, 16 * 1024 * 1024 + 1).expect("over the byte limit");
+        assert!(bytes.contains(&SKILL_BYTE_LIMIT.to_string()), "{bytes}");
     }
 
     #[test]

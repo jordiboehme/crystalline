@@ -546,7 +546,7 @@ fn written(mut dest: String, fragment: Option<&str>) -> String {
 /// included, and the target inside them. A footnote (`[^1]: text`) is not one,
 /// and neither is a line where more than a title follows the target: as
 /// CommonMark reads it, `[Note]: remember the pump` is prose.
-fn reference_definition(line: &str) -> Option<(usize, usize, &str)> {
+pub(crate) fn reference_definition(line: &str) -> Option<(usize, usize, &str)> {
     let indent = line.len() - line.trim_start_matches(' ').len();
     if indent > 3 {
         return None;
