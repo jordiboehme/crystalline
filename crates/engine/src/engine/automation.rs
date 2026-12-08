@@ -2275,13 +2275,16 @@ mod tests {
             RunOutcome::NothingDue,
         ] {
             let runs = [run(outcome, vec![a.clone()])];
-            assert!(!unchanged_since(&runs, &due(&[a.clone()])), "{outcome:?}");
+            assert!(
+                !unchanged_since(&runs, &due(std::slice::from_ref(&a))),
+                "{outcome:?}"
+            );
         }
         let runs = [
             run(RunOutcome::Failed, vec![a.clone()]),
             run(RunOutcome::Done, vec![a.clone()]),
         ];
-        assert!(!unchanged_since(&runs, &due(&[a.clone()])));
+        assert!(!unchanged_since(&runs, &due(std::slice::from_ref(&a))));
         assert!(!unchanged_since(&[], &due(&[a])), "no run yet");
     }
 
