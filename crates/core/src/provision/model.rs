@@ -289,6 +289,17 @@ pub(crate) fn kind_order(kind: ArtifactType) -> u8 {
 /// subdirectory that carries a `SKILL.md`, as `(folder name, path)`. A
 /// folder with an unsafe name or no `SKILL.md` is skipped with a notice.
 fn skill_entries(root: &Path, notices: &mut Vec<String>) -> Vec<(String, PathBuf)> {
+    skill_entries_named(root, None, notices)
+}
+
+/// [`skill_entries`], keeping only the folders `only` names exactly when it
+/// is given. The other folders are passed over before any check, so they
+/// raise no notice and nothing inside them is touched.
+fn skill_entries_named(
+    root: &Path,
+    only: Option<&[String]>,
+    notices: &mut Vec<String>,
+) -> Vec<(String, PathBuf)> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return Vec::new();
     };
@@ -298,6 +309,9 @@ fn skill_entries(root: &Path, notices: &mut Vec<String>) -> Vec<(String, PathBuf
     let mut out = Vec::new();
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
+        if only.is_some_and(|only| !only.contains(&name)) {
+            continue;
+        }
         if name.starts_with('.') {
             continue; // hidden, skipped silently
         }
@@ -338,16 +352,7 @@ fn scan_skills(
     for (name, skill_dir) in skill_entries(root, notices) {
         let key = format!("{}/{}", kind.id(), name);
         let optional = resolve_mark(&key, &skill_file(&name), skill_mark(&skill_dir), notices);
-        let mut visible = Vec::new();
-        walk_visible(&skill_dir, &mut Vec::new(), &mut visible);
-        for (rel_in_skill, source) in visible {
-            let components: Vec<&str> = rel_in_skill.split('/').collect();
-            if let Some(offender) = components.iter().find(|c| !is_plain_component(c)) {
-                notices.push(format!(
-                    "skill `{name}` has a path component `{offender}` that is not safe - skipping `{rel_in_skill}`"
-                ));
-                continue;
-            }
+        for (rel_in_skill, source) in skill_folder_files(&name, &skill_dir, notices) {
             let Some(sha256) = hash_file(&source) else {
                 continue;
             };
@@ -360,6 +365,51 @@ fn scan_skills(
             });
         }
     }
+}
+
+/// Every visible file of one skill folder at any depth whose path
+/// components are all plain, as `(path within the skill, path on disk)` in
+/// walk order. A file with an unsafe component is skipped with a notice.
+/// The file set [`scan_domain`] hashes and [`skill_folders`] hands out.
+fn skill_folder_files(
+    name: &str,
+    skill_dir: &Path,
+    notices: &mut Vec<String>,
+) -> Vec<(String, PathBuf)> {
+    let mut visible = Vec::new();
+    walk_visible(skill_dir, &mut Vec::new(), &mut visible);
+    visible
+        .into_iter()
+        .filter(|(rel_in_skill, _)| {
+            let offender = rel_in_skill.split('/').find(|c| !is_plain_component(c));
+            if let Some(offender) = offender {
+                notices.push(format!(
+                    "skill `{name}` has a path component `{offender}` that is not safe - skipping `{rel_in_skill}`"
+                ));
+            }
+            offender.is_none()
+        })
+        .collect()
+}
+
+/// The skill folders under one skills `root` with their files, the same set
+/// [`scan_domain`] scans, without reading or hashing a file: each folder as
+/// `(name, [(path within the skill, path on disk)])`, sorted by name. With
+/// `only`, just the folders it names exactly, and no other folder is looked
+/// into. For a reader that reads the bytes itself, so no file is read
+/// twice.
+pub fn skill_folders(
+    root: &Path,
+    only: Option<&[String]>,
+    notices: &mut Vec<String>,
+) -> Vec<(String, Vec<(String, PathBuf)>)> {
+    skill_entries_named(root, only, notices)
+        .into_iter()
+        .map(|(name, skill_dir)| {
+            let files = skill_folder_files(&name, &skill_dir, notices);
+            (name, files)
+        })
+        .collect()
 }
 
 /// The command files under `root`: every visible `*.md` file at any depth

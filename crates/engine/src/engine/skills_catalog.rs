@@ -11,6 +11,24 @@
 //! on, even if Part 3 slips to a later release: undecided serves none, for
 //! every caller, the machine owner included.
 //!
+//! A skills root must lie inside the domain that declares it. The MANIFEST
+//! may point `- skills:` anywhere (`../tools/skills` is a valid way for a
+//! local domain to ship tools that live beside it), but its readers were
+//! given that domain and nothing else. So for every caller but the machine
+//! owner (`Scope::Unrestricted`), a root that does not canonicalize to a
+//! path inside the domain's own folder, or inside its origin's artifact
+//! mirror, is not served at all: no skill from it on any path (`skills/list`,
+//! `skills/get`, `resources/read`, `resources/directory/read`, the `skills`
+//! tool, the fingerprint). Otherwise an editor of one domain could serve
+//! another domain's skills, or any folder near the server with a skill
+//! shape, to everybody who reads the first one. The owner can read those
+//! folders on disk anyway, so the owner keeps them. A refused root is logged
+//! once ([`crate::warn_once`]).
+//!
+//! The decision is applied before anything is read: an undecided or denied
+//! domain's folder is never opened, a pick reads only the folders it names,
+//! and a single skill read looks only at the folder of that name.
+//!
 //! Folder skills are read from disk, which is the main version of a domain,
 //! so review mode does not apply to them. The design's rule that the caller's
 //! own domain view decides which version is served (5.2) applies to skill
@@ -25,8 +43,9 @@
 //! ([`Engine::announce_skills_changed`]), with these known limits:
 //!
 //! - The daemon's watcher sees only domain roots, so a skills folder outside
-//!   the domain folder (`../tools/skills`, or an origin's artifact mirror) is
-//!   announced at that domain's next sync, not when its files change.
+//!   the domain folder (an origin's artifact mirror, or `../tools/skills`,
+//!   which only the machine owner is served) is announced at that domain's
+//!   next sync, not when its files change.
 //! - The fingerprint is of [`Engine::served_skills`], not of what an agent
 //!   outside a run is given (built-ins only), so an agent may be told about a
 //!   list it does not see yet. Harmless.
@@ -41,9 +60,10 @@
 //!   a host acting on it.
 
 use crystalline_core::config::{DomainEntry, Provision};
+use crystalline_core::manifest::ArtifactType;
 use crystalline_core::served_skill::{
-    BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, folder_skills, skill_prefix_for_domain,
-    skills_fingerprint,
+    BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, folder_skills_in, is_valid_skill_name,
+    skill_prefix_for_domain, skills_fingerprint, skills_root_inside_domain, skills_roots,
 };
 
 use super::*;
@@ -59,8 +79,15 @@ impl Engine {
         let mut served = built_in_skills();
         for (domain, entry) in self.skill_domains(scope).await? {
             let decision = entry.provision.as_ref();
+            // The decision first: a domain it serves nothing from is never
+            // read, and a pick reads only the folders it names.
+            let only = match decision_reach(decision) {
+                Reach::Nothing => continue,
+                Reach::Names(names) => Some(names),
+                Reach::Everything => None,
+            };
             served.extend(
-                self.domain_skills(&domain, &entry, scope)
+                self.domain_skills(&domain, &entry, scope, only)
                     .await
                     .into_iter()
                     .filter(|skill| selected_by(decision, skill)),
@@ -72,8 +99,9 @@ impl Engine {
     /// One skill by URI prefix and name, under the same rules as
     /// [`Engine::served_skills`]; `None` for an unknown, unreadable or
     /// unselected one. A built-in is answered without touching a domain, and
-    /// a domain skill reads only its own domain, after the same visibility
-    /// check, so a single read never scans every domain.
+    /// a domain skill reads only the folder of that name in its own domain,
+    /// after the same visibility check and the decision, so a single read
+    /// never scans a whole skills folder, let alone every domain.
     pub async fn served_skill(
         &self,
         scope: &Scope,
@@ -86,6 +114,9 @@ impl Engine {
         let Some(domain) = prefix.strip_prefix(&skill_prefix_for_domain("")) else {
             return Ok(None);
         };
+        if !is_valid_skill_name(name) {
+            return Ok(None);
+        }
         if self.hidden_for(scope).await?.contains(domain) {
             return Ok(None);
         }
@@ -95,8 +126,13 @@ impl Engine {
         if entry.is_virtual() {
             return Ok(None);
         }
+        match decision_reach(entry.provision.as_ref()) {
+            Reach::Nothing => return Ok(None),
+            Reach::Names(names) if !names.iter().any(|n| n == name) => return Ok(None),
+            Reach::Names(_) | Reach::Everything => {}
+        }
         Ok(self
-            .domain_skills(domain, &entry, scope)
+            .domain_skills(domain, &entry, scope, Some(vec![name.to_string()]))
             .await
             .into_iter()
             .find(|s| s.name == name && selected_by(entry.provision.as_ref(), s)))
@@ -109,7 +145,7 @@ impl Engine {
     pub async fn all_domain_skills(&self, scope: &Scope) -> Result<Vec<ServedSkill>> {
         let mut skills = Vec::new();
         for (domain, entry) in self.skill_domains(scope).await? {
-            skills.extend(self.domain_skills(&domain, &entry, scope).await);
+            skills.extend(self.domain_skills(&domain, &entry, scope, None).await);
         }
         Ok(skills)
     }
@@ -193,22 +229,42 @@ impl Engine {
         }
     }
 
-    /// The skills one domain ships, unfiltered: its skill engrams first (Part
-    /// 2; none yet), then its folder skills. The folder read runs on the
-    /// blocking pool, since it reads every file; a skill left out is logged
-    /// with its domain, not returned.
+    /// The skills one domain ships, unfiltered by the decision: its skill
+    /// engrams first (Part 2; none yet), then its folder skills, only the
+    /// folders `only` names when it is given. A skills root outside the
+    /// domain is left out for every scope but [`Scope::Unrestricted`] (see
+    /// the module doc). The folder read runs on the blocking pool, since it
+    /// reads every file; a skill left out is logged once with its domain,
+    /// not returned.
     async fn domain_skills(
         &self,
         domain: &str,
         entry: &DomainEntry,
-        _scope: &Scope,
+        scope: &Scope,
+        only: Option<Vec<String>>,
     ) -> Vec<ServedSkill> {
         let (owned_domain, owned_entry) = (domain.to_string(), entry.clone());
-        match tokio::task::spawn_blocking(move || folder_skills(&owned_domain, &owned_entry)).await
-        {
-            Ok((skills, notices)) => {
+        let owner = matches!(scope, Scope::Unrestricted);
+        let read = tokio::task::spawn_blocking(move || {
+            let (inside, outside): (Vec<_>, Vec<_>) = skills_roots(&owned_domain, &owned_entry)
+                .into_iter()
+                .partition(|root| {
+                    owner || skills_root_inside_domain(&owned_domain, &owned_entry, root)
+                });
+            let (skills, notices) = folder_skills_in(&owned_domain, &inside, only.as_deref());
+            (skills, notices, outside)
+        })
+        .await;
+        match read {
+            Ok((skills, notices, outside)) => {
+                for root in outside {
+                    crate::warn_once::warn_once(&format!(
+                        "domain `{domain}`: the skills folder {} lies outside the domain, so its skills are served to the machine owner only",
+                        root.display()
+                    ));
+                }
                 for notice in notices {
-                    tracing::warn!(domain, "{notice}");
+                    crate::warn_once::warn_once(&format!("domain `{domain}`: {notice}"));
                 }
                 skills
             }
@@ -231,9 +287,80 @@ impl Engine {
     }
 }
 
+/// How far a domain's decision reaches before anything is read.
+#[derive(Debug, PartialEq, Eq)]
+enum Reach {
+    /// Undecided or denied: no skill, so the folder is not read.
+    Nothing,
+    /// A pick (`only`): at most the skills it names, so only those folders
+    /// are read. Sorted, each name once.
+    Names(Vec<String>),
+    /// Everything but the exceptions: the whole folder is read, and
+    /// [`selected_by`] decides per skill.
+    Everything,
+}
+
+/// What `decision` can serve, decided from the decision alone, so
+/// [`Engine::served_skills`] and [`Engine::served_skill`] read no folder the
+/// decision could not serve from.
+fn decision_reach(decision: Option<&Provision>) -> Reach {
+    match decision {
+        None | Some(Provision::Deny) => Reach::Nothing,
+        Some(Provision::All { .. }) => Reach::Everything,
+        Some(Provision::Only(keys)) => {
+            let mut names: Vec<String> = keys
+                .iter()
+                .filter_map(|key| {
+                    key.strip_prefix(ArtifactType::Skills.id())?
+                        .strip_prefix('/')
+                })
+                .filter(|name| is_valid_skill_name(name))
+                .map(str::to_string)
+                .collect();
+            names.sort();
+            names.dedup();
+            if names.is_empty() {
+                Reach::Nothing
+            } else {
+                Reach::Names(names)
+            }
+        }
+    }
+}
+
 /// The Part 1 decision filter: an undecided domain serves none of its skills,
 /// a decided one the skills its decision selects. Kept apart so Part 3 can
 /// swap the decision it reads.
 fn selected_by(decision: Option<&Provision>, skill: &ServedSkill) -> bool {
     decision.is_some_and(|p| p.selects(&skill.provision_key(), skill.is_optional()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_decision_decides_what_is_read_before_any_folder_is_opened() {
+        assert_eq!(decision_reach(None), Reach::Nothing);
+        assert_eq!(decision_reach(Some(&Provision::Deny)), Reach::Nothing);
+        assert_eq!(decision_reach(Some(&Provision::all())), Reach::Everything);
+        let except = Provision::All {
+            except: vec!["skills/a".into()],
+            also: vec![],
+        };
+        assert_eq!(decision_reach(Some(&except)), Reach::Everything);
+        let pick = Provision::Only(vec![
+            "skills/zeta".into(),
+            "commands/deploy".into(),
+            "skills/alpha".into(),
+            "skills/zeta".into(),
+            "skills/../x".into(),
+        ]);
+        assert_eq!(
+            decision_reach(Some(&pick)),
+            Reach::Names(vec!["alpha".into(), "zeta".into()])
+        );
+        let no_skills = Provision::Only(vec!["commands/deploy".into()]);
+        assert_eq!(decision_reach(Some(&no_skills)), Reach::Nothing);
+    }
 }

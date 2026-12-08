@@ -11,7 +11,7 @@
 //! domain name can clash with a built-in.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde_json::{Map, Value};
@@ -20,7 +20,7 @@ use crate::attachment::attachment_mime;
 use crate::config::DomainEntry;
 use crate::frontmatter::split_frontmatter;
 use crate::manifest::ArtifactType;
-use crate::provision::{ArtifactFile, resolve_source_roots, scan_domain, sha256_hex};
+use crate::provision::{resolve_source_roots, sha256_hex, skill_folders};
 use crate::skills::SKILL_ASSETS;
 
 /// Where a served skill comes from.
@@ -341,27 +341,70 @@ pub fn built_in_skills() -> Vec<ServedSkill> {
 /// its `SKILL.md` is not UTF-8 or has no usable frontmatter, the frontmatter
 /// `name` differs from the folder, or it exceeds [`SKILL_FILE_LIMIT`] or
 /// [`SKILL_BYTE_LIMIT`]. A domain without a `skills` declaration serves none.
+///
+/// Every declared root is read, wherever it lies: this is what the machine
+/// owner is served. A server answering anybody else keeps only the roots
+/// [`skills_root_inside_domain`] accepts and reads them with
+/// [`folder_skills_in`].
 pub fn folder_skills(domain: &str, entry: &DomainEntry) -> (Vec<ServedSkill>, Vec<String>) {
-    let roots: Vec<(ArtifactType, PathBuf)> = resolve_source_roots(domain, entry)
-        .into_iter()
-        .filter(|(kind, _)| *kind == ArtifactType::Skills)
-        .collect();
-    folder_skills_from_roots(domain, &roots)
+    folder_skills_in(domain, &skills_roots(domain, entry), None)
 }
 
-/// [`folder_skills`] over resolved skills roots. Each root is scanned on its
-/// own, so two roots that ship the same name never merge into one skill: the
-/// first root wins and the later one is skipped with a notice.
-fn folder_skills_from_roots(
+/// The skills roots `domain`'s MANIFEST declares, resolved as the
+/// provisioning scan resolves them ([`resolve_source_roots`]), in
+/// declaration order. A root may lie outside the domain's folder.
+pub fn skills_roots(domain: &str, entry: &DomainEntry) -> Vec<PathBuf> {
+    resolve_source_roots(domain, entry)
+        .into_iter()
+        .filter(|(kind, _)| *kind == ArtifactType::Skills)
+        .map(|(_, root)| root)
+        .collect()
+}
+
+/// Whether the skills `root` lies inside the domain that declares it: once
+/// both are canonicalized (symlinks followed, `..` resolved), `root` is the
+/// domain's own folder or below it, or below the artifact mirror of the
+/// domain's origin (`<origin state dir>/artifacts`), which is where a
+/// climbing declaration of a domain with an origin resolves. `false` for a
+/// root that does not exist or cannot be canonicalized.
+///
+/// A root that fails this check reaches into a folder the domain's readers
+/// were never given (another domain, or any folder near the server), so it
+/// is served to nobody but the machine owner.
+pub fn skills_root_inside_domain(domain: &str, entry: &DomainEntry, root: &Path) -> bool {
+    let Ok(root) = std::fs::canonicalize(root) else {
+        return false;
+    };
+    let mut bases = Vec::new();
+    if let Some(dir) = entry.file_path() {
+        bases.push(dir);
+    }
+    if entry.origin.is_some()
+        && let Ok(dir) = crate::config::origin_state_dir(domain)
+    {
+        bases.push(dir.join("artifacts"));
+    }
+    bases
+        .iter()
+        .filter_map(|base| std::fs::canonicalize(base).ok())
+        .any(|base| root.starts_with(base))
+}
+
+/// The folder skills under `roots`, sorted by name, plus a notice for every
+/// skill left out, under the rules of [`folder_skills`]. With `only`, just
+/// the skill folders it names exactly are looked at, in every root; nothing
+/// else in a root is read. Each root is scanned on its own, so two roots
+/// that ship the same name never merge into one skill: the first root that
+/// serves it wins and a later one is skipped with a notice.
+pub fn folder_skills_in(
     domain: &str,
-    roots: &[(ArtifactType, PathBuf)],
+    roots: &[PathBuf],
+    only: Option<&[String]>,
 ) -> (Vec<ServedSkill>, Vec<String>) {
     let mut skills: BTreeMap<String, ServedSkill> = BTreeMap::new();
     let mut notices = Vec::new();
     for root in roots {
-        let (scanned, scan_notices) = scan_domain(domain, std::slice::from_ref(root));
-        notices.extend(scan_notices);
-        for (folder, files) in group_by_folder(scanned.files) {
+        for (folder, files) in skill_folders(root, only, &mut notices) {
             if skills.contains_key(&folder) {
                 notices.push(format!(
                     "domain `{domain}`: skill folder `{folder}` is already served from an earlier skills folder - skipping it"
@@ -381,28 +424,14 @@ fn folder_skills_from_roots(
     (skills.into_values().collect(), notices)
 }
 
-/// The scan's files grouped by skill folder (the first segment of `rel`),
-/// in the scan's order, each as (path within the skill, file).
-fn group_by_folder(files: Vec<ArtifactFile>) -> Vec<(String, Vec<(String, ArtifactFile)>)> {
-    let mut groups: Vec<(String, Vec<(String, ArtifactFile)>)> = Vec::new();
-    for file in files {
-        let Some((folder, path)) = file.rel.split_once('/') else {
-            continue;
-        };
-        let (folder, path) = (folder.to_string(), path.to_string());
-        match groups.last_mut() {
-            Some((last, members)) if *last == folder => members.push((path, file)),
-            _ => groups.push((folder, vec![(path, file)])),
-        }
-    }
-    groups
-}
-
-/// One skill folder as a [`ServedSkill`], or why it is not served.
+/// One skill folder as a [`ServedSkill`], or why it is not served. The
+/// sizes on disk are checked against [`SKILL_BYTE_LIMIT`] before any file is
+/// read, and the bytes read are checked again. A file that cannot be read is
+/// left out, as the provisioning scan leaves it out.
 fn read_folder_skill(
     domain: &str,
     folder: &str,
-    files: &[(String, ArtifactFile)],
+    files: &[(String, PathBuf)],
 ) -> Result<ServedSkill, String> {
     if !is_valid_skill_name(folder) {
         return Err(
@@ -416,16 +445,24 @@ fn read_folder_skill(
             files.len()
         ));
     }
+    let too_big = || format!("holds more than the {SKILL_BYTE_LIMIT} bytes a skill may carry");
+    let on_disk: u64 = files
+        .iter()
+        .filter_map(|(_, source)| std::fs::metadata(source).ok())
+        .map(|meta| meta.len())
+        .sum();
+    if on_disk > SKILL_BYTE_LIMIT {
+        return Err(too_big());
+    }
     let mut served = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
-    for (path, file) in files {
-        let bytes = std::fs::read(&file.source)
-            .map_err(|e| format!("has a file `{path}` that cannot be read ({e})"))?;
+    for (path, source) in files {
+        let Ok(bytes) = std::fs::read(source) else {
+            continue;
+        };
         total += bytes.len() as u64;
         if total > SKILL_BYTE_LIMIT {
-            return Err(format!(
-                "holds more than the {SKILL_BYTE_LIMIT} bytes a skill may carry"
-            ));
+            return Err(too_big());
         }
         served.push(SkillFile {
             path: path.clone(),
@@ -845,13 +882,7 @@ mod tests {
         let second = dir.join("more");
         write(&second.join("good/SKILL.md"), skill_md("good").as_bytes());
         write(&second.join("good/extra.md"), b"extra\n");
-        let (skills, notices) = folder_skills_from_roots(
-            "eng",
-            &[
-                (ArtifactType::Skills, skills_dir.clone()),
-                (ArtifactType::Skills, second),
-            ],
-        );
+        let (skills, notices) = folder_skills_in("eng", &[skills_dir.clone(), second], None);
         let good: Vec<&ServedSkill> = skills.iter().filter(|s| s.name == "good").collect();
         assert_eq!(good.len(), 1);
         assert_eq!(good[0].files.len(), 1, "the second root never merges in");
@@ -903,6 +934,68 @@ mod tests {
             [0x89, b'P', b'N', b'G', 0, 0xff]
         );
         assert!(s.file("scripts/chart.sh").is_some());
+    }
+
+    #[test]
+    fn a_skills_root_counts_as_inside_only_when_it_canonicalizes_into_the_domain() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("eng");
+        let entry = domain_with_skills(&dir);
+        write(&dir.join("skills/a/SKILL.md"), skill_md("a").as_bytes());
+        write(
+            &tmp.path().join("other/skills/b/SKILL.md"),
+            skill_md("b").as_bytes(),
+        );
+        let roots = skills_roots("eng", &entry);
+        assert_eq!(roots, [dir.join("skills")]);
+        assert!(skills_root_inside_domain("eng", &entry, &roots[0]));
+        // Climbing out, even through the domain's own folder name.
+        for outside in ["../other/skills", "../eng/../other/skills"] {
+            assert!(
+                !skills_root_inside_domain("eng", &entry, &dir.join(outside)),
+                "{outside}"
+            );
+        }
+        // A root that does not exist is not inside anything.
+        assert!(!skills_root_inside_domain(
+            "eng",
+            &entry,
+            &dir.join("missing")
+        ));
+        #[cfg(unix)]
+        {
+            let linked = tmp.path().join("linked");
+            let entry = domain_with_skills(&linked);
+            std::os::unix::fs::symlink("../other/skills", linked.join("skills")).unwrap();
+            let roots = skills_roots("linked", &entry);
+            assert!(!skills_root_inside_domain("linked", &entry, &roots[0]));
+        }
+    }
+
+    #[test]
+    fn a_named_read_looks_only_at_the_folders_it_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let entry = domain_with_skills(tmp.path());
+        let skills_dir = tmp.path().join("skills");
+        write(
+            &skills_dir.join("good/SKILL.md"),
+            skill_md("good").as_bytes(),
+        );
+        write(
+            &skills_dir.join("other/SKILL.md"),
+            skill_md("other").as_bytes(),
+        );
+        write(&skills_dir.join("broken/SKILL.md"), &[0xff, 0xfe]);
+        let roots = skills_roots("eng", &entry);
+        let (skills, notices) = folder_skills_in("eng", &roots, Some(&["good".to_string()]));
+        assert_eq!(
+            skills.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(),
+            ["good"]
+        );
+        assert!(notices.is_empty(), "{notices:?}");
+        let (all, notices) = folder_skills_in("eng", &roots, None);
+        assert_eq!(all.len(), 2);
+        assert!(notices.iter().any(|n| n.contains("broken")), "{notices:?}");
     }
 
     #[test]

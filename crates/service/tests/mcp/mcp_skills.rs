@@ -1497,6 +1497,18 @@ struct LabHarness {
 }
 
 async fn lab_harness() -> LabHarness {
+    lab_harness_built(false).await
+}
+
+/// [`lab_harness`], with `open` declaring `- skills: ../lab/skills` (the
+/// private domain's folder) and a third shared domain `side` declaring
+/// `- skills: ../loose/skills` (a folder that is no domain, shipping
+/// `stray`), both decided "serve everything".
+async fn lab_harness_escaping() -> LabHarness {
+    lab_harness_built(true).await
+}
+
+async fn lab_harness_built(escaping: bool) -> LabHarness {
     use crystalline_service::rest::{AuthStore, Role};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
@@ -1524,6 +1536,29 @@ async fn lab_harness() -> LabHarness {
     );
     cfg.domains.get_mut("lab").unwrap().provision =
         Some(crystalline_core::config::Provision::all());
+    if escaping {
+        for (name, target) in [("open", "../lab/skills"), ("side", "../loose/skills")] {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("MANIFEST.md"),
+                format!(
+                    "---\ntype: manifest\ntitle: {name}\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# {name}\n\n## Scope\n\n- The {name} domain\n\n## When to Use\n\n- Route here for {name} questions\n\n## Provisioning\n\n- skills: {target}\n"
+                ),
+            )
+            .unwrap();
+            let mut entry = DomainEntry::file(dir);
+            entry.provision = Some(crystalline_core::config::Provision::all());
+            cfg.domains.insert(name.to_string(), entry);
+        }
+        let stray = root.join("loose/skills/stray");
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::write(
+            stray.join("SKILL.md"),
+            "---\nname: stray\ndescription: A skill in a folder that is no domain.\n---\n\n# stray\n",
+        )
+        .unwrap();
+    }
     cfg.auth = Some(crystalline_core::config::AuthConfig {
         mcp: Some(true),
         oauth: Some(false),
@@ -1663,4 +1698,98 @@ async fn a_skill_the_caller_may_not_read_is_refused_like_an_unknown_one() {
             .await,
     );
     assert!(built_in["result"]["contents"].is_array(), "{built_in}");
+}
+
+/// A skills root that leaves its domain serves nothing over HTTP: `open`
+/// points at the private `lab` folder and `side` at a folder that is no
+/// domain. A reader of `open` and `side` finds neither skill on
+/// `skills/list` or the `skills` tool's index, and `skills/get`,
+/// `resources/read` and `resources/directory/read` answer the unknown-skill
+/// error. The keeper's reads of `lab`'s own skill show the requests are
+/// well formed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skills_root_outside_its_domain_serves_nothing_over_http() {
+    let h = lab_harness_escaping().await;
+    let keeper = crate::support::McpTestSession::open(
+        &h.addr,
+        Some(&h.auth.issue_mcp_token("keeper", "t").await.unwrap().token),
+    )
+    .await;
+    let reader = crate::support::McpTestSession::open(
+        &h.addr,
+        Some(&h.auth.issue_mcp_token("out", "t").await.unwrap().token),
+    )
+    .await;
+
+    // The request shapes work: the keeper reads lab's skill under lab.
+    let ok = payload(
+        &keeper
+            .request(
+                "resources/directory/read",
+                json!({ "uri": "skill://domain/lab/lab-only" }),
+            )
+            .await,
+    );
+    assert!(ok["result"].is_object(), "{ok}");
+    let ok = payload(
+        &keeper
+            .request(
+                "skills/get",
+                json!({ "uri": "skill://domain/lab/lab-only/SKILL.md" }),
+            )
+            .await,
+    );
+    assert!(ok["result"].is_object(), "{ok}");
+
+    for session in [&reader, &keeper] {
+        let listed = payload(&session.request("skills/list", json!({})).await);
+        assert!(listed["result"]["skills"].is_array(), "{listed}");
+        let text = listed.to_string();
+        assert!(
+            !text.contains("skill://domain/open/") && !text.contains("stray"),
+            "{listed}"
+        );
+        let index = payload(
+            &session
+                .request("tools/call", json!({ "name": "skills", "arguments": {} }))
+                .await,
+        );
+        let rows: Value = serde_json::from_str(
+            index["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{index}")),
+        )
+        .unwrap();
+        let rows = rows["skills"].as_array().unwrap();
+        assert!(!rows.is_empty(), "{index}");
+        assert!(
+            rows.iter()
+                .all(|row| row["domain"] != "open" && row["domain"] != "side"),
+            "{index}"
+        );
+
+        for (prefix, name) in [("open", "lab-only"), ("side", "stray")] {
+            let skill_md = format!("skill://domain/{prefix}/{name}/SKILL.md");
+            let folder = format!("skill://domain/{prefix}/{name}");
+            for (method, uri) in [
+                ("skills/get", &skill_md),
+                ("resources/read", &skill_md),
+                ("resources/directory/read", &folder),
+            ] {
+                let answer = payload(&session.request(method, json!({ "uri": uri })).await);
+                assert_eq!(
+                    answer["error"]["code"].as_i64(),
+                    Some(-32602),
+                    "{method} {uri}: {answer}"
+                );
+                assert!(
+                    answer["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with("unknown skill"),
+                    "{method} {uri}: {answer}"
+                );
+            }
+        }
+    }
 }

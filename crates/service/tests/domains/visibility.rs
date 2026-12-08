@@ -55,7 +55,24 @@ async fn fixture_with_skills() -> (tempfile::TempDir, Arc<Engine>) {
     fixture_built(&[], true).await
 }
 
+/// [`fixture_with_skills`], plus two skills roots that point out of the
+/// domain that declares them: `open` declares `- skills: ../lab/skills`, the
+/// private domain's folder, and a third shared domain `side` declares
+/// `- skills: ../loose/skills`, a folder beside the domains that is no domain
+/// at all and ships `stray`. Both are decided "serve everything".
+async fn fixture_with_escaping_skills() -> (tempfile::TempDir, Arc<Engine>) {
+    fixture_full(&[], true, true).await
+}
+
 async fn fixture_built(reviewing: &[&str], lab_skill: bool) -> (tempfile::TempDir, Arc<Engine>) {
+    fixture_full(reviewing, lab_skill, false).await
+}
+
+async fn fixture_full(
+    reviewing: &[&str],
+    lab_skill: bool,
+    escaping: bool,
+) -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let mut cfg = GlobalConfig {
@@ -88,6 +105,38 @@ async fn fixture_built(reviewing: &[&str], lab_skill: bool) -> (tempfile::TempDi
             )],
         );
         cfg.domains.get_mut("lab").unwrap().provision = Some(Provision::all());
+    }
+    if escaping {
+        let open = root.join("open").join("MANIFEST.md");
+        let text = std::fs::read_to_string(&open).unwrap();
+        std::fs::write(
+            &open,
+            format!("{text}\n## Provisioning\n\n- skills: ../lab/skills\n"),
+        )
+        .unwrap();
+        cfg.domains.get_mut("open").unwrap().provision = Some(Provision::all());
+        let side = root.join("side");
+        std::fs::create_dir_all(&side).unwrap();
+        std::fs::write(
+            side.join("MANIFEST.md"),
+            format!(
+                "{}\n## Provisioning\n\n- skills: ../loose/skills\n",
+                OPEN_MANIFEST
+                    .replace("title: open", "title: side")
+                    .replace("# open", "# side")
+            ),
+        )
+        .unwrap();
+        let stray = root.join("loose/skills/stray");
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::write(
+            stray.join("SKILL.md"),
+            "---\nname: stray\ndescription: A skill in a folder that is no domain.\n---\n\n# stray\n",
+        )
+        .unwrap();
+        let mut entry = DomainEntry::file(side);
+        entry.provision = Some(Provision::all());
+        cfg.domains.insert("side".to_string(), entry);
     }
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
@@ -1535,4 +1584,75 @@ async fn a_skill_change_is_announced_only_to_callers_who_see_it() {
     );
     engine.sync(Some("lab")).await.unwrap();
     assert_eq!((owner_sink.resources(), stranger_sink.resources()), (1, 0));
+}
+
+/// A skills root that leaves the declaring domain is not served to anyone
+/// but the machine owner: `open` points at the private `lab` folder and
+/// `side` at a folder that is no domain, and a reader of both sees neither
+/// skill under their prefixes, on the list, the single read or the
+/// fingerprint. The owner (`Scope::Unrestricted`) still gets both: that is
+/// the boundary the rule draws.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skills_root_outside_its_domain_is_served_to_the_machine_owner_only() {
+    let (tmp, engine) = fixture_with_escaping_skills().await;
+    let escaped = [
+        "skill://domain/open/lab-only/SKILL.md",
+        "skill://domain/side/stray/SKILL.md",
+    ];
+    let uris =
+        |skills: Vec<ServedSkill>| -> Vec<String> { skills.iter().map(ServedSkill::uri).collect() };
+    for scope in [user("out"), user("keeper"), Scope::Anonymous] {
+        let served = uris(engine.served_skills(&scope).await.unwrap());
+        for uri in escaped {
+            assert!(!served.iter().any(|u| u == uri), "{scope:?}: {served:?}");
+        }
+        let all = uris(engine.all_domain_skills(&scope).await.unwrap());
+        for uri in escaped {
+            assert!(!all.iter().any(|u| u == uri), "{scope:?}: {all:?}");
+        }
+        for (prefix, name) in [("domain/open", "lab-only"), ("domain/side", "stray")] {
+            assert!(
+                engine
+                    .served_skill(&scope, prefix, name)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{scope:?}: {prefix}/{name}"
+            );
+        }
+    }
+    // The keeper still reads lab's skill under lab's own prefix.
+    assert!(
+        engine
+            .served_skill(&user("keeper"), "domain/lab", "lab-only")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let owner = uris(engine.served_skills(&Scope::Unrestricted).await.unwrap());
+    for uri in escaped {
+        assert!(owner.iter().any(|u| u == uri), "{owner:?}");
+    }
+    assert!(
+        engine
+            .served_skill(&Scope::Unrestricted, "domain/open", "lab-only")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // The fingerprint of the stranger's list does not see a change in the
+    // folder `open` points at, so the stranger is told nothing.
+    let stranger_sink = Arc::new(crate::support::Recording::default());
+    let _stranger = engine
+        .register_list_sink(stranger_sink.clone(), user("out"))
+        .await;
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("lab"),
+        "lab-new",
+        &[("SKILL.md", LAB_NEW_SKILL_MD.as_bytes())],
+    );
+    engine.sync(Some("lab")).await.unwrap();
+    engine.sync(Some("open")).await.unwrap();
+    assert_eq!(stranger_sink.resources(), 0);
 }
