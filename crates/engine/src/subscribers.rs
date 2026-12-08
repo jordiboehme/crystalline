@@ -36,6 +36,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use crate::scope::Scope;
 
@@ -81,6 +82,12 @@ impl ListKind {
     }
 }
 
+/// The longest one notification may take to send before the registry gives
+/// up on it and moves on to the next subscriber. A send that times out is
+/// logged like a failed one and the entry stays, so the next announcement
+/// tries again.
+pub const SINK_SEND_TIMEOUT: Duration = Duration::from_secs(2);
+
 /// One registered stream.
 #[derive(Debug, Clone)]
 struct Entry {
@@ -101,8 +108,11 @@ struct Entry {
 ///
 /// A plain `std` mutex on purpose: the critical section only ever clones,
 /// compares or drops entries and never awaits. Sending is done on clones
-/// taken outside the lock, so one slow or wedged peer cannot block a
-/// `configure` call or another subscriber's notification.
+/// taken outside the lock, so a send never holds the registry. Sends go out
+/// one after the other, and each is given at most [`SINK_SEND_TIMEOUT`], so
+/// a slow or wedged peer delays the caller (a `configure`, a sync, a
+/// provisioning decision) and the subscribers after it by that much at most,
+/// once per announcement.
 #[derive(Debug, Default)]
 pub struct ListSubscribers {
     sinks: std::sync::Mutex<Vec<Entry>>,
@@ -173,9 +183,14 @@ impl ListSubscribers {
     }
 
     /// Record `fingerprint` for entry `id`, and answer whether it differs from
-    /// the one recorded before. Recorded under the lock, so of two announces
-    /// racing on the same change only one sees it move. `false` for an entry
-    /// that has gone or was never scoped.
+    /// the one recorded before. `false` for an entry that has gone or was
+    /// never scoped.
+    ///
+    /// The compare and the write happen under the lock, but the fingerprint
+    /// was computed before it. So two announces racing on the same change can
+    /// record their fingerprints in the other order: the older one is written
+    /// back, and the next announce sends one extra notification. That costs a
+    /// subscriber one needless re-list, never a missed change.
     pub fn skills_moved(&self, id: u64, fingerprint: String) -> bool {
         let mut sinks = self.sinks.lock().unwrap();
         let Some((_, recorded)) = sinks
@@ -235,14 +250,25 @@ impl ListSubscribers {
     }
 
     /// Send one notification of `kind` to each of `targets`, cloned out of
-    /// the lock, and drop the entries whose stream has closed.
+    /// the lock, each send cut off after [`SINK_SEND_TIMEOUT`], and drop the
+    /// entries whose stream has closed.
     async fn deliver(&self, targets: Vec<(u64, Arc<dyn ToolListSink>)>, kind: ListKind) {
         let mut closed: Vec<u64> = Vec::new();
         for (id, sink) in targets {
-            let delivery = match kind {
-                ListKind::Tools => sink.notify_tool_list_changed().await,
-                ListKind::Resources => sink.notify_resource_list_changed().await,
+            let send = async {
+                match kind {
+                    ListKind::Tools => sink.notify_tool_list_changed().await,
+                    ListKind::Resources => sink.notify_resource_list_changed().await,
+                }
             };
+            let delivery = tokio::time::timeout(SINK_SEND_TIMEOUT, send)
+                .await
+                .unwrap_or_else(|_| {
+                    SinkDelivery::Failed(format!(
+                        "no answer within {} s",
+                        SINK_SEND_TIMEOUT.as_secs()
+                    ))
+                });
             match delivery {
                 SinkDelivery::Delivered => {}
                 SinkDelivery::Closed => closed.push(id),
@@ -287,5 +313,53 @@ impl Drop for Subscriber {
             .lock()
             .unwrap()
             .retain(|e| e.id != self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    /// A peer that never answers.
+    #[derive(Debug)]
+    struct Stalled;
+
+    #[async_trait::async_trait]
+    impl ToolListSink for Stalled {
+        async fn notify_tool_list_changed(&self) -> SinkDelivery {
+            std::future::pending().await
+        }
+        async fn notify_resource_list_changed(&self) -> SinkDelivery {
+            std::future::pending().await
+        }
+    }
+
+    #[derive(Debug, Default)]
+    struct Counting(AtomicUsize);
+
+    #[async_trait::async_trait]
+    impl ToolListSink for Counting {
+        async fn notify_tool_list_changed(&self) -> SinkDelivery {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            SinkDelivery::Delivered
+        }
+        async fn notify_resource_list_changed(&self) -> SinkDelivery {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            SinkDelivery::Delivered
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_peer_holds_up_the_others_for_the_send_timeout_at_most() {
+        let registry = Arc::new(ListSubscribers::default());
+        let _stalled = ListSubscribers::register(&registry, Arc::new(Stalled));
+        let counting = Arc::new(Counting::default());
+        let _counting = ListSubscribers::register(&registry, counting.clone());
+        let started = tokio::time::Instant::now();
+        registry.notify_tool_list_changed().await;
+        assert_eq!(counting.0.load(Ordering::SeqCst), 1);
+        assert!(started.elapsed() <= SINK_SEND_TIMEOUT + Duration::from_millis(10));
+        assert_eq!(registry.len(), 2, "a timed-out peer stays registered");
     }
 }

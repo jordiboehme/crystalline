@@ -982,7 +982,10 @@ async fn an_agent_outside_a_run_is_served_only_the_built_in_skills() {
     // An account with the same domain in reach is served the domain skill.
     let index = server
         .engine
-        .served_skills(&Scope::Unrestricted)
+        .served_skills(&Scope::User {
+            account: "out".into(),
+            admin: false,
+        })
         .await
         .unwrap();
     assert!(index.iter().any(|s| s.name == "open-skill"));

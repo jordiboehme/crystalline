@@ -151,9 +151,14 @@ impl Engine {
     }
 
     /// Register a subscription sink with the caller's scope, seeding the
-    /// fingerprint of the caller's skill list, so the first change after it
-    /// is detected exactly. `listen` calls this instead of
-    /// [`ListSubscribers::register`].
+    /// fingerprint of the caller's skill list, so a later change is compared
+    /// against the list the caller had when it subscribed. `listen` calls
+    /// this instead of [`ListSubscribers::register`].
+    ///
+    /// The seed is computed before the sink is registered. A change that
+    /// lands between the two is announced before the sink is there to hear
+    /// it, so it is announced late, at the next announcement (the seed still
+    /// holds the older list), not lost.
     ///
     /// The seed is computed exactly as [`Engine::announce_skills_changed`]
     /// recomputes it (inside [`crate::read_limit::lifted`]), so a limit the

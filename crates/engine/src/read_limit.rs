@@ -62,6 +62,12 @@ pub async fn within<F: Future>(limit: Option<Limit>, work: F) -> F::Output {
 /// whoever triggered it (an unattended write through `sync_paths_as`) must
 /// not narrow another subscriber's list. [`within`] with `None` cannot do
 /// this, as it runs inside the caller's task-local limit.
+///
+/// Inside it [`current`] is `Some` of that empty limit, not `None`. A caller
+/// that reads `current().is_some()` as "this is an unattended run" (the
+/// stdio resource read that routes a mounted domain's file, for one) must
+/// not be reached from inside `lifted`, or it would take the owner's own
+/// work for an unattended run.
 pub async fn lifted<F: Future>(work: F) -> F::Output {
     LIMIT.scope(Arc::new(Limit::default()), work).await
 }
