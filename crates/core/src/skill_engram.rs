@@ -1117,7 +1117,9 @@ pub struct AdoptPlan {
 /// skill limits ([`over_skill_limits`](crate::served_skill::over_skill_limits)) and a `SKILL.md` whose `name` is not
 /// `name` or whose `description` is missing, empty or too long, a skill
 /// folder that is itself a symbolic link, and a first heading that gives no
-/// file name. A `.DS_Store` or `Thumbs.db` is skipped with a note.
+/// file name. A `.DS_Store` or `Thumbs.db` is skipped with a note. A
+/// number or a boolean in `metadata` is carried as its text with a note;
+/// a nested `metadata` value refuses the plan.
 ///
 /// `version` is `metadata.version` when it is MAJOR.MINOR.PATCH, else
 /// [`FIRST_SKILL_VERSION`] with a note; it is kept once, at the top level,
@@ -1179,6 +1181,35 @@ pub fn adopt_plan(
         ));
     }
 
+    // A number or a boolean in `metadata` is carried as its text, so a
+    // common `version: 1.0` or `beta: true` does not block the adoption;
+    // only a nested value is refused below.
+    let mut notes = Vec::new();
+    let metadata_text = match get("metadata") {
+        Some(Value::Mapping(map)) => Some(Value::Mapping(
+            map.iter()
+                .map(|(k, v)| {
+                    let text = match v {
+                        Value::Number(n) => Some(n.to_string()),
+                        Value::Bool(b) => Some(b.to_string()),
+                        _ => None,
+                    };
+                    match (k.as_str(), text) {
+                        (Some(key), Some(text)) => {
+                            if key != "version" {
+                                notes.push(format!(
+                                    "metadata key `{key}` is carried as the text `{text}`."
+                                ));
+                            }
+                            (k.clone(), Value::String(text))
+                        }
+                        _ => (k.clone(), v.clone()),
+                    }
+                })
+                .collect(),
+        )),
+        other => other.cloned(),
+    };
     // The engram would not be served with an optional key of the wrong
     // shape, so the folder skill stays until SKILL.md is fixed. A
     // `metadata` that is no mapping is not carried at all (a note below).
@@ -1187,7 +1218,9 @@ pub fn adopt_plan(
         yaml("license").as_ref(),
         yaml("compatibility").as_ref(),
         yaml("allowed-tools").as_ref(),
-        yaml("metadata")
+        metadata_text
+            .clone()
+            .map(YamlValue::from_backend)
             .filter(|m| m.as_mapping().is_some())
             .as_ref(),
     );
@@ -1202,7 +1235,6 @@ pub fn adopt_plan(
         ));
     }
 
-    let mut notes = Vec::new();
     let json = |key: &str, value: &Value| {
         serde_json::to_value(value)
             .map_err(|e| format!("the `{key}` of skill `{name}` cannot be carried: {e}"))
@@ -1210,7 +1242,12 @@ pub fn adopt_plan(
     let mut metadata = serde_json::Map::new();
     let mut version = None;
     for key in ADOPTED_KEYS {
-        let Some(value) = get(key) else {
+        let value = if key == "metadata" {
+            metadata_text.as_ref()
+        } else {
+            get(key)
+        };
+        let Some(value) = value else {
             continue;
         };
         if key != "metadata" {
@@ -2192,7 +2229,7 @@ mod tests {
     #[test]
     fn an_adopt_plan_keeps_a_valid_version_and_defaults_to_1_0_0() {
         let kept = skill_dir(
-            "name: n\ndescription: d\nmetadata:\n  zeta: '1'\n  version: 2.3.4\n  alpha: two\n",
+            "name: n\ndescription: d\nmetadata:\n  zeta: 1\n  version: 2.3.4\n  alpha: two\n  beta: true\n",
             "\nBody.\n",
             &[],
         );
@@ -2202,10 +2239,21 @@ mod tests {
         assert!(carried.get("version").is_none(), "{carried:?}");
         assert_eq!(carried.get("zeta"), Some(&serde_json::json!("1")));
         assert_eq!(carried.get("alpha"), Some(&serde_json::json!("two")));
+        // A number or a boolean is carried as text, with a note.
+        assert_eq!(carried.get("beta"), Some(&serde_json::json!("true")));
+        for key in ["`zeta`", "`beta`"] {
+            assert!(
+                plan.notes
+                    .iter()
+                    .any(|n| n.contains(key) && n.contains("text")),
+                "{key}: {:?}",
+                plan.notes
+            );
+        }
         // JSON sorts the keys (serde_json's preserve_order is off in this
         // workspace), so the engram holds them alphabetically, not as written.
         let order: Vec<&str> = carried.keys().map(String::as_str).collect();
-        assert_eq!(order, ["alpha", "zeta"]);
+        assert_eq!(order, ["alpha", "beta", "zeta"]);
 
         for front in [
             "name: n\ndescription: d\n",
@@ -2269,13 +2317,17 @@ mod tests {
         );
         let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
         assert!(err.contains("`allowed-tools`"), "{err}");
-        let dir = skill_dir(
-            "name: n\ndescription: d\nmetadata:\n  priority: 2\n",
-            "\nBody.\n",
-            &[],
-        );
-        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
-        assert!(err.contains("`priority`"), "{err}");
+        // A nested metadata value is refused; a number or a boolean is not.
+        for nested in ["team: [a]", "team:\n    lead: ann"] {
+            let dir = skill_dir(
+                &format!("name: n\ndescription: d\nmetadata:\n  priority: 2\n  {nested}\n"),
+                "\nBody.\n",
+                &[],
+            );
+            let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+            assert!(err.contains("`team`"), "{nested}: {err}");
+            assert!(!err.contains("`priority`"), "{nested}: {err}");
+        }
     }
 
     #[test]
