@@ -535,6 +535,7 @@ async fn reflect_run_said(fx: &Fx, from: &str, to: &str, said: &str) {
                 outcome: crystalline_core::automation::RunOutcome::StoppedAtCap,
                 done: 20,
                 summary: "capped".into(),
+                failure_kind: None,
             },
             &Scope::Unrestricted,
         )

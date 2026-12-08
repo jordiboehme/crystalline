@@ -207,6 +207,11 @@ pub const MIGRATIONS: &[Migration] = &[
         label: "automation run due set at start",
         sql: SCHEMA_V36,
     },
+    Migration {
+        version: 37,
+        label: "automation run failure kind",
+        sql: SCHEMA_V37,
+    },
 ];
 
 /// A ledger and the ordered steps that raise it: the index set, and the
@@ -1017,6 +1022,20 @@ CREATE TABLE IF NOT EXISTS reflection_covered (
 // Guarded, so a replay changes nothing.
 const SCHEMA_V36: &str = r#"
 ALTER TABLE automation_run ADD COLUMN IF NOT EXISTS due_at_start TEXT NOT NULL DEFAULT '[]';
+"#;
+
+// Why a failed run failed (`deterministic` or `transient`), as its recorder
+// judged it; the hold after failed runs reads it instead of the summary
+// text. A failed row from before it is filled in from its summary: one that
+// starts with the marker the recorder wrote then
+// (`NO_SUMMARY_AFTER_WRITES`) was deterministic, any other was transient.
+// Guarded, so a replay changes nothing.
+const SCHEMA_V37: &str = r#"
+ALTER TABLE automation_run ADD COLUMN IF NOT EXISTS failure_kind TEXT;
+UPDATE automation_run SET failure_kind = CASE
+    WHEN substr(summary, 1, 50) = 'The agent wrote and ended without a summary block.'
+    THEN 'deterministic' ELSE 'transient' END
+WHERE outcome = 'failed' AND failure_kind IS NULL;
 "#;
 
 const SCHEMA_V8: &str = r#"
@@ -2739,6 +2758,74 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(n, 1, "an empty list");
+        drop(conn);
+        store.drop_schema().await.unwrap();
+    }
+
+    /// v37, the run failure kind: it follows v36, a replay converges, and a
+    /// failed row from before it gets its kind from its summary marker.
+    #[tokio::test]
+    async fn v37_adds_the_run_failure_kind_and_reads_old_rows_by_their_marker() {
+        let Ok(url) = std::env::var("CRYSTALLINE_TEST_POSTGRES_URL") else {
+            return;
+        };
+        if url.is_empty() {
+            return;
+        }
+        let at_version = |v: i64| {
+            MIGRATIONS
+                .iter()
+                .position(|m| m.version == v)
+                .unwrap_or_else(|| panic!("no migration v{v}"))
+        };
+        let (v36, v37) = (at_version(36), at_version(37));
+        assert_eq!(MIGRATIONS[v37].label, "automation run failure kind");
+        assert_eq!(v37, v36 + 1, "it follows v36");
+        assert!(
+            MIGRATIONS[v37]
+                .sql
+                .contains(crystalline_core::automation::NO_SUMMARY_AFTER_WRITES),
+            "the backfill reads the marker the recorder wrote"
+        );
+
+        let schema = format!("mig_run_kind_{}", std::process::id());
+        let store = crate::PostgresStore::open_in_schema(&url, &schema)
+            .await
+            .unwrap();
+        let mut conn = sqlx::PgConnection::connect(&url).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET search_path TO {schema}, public"
+        )))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO domain (id, name, path) OVERRIDING SYSTEM VALUE VALUES (1, 'd', NULL);
+             INSERT INTO automation_run (domain_id, loop_kind, started_at, ended_at, runner,
+               outcome, done, \"left\", judgment_waiting, summary, left_items)
+             VALUES (1, 'reflect', 'a', 'b', 'cli', 'failed', 0, 0, 0,
+               'The agent wrote and ended without a summary block.', '[]'),
+               (1, 'reflect', 'a', 'b', 'cli', 'failed', 0, 0, 0, 'exit 1', '[]');",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        sqlx::raw_sql(MIGRATIONS[v37].sql)
+            .execute(&mut conn)
+            .await
+            .expect("v37 applies twice");
+        let kinds: Vec<Option<String>> =
+            sqlx::query_scalar("SELECT failure_kind FROM automation_run ORDER BY id")
+                .fetch_all(&mut conn)
+                .await
+                .unwrap();
+        assert_eq!(
+            kinds,
+            [
+                Some("deterministic".to_string()),
+                Some("transient".to_string())
+            ]
+        );
         drop(conn);
         store.drop_schema().await.unwrap();
     }

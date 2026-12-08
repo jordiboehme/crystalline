@@ -10,8 +10,8 @@
 
 use super::*;
 use crystalline_core::automation::{
-    HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, NO_SUMMARY_AFTER_WRITES,
-    RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
+    FailureKind, HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, RUNS_KEPT,
+    RunOutcome, RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
 };
 use crystalline_index::{
     AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum,
@@ -122,19 +122,22 @@ struct Due {
 }
 
 /// Whether the loop is held: the two newest runs in `runs` (newest first)
-/// both failed the deterministic way (their summary starts with
-/// [`NO_SUMMARY_AFTER_WRITES`]) and started with the same items, and every
-/// item in `items` (due now) is one of them at the same version. A change
-/// (a new item, a new version) ends the hold. A transient failure holds
-/// nothing, and neither does a row from before the due set was kept, whose
-/// due set is empty.
+/// both failed the deterministic way (their recorded
+/// [`FailureKind::Deterministic`], never their summary text) and started
+/// with the same items, and every item in `items` (due now) is one of them
+/// at the same version. A change (a new item, a new version) ends the hold.
+/// A transient failure holds nothing, and neither does a failed run recorded
+/// without a kind or a row from before the due set was kept, whose due set
+/// is empty. A row from before the kind was recorded got its kind from its
+/// summary when the index was migrated.
 fn held_after_failures(runs: &[AutomationRun], items: &[(DueKey, String)]) -> bool {
     let [newest, before, ..] = runs else {
         return false;
     };
     let failed = RunOutcome::Failed.as_str();
     let deterministic = |run: &AutomationRun| {
-        run.outcome == failed && run.summary.starts_with(NO_SUMMARY_AFTER_WRITES)
+        run.outcome == failed
+            && run.failure_kind.as_deref() == Some(FailureKind::Deterministic.as_str())
     };
     let within = |a: &[DueKey], b: &[DueKey]| a.iter().all(|x| b.iter().any(|y| same_item(x, y)));
     !items.is_empty()
@@ -749,6 +752,7 @@ impl Engine {
                         pr_url: old.pr_url.clone(),
                         left_items: still_left.to_vec(),
                         due_at_start: old.holder.due_at_start.clone(),
+                        failure_kind: None,
                     };
                     store
                         .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
@@ -908,6 +912,12 @@ impl Engine {
             pr_url: lease.pr_url.clone(),
             left_items,
             due_at_start: lease.holder.due_at_start.clone(),
+            // Kept for a failed run only; a failed run without one is
+            // transient.
+            failure_kind: report
+                .failure_kind
+                .filter(|_| failed)
+                .map(|kind| kind.as_str().to_string()),
         };
         store
             .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
@@ -2260,15 +2270,13 @@ mod tests {
             done: 0,
             left: 0,
             judgment_waiting: 0,
-            // A failed run here failed the deterministic way.
-            summary: if outcome == RunOutcome::Failed {
-                NO_SUMMARY_AFTER_WRITES.to_string()
-            } else {
-                String::new()
-            },
+            summary: String::new(),
             pr_url: None,
             left_items: Vec::new(),
             due_at_start,
+            // A failed run here failed the deterministic way.
+            failure_kind: (outcome == RunOutcome::Failed)
+                .then(|| FailureKind::Deterministic.as_str().to_string()),
         }
     }
 
@@ -2327,20 +2335,32 @@ mod tests {
     }
 
     /// A failure of the transient kind (a broken session, an exit code, a
-    /// signal, a lost lease) holds nothing, beside either kind.
+    /// signal, a lost lease) holds nothing, beside either kind, and neither
+    /// does a failed run recorded without a kind. The summary text decides
+    /// nothing: a transient run whose summary reads like the old marker does
+    /// not hold.
     #[test]
     fn only_deterministic_failures_hold() {
         let a = key("thread:a", "v1");
         let transient = |why: &str| AutomationRun {
             summary: why.to_string(),
+            failure_kind: Some(FailureKind::Transient.as_str().to_string()),
+            ..run(RunOutcome::Failed, vec![a.clone()])
+        };
+        let unkinded = || AutomationRun {
+            summary: crystalline_core::automation::NO_SUMMARY_AFTER_WRITES.to_string(),
+            failure_kind: None,
             ..run(RunOutcome::Failed, vec![a.clone()])
         };
         let deterministic = || run(RunOutcome::Failed, vec![a.clone()]);
         let now = due(std::slice::from_ref(&a));
+        assert!(!held_after_failures(&[unkinded(), unkinded()], &now));
+        assert!(!held_after_failures(&[deterministic(), unkinded()], &now));
         for why in [
             "The agent exited with code 1.",
             "The run was stopped by a signal.",
             "Another run took the lease.",
+            crystalline_core::automation::NO_SUMMARY_AFTER_WRITES,
             "",
         ] {
             assert!(
@@ -2374,9 +2394,10 @@ mod tests {
                 "done": 0,
                 "left": 0,
                 "judgment_waiting": 0,
-                "summary": NO_SUMMARY_AFTER_WRITES,
+                "summary": "",
                 "pr_url": null,
                 "left_items": [],
+                "failure_kind": "deterministic",
             }))
             .unwrap()
         };

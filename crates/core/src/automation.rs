@@ -46,18 +46,47 @@ pub fn backoff_secs(failed: u32) -> i64 {
 pub const BACKOFF_REASON_PREFIX: &str = "backing off after ";
 
 /// The status reason while a loop is held: the two newest runs both failed
-/// the deterministic way ([`NO_SUMMARY_AFTER_WRITES`]) and started with the
-/// same items, and every item due now is one of them at the same version.
-/// The loop is not due until something changes.
+/// the deterministic way ([`FailureKind::Deterministic`]) and started with
+/// the same items, and every item due now is one of them at the same
+/// version. The loop is not due until something changes.
 pub const HELD_AFTER_FAILURES_REASON: &str =
-    "the last two runs wrote without a summary on the same items; nothing changed since";
+    "the last two runs wrote without finishing on the same items; nothing changed since";
 
-/// How the summary of a failed run starts when the failure is the
-/// deterministic kind: the agent's session ended in success, and the agent
-/// wrote and ended without a summary block. Only such runs count toward a
-/// hold; a broken session, an exit code that is not 0, a signal and a lost
-/// lease are transient and keep the backoff with its retries.
+/// How the summary of a failed run starts when the agent's session ended in
+/// success and the agent wrote and ended without a summary block, one of the
+/// two deterministic failures ([`FailureKind::Deterministic`]). A run row
+/// from before the failure kind was recorded is read by this text once,
+/// when the index migration fills in its kind.
 pub const NO_SUMMARY_AFTER_WRITES: &str = "The agent wrote and ended without a summary block.";
+
+/// How the summary of a failed run starts when the agent wrote and then
+/// reached its turn limit (`--max-turns`), the other deterministic failure.
+pub const MAX_TURNS_AFTER_WRITES: &str = "The agent wrote and reached its turn limit.";
+
+/// Why a failed run failed, as its recorder judged it. Only a deterministic
+/// failure counts toward a hold: it would happen again on the same items
+/// (the agent wrote and ended without a summary block, or wrote and reached
+/// its turn limit). Every other failure is transient (a broken session, an
+/// exit code that is not 0, a signal, a lost lease) and keeps the backoff
+/// with its retries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// It would fail the same way again on the same items.
+    Deterministic,
+    /// A retry may work.
+    Transient,
+}
+
+impl FailureKind {
+    /// The wire word, as serde writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FailureKind::Deterministic => "deterministic",
+            FailureKind::Transient => "transient",
+        }
+    }
+}
 
 /// The status reason while a loop waits after `failed` failed runs in a row.
 pub fn backoff_reason(failed: u32) -> String {
@@ -159,6 +188,10 @@ pub struct RunReport {
     pub done: u64,
     /// The run summary; kept up to [`SUMMARY_MAX_BYTES`].
     pub summary: String,
+    /// Why a `failed` run failed. Absent is transient, and so is any kind
+    /// sent with another outcome, which is not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<FailureKind>,
 }
 
 /// `text` cut to at most `max` bytes, at a char boundary.

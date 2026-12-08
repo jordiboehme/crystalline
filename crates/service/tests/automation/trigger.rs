@@ -14,7 +14,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
 use crystalline_core::automation::{
-    HELD_AFTER_FAILURES_REASON, Loop, NO_SUMMARY_AFTER_WRITES, RunOutcome, RunReport,
+    FailureKind, HELD_AFTER_FAILURES_REASON, Loop, NO_SUMMARY_AFTER_WRITES, RunOutcome, RunReport,
     webhook_signature,
 };
 use crystalline_core::config::{AutomationConfig, GlobalConfig, WebhookConfig};
@@ -527,6 +527,7 @@ async fn a_runs_own_writes_send_nothing() {
                 outcome: RunOutcome::Done,
                 done: 1,
                 summary: "Answered one thread.".into(),
+                failure_kind: None,
             },
             &Scope::Unrestricted,
         )
@@ -917,6 +918,7 @@ async fn evolve_sends_nothing_while_held_and_sends_new_work() {
                     outcome: RunOutcome::Failed,
                     done: 0,
                     summary: NO_SUMMARY_AFTER_WRITES.to_string(),
+                    failure_kind: Some(FailureKind::Deterministic),
                 },
                 &Scope::Unrestricted,
             )
@@ -1015,6 +1017,7 @@ async fn a_failed_run_waits_out_its_backoff_then_sends() {
                 outcome: RunOutcome::Failed,
                 done: 0,
                 summary: String::new(),
+                failure_kind: None,
             },
             &Scope::Unrestricted,
         )
@@ -1183,6 +1186,7 @@ async fn an_evolve_runs_own_fixes_send_nothing() {
                 outcome: RunOutcome::Done,
                 done: 1,
                 summary: "Wired one relation.".into(),
+                failure_kind: None,
             },
             &Scope::Unrestricted,
         )

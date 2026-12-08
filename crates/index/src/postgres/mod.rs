@@ -1054,6 +1054,7 @@ fn automation_run_of(r: &PgRow) -> Result<AutomationRun> {
             Some(text) => serde_json::from_str(&text)?,
             None => Vec::new(),
         },
+        failure_kind: cell_text(r, 12),
     })
 }
 
@@ -3720,7 +3721,7 @@ impl ReadStore for PostgresStore {
         let mut conn = self.acquire().await?;
         let rows = sqlx::query(
             "SELECT started_at, ended_at, runner, account, outcome, done, \"left\", \
-             judgment_waiting, summary, pr_url, left_items, due_at_start FROM automation_run \
+             judgment_waiting, summary, pr_url, left_items, due_at_start, failure_kind FROM automation_run \
              WHERE domain_id=$1 AND loop_kind=$2 ORDER BY id DESC LIMIT $3",
         )
         .bind(domain.0)
@@ -5378,8 +5379,8 @@ impl Store for PostgresStore {
         sqlx::query(
             "INSERT INTO automation_run(domain_id, loop_kind, started_at, ended_at, runner, \
              account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items, \
-                 due_at_start) \
-             VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+                 due_at_start, failure_kind) \
+             VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(domain.0)
         .bind(loop_kind)
@@ -5395,6 +5396,7 @@ impl Store for PostgresStore {
         .bind(run.pr_url.as_deref())
         .bind(serde_json::to_string(&run.left_items)?)
         .bind(serde_json::to_string(&run.due_at_start)?)
+        .bind(run.failure_kind.as_deref())
         .execute(&mut *c)
         .await
         .map_err(IndexError::from)?;

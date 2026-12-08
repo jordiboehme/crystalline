@@ -321,6 +321,11 @@ fn a_run_without_a_summary_is_recorded_as_failed() {
     assert_eq!(code(&out), Some(2), "{}", explain(&out));
     let s = status_json(&env, "busy");
     assert_eq!(s["domains"][0]["last_run"]["outcome"], "failed", "{s}");
+    // The run tells the server why it failed, and the hold reads only that.
+    assert_eq!(
+        s["domains"][0]["last_run"]["failure_kind"], "deterministic",
+        "{s}"
+    );
     // A failed run leaves nothing for a person, but the loop backs off
     // before it tries again.
     assert_eq!(s["domains"][0]["due"], false, "{s}");
@@ -362,6 +367,7 @@ fn a_run_without_a_summary_that_wrote_nothing_is_done() {
     let s = status_json(&env, "busy");
     let d = &s["domains"][0];
     assert_eq!(d["last_run"]["outcome"], "done", "{s}");
+    assert_eq!(d["last_run"]["failure_kind"], Value::Null, "{s}");
     assert_eq!(d["due"], false, "{s}");
     assert_eq!(d["left_for_person"], 1, "{s}");
     assert_eq!(d["reason"], Value::Null, "{s}");
@@ -381,6 +387,7 @@ fn a_run_that_never_read_its_queue_is_failed() {
         let s = status_json(&env, "busy");
         let d = &s["domains"][0];
         assert_eq!(d["last_run"]["outcome"], "failed", "{tag}: {s}");
+        assert_eq!(d["last_run"]["failure_kind"], "transient", "{tag}: {s}");
         assert_eq!(d["left_for_person"], 0, "{tag}: {s}");
     }
 }
@@ -406,6 +413,10 @@ fn an_agent_that_fails_makes_the_run_exit_2() {
     assert_eq!(code(&out), Some(2), "{}", explain(&out));
     let s = status_json(&env, "busy");
     assert_eq!(s["domains"][0]["last_run"]["outcome"], "failed", "{s}");
+    assert_eq!(
+        s["domains"][0]["last_run"]["failure_kind"], "transient",
+        "{s}"
+    );
     assert_eq!(s["domains"][0]["running"], Value::Null, "{s}");
 }
 

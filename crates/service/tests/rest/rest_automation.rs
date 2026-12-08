@@ -235,6 +235,7 @@ async fn record_done(fx: &Fixture, lp: Loop, summary: &str) {
                 outcome: RunOutcome::Done,
                 done: 2,
                 summary: summary.to_string(),
+                failure_kind: None,
             },
             &owner,
         )
@@ -425,6 +426,7 @@ async fn a_run_by_an_agent_shows_the_agent_and_its_display_name() {
                 outcome: RunOutcome::Done,
                 done: 1,
                 summary: "fixed one".to_string(),
+                failure_kind: None,
             },
             &nightly,
         )

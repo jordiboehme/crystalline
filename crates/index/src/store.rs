@@ -2476,6 +2476,11 @@ pub struct AutomationRun {
     /// has none.
     #[serde(default)]
     pub due_at_start: Vec<DueKey>,
+    /// Why a `failed` run failed (`deterministic` or `transient`), as its
+    /// recorder judged it; `None` for any other outcome and for a failed
+    /// run recorded without one, which counts as transient.
+    #[serde(default)]
+    pub failure_kind: Option<String>,
 }
 
 /// The rows of a file domain that the last complete walk did not see on
