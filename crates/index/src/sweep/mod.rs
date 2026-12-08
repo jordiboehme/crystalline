@@ -3539,11 +3539,13 @@ fn detect_tag_drift(input: &SweepInput, report: &mut SweepReport) {
 ///   teaching whatever the status says;
 /// - every rule that asks an agent to act on an engram - `V007`'s anchor,
 ///   `V008` and `V107` - speaks only about a live one, since prescribing work
-///   on retired knowledge is what retirement already answered.
-///
-/// - **A skill engram claims its whole folder.** A path under
+///   on retired knowledge is what retirement already answered;
+/// - **a skill engram claims its whole folder.** A path under
 ///   `assets/skills/<name>/` of a skill engram that exists, live or retired,
-///   draws neither `V108` nor `V007`, linked or not. `V107` is unchanged.
+///   draws neither `V108` nor `V007`, linked or not. The folder is read as
+///   [`crystalline_core::skill_engram::skill_file_of_asset`] reads it, so
+///   `assets/Skills/Name/` is the folder of `name` and `assets/skills/ab/`
+///   is never the folder of `a`. `V107` is unchanged.
 ///
 /// `V007` and `V108` are disjoint by construction: `V007` needs a live body
 /// reference, `V108` needs no reference of any kind. Both wait until the
@@ -3570,19 +3572,20 @@ fn detect_attachments(input: &SweepInput, report: &mut SweepReport) {
         .map(String::as_str)
         .collect();
     let mut claimed_live: BTreeSet<&str> = BTreeSet::new();
-    // The folders skill engrams own, live and retired alike, plus the ones the
-    // caller's drafts shadow.
+    // The skill names whose folders skill engrams own, live and retired
+    // alike, plus the ones the caller's drafts shadow, folded the way a
+    // path's skill name is.
     let mut owned: BTreeSet<String> = input
         .shadowed_skill_names
         .iter()
-        .map(|name| crystalline_core::skill_engram::skill_asset_dir(name))
+        .map(|name| name.to_ascii_lowercase())
         .collect();
     let mut first_referent: BTreeMap<&str, &EngramFacts> = BTreeMap::new();
 
     for fact in &input.engrams {
         let claim = fact.analyzes.as_deref();
         if let Some(name) = &fact.skill_name {
-            owned.insert(crystalline_core::skill_engram::skill_asset_dir(name));
+            owned.insert(name.to_ascii_lowercase());
         }
         for path in fact.asset_refs.iter().map(String::as_str).chain(claim) {
             referenced.insert(path);
@@ -3699,7 +3702,9 @@ fn detect_attachments(input: &SweepInput, report: &mut SweepReport) {
 
         // A skill engram owns its folder: its files are neither orphans nor
         // unanalyzed while the engram exists.
-        if owned.iter().any(|dir| path.starts_with(dir.as_str())) {
+        if crystalline_core::skill_engram::skill_name_of_asset(path)
+            .is_some_and(|name| owned.contains(&name))
+        {
             continue;
         }
 

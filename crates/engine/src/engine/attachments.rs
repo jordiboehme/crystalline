@@ -601,7 +601,7 @@ impl Engine {
                 .into_iter()
                 .filter(|row| {
                     crystalline_core::skill_engram::skill_name_of_asset(&row.path)
-                        == Some(name.as_str())
+                        .is_some_and(|owner| owner.eq_ignore_ascii_case(&name))
                 })
                 .map(|row| row.path)
                 .collect(),

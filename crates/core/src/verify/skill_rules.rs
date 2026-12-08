@@ -341,8 +341,28 @@ fn check_asset_folders(
         .map(|e| e.path())
         .collect();
     assets.sort();
-    for assets in assets {
-        let Ok(entries) = std::fs::read_dir(assets.join("skills")) else {
+    // The `skills` folder and a skill's folder are matched in any letter
+    // case, as `skill_file_of_asset` reads a skill path.
+    let owners: BTreeSet<String> = owners
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .chain(unindexed.iter().map(|name| name.to_ascii_lowercase()))
+        .collect();
+    let skills_dirs: Vec<PathBuf> = assets
+        .iter()
+        .filter_map(|assets| std::fs::read_dir(assets).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .eq_ignore_ascii_case("skills")
+        })
+        .map(|e| e.path())
+        .collect();
+    for skills in skills_dirs {
+        let Ok(entries) = std::fs::read_dir(&skills) else {
             continue;
         };
         let mut folders: Vec<_> = entries
@@ -354,7 +374,7 @@ fn check_asset_folders(
         for folder in folders {
             let name = folder.file_name().to_string_lossy().into_owned();
             let path = folder.path();
-            if !owners.contains(name.as_str()) && !unindexed.contains(&name) {
+            if !owners.contains(&name.to_ascii_lowercase()) {
                 sink.emit(
                     &path,
                     None,
@@ -520,6 +540,16 @@ mod tests {
         assert!(k004[0].path.ends_with("assets/skills/ghost"), "{issues:#?}");
         assert!(k004[0].message.contains("ghost"), "{issues:#?}");
         assert_eq!(k004[0].severity, Severity::Warning);
+    }
+
+    #[test]
+    fn a_skill_folder_in_another_letter_case_is_still_its_skills() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = domain(tmp.path(), "eng", "");
+        write(&root, "agent-skills/release.md", &good_skill("release"));
+        write(&root, "assets/Skills/Release/a.sh", "echo hi\n");
+        let issues = k_issues(&[&root]);
+        assert!(issues.iter().all(|i| i.rule != "K004"), "{issues:#?}");
     }
 
     #[test]

@@ -38,7 +38,7 @@ use crystalline_core::served_skill::{
 use crystalline_core::skill_engram::{
     FIRST_SKILL_VERSION, LinkAddresses, SKILL_TYPE, SkillEngram, SkillVersion, engram_link_targets,
     linked_skill_folders, links_into_skill_folder, rewrite_skill_folder_links, served_from_engram,
-    skill_asset_dir, skill_name_of_asset, version_hint,
+    skill_asset_dir, skill_file_of_asset, skill_name_of_asset, version_hint,
 };
 
 use super::attachments::FileOf;
@@ -660,7 +660,7 @@ impl Engine {
         facts.names = self.skill_names_besides(view, rel, scope).await?;
         for row in view.attachments().await? {
             if let Some(name) = skill_name_of_asset(&row.path) {
-                let held = facts.held.entry(name.to_string()).or_default();
+                let held = facts.held.entry(name).or_default();
                 held.0 += 1;
                 held.1 += row.size;
             }
@@ -716,7 +716,7 @@ impl Engine {
         let mut bytes = new_len;
         let mut replaced = None;
         for row in view.attachments().await? {
-            if skill_name_of_asset(&row.path) != Some(name) {
+            if skill_name_of_asset(&row.path).as_ref() != Some(&name) {
                 continue;
             }
             if row.path == path {
@@ -751,7 +751,7 @@ impl Engine {
         let skills = self.skill_engrams_in(view).await.ok()?;
         let (desc, skill) = skills
             .into_iter()
-            .find(|(_, skill)| present(skill.name.as_ref()) == Some(name))?;
+            .find(|(_, skill)| present(skill.name.as_ref()) == Some(name.as_str()))?;
         let version = present(skill.version.as_ref()).unwrap_or("not set");
         Some(format!(
             "a file of skill `{name}` changed: raise its version (now {version}) with edit_engram on `{}`",
@@ -778,15 +778,12 @@ impl Engine {
 
 /// The path of the attachment `path` inside the folder of the skill `name`
 /// (`run.sh` for `assets/skills/<name>/run.sh`), in any letter case of the
-/// `assets` segment; `None` for a path outside that folder.
+/// `assets` and `skills` segments and the name, as [`skill_file_of_asset`]
+/// reads them; `None` for a path outside that folder.
 fn file_in_skill<'a>(path: &'a str, name: &str) -> Option<&'a str> {
-    if skill_name_of_asset(path) != Some(name) {
-        return None;
-    }
-    let (_, rest) = path.split_once('/')?;
-    rest.strip_prefix("skills/")?
-        .strip_prefix(name)?
-        .strip_prefix('/')
+    skill_file_of_asset(path)
+        .filter(|(owner, _)| owner.eq_ignore_ascii_case(name))
+        .map(|(_, rest)| rest)
 }
 
 /// What happened to a skill's files after its engram was renamed or

@@ -221,8 +221,8 @@ fn collect_markdown_files(root: &Path) -> Result<Vec<PathBuf>, ScanError> {
         // verifying it would flag every frontmatter rule. The layout says
         // which files are engrams (an attachment folder's markdown is read
         // too, as it always was); the extension test is verify's own.
-        // A skill folder's markdown (`assets/skills/<name>/...`) is a skill
-        // file, never an engram, so it is not read.
+        // A skill folder's markdown (`assets/skills/<name>/...`, in any
+        // letter case) is a skill file, never an engram, so it is not read.
         let rel = slash_rel(root, entry.path());
         if entry.file_type().is_file()
             && entry.path().extension().and_then(OsStr::to_str) == Some("md")
@@ -230,7 +230,7 @@ fn collect_markdown_files(root: &Path) -> Result<Vec<PathBuf>, ScanError> {
                 layout.classify(&rel),
                 PathClass::Engram | PathClass::EngramAsset
             )
-            && crate::skill_engram::skill_name_of_asset(&rel).is_none()
+            && !crate::skill_engram::is_in_skill_folder(&rel)
         {
             out.push(entry.path().to_path_buf());
         }
@@ -297,6 +297,14 @@ mod tests {
             "# A guide with no frontmatter\n",
         );
         write(root, "assets/notes.md", "# Stray markdown\n");
+        // Hand-made folders in another letter case, or with a name no skill
+        // could have, hold skill files too (K004 reports such a folder).
+        write(root, "assets/Skills/Up/guide.md", "# No frontmatter\n");
+        write(
+            root,
+            "assets/skills/Bad_Name/guide.md",
+            "# No frontmatter\n",
+        );
         let files = collect_markdown_files(root).unwrap();
         assert!(
             !files.contains(&root.join("assets/skills/n/references/guide.md")),

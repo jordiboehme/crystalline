@@ -57,26 +57,53 @@ pub fn skill_asset_dir(name: &str) -> String {
     format!("{SKILLS_ASSET_ROOT}{name}/")
 }
 
-/// Whether the domain-relative path `rel` lies under `assets/skills/`. The
-/// `assets` segment is matched in any case, as every asset check matches it.
-pub fn is_skill_path(rel: &str) -> bool {
-    canonical_asset_path(rel).is_some_and(|path| {
-        path.strip_prefix(SKILLS_ASSET_ROOT)
-            .is_some_and(|rest| !rest.is_empty())
-    })
-}
-
-/// The skill name an asset path belongs to: `assets/skills/x/a.sh` gives
-/// `x`. `None` when the path is not under `assets/skills/` or names no file
-/// below a skill folder (`assets/skills/x`, `assets/skills/guide.md`).
-pub fn skill_name_of_asset(rel: &str) -> Option<&str> {
+/// The part of the domain-relative path `rel` below `assets/skills/`, with
+/// the `assets` and `skills` segments matched in any letter case: one
+/// folder on a case-insensitive disk, and one path to verify's `E009`.
+fn below_skills_root(rel: &str) -> Option<&str> {
     let (first, rest) = rel.split_once('/')?;
     if !is_under_assets(first) {
         return None;
     }
-    let rest = rest.strip_prefix("skills/")?;
-    let (name, below) = rest.split_once('/')?;
-    (!name.is_empty() && !below.is_empty()).then_some(name)
+    let (skills, below) = rest.split_once('/')?;
+    skills.eq_ignore_ascii_case("skills").then_some(below)
+}
+
+/// Whether the domain-relative path `rel` names a file inside a folder
+/// under `assets/skills/`, whatever the folder's name: such a file is a
+/// skill's file, never an engram, even in a folder no skill could be named
+/// after (verify's `K004` reports that folder).
+pub fn is_in_skill_folder(rel: &str) -> bool {
+    below_skills_root(rel)
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(folder, below)| !folder.is_empty() && !below.is_empty())
+}
+
+/// Whether the domain-relative path `rel` lies under `assets/skills/`. The
+/// `assets` and `skills` segments are matched in any case, as
+/// [`skill_file_of_asset`] matches them.
+pub fn is_skill_path(rel: &str) -> bool {
+    below_skills_root(rel).is_some_and(|rest| !rest.is_empty())
+}
+
+/// The skill an asset path belongs to and the path inside its folder:
+/// `assets/skills/x/scripts/a.sh` gives `x` and `scripts/a.sh`. The
+/// `assets` and `skills` segments and the name are matched in any letter
+/// case, so the name comes back folded to lowercase; it is given only when
+/// [`is_valid_skill_name`] accepts it, since no skill can own a folder of
+/// another name. `None` for a path outside `assets/skills/` and for one
+/// that names no file below a skill folder (`assets/skills/x`,
+/// `assets/skills/guide.md`).
+pub fn skill_file_of_asset(rel: &str) -> Option<(String, &str)> {
+    let (name, below) = below_skills_root(rel)?.split_once('/')?;
+    let name = name.to_ascii_lowercase();
+    (is_valid_skill_name(&name) && !below.is_empty()).then_some((name, below))
+}
+
+/// The skill name an asset path belongs to, as [`skill_file_of_asset`]
+/// reads it: `assets/skills/x/a.sh` gives `x`.
+pub fn skill_name_of_asset(rel: &str) -> Option<String> {
+    skill_file_of_asset(rel).map(|(name, _)| name)
 }
 
 /// Whether a skill engram with `status` and `valid_to` is served on
@@ -544,8 +571,10 @@ fn classify(path: &str, engram_path: &str, name: &str) -> Target {
         .and_then(|p| canonical_asset_path(&p));
     let asset = rooted.or_else(|| resolved.as_deref().and_then(canonical_asset_path));
     if let Some(asset) = asset {
-        return match asset.strip_prefix(&skill_asset_dir(name)) {
-            Some(rest) if !rest.is_empty() => Target::Own(rest.to_string()),
+        return match skill_file_of_asset(&asset) {
+            Some((owner, rest)) if owner.eq_ignore_ascii_case(name) => {
+                Target::Own(rest.to_string())
+            }
             _ => Target::Asset(asset),
         };
     }
@@ -802,8 +831,11 @@ pub fn rewrite_links_to_skill(
 /// The body of the skill engram at `engram_path` once its skill is renamed
 /// from `old` to `new`: every link into `assets/skills/<old>/` points into
 /// `assets/skills/<new>/`, spelled as it was (domain-root or engram
-/// relative; a spelling with `.` or `..` between the folder segments is
-/// written domain-root relative). Every other link stays as written.
+/// relative, in the letter case it was written). A spelling with a `.` or
+/// `..` segment after its `assets` segment is written domain-root relative:
+/// respelled in place it could still resolve into the old folder
+/// (`assets/skills/old/../../skills/old/a.sh`). Every other link stays as
+/// written.
 pub fn rewrite_skill_folder_links(body: &str, engram_path: &str, old: &str, new: &str) -> String {
     map_body(body, &|link| {
         let Link::Path(path) = link else {
@@ -816,17 +848,18 @@ pub fn rewrite_skill_folder_links(body: &str, engram_path: &str, old: &str, new:
         let at = segments.windows(3).position(|w| {
             w[0].eq_ignore_ascii_case("assets")
                 && w[1].eq_ignore_ascii_case("skills")
-                && w[2] == old
+                && w[2].eq_ignore_ascii_case(old)
         });
         match at {
-            Some(at) => {
+            Some(at)
+                if !segments[at..]
+                    .iter()
+                    .any(|segment| matches!(*segment, "." | "..")) =>
+            {
                 segments[at + 2] = new;
                 Some(segments.join("/"))
             }
-            // A spelling with `.` or `..` between the segments resolves into
-            // the folder but cannot be respelled in place: it is written
-            // domain-root relative.
-            None => Some(format!("{}{rest}", skill_asset_dir(new))),
+            _ => Some(format!("{}{rest}", skill_asset_dir(new))),
         }
     })
 }
@@ -857,7 +890,7 @@ pub fn linked_skill_folders(body: &str, engram_path: &str) -> BTreeSet<String> {
             && let Target::Asset(asset) = classify(path, engram_path, "")
             && let Some(name) = skill_name_of_asset(&asset)
         {
-            found.borrow_mut().insert(name.to_string());
+            found.borrow_mut().insert(name);
         }
         None
     });
@@ -1353,13 +1386,39 @@ mod tests {
             "assets/skills/release-checks/"
         );
         assert_eq!(
-            skill_name_of_asset("assets/skills/release-checks/scripts/check.sh"),
+            skill_name_of_asset("assets/skills/release-checks/scripts/check.sh").as_deref(),
             Some("release-checks")
+        );
+        assert_eq!(
+            skill_file_of_asset("assets/skills/release-checks/scripts/check.sh"),
+            Some(("release-checks".to_string(), "scripts/check.sh"))
         );
         assert_eq!(skill_name_of_asset("assets/skills/release-checks"), None);
         assert_eq!(skill_name_of_asset("assets/skills/guide.md"), None);
         assert_eq!(skill_name_of_asset("assets/diagrams/a.png"), None);
         assert!(is_skill_path("assets/skills/x/a.md") && !is_skill_path("assets/skillsets/a.md"));
+        // Every letter case of the three segments is the same folder; the
+        // name comes back folded.
+        for spelled in [
+            "Assets/skills/release/a.sh",
+            "assets/Skills/release/a.sh",
+            "assets/SKILLS/Release/a.sh",
+        ] {
+            assert_eq!(
+                skill_file_of_asset(spelled),
+                Some(("release".to_string(), "a.sh")),
+                "{spelled}"
+            );
+            assert!(is_skill_path(spelled), "{spelled}");
+        }
+        // A folder no skill could be named after belongs to no skill.
+        for invalid in [
+            "assets/skills/bad_name/a.sh",
+            "assets/skills/a--b/a.sh",
+            "assets/skills/-a/a.sh",
+        ] {
+            assert_eq!(skill_name_of_asset(invalid), None, "{invalid}");
+        }
         assert_eq!(DEFAULT_SKILL_ENGRAM_FOLDER, "agent-skills/");
         assert_eq!(SKILLS_ASSET_ROOT, "assets/skills/");
         assert_eq!(SKILL_TYPE, "skill");
@@ -1749,6 +1808,35 @@ mod tests {
             "one"
         ));
         assert!(!links_into_skill_folder("No links here.", at, "one"));
+        // The `skills` segment and the name in another letter case name the
+        // same folder.
+        for spelled in [
+            "[a](assets/Skills/one/a.sh)",
+            "[a](assets/skills/One/a.sh)",
+            "[a](../Assets/SKILLS/ONE/a.sh)",
+        ] {
+            assert!(links_into_skill_folder(spelled, at, "one"), "{spelled}");
+        }
+        assert_eq!(
+            linked_skill_folders("[a](assets/Skills/Two/a.sh)", at)
+                .into_iter()
+                .collect::<Vec<_>>(),
+            ["two".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_rename_writes_a_link_with_dot_segments_inside_the_folder_from_the_root() {
+        let out = rewrite_skill_folder_links(
+            "[a](assets/skills/old/../../skills/old/a.sh) [b](../assets/skills/old/./b.sh) [c](assets/Skills/Old/c.sh)",
+            "agent-skills/x.md",
+            "old",
+            "new",
+        );
+        assert_eq!(
+            out,
+            "[a](assets/skills/new/a.sh) [b](assets/skills/new/b.sh) [c](assets/Skills/new/c.sh)"
+        );
     }
 
     #[test]
