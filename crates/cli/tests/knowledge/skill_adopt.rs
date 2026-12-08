@@ -1,0 +1,253 @@
+//! `crystalline skill adopt`: a domain's folder skill becomes a skill
+//! engram, its files uploads under `assets/skills/<name>/`, and the folder
+//! goes away.
+
+use std::path::{Path, PathBuf};
+
+use assert_cmd::Command;
+
+fn bin() -> Command {
+    crate::common::crystalline()
+}
+
+fn write(dir: &Path, rel: &str, content: &str) {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+/// A domain `eng` whose MANIFEST serves skills from `tools/`, holding the
+/// folder skill `n` (`SKILL.md` plus `scripts/check.sh`). Returns the domain
+/// root, the config and the db.
+fn seed(work: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let root = work.join("kb");
+    let config = work.join("config.yaml");
+    let db = work.join("state/index.db");
+    write(
+        &root,
+        "MANIFEST.md",
+        "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n\
+         # eng\n\n## Scope\n\n- Engineering\n\n## When to Use\n\n- When building\n\n\
+         ## Provisioning\n\n- skills: tools\n",
+    );
+    write(
+        &root,
+        "tools/n/SKILL.md",
+        "---\nname: n\ndescription: Runs the checks\nlicense: MIT\nmetadata:\n  owner: ops\n---\n\n# Release checks\n\nRun [check](scripts/check.sh).\n",
+    );
+    write(&root, "tools/n/scripts/check.sh", "echo ok\n");
+    bin()
+        .args(["domain", "add", "eng"])
+        .arg(&root)
+        .arg("--config")
+        .arg(&config)
+        .arg("--db")
+        .arg(&db)
+        .assert()
+        .success();
+    (root, config, db)
+}
+
+fn adopt(config: &Path, db: &Path, extra: &[&str]) -> std::process::Output {
+    bin()
+        .args(["skill", "adopt", "eng", "n"])
+        .args(extra)
+        .arg("--config")
+        .arg(config)
+        .arg("--db")
+        .arg(db)
+        .write_stdin("")
+        .output()
+        .unwrap()
+}
+
+fn read(config: &Path, db: &Path, identifier: &str) -> serde_json::Value {
+    let out = bin()
+        .args(["read", identifier, "--domain", "eng", "--json"])
+        .arg("--config")
+        .arg(config)
+        .arg("--db")
+        .arg(db)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "read {identifier}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn adopt_with_yes_turns_a_folder_skill_into_a_skill_engram() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+
+    let out = adopt(&config, &db, &["--yes"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+
+    assert!(!root.join("tools/n").exists(), "the folder skill is gone");
+    assert!(
+        !root.join("tools/.adopting-n").exists(),
+        "the renamed folder is removed too"
+    );
+    assert!(root.join("assets/skills/n/scripts/check.sh").is_file());
+    assert_eq!(
+        std::fs::read_to_string(root.join("assets/skills/n/scripts/check.sh")).unwrap(),
+        "echo ok\n"
+    );
+
+    let engram = read(&config, &db, "agent-skills/release-checks");
+    let content = engram["content"].as_str().unwrap();
+    assert!(content.contains("type: skill"), "{content}");
+    assert!(content.contains("version: 1.0.0"), "{content}");
+    assert!(content.contains("name: n"), "{content}");
+    assert!(content.contains("owner: ops"), "{content}");
+    assert!(
+        content.contains("[check](assets/skills/n/scripts/check.sh)"),
+        "{content}"
+    );
+    // The plan was printed before anything moved.
+    assert!(stdout.contains("agent-skills/"), "{stdout}");
+    assert!(
+        stdout.contains("assets/skills/n/scripts/check.sh"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("tools/n"), "{stdout}");
+}
+
+#[test]
+fn adopt_refuses_a_target_folder_the_manifest_provisions() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+
+    let out = adopt(&config, &db, &["--yes", "--folder", "tools"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("tools/"), "{stderr}");
+    assert!(stderr.contains("--folder"), "{stderr}");
+    assert!(root.join("tools/n/SKILL.md").is_file(), "nothing moved");
+    assert!(!root.join("assets").exists(), "nothing uploaded");
+}
+
+#[test]
+fn adopt_without_a_terminal_or_yes_changes_nothing() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+
+    let out = adopt(&config, &db, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("--yes"), "{stderr}");
+    assert!(root.join("tools/n/SKILL.md").is_file(), "nothing moved");
+    assert!(!root.join("assets").exists(), "nothing uploaded");
+}
+
+#[test]
+fn adopt_refuses_a_skill_it_cannot_find() {
+    let work = tempfile::tempdir().unwrap();
+    let (_root, config, db) = seed(work.path());
+
+    let out = bin()
+        .args(["skill", "adopt", "eng", "missing", "--yes"])
+        .arg("--config")
+        .arg(&config)
+        .arg("--db")
+        .arg(&db)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("missing"), "{stderr}");
+
+    let out = bin()
+        .args(["skill", "adopt", "nope", "n", "--yes"])
+        .arg("--config")
+        .arg(&config)
+        .arg("--db")
+        .arg(&db)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("nope"));
+}
+
+#[test]
+fn a_failed_adopt_puts_the_folder_skill_back_and_removes_what_landed() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+    // A skill engram already named `n` makes the engram write refuse, after
+    // the uploads landed.
+    write(
+        &root,
+        "agent-skills/other.md",
+        "---\ntype: skill\ntitle: Other\npermalink: agent-skills/other\nstatus: stable\nrecorded_at: 2026-01-01\nname: n\ndescription: Another n\nversion: 1.0.0\n---\n\nOther.\n",
+    );
+    bin()
+        .args(["sync", "--domain", "eng"])
+        .arg("--config")
+        .arg(&config)
+        .arg("--db")
+        .arg(&db)
+        .assert()
+        .success();
+
+    let out = adopt(&config, &db, &["--yes"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stdout}\n{stderr}");
+    assert!(stderr.contains("already used"), "{stderr}");
+    assert!(
+        stderr.contains("1 uploaded file(s) were removed again"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("back at tools/n"), "{stderr}");
+    assert!(
+        root.join("tools/n/SKILL.md").is_file(),
+        "the folder is back"
+    );
+    assert!(root.join("tools/n/scripts/check.sh").is_file());
+    assert!(!root.join("tools/.adopting-n").exists());
+    assert!(
+        !root.join("assets/skills/n/scripts/check.sh").exists(),
+        "the upload that landed is removed"
+    );
+}
+
+#[test]
+fn adopt_refuses_a_domain_that_reviews_changes() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+    let text = std::fs::read_to_string(&config).unwrap();
+    assert!(text.contains("  eng:\n"), "{text}");
+    std::fs::write(
+        &config,
+        text.replace("  eng:\n", "  eng:\n    review: overlay\n"),
+    )
+    .unwrap();
+
+    let out = adopt(&config, &db, &["--yes"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(stderr.contains("reviews changes"), "{stderr}");
+    assert!(root.join("tools/n/SKILL.md").is_file(), "nothing moved");
+    assert!(!root.join("assets").exists(), "nothing uploaded");
+}
+
+#[test]
+fn adopt_refuses_when_files_of_that_skill_are_already_there() {
+    let work = tempfile::tempdir().unwrap();
+    let (root, config, db) = seed(work.path());
+    write(&root, "assets/skills/n/old.txt", "left over\n");
+
+    let out = adopt(&config, &db, &["--yes"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success());
+    assert!(
+        stderr.contains("assets/skills/n/ already holds files"),
+        "{stderr}"
+    );
+    assert!(root.join("tools/n/SKILL.md").is_file(), "nothing moved");
+}

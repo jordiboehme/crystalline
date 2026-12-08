@@ -176,7 +176,7 @@ A domain can teach a skill as an engram instead of a folder. A skill engram is a
 
 **Limits.** At most 512 files and 16 MiB per skill. Each file is still capped at 10 MiB.
 
-**Adopt a folder skill.** `crystalline skill adopt <domain> <name>` turns a folder skill into a skill engram: the body and frontmatter become `agent-skills/<name>.md`, the other files move to `assets/skills/<name>/` and the links are rewritten. It prints the plan and asks before it changes anything.
+**Adopt a folder skill.** `crystalline skill adopt <domain> <name>` turns a folder skill into a skill engram: the body and frontmatter become an engram in `agent-skills/` (or the folder `--folder` names), titled after the first heading of `SKILL.md`, the other files move to `assets/skills/<name>/` and the links are rewritten. The version comes from `metadata.version`, or starts at 1.0.0. It prints the plan and asks before it changes anything; `--yes` skips the question, and without a terminal it is required. A file that cannot be an attachment (a hidden file, a symbolic link, a type outside the allowlist) stops the adoption before anything moves. A domain that reviews changes cannot adopt.
 
 An agent learns to write skill engrams from the `crystalline-capture` skill.
 

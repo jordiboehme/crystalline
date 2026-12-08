@@ -853,10 +853,10 @@ pub struct AdoptPlan {
 /// The plan for adopting the folder skill `name` at `skill_dir` as a skill
 /// engram in `engram_folder`. Every file in the folder is looked at, hidden
 /// ones too, because the folder is removed once the engram is written: a
-/// file that cannot become an attachment ([`validate_asset_path`]), a file
-/// over [`MAX_ATTACHMENT_BYTES`], a symbolic link and anything else that is
+/// file that cannot become an attachment ([`validate_asset_path`](crate::attachment::validate_asset_path)), a file
+/// over [`MAX_ATTACHMENT_BYTES`](crate::attachment::MAX_ATTACHMENT_BYTES), a symbolic link and anything else that is
 /// not a plain file refuse the plan, each one named. So do a skill over the
-/// skill limits ([`over_skill_limits`]) and a `SKILL.md` whose `name` is not
+/// skill limits ([`over_skill_limits`](crate::served_skill::over_skill_limits)) and a `SKILL.md` whose `name` is not
 /// `name` or whose `description` is missing, empty or too long.
 ///
 /// `version` is `metadata.version` when it is MAJOR.MINOR.PATCH, else

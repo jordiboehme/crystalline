@@ -14,5 +14,6 @@ mod env_domains;
 mod import;
 mod index_access;
 mod read_only;
+mod skill_adopt;
 mod tags;
 mod verify;

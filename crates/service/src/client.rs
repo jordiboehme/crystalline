@@ -3258,12 +3258,22 @@ pub(crate) async fn dispatch_engine(
         // A CLI-driven write is not an MCP client, so it identifies itself as
         // the CLI process; `identity.actor` still wins when it is set.
         "write_engram" => {
+            let p = decode::<WriteParams>(args)?;
+            // A `path` uploads a file, as the MCP tool does; without this arm
+            // the upload fell through to an engram write and was refused for
+            // its missing title.
+            if p.path.is_some() {
+                return Ok(engine
+                    .upload_attachment(&p, &Scope::Unrestricted, None)
+                    .await?);
+            }
+            if p.base64.is_some() {
+                anyhow::bail!(
+                    "base64 uploads a file: pass path, the file's path under assets/, with it"
+                );
+            }
             let mut v = engine
-                .write_engram_as(
-                    &decode::<WriteParams>(args)?,
-                    Some(CLI_ACTOR),
-                    &Scope::Unrestricted,
-                )
+                .write_engram_as(&p, Some(CLI_ACTOR), &Scope::Unrestricted)
                 .await?;
             // The close-folder hint the MCP receipt carries, so `crystalline
             // write` can print it too. After the write returned, for the same
