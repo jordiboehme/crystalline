@@ -2600,10 +2600,7 @@ impl<'a> DomainView<'a> {
                 let abs = crate::overlay_files::file(&state_dir, &self.domain, actor, path)
                     .map_err(|e| self.files_io(path, e))?;
                 let file = std::fs::File::open(&abs).map_err(|e| self.files_io(path, e))?;
-                Ok(file
-                    .metadata()
-                    .map_err(|e| self.files_io(path, e))?
-                    .len())
+                Ok(file.metadata().map_err(|e| self.files_io(path, e))?.len())
             }
         }
     }

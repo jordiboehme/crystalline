@@ -1903,7 +1903,9 @@ async fn a_skill_file_that_cannot_be_read_moves_the_fingerprint_both_ways() {
     let _s = engine
         .register_list_sink(sink.clone(), Scope::Unrestricted)
         .await;
-    let file = sandbox.harbor_dir.join("assets/skills/rope-splicing/f0.txt");
+    let file = sandbox
+        .harbor_dir
+        .join("assets/skills/rope-splicing/f0.txt");
     let serves_it = || async {
         domain_skill_names(&engine, &Scope::Unrestricted)
             .await
@@ -1922,7 +1924,11 @@ async fn a_skill_file_that_cannot_be_read_moves_the_fingerprint_both_ways() {
     );
 
     engine.announce_skills_changed().await;
-    assert_eq!(sink.resources(), 2, "it came back, and the subscriber was told");
+    assert_eq!(
+        sink.resources(),
+        2,
+        "it came back, and the subscriber was told"
+    );
     assert!(serves_it().await);
     engine.announce_skills_changed().await;
     assert_eq!(sink.resources(), 2, "nothing moved since");
@@ -3103,13 +3109,18 @@ async fn a_skill_engram_with_a_file_that_cannot_be_opened_is_sighted_as_not_serv
     };
     assert_eq!(served(sightings_of(&engine, "harbor").await), Some(true));
 
-    let file = sandbox.harbor_dir.join("assets/skills/rope-splicing/f0.txt");
+    let file = sandbox
+        .harbor_dir
+        .join("assets/skills/rope-splicing/f0.txt");
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
     let sighted = served(sightings_of(&engine, "harbor").await);
     let serving = domain_skill_names(&engine, &Scope::Unrestricted).await;
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(sighted, Some(false));
-    assert!(!serving.contains(&"rope-splicing".to_string()), "{serving:?}");
+    assert!(
+        !serving.contains(&"rope-splicing".to_string()),
+        "{serving:?}"
+    );
     assert_eq!(served(sightings_of(&engine, "harbor").await), Some(true));
     sandbox.finish();
 }

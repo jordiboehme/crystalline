@@ -431,7 +431,11 @@ mod tests {
         assert!(notices(&path, HarnessKind::ClaudeCode, &pulled).is_empty());
         assert_eq!(
             seen_for(&path, HarnessKind::ClaudeCode, "skills"),
-            vec!["harbor/knot-tying", "harbor/storm-charts", "harbor/tide-tables"]
+            vec![
+                "harbor/knot-tying",
+                "harbor/storm-charts",
+                "harbor/tide-tables"
+            ]
         );
         pulled.push(sighting("harbor", "rope-splicing", None, true));
         assert_eq!(
