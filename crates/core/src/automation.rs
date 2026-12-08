@@ -45,6 +45,11 @@ pub fn backoff_secs(failed: u32) -> i64 {
 /// failed runs from the other reasons a loop is not due.
 pub const BACKOFF_REASON_PREFIX: &str = "backing off after ";
 
+/// The status reason while nothing changed since the last run: every item
+/// due now was due, at the same version, when the newest run started, and
+/// that run ended done. The loop is not due until something changes.
+pub const NOTHING_CHANGED_REASON: &str = "nothing changed since the last run";
+
 /// The status reason while a loop waits after `failed` failed runs in a row.
 pub fn backoff_reason(failed: u32) -> String {
     match failed {

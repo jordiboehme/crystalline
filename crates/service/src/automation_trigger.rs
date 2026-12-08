@@ -27,6 +27,8 @@
 //! - While the loop backs off after failed runs, nothing; the slot looks
 //!   again every [`RATE_LIMIT`] and sends what it was owed once the wait
 //!   ends.
+//! - While nothing changed since the last done run, nothing; the work that
+//!   waits counts as none, so the next change sends as new work does.
 //!
 //! Reflect sends again whenever a look finds people still waiting (any
 //! event arms one), held only by the cap below; evolve sends again only on
@@ -46,7 +48,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crystalline_core::Trigger;
-use crystalline_core::automation::{BACKOFF_REASON_PREFIX, Loop, webhook_signature};
+use crystalline_core::automation::{
+    BACKOFF_REASON_PREFIX, Loop, NOTHING_CHANGED_REASON, webhook_signature,
+};
 use crystalline_core::time::{self, Stamp};
 use crystalline_engine::changes::Change;
 use serde_json::{Value, json};
@@ -448,7 +452,10 @@ impl Triggers {
             slot.arm(now + RATE_LIMIT);
             return;
         }
-        if !entry["runs_on"].is_null() || !entry["reason"].is_null() {
+        // Nothing changed since the last done run: nothing is due, and the
+        // work that waits counts as none, so a change crosses again.
+        let unchanged = entry["reason"] == NOTHING_CHANGED_REASON;
+        if !entry["runs_on"].is_null() || (!entry["reason"].is_null() && !unchanged) {
             return;
         }
         let now = Instant::now();
@@ -466,6 +473,7 @@ impl Triggers {
         // quiet clock start from what is there now.
         let was = slot.seen;
         let now_seen = match lp {
+            _ if unchanged => 0,
             Loop::Reflect => count("updates"),
             Loop::Evolve => count("mechanical"),
         };

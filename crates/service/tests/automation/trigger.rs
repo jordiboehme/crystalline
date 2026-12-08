@@ -882,6 +882,74 @@ async fn evolve_sends_again_after_the_count_drops_and_crosses_again() {
     task.stop().await;
 }
 
+/// Nothing changed since the last done run: nothing is sent. The work that
+/// waits counts as nothing due, so a new finding crosses the threshold
+/// again and is sent.
+#[tokio::test(start_paused = true)]
+async fn evolve_sends_nothing_while_nothing_changed_and_sends_new_work() {
+    let mut hook = hook();
+    let fx = maintaining(&hook.url, 1).await;
+    let task = start(&fx.engine, &hook).await;
+    hook.next(minutes(6)).await.expect("the first crossing");
+
+    // A done run while the finding is away; then it comes back as it was.
+    let token = fx
+        .engine
+        .automation_lease_take(Loop::Evolve, "eng", "n8n", &Scope::Unrestricted)
+        .await
+        .unwrap()["token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    std::fs::remove_file(fx.root.join("summary-doc.md")).unwrap();
+    fx.engine.sync(None).await.unwrap();
+    fx.engine
+        .automation_run_record(
+            Loop::Evolve,
+            "eng",
+            &token,
+            &RunReport {
+                started_at: String::new(),
+                outcome: RunOutcome::Done,
+                done: 1,
+                summary: String::new(),
+            },
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    write_summary_pair(&fx.root);
+    fx.engine.sync(None).await.unwrap();
+    assert!(
+        hook.next(minutes(11)).await.is_none(),
+        "nothing changed, nothing sent"
+    );
+
+    // A new finding is a change.
+    std::fs::write(
+        fx.root.join("short-doc.md"),
+        engram(
+            "Short doc",
+            "short-doc",
+            "The short version of the release notes.\n\n- summarizes [[Long doc]]\n- [context] written after the release",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        fx.root.join("long-doc.md"),
+        engram(
+            "Long doc",
+            "long-doc",
+            "The long release notes with every change listed.\n\n- [context] the source of the short version\n- [lesson] keep the change list out of the short one",
+        ),
+    )
+    .unwrap();
+    fx.engine.sync(None).await.unwrap();
+    let hit = hook.next(minutes(6)).await.expect("the new work");
+    assert_eq!(hit.json()["counts"]["mechanical"], 2);
+    task.stop().await;
+}
+
 // --- fix round 1 ------------------------------------------------------------
 
 /// A delivery that fails all four attempts, the first inside `first`: the

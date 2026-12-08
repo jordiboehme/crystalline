@@ -10,8 +10,8 @@
 
 use super::*;
 use crystalline_core::automation::{
-    LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES,
-    backoff_reason, backoff_secs, cap_summary,
+    LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, NOTHING_CHANGED_REASON, RUNS_KEPT, RunOutcome,
+    RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
 };
 use crystalline_index::{
     AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum,
@@ -27,10 +27,6 @@ const STALE_KEY: &str = "stale:";
 
 /// Why a domain whose loop can run nowhere here is not due.
 const NOT_HOSTED_HERE: &str = "not hosted here";
-
-/// Why a domain is not due when every item due now was due, at the same
-/// version, when the last run started, and that run ended done.
-const NOTHING_CHANGED: &str = "nothing changed since the last run";
 
 /// The refusal of a take while another run holds a fresh lease.
 const ALREADY_RUNNING: &str = "already running";
@@ -1753,7 +1749,7 @@ impl Engine {
             },
             "reason": match runs_on {
                 Runs::Nowhere(_) => Some(NOT_HOSTED_HERE.to_string()),
-                _ if unchanged => Some(NOTHING_CHANGED.to_string()),
+                _ if unchanged => Some(NOTHING_CHANGED_REASON.to_string()),
                 _ => backing_off.map(backoff_reason),
             },
             "last_run": last_run.map(run_json),
