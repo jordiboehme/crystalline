@@ -988,6 +988,12 @@ impl Engine {
         let mut files = 1usize;
         let mut bytes = new_len;
         let mut replaced = None;
+        // The cost: every upload into a skill folder lists all of the
+        // domain's attachments (one indexed query, metadata only; in review
+        // mode the actor's own draft files are hashed as well), so `skill
+        // adopt` of a 512-file skill lists them 512 times. The store has no
+        // listing by prefix, and one would have to read `assets/skills/` in
+        // any letter case as the index does; accepted for 0.38.0.
         let rows = view.attachments().await?;
         // The files of the folder `path` lies in count, as serving and
         // verify's K005 count: the skill's own spelling of the folder (or
