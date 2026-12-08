@@ -81,9 +81,10 @@ impl AutomationClient {
     }
 
     /// The status of `lp` on `domains`, or on every domain in scope. With
-    /// `force` a loop that backs off after failed runs, or where nothing
-    /// changed since the last run, counts as due when it has work; without `counts` nothing due is worked out (`due`, `counts`
-    /// and `left_for_person` are null).
+    /// `force` a loop that backs off after failed runs, or is held after
+    /// two of them, counts as due when it has work; without `counts`
+    /// nothing due is worked out (`due`, `counts` and `left_for_person` are
+    /// null).
     pub(super) async fn status(
         &self,
         lp: Loop,

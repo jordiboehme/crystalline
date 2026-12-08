@@ -146,9 +146,10 @@ pub enum LoopCommand {
         /// Show what would run and stop. Takes no lease and starts no agent.
         #[arg(long)]
         dry_run: bool,
-        /// Run even while the loop backs off after failed runs, or when nothing
-        /// changed since the last run. Nothing else is skipped: a domain with
-        /// nothing due or a run going stays as it is.
+        /// Run even while the loop backs off after failed runs, or while it
+        /// is held because the last two runs failed on the same items.
+        /// Nothing else is skipped: a domain with nothing due or a run going
+        /// stays as it is.
         #[arg(long)]
         force: bool,
     },
