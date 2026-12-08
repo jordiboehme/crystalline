@@ -1,0 +1,35 @@
+---
+source: crates/core/tests/it/skill_golden.rs
+assertion_line: 63
+expression: "format!(\"{md}\\n---- digests ----\\n{}\", lines.join(\"\\n\"))"
+---
+---
+name: release-checks
+description: 'Runs the release checks before a tag: version pins, notes file and a clean tree. Use it before you merge a release.'
+license: MIT
+compatibility: Needs bash and git
+allowed-tools: Bash Read
+metadata:
+  version: 1.2.0
+  provision: optional
+  owner: ops
+  review-every: 90d
+  reviewed-by: release-team ops
+---
+
+# Release checks
+
+Run [the check script](scripts/check.sh) from the repo root.
+Read [the guide](references/guide.md#steps) first.
+
+The flow chart lives in [another asset](crystalline://eng/assets/diagrams/release-flow.png).
+Background is in [Release Notes](crystalline://eng/release-notes) and in [the process](crystalline://eng/guides/release-process).
+
+```sh
+bash assets/skills/release-checks/scripts/check.sh
+```
+
+---- digests ----
+SKILL.md sha256:2c18495c89fbba668f8fde16c1d58b2bc5be9e7f65ea4cb73812c9fed5f719ab 763
+references/guide.md sha256:716778600aef2d0fb321737e2a07e3397fad0026bf5d00a454891efb6c841a04 116
+scripts/check.sh sha256:b7aa064feb05708f49623b57dce96ac4fab6e4aad917281e619a872c0589db6b 190

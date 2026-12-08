@@ -2655,3 +2655,145 @@ async fn a_draft_file_whose_bytes_cannot_be_read_still_deletes() {
     assert!(draft, "the delete landed in alice's overlay");
     assert!(!file.exists(), "and the unreadable file went");
 }
+
+/// A skill's markdown file under `assets/skills/<name>/` is an attachment:
+/// a full sync gives it a row served as `text/markdown`. A hand-dropped
+/// `index.md` there is a reserved name and gets no row, and an upload of a
+/// reserved name is refused with the reason.
+#[tokio::test]
+async fn a_skill_markdown_file_round_trips_through_sync() {
+    let (_tmp, engine, root, _scratch) = engine_fixture().await;
+    let dir = root.join("assets/skills/n/references");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("guide.md"), "# Guide\n\nNo frontmatter.\n").unwrap();
+    std::fs::write(root.join("assets/skills/n/index.md"), "# Index\n").unwrap();
+    std::fs::write(root.join("assets/skills/n/run.sh"), "#!/bin/sh\necho hi\n").unwrap();
+
+    engine.sync(None).await.unwrap();
+
+    let rows = engine.attachment_list("eng").await.unwrap();
+    let mimes: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|r| (r.path.as_str(), r.mime.as_str()))
+        .collect();
+    assert!(
+        mimes.contains(&("assets/skills/n/references/guide.md", "text/markdown")),
+        "{mimes:?}"
+    );
+    assert!(
+        mimes.contains(&("assets/skills/n/run.sh", "text/plain")),
+        "{mimes:?}"
+    );
+    assert!(
+        !mimes.iter().any(|(p, _)| p.ends_with("index.md")),
+        "{mimes:?}"
+    );
+
+    let err = engine
+        .attachment_write("eng", "assets/skills/n/SKILL.md", b"# x\n".to_vec())
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("SKILL.md, index.md and log.md are reserved inside a skill folder"),
+        "{err}"
+    );
+    let err = engine
+        .attachment_write("eng", "assets/notes.md", b"# x\n".to_vec())
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Invalid(_)), "{err:?}");
+}
+
+/// A link from an engram to a skill's markdown file is a link to a file,
+/// never a note, so `read_engram` reports no unresolved link for it.
+#[tokio::test]
+async fn read_engram_does_not_flag_a_link_to_a_skill_markdown_file() {
+    let (_tmp, engine, root, _scratch) = engine_fixture().await;
+    let dir = root.join("assets/skills/n/references");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("guide.md"), "# Guide\n").unwrap();
+    std::fs::create_dir_all(root.join("agent-skills")).unwrap();
+    std::fs::write(
+        root.join("agent-skills/n.md"),
+        engram_source(
+            "N",
+            "n",
+            "",
+            "Read [the guide](../assets/skills/n/references/guide.md) and [alpha](../alpha.md).",
+        ),
+    )
+    .unwrap();
+    engine.sync(None).await.unwrap();
+
+    let read = engine
+        .read_engram(
+            &crystalline_service::params::ReadParams {
+                identifier: "n".to_string(),
+                domain: Some("eng".to_string()),
+                ..Default::default()
+            },
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    let links = read["links"].as_array().cloned().unwrap_or_default();
+    assert!(
+        links
+            .iter()
+            .all(|l| !l["target"]["target"].to_string().contains("guide.md")),
+        "{read}"
+    );
+    assert!(
+        links.iter().all(|l| l["resolved"] == true),
+        "no link is flagged: {read}"
+    );
+    assert!(
+        links.iter().any(|l| l["target"]["target"] == "../alpha.md"),
+        "the note link stays: {read}"
+    );
+}
+
+/// A Reflection's file is never markdown: a skill folder is the domain's own
+/// `assets/`, never the Reflection's.
+#[tokio::test]
+async fn a_reflection_file_is_never_markdown() {
+    let _scratch = crate::support::ScratchStateDir::acquire();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let dir = root.join("refl");
+    std::fs::create_dir_all(&dir).unwrap();
+    write_manifest(&dir, "refl");
+    let manifest = std::fs::read_to_string(dir.join("MANIFEST.md")).unwrap();
+    std::fs::write(
+        dir.join("MANIFEST.md"),
+        manifest.replace("status: current\n", "status: current\nreflection: on\n"),
+    )
+    .unwrap();
+    let mut cfg = GlobalConfig::default();
+    cfg.domains
+        .insert("refl".to_string(), DomainEntry::file(dir.clone()));
+    let config_path = root.join("config.yaml");
+    crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let engine = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
+        .with_state_dir(root.join("state"));
+    engine.sync(None).await.unwrap();
+    let owner = crystalline_service::ReflectionCaller::person(Scope::Unrestricted, "jordi");
+
+    let err = engine
+        .reflection_asset_write("refl", "assets/skills/n/a.md", b"# x\n".to_vec(), &owner)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("an attachment must carry an allowlisted file extension"),
+        "{err}"
+    );
+    assert!(!dir.join("reflections/assets/skills/n/a.md").exists());
+    // A script is still a Reflection file.
+    engine
+        .reflection_asset_write("refl", "assets/skills/n/run.sh", b"echo\n".to_vec(), &owner)
+        .await
+        .unwrap();
+}

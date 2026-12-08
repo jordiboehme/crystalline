@@ -122,7 +122,8 @@ impl Options {
         }
     }
 
-    /// The same doors, with `open` shipping the folder skill `open-skill`.
+    /// The same doors, with `open` shipping the folder skill `open-skill`,
+    /// and `open` and `lab` decided "serve everything".
     pub const fn with_open_skill(self) -> Options {
         Options {
             open_skill: true,
@@ -491,8 +492,12 @@ impl RemoteServer {
                     b"---\nname: open-skill\ndescription: Use when a test needs a domain skill in open.\n---\n\n# Open skill\n",
                 )],
             );
-            cfg.domains.get_mut("open").unwrap().provision =
-                Some(crystalline_core::config::Provision::all());
+            // Both shared and private decided, so a skill written into
+            // either later is served at once to whoever may read it.
+            for name in ["open", "lab"] {
+                cfg.domains.get_mut(name).unwrap().provision =
+                    Some(crystalline_core::config::Provision::all());
+            }
         }
         std::fs::write(
             root.join("open").join("open-note.md"),

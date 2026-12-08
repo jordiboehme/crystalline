@@ -8,11 +8,15 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[cfg(unix)]
+#[path = "../common/daemon_env.rs"]
+mod daemon_env;
 
 mod data;
 mod env_domains;
 mod import;
 mod index_access;
 mod read_only;
+mod skill_adopt;
 mod tags;
 mod verify;

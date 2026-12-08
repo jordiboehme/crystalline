@@ -119,6 +119,34 @@ To add or change an attachment yourself, use `write_engram` with `path` under `a
 
 Exceptionally valuable knowledge - a hard-won debugging insight, the decision that keeps paying off - can carry a numeric `salience` key (0 to 10) in `metadata`. Hybrid search adds a small bounded lift for it, so a salient engram ranks above equally relevant unmarked ones while relevance still dominates and nothing is ever filtered out by it. Most engrams need none; reserve it for knowledge that clearly outranks its neighbours, and when an engram later proves to be the key to a task, raise its salience with `set_frontmatter`, `key: "salience"` and the new number as `value`.
 
+## Writing a skill engram
+
+A skill engram is an engram with `type: skill`. Pass `name`, `description` and `version` in the `write_engram` `metadata` parameter as plain keys, never as a nested `metadata:` mapping (the served SKILL.md nests the version by itself). A new skill engram needs `name` and `description`: without them the write is refused, and verify reports the missing field as K001, an error. A new skill whose name is not lowercase letters, digits and single hyphens is refused too.
+
+The optional Agent Skills keys go into the `metadata` parameter the same way: `license` (text), `compatibility` (text, at most 500 characters) and `allowed-tools` (one text of tool names separated by spaces, such as `Bash Read`, never a list). Extra keys of your own go into a nested `metadata` mapping with text values only. A key of the wrong shape keeps the skill from being served, and verify reports it as K002.
+
+File it in `agent-skills/`. Never file it in a folder the MANIFEST's Provisioning section lists: Crystalline refuses that.
+
+On create set `version: 1.0.0` (Crystalline sets it when you forget and says so in `skill_notice`). Raise it on every change: patch for a fix, minor for new behaviour, major when the way to use the skill changes. A receipt with `skill_hint` means you forgot. An upload into the skill's folder is a change too.
+
+Files go under `assets/skills/<name>/` with `write_engram` `path` plus `content` or `base64`. Link them from the body with relative markdown links written from the domain root, such as `[check.sh](assets/skills/<name>/scripts/check.sh)` (from a subfolder, `../assets/skills/<name>/...`), never with wikilinks. Every file in that folder belongs to the skill, linked or not. At most 512 files and 16 MiB.
+
+To rename the skill, use `edit_engram` `set_frontmatter` with `key: "name"`: the folder moves with it. If a receipt says the files stay under the old name, follow its steps to move them. Deleting the skill engram deletes its files. Changing its type away from `skill` leaves them where they are. A folder that another skill engram links into is neither taken over nor deleted, and its skill cannot be renamed while that link stands: the refusal names the engram that links, so change its link first. Such a link also keeps the folder's name taken after its own skill engram is deleted, until you change or remove the link. A section you split off a skill engram becomes a plain engram: a link it keeps into `assets/skills/<name>/` does not stop a rename, and the rename leaves it pointing at the old name, so fix that link after the rename or keep such links in the skill engram. A skill with status draft, archived, superseded or retired, or a past `valid_to`, is not served. A `skill_findings` list in a receipt names what keeps the skill from being served yet.
+
+```json
+{
+  "tool": "write_engram",
+  "arguments": {
+    "domain": "payments",
+    "folder": "agent-skills",
+    "title": "Release check",
+    "type": "skill",
+    "metadata": {"name": "release-check", "description": "Run the release checks. Use before every release.", "version": "1.0.0"},
+    "content": "Run the checks before you tag a release.\n\n1. Run [check.sh](assets/skills/release-check/scripts/check.sh).\n2. Fix every failure.\n3. Tag the release."
+  }
+}
+```
+
 ## Splitting a large capture
 
 A transcript, a research document or a long specification splits by granularity, not by topic - the one sanctioned exception to one topic per engram. Write the distilled summary as a normal engram in the topic's usual folder, carrying the tags and any `salience`, and keep the full text as a `type: source` engram in a `sources/` subfolder. Link the pair both ways: `- summarizes [[Full Document]]` on the summary, `- summarized_by [[Summary]]` on the source. A `type: source` engram is held to four times the ordinary verify token budget (10000 tokens by default), since verbatim capture is what it is for; a full text still over that splits into sequential part engrams in the same folder, each linked back the same way. Verbatim retention is legitimate only alongside a distilled summary, never instead of one: the summary is what most recalls read, and the full text is pulled into context only when the summary falls short.

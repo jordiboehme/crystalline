@@ -37,15 +37,12 @@ pub fn upload_bytes(path: &str, content: Option<&str>, base64: Option<&str>) -> 
         (None, None) => Err(EngineError::Invalid(format!(
             "an upload of '{path}' needs content (the text of a text file) or base64 (the file's bytes)"
         ))),
-        (Some(text), None) => {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            match crystalline_core::attachment_mime(name) {
-                Some(mime) if !is_text_file_mime(mime) => Err(EngineError::Invalid(format!(
-                    "content carries text, and '{path}' is {mime}; send its bytes as base64 instead"
-                ))),
-                _ => Ok(text.as_bytes().to_vec()),
-            }
-        }
+        (Some(text), None) => match crystalline_core::asset_mime(path) {
+            Some(mime) if !is_text_file_mime(mime) => Err(EngineError::Invalid(format!(
+                "content carries text, and '{path}' is {mime}; send its bytes as base64 instead"
+            ))),
+            _ => Ok(text.as_bytes().to_vec()),
+        },
         (None, Some(encoded)) => {
             let compact: String = encoded
                 .chars()
@@ -125,7 +122,9 @@ impl Engine {
     /// The receipt is `{domain, path, mime, size, sha256, created}` with
     /// `draft: true` when the file landed in an overlay, and
     /// `unchanged: true` when the path already showed exactly these bytes
-    /// and nothing was written.
+    /// and nothing was written. A changed file under `assets/skills/<name>/`
+    /// whose skill engram exists adds `skill_hint`, naming the version to
+    /// raise.
     pub async fn upload_attachment(
         &self,
         p: &WriteParams,
@@ -171,6 +170,11 @@ impl Engine {
         }
         if written.unchanged {
             receipt["unchanged"] = json!(true);
+        } else if crystalline_core::skill_engram::skill_name_of_asset(&written.row.path).is_some() {
+            let view = DomainView::for_write_joined(self, &p.domain, scope, join).await?;
+            if let Some(hint) = self.skill_file_hint(&view, &written.row.path).await {
+                receipt["skill_hint"] = json!(hint);
+            }
         }
         Ok(receipt)
     }

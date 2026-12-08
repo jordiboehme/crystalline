@@ -1,3 +1,4 @@
+use super::skill_engrams::{SkillRules, is_skill_text, note_skill_write};
 use super::*;
 use crate::collab::session::RoomDoc;
 use crate::domain_view::Occupant;
@@ -516,9 +517,47 @@ impl Engine {
         // link spelled with an alias or a non-canonical local name is written
         // with the canonical one instead, wherever this caller's own
         // visibility allows it.
-        let (markdown, domain_names_normalized) = self
+        let (mut markdown, domain_names_normalized) = self
             .normalize_domain_spellings_for(&crystalline_core::to_lf(&markdown), scope)
             .await?;
+        // A skill engram meets its own rules here, ahead of all three arms
+        // below, so every one of them lands the prepared text. Any other
+        // text pays the one parse `is_skill_text` makes.
+        // The domain's skill name lock, held from the check to the write
+        // (and a rename's folder move). See `Engine::skill_name_guard`.
+        let mut name_guard = None;
+        let skill_write = if is_skill_text(&markdown) {
+            name_guard = Some(self.skill_name_guard(&p.domain).await);
+            let before = match view.own_text_at_path(domain_id, &path).await {
+                Err(EngineError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::InvalidData =>
+                {
+                    None
+                }
+                other => other?,
+            };
+            let prepared = self
+                .prepare_skill_write(&view, &path, before.as_deref(), markdown, scope)
+                .await?;
+            markdown = prepared.text.clone();
+            self.take_skill_check_hold().await;
+            Some((before, prepared))
+        } else {
+            None
+        };
+        // The skill an overwrite replaces with something that is not one
+        // any more: its files stay, and the receipt says so.
+        let replaced_skill = if skill_write.is_none() && p.overwrite {
+            match view.own_text_at_path(domain_id, &path).await {
+                Ok(Some(text)) if is_skill_text(&text) => Some(text),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        // Whether this write moves the skill list: it leaves a skill behind,
+        // or it overwrites one with something that is not one any more.
+        let skill_touched = skill_write.is_some() || replaced_skill.is_some();
         // A capture that lands on a virtual domain's MANIFEST replaces it
         // (Ruling I2), so it meets the switch-on rule every MANIFEST writer
         // meets (decision D10): here, ahead of all three arms below and with
@@ -553,6 +592,12 @@ impl Engine {
             crystalline_core::lint_engram_source(&markdown),
             domain_verify_config(&source).as_ref(),
         );
+        if let Some((before, prepared)) = &skill_write {
+            note_skill_write(&mut receipt, before.as_deref(), &markdown, prepared);
+        }
+        if let Some(before) = &replaced_skill {
+            super::skill_engrams::note_retyped_skill(&mut receipt, before);
+        }
 
         // **The live arm, and it stands ahead of every arm that writes**, the
         // way the edit's does (`Engine::apply_source_edit_staged`). While a
@@ -682,6 +727,18 @@ impl Engine {
                     // the text lands (`Engine::save_engram`), pinned end to
                     // end by
                     // `a_virtual_manifest_replaced_in_its_room_reaches_the_routing_cache`.
+                    //
+                    // A rename's files stay where they are: the stored text
+                    // keeps the old name until the room saves, and that save
+                    // may never come (a conflict, a closed tab). The receipt
+                    // says how to move them, as the room's save notes.
+                    if let Some((_, prepared)) = &skill_write
+                        && let Some((old, _)) = &prepared.rename
+                        && crystalline_core::served_skill::is_valid_skill_name(old)
+                    {
+                        receipt["skill_notice"] =
+                            json!(super::skill_engrams::unmoved_rename_notice(old));
+                    }
                     return Ok(receipt);
                 }
                 // Somebody typed after the look: the text the token named is
@@ -835,6 +892,17 @@ impl Engine {
                 receipt["joined"] = json!(format!("landed in {owner}'s draft"));
             }
             note_unmirrored(&mut receipt, warning);
+            drop(_guard);
+            self.finish_skill_write(
+                &view,
+                &path,
+                skill_write.as_ref().map(|(_, prepared)| prepared),
+                skill_touched,
+                &mut receipt,
+                change_label(scope),
+                name_guard,
+            )
+            .await;
             return Ok(receipt);
         }
 
@@ -964,6 +1032,17 @@ impl Engine {
         self.refresh_index_files(&p.domain, crate::index_files::Touched::path(&path))
             .await;
         self.nudge_embed();
+        drop(_guard);
+        self.finish_skill_write(
+            &view,
+            &path,
+            skill_write.as_ref().map(|(_, prepared)| prepared),
+            skill_touched,
+            &mut receipt,
+            change_label(scope),
+            name_guard,
+        )
+        .await;
 
         Ok(receipt)
     }
@@ -1128,7 +1207,8 @@ impl Engine {
         scope: &crate::scope::Scope,
         join: Option<&crate::join::Join>,
     ) -> Result<Value> {
-        self.save_engram_closing(p, scope, join, true).await
+        self.save_engram_closing(p, scope, join, true, SkillRules::Write)
+            .await
     }
 
     /// [`Engine::save_engram`] for a co-editing room over the folder's own
@@ -1145,10 +1225,15 @@ impl Engine {
     /// raising a deletion nobody made.
     pub(crate) async fn save_engram_from_room(&self, p: &SaveParams) -> Result<Value> {
         let scope = &crate::scope::Scope::Unrestricted;
-        match self.save_engram_closing(p, scope, None, false).await {
+        match self
+            .save_engram_closing(p, scope, None, false, SkillRules::Room)
+            .await
+        {
             Err(EngineError::NotFound(missing)) => {
                 if self.engram_text(&p.domain, &p.identifier).await.is_ok() {
-                    return self.save_engram_closing(p, scope, None, false).await;
+                    return self
+                        .save_engram_closing(p, scope, None, false, SkillRules::Room)
+                        .await;
                 }
                 Err(EngineError::NotFound(missing))
             }
@@ -1159,12 +1244,15 @@ impl Engine {
     /// The body of [`Engine::save_engram_joined`]. `close_rooms` says whether a
     /// MANIFEST save that switches the Reflection off closes the domain's
     /// reflection rooms before it writes: every caller but a room's own save.
+    /// `skill_rules` says which skill engram rules the saved text meets: a
+    /// room's debounced save only notes ([`SkillRules::Room`]).
     async fn save_engram_closing(
         &self,
         p: &SaveParams,
         scope: &crate::scope::Scope,
         join: Option<&crate::join::Join>,
         close_rooms: bool,
+        skill_rules: SkillRules,
     ) -> Result<Value> {
         if self.read_only {
             return Err(EngineError::ReadOnly);
@@ -1232,12 +1320,61 @@ impl Engine {
         }
         self.screen_granted_path(&desc.domain, &desc.path, scope, join)
             .await?;
+        // A skill engram meets its rules ahead of both arms below, and the
+        // prepared text is what lands. Outside a room the domain's skill
+        // name lock is held from the check to the write; a room's save takes
+        // no lock (see `Engine::skill_name_guard`).
+        let name_guard = if skill_rules == SkillRules::Write && is_skill_text(&p.content) {
+            Some(self.skill_name_guard(&desc.domain).await)
+        } else {
+            None
+        };
+        let skill_save = match self
+            .prepare_skill_save(&view, &desc, &p.content, scope, skill_rules)
+            .await?
+        {
+            Some((before, prepared)) => {
+                let landing = SaveParams {
+                    content: prepared.text.clone(),
+                    ..p.clone()
+                };
+                Some((before, prepared, landing))
+            }
+            None => None,
+        };
+        let p = skill_save.as_ref().map_or(p, |(_, _, landing)| landing);
+        let note = |receipt: &mut Value| {
+            if let Some((before, prepared, landing)) = &skill_save {
+                note_skill_write(receipt, before.as_deref(), &landing.content, prepared);
+            }
+        };
+        let renamed = skill_save.as_ref().map(|(_, prepared, _)| prepared);
+        // Whether this save moves the skill list: its text is a skill before
+        // (the index row says so) or after. A room's debounced save tells
+        // nobody: it saves while somebody types. The daemon's watcher sees the
+        // file such a save writes and announces it; a room save into a draft
+        // waits for the next announcement.
+        let skill_touched = skill_rules == SkillRules::Write
+            && (skill_save.is_some()
+                || desc.engram_type.trim() == crystalline_core::skill_engram::SKILL_TYPE);
 
         // The third place a save can land: this actor's own draft.
         if overlay.is_some() {
-            return self
+            let mut receipt = self
                 .save_into_overlay(&view, p, &desc, &source, scope)
-                .await;
+                .await?;
+            note(&mut receipt);
+            self.finish_skill_write(
+                &view,
+                &desc.path,
+                renamed,
+                skill_touched,
+                &mut receipt,
+                change_label(scope),
+                name_guard,
+            )
+            .await;
+            return Ok(receipt);
         }
         let switch_before =
             is_manifest_path(&desc.path).then(|| self.reflection_switch(&desc.domain));
@@ -1395,7 +1532,47 @@ impl Engine {
             "checksum": sha256_hex(content.as_bytes()),
         });
         note_domain_names_normalized(&mut receipt, domain_names_normalized);
+        note(&mut receipt);
+        self.finish_skill_write(
+            &view,
+            &desc.path,
+            renamed,
+            skill_touched,
+            &mut receipt,
+            change_label(scope),
+            name_guard,
+        )
+        .await;
         Ok(receipt)
+    }
+
+    /// The skill engram rules a save of `content` over `desc` meets, read
+    /// through the writer's `view`: `None` when `content` is not a skill
+    /// engram, else the text it replaces and what `rules` made of it.
+    async fn prepare_skill_save(
+        &self,
+        view: &DomainView<'_>,
+        desc: &EngramDescriptor,
+        content: &str,
+        scope: &crate::scope::Scope,
+        rules: SkillRules,
+    ) -> Result<Option<(Option<String>, super::skill_engrams::PreparedSkillWrite)>> {
+        if !is_skill_text(content) {
+            return Ok(None);
+        }
+        let before = match view.own_text_at_path(desc.domain_id, &desc.path).await {
+            Err(EngineError::Io { source, .. })
+                if source.kind() == std::io::ErrorKind::InvalidData =>
+            {
+                None
+            }
+            other => other?,
+        };
+        let prepared = self
+            .skill_write_facts(view, &desc.path, scope, rules)
+            .await?
+            .prepare(before.as_deref(), content.to_string(), rules)?;
+        Ok(Some((before, prepared)))
     }
 
     /// Save a co-editing room's text into the overlay document the room is a
@@ -1482,8 +1659,20 @@ impl Engine {
         // pass is ordinarily a no-op; passing it again here rather than
         // skipping it is what keeps `save_into_overlay` one function with one
         // contract for both its callers.
-        self.save_into_overlay(view, p, &desc, &source, &crate::scope::Scope::Unrestricted)
-            .await
+        let scope = &crate::scope::Scope::Unrestricted;
+        // A room's debounced save meets only the provisioned-folder rule and
+        // gets the receipt notes: it sees half-typed values, and text changed
+        // here would not flow back into the room's document.
+        let skill_save = self
+            .prepare_skill_save(view, &desc, &p.content, scope, SkillRules::Room)
+            .await?;
+        let mut receipt = self
+            .save_into_overlay(view, p, &desc, &source, scope)
+            .await?;
+        if let Some((before, prepared)) = &skill_save {
+            note_skill_write(&mut receipt, before.as_deref(), &p.content, prepared);
+        }
+        Ok(receipt)
     }
 
     /// The overlay arm of a save: the whole document into the view's own
@@ -1647,6 +1836,14 @@ impl Engine {
         if is_manifest_path(&normalize_rel(path)) {
             self.screen_manifest_write(domain, None, content).await?;
         }
+        // The verb's restore of a skill engram holds the domain's skill name
+        // lock from the check to the write. A room's restore runs under the
+        // room's state and takes none (see `Engine::skill_name_guard`).
+        let _name_guard = if close_rooms && is_skill_text(content) {
+            Some(self.skill_name_guard(domain).await)
+        } else {
+            None
+        };
         self.restore_engram_in_view(
             &view,
             domain,
@@ -1654,6 +1851,7 @@ impl Engine {
             content,
             change_label(scope),
             close_rooms,
+            scope,
         )
         .await
     }
@@ -1685,7 +1883,14 @@ impl Engine {
     /// keeps - and no scope to derive one from. A request reaches it through
     /// the verb above, with the view its scope routed to; both write exactly
     /// what they always wrote. `actor` is the label the change events carry:
-    /// the verb's account, and nobody for a room.
+    /// the verb's account, and nobody for a room. `scope` decides which
+    /// folder skills a restored skill engram's name is checked against.
+    ///
+    /// A restored skill engram meets the skill rules
+    /// ([`SkillRules::Restore`]): with nothing at the path it is a create
+    /// (a name, a description, a free name and a sound version), with a text
+    /// there it is an edit of that text. Its text lands as sent.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn restore_engram_in_view(
         &self,
         view: &DomainView<'_>,
@@ -1694,6 +1899,7 @@ impl Engine {
         content: &str,
         actor: Option<String>,
         close_rooms: bool,
+        scope: &crate::scope::Scope,
     ) -> Result<Value> {
         if self.read_only {
             return Err(EngineError::ReadOnly);
@@ -1723,6 +1929,28 @@ impl Engine {
             ReflectionMode::declared(self.reflection_switch(domain)),
         )?;
         let (domain_id, source) = self.domain_source(domain).await?;
+        let skill_restore = if is_skill_text(content) {
+            let before = match view.own_text_at_path(domain_id, path).await {
+                Err(EngineError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::InvalidData =>
+                {
+                    None
+                }
+                other => other?,
+            };
+            let prepared = self
+                .skill_write_facts(view, path, scope, SkillRules::Write)
+                .await?
+                .prepare(before.as_deref(), content.to_string(), SkillRules::Restore)?;
+            Some((before, prepared))
+        } else {
+            None
+        };
+        let note = |receipt: &mut Value| {
+            if let Some((before, prepared)) = &skill_restore {
+                note_skill_write(receipt, before.as_deref(), content, prepared);
+            }
+        };
         // The third place a restore can land: in review mode the recovered
         // document is this actor's draft of the path, never a file written
         // back into what the team reviewed.
@@ -1743,6 +1971,7 @@ impl Engine {
                 "draft": true,
             });
             note_unmirrored(&mut receipt, warning);
+            note(&mut receipt);
             return Ok(receipt);
         }
         let switch_before = is_manifest_path(path).then(|| self.reflection_switch(domain));
@@ -1834,12 +2063,14 @@ impl Engine {
         let (_, title) = engram_names(content, &permalink);
         self.bind_references_to(domain, &permalink, &title).await;
         self.nudge_embed();
-        Ok(json!({
+        let mut receipt = json!({
             "domain": domain,
             "permalink": permalink,
             "path": path,
             "checksum": sha256_hex(content.as_bytes()),
-        }))
+        });
+        note(&mut receipt);
+        Ok(receipt)
     }
 
     /// The teaching sentence for a write that named a draft this caller holds

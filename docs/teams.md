@@ -234,6 +234,8 @@ A domain can go a step further than shared: `review: overlay` turns its folder i
 
 Turn review on with `crystalline domain review <name> overlay` (or Fluid's domain card, or the `CRYSTALLINE_DOMAIN_<NAME>_REVIEW` variable in [Configure through environment variables](deployment.md#configure-through-environment-variables)): it needs a GitHub origin, since review with nothing to propose into is a gate with no door, and a clean folder, refusing and naming the paths to share or revert first otherwise. Turn it off with `crystalline domain review <name> direct`, naming what happens to every actor's drafts (`--fold <actor>` writes theirs into the folder, `--discard <actor>` drops them), because disabling review ends every private draft in the domain, and the command prints that plan before it asks anyone to confirm it.
 
+A skill engram (`type: skill`) and its files under `assets/skills/<name>/` are drafts like any engram in such a domain. A rename or delete of the skill moves or removes its files in the draft too. The skill is served over MCP to its author only, until the proposal is merged.
+
 A write in a reviewing domain:
 
 ```mermaid

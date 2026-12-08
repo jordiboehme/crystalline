@@ -2151,6 +2151,27 @@ impl<'a> DomainView<'a> {
         out
     }
 
+    /// The skill names of the domain's OWN skill engrams at the paths one
+    /// actor's view has replaced or removed: the owners of skill folders the
+    /// caller's drafts would otherwise hide from the sweep. Read from the base
+    /// text, like [`DomainView::shadowed_asset_refs`].
+    pub(crate) async fn shadowed_skill_names(
+        &self,
+        domain_id: DomainId,
+        entries: &[StoredEngram],
+    ) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for entry in entries {
+            let Some(engram) = self.base_engram_at(domain_id, &entry.path).await else {
+                continue;
+            };
+            out.extend(skill_name_of(&engram.frontmatter));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Every reference leaving one engram, judged as this view judges it.
     ///
     /// Two questions in one call and they are both the view's. WHOSE row the
@@ -3270,6 +3291,20 @@ fn own_entry_named(
         .contains(&wanted);
         answers.then_some((entry, record))
     })
+}
+
+/// The skill name of a `type: skill` engram whose `name` is a non-empty
+/// string, the folder it owns in the sweep.
+pub(crate) fn skill_name_of(fm: &crystalline_core::Frontmatter) -> Option<String> {
+    if fm.engram_type.trim() != crystalline_core::skill_engram::SKILL_TYPE {
+        return None;
+    }
+    fm.extra
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
 }
 
 #[cfg(test)]

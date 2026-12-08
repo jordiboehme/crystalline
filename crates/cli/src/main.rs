@@ -36,6 +36,7 @@ mod members;
 mod recall;
 mod receipt;
 mod render;
+mod skill_adopt;
 mod skills_placement;
 mod sources;
 mod update;
@@ -276,6 +277,12 @@ enum Command {
         /// its own.
         #[arg(long)]
         config: Option<PathBuf>,
+    },
+    /// Work with a domain's skills: `adopt` turns a folder skill into a
+    /// skill engram.
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
     },
     /// Sync one or all registered domains into the index.
     Sync {
@@ -2194,6 +2201,31 @@ enum ConfigCommand {
 }
 
 #[derive(Subcommand, Debug)]
+enum SkillCommand {
+    /// Turn a folder skill (a `<skills folder>/<name>/` the MANIFEST's
+    /// Provisioning section serves) into a skill engram: the engram goes to
+    /// `agent-skills/` (or `--folder`), every other file is uploaded under
+    /// `assets/skills/<name>/`, and the folder is removed. Prints the plan
+    /// and asks first unless `--yes` is given.
+    Adopt {
+        /// The domain that holds the folder skill.
+        domain: String,
+        /// The skill's name, which is its folder name.
+        name: String,
+        /// The domain folder to write the skill engram to. Defaults to
+        /// `agent-skills`.
+        #[arg(long)]
+        folder: Option<String>,
+        /// Adopt without asking. Needed when stdin is not a terminal.
+        #[arg(long)]
+        yes: bool,
+        /// Load the global config from this file instead of the default path.
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum ProvisionCommand {
     /// Show every domain's provisioning decision, each installed harness's
     /// installed, edited and missing counts and any domain still awaiting a
@@ -2597,6 +2629,26 @@ fn run() -> anyhow::Result<()> {
         Some(Command::Provision { command, config }) => {
             on_runtime(move || provision_dispatch(command, config, cli.json))
         }
+        Some(Command::Skill {
+            command:
+                SkillCommand::Adopt {
+                    domain,
+                    name,
+                    folder,
+                    yes,
+                    config,
+                },
+        }) => on_runtime(move || {
+            skill_adopt::run(skill_adopt::Args {
+                domain,
+                name,
+                folder,
+                yes,
+                config,
+                db: cli.db,
+                json: cli.json,
+            })
+        }),
         Some(Command::Sync {
             domain,
             embed,

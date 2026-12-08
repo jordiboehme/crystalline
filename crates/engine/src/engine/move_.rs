@@ -324,6 +324,32 @@ impl Engine {
         if cross {
             self.refuse_read_only_domain(&dest_domain, scope).await?;
         }
+        // A skill engram never lands in a folder the destination's MANIFEST
+        // provisions (sync would not index it there), in a draft either, so
+        // this stands ahead of the overlay branch, and after the write
+        // screens of both ends, so a destination that takes no writes says
+        // that first. Read only for an engram the index calls a skill.
+        let skill_text = if src.engram_type.trim() == crystalline_core::skill_engram::SKILL_TYPE {
+            view.text_at(&src_source, &src).await?
+        } else {
+            None
+        };
+        let dest_view = if cross {
+            Some(DomainView::base(self, &dest_domain, &hidden)?)
+        } else {
+            None
+        };
+        if let Some(text) = &skill_text {
+            self.refuse_skill_move(
+                text,
+                &src,
+                dest_view.as_ref().unwrap_or(&view),
+                &dest_rel,
+                false,
+                scope,
+            )
+            .await?;
+        }
         let new_permalink = Self::moved_permalink(&src, &dest_rel, p.permalink.as_deref())?;
         let in_place = !cross && dest_rel == src.path;
         // A file domain's MANIFEST never leaves its place, in a draft either:
@@ -439,6 +465,11 @@ impl Engine {
             if let Some(closing) = closing {
                 closing.moved().await;
             }
+            // A skill engram's files stay where they are: the folder follows
+            // the name, not the path. The skill list is told it moved.
+            if skill_text.is_some() {
+                self.announce_skills_changed().await;
+            }
             return Ok(moved);
         }
 
@@ -457,6 +488,17 @@ impl Engine {
                 &dest_domain,
                 "a move from another domain cannot land there",
             )?;
+        }
+        // A skill's whole folder travels with it into another domain, at the
+        // same paths, so a destination that already has the skill's name or
+        // files in its folder is refused before anything moves.
+        // The destination's skill name lock is held from that check until
+        // the folder has been carried. See `Engine::skill_name_guard`.
+        let mut dest_name_guard = None;
+        if let (Some(text), Some(dest)) = (&skill_text, &dest_view) {
+            dest_name_guard = Some(self.skill_name_guard(&dest_domain).await);
+            self.refuse_skill_move(text, &src, dest, &dest_rel, true, scope)
+                .await?;
         }
 
         // Destination collision checks, all of them before the first write so a
@@ -726,7 +768,7 @@ impl Engine {
             // renamed at the destination changes the very text being written:
             // the engram lands already pointing at the name its file took.
             (carried, attachment_warnings) = self
-                .plan_attachment_carry(&src, &dest_domain, &content)
+                .plan_attachment_carry(&view, &src, &dest_domain, &content, scope)
                 .await;
             let renames: BTreeMap<String, String> = carried
                 .iter()
@@ -978,10 +1020,15 @@ impl Engine {
         // same-domain move carries nothing: an `assets/` reference is
         // domain-root relative, so a rename inside one domain leaves every one
         // of them valid as written.
+        let mut files_carried = Vec::new();
         if !carried.is_empty() {
-            self.carry_attachments(&src.domain, &dest_domain, &carried)
+            let (done, warnings) = self
+                .carry_attachments(&src.domain, &dest_domain, &carried)
                 .await;
+            files_carried = done;
+            attachment_warnings.extend(warnings);
         }
+        drop(dest_name_guard);
 
         // Rewrite every reference that followed the engram. The referencing
         // engrams were not authored by whoever asked for the move, so their
@@ -1202,6 +1249,11 @@ impl Engine {
         if !failed.is_empty() {
             receipt["links_failed"] = json!(failed);
         }
+        // The files a move into another domain carried, present only when
+        // one was written or removed.
+        if !files_carried.is_empty() {
+            receipt["files_carried"] = json!(files_carried);
+        }
         // A move into another domain names the moved engram's own links that
         // do not resolve where it landed, present only when there is one.
         if let Some(cross_links) = &cross_links {
@@ -1211,6 +1263,9 @@ impl Engine {
             if !dead.is_empty() {
                 receipt["links_dead"] = json!(dead);
             }
+        }
+        if skill_text.is_some() {
+            self.announce_skills_changed().await;
         }
         Ok(receipt)
     }
@@ -1389,8 +1444,14 @@ impl Engine {
         for target in targets {
             match target.form {
                 LinkForm::Relative => {
+                    // A link into `assets/` names a file, which the move
+                    // carries by its own rules: it stays as written.
                     if out.relative.contains_key(&target.target)
                         || out.stranded.iter().any(|s| s == &target.target)
+                        || crystalline_core::attachment::link_lands_in_assets(
+                            src_path,
+                            &target.target,
+                        )
                     {
                         continue;
                     }

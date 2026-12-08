@@ -121,7 +121,7 @@ Otherwise, search first. Reading every MANIFEST up front burns context for no be
 
 A MANIFEST can carry an optional `## Provisioning` section: bullets shaped `type: path`, one of four kinds - `skills`, `commands`, `agents` and `mcps` - naming a folder relative to the MANIFEST itself (a `../` path is allowed, pointing at a folder that lives beside the domain root). This is how a domain ships the working tools its knowledge depends on, not just the knowledge itself - authored once and provisioned into every harness whose format allows it. The scaffolded starter MANIFEST never includes this section; it is added by hand once a domain has something to ship. Nothing ships until a person decides to - see the note above on the routing block for what to do when a domain is still awaiting that decision. To set up or change what a domain ships, switch to the `crystalline-provisioning` skill.
 
-Domains can ship skills of their own. The `skills` tool lists them next to Crystalline's (no arguments), reads one by name, and reads one of its files with name and file.
+Domains can ship skills of their own. The `skills` tool lists them next to Crystalline's (no arguments), reads one by name, and reads one of its files with name and file. A domain can also teach a skill as an engram (type: skill, usually in agent-skills/); such skills come to you over MCP or through the skills tool, and you write or change one with crystalline-capture.
 
 ## Knowledge questions are not codebase questions
 

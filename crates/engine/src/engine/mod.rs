@@ -219,6 +219,12 @@ pub const SETTABLE_FRONTMATTER_KEYS: &[&str] = &[
     "evolve_ack",
 ];
 
+/// The keys `set_frontmatter` writes on a skill engram (`type: skill`) only,
+/// beside [`SETTABLE_FRONTMATTER_KEYS`]: a new `name` renames the skill and
+/// moves its files, and `version` meets the version rules every skill write
+/// meets. On any other engram both are refused.
+pub const SKILL_SETTABLE_KEYS: &[&str] = &["name", "version"];
+
 /// The settable keys whose value is a list: `set_frontmatter` takes the whole
 /// new list as `values` and writes it as a block list, where every other key
 /// takes one `value`. `tags` folds each entry to the tag spelling; `sources`
@@ -1201,6 +1207,11 @@ pub struct Engine {
     // lock, then waits for `release`. See `Engine::hold_next_row_fence_until`.
     #[cfg(any(test, feature = "testing"))]
     hold_next_row_fence: std::sync::Mutex<Option<RoomScreenGate>>,
+    // A gate: when armed, the next skill write that took the domain's skill
+    // name lock signals `entered` after its check and waits for `release`
+    // before it writes. See `Engine::hold_next_skill_check_until`.
+    #[cfg(any(test, feature = "testing"))]
+    hold_next_skill_check: std::sync::Mutex<Option<RoomScreenGate>>,
     // The effective `skills.serve` value, snapshotted while this engine is
     // built and never re-read. See `Engine::skills_serve` for why it is frozen
     // and `Engine::with_env_overlay` for why the snapshot is taken twice.
@@ -1650,9 +1661,16 @@ fn granted_draft_json(domain: &str, owner: &str, draft: &GrantedDraft) -> Result
     // Handed back as LF, with the checksum of the row as it is held.
     let content = crystalline_core::to_lf(&draft.content);
     let engram = parse_engram(&content).map_err(|e| EngineError::Invalid(e.to_string()))?;
+    // A relative link that lands under `assets/` names a file, as on the read
+    // path.
+    let edge = |target: &crystalline_core::LinkTarget| {
+        target.form != crystalline_core::LinkForm::Relative
+            || !crystalline_core::attachment::link_lands_in_assets(&draft.path, &target.target)
+    };
     let relations: Vec<Value> = engram
         .relations
         .iter()
+        .filter(|r| edge(&r.target))
         .map(|r| {
             json!({
                 "line": r.line,
@@ -1665,6 +1683,7 @@ fn granted_draft_json(domain: &str, owner: &str, draft: &GrantedDraft) -> Result
     let links: Vec<Value> = engram
         .links
         .iter()
+        .filter(|l| edge(&l.target))
         .map(|l| json!({ "line": l.line, "target": l.target, "resolved": false }))
         .collect();
     let title = if engram.frontmatter.title.is_empty() {
@@ -2729,6 +2748,8 @@ impl Engine {
             hold_next_live_compose: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             hold_next_row_fence: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            hold_next_skill_check: std::sync::Mutex::new(None),
             skills_serve,
             instance_id: String::new(),
             label: String::new(),
@@ -3254,6 +3275,41 @@ impl Engine {
         #[cfg(any(test, feature = "testing"))]
         {
             let gate = self.hold_next_row_fence.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+        }
+    }
+
+    /// Hold the next skill write that took its domain's skill name lock
+    /// ([`Engine::skill_name_guard`]) after it checked the name or the skill
+    /// limits and before it writes: it signals `entered` there and waits for
+    /// `release`. Lets a test start a second writer inside that window.
+    /// Armed for one write and consumed by it, and compiled out of a
+    /// released binary like the seams above.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_next_skill_check_until(
+        &self,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        let gate = RoomScreenGate {
+            entered: std::sync::Arc::new(tokio::sync::Notify::new()),
+            release: std::sync::Arc::new(tokio::sync::Notify::new()),
+        };
+        let handles = (gate.entered.clone(), gate.release.clone());
+        *self.hold_next_skill_check.lock().unwrap() = Some(gate);
+        handles
+    }
+
+    /// The gate above, consuming the arming; returns at once when none is
+    /// armed. Does nothing at all outside a test build.
+    pub(super) async fn take_skill_check_hold(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let gate = self.hold_next_skill_check.lock().unwrap().take();
             if let Some(gate) = gate {
                 gate.entered.notify_one();
                 gate.release.notified().await;
@@ -5373,6 +5429,11 @@ impl Engine {
             }
             Change::Domain(changed) => self.bump_reflection_generation(&changed.domain),
             Change::Engram(_) | Change::Reflection(_) => {}
+        }
+        // A change that can move a skill list is looked at by the skill
+        // watch (`Engine::watch_skill_changes`), off this writer's locks.
+        if !matches!(change, Change::Reflection(_)) {
+            self.list_subscribers.note_change(&change);
         }
         let id = self.changes.announce(change);
         if let Some(id) = id {
@@ -9757,6 +9818,7 @@ pub(crate) use review_mode::{folder_may_fold_case, page_folds_case};
 mod index_files_tests;
 mod schemas;
 mod search;
+mod skill_engrams;
 mod skills_catalog;
 mod sources;
 mod sync;
@@ -11722,8 +11784,7 @@ pub struct WrittenAttachment {
 /// the extension and never from a caller, which is why this cannot be built
 /// before [`validate_attachment_path`] has accepted the path.
 pub(crate) fn attachment_row(path: &str, bytes: &[u8], modified: String) -> Result<AttachmentRow> {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let mime = crystalline_core::attachment_mime(name).ok_or_else(|| {
+    let mime = crystalline_core::asset_mime(path).ok_or_else(|| {
         EngineError::Invalid(format!(
             "attachment path '{path}': an attachment must carry an allowlisted file extension"
         ))
@@ -11747,6 +11808,17 @@ struct MoveLinker {
     domain_id: DomainId,
     /// Its domain-relative path.
     path: String,
+}
+
+/// What a cross-domain move does with the folder of the skill engram it
+/// moves ([`Engine::skill_files_to_carry`]).
+#[derive(Debug)]
+enum SkillCarry {
+    /// The folder is the engram's: these files travel, each at its path.
+    Folder(Vec<String>),
+    /// The folder `assets/skills/<folder>/` is not the engram's, so none of
+    /// its files travel, not even linked ones; `warning` says why.
+    Kept { folder: String, warning: String },
 }
 
 /// One attachment a cross-domain move takes along with its engram. Built by

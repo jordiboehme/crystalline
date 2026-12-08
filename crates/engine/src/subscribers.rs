@@ -20,12 +20,14 @@
 //!
 //! The skill list moves too, and unlike the tool list it moves per caller:
 //! which skills a subscriber is served depends on the domains it may read.
-//! So an entry registered with [`ListSubscribers::register_scoped`] keeps the
-//! caller's scope and the fingerprint of the skill list it was last served,
-//! and the engine (`Engine::announce_skills_changed`) recomputes each
-//! fingerprint and sends `notifications/resources/list_changed` only to the
-//! entries whose own list moved. An entry registered with
-//! [`ListSubscribers::register`] has no scope and is never told about skills.
+//! So a scoped entry keeps the caller's [`SkillSubject`] (a fixed
+//! [`SkillReader`], or an [`AudienceSource`] that derives the session's
+//! audience again at every compute) and the fingerprint of the skill list it
+//! was last served, and the engine (`Engine::announce_skills_changed`)
+//! recomputes each fingerprint and sends `notifications/resources/list_changed`
+//! only to the entries whose own list moved. An entry registered with
+//! [`ListSubscribers::register`] has no subject and is never told about
+//! skills: the built-ins of one binary never move.
 //!
 //! [`ToolListSink`] is the seam: whatever wraps the live stream on the MCP
 //! side (see the service crate's `RmcpListSink` in `mcp.rs`) is
@@ -38,6 +40,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::read_limit::Limit;
 use crate::scope::Scope;
 
 /// One place a list-changed notification can be sent: in the daemon, a
@@ -88,14 +91,110 @@ impl ListKind {
 /// tries again.
 pub const SINK_SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// A caller's scope and a read limit: whose skill list is computed, as
+/// `Engine::served_skills` for `scope` inside `limit`, the rule the serving
+/// surface answers `skills/list` by.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SkillReader {
+    pub scope: Scope,
+    /// The read limit to compute under; `None` for a session that is not
+    /// limited.
+    pub limit: Option<Limit>,
+}
+
+impl From<Scope> for SkillReader {
+    fn from(scope: Scope) -> SkillReader {
+        SkillReader { scope, limit: None }
+    }
+}
+
+/// Where a subscriber's audience comes from when it can change while the
+/// stream is open: the MCP side derives it again from the session (its
+/// leases, its run, the extension) every time the list is computed, so a
+/// run that ends or a lease that is revoked takes effect at the next
+/// announce. A trait so the engine never names the MCP crate.
+#[async_trait::async_trait]
+pub trait AudienceSource: Send + Sync + std::fmt::Debug {
+    /// The audience as of now. Never [`SkillAudience::Live`].
+    async fn audience(&self) -> SkillAudience;
+}
+
+/// What a subscriber's skill list is made of.
+#[derive(Debug, Clone)]
+pub enum SkillAudience {
+    /// The built-ins only: an agent outside its run, or any caller while the
+    /// skills extension is off. Its list never moves, so it is never told.
+    BuiltInsOnly,
+    /// The skills [`SkillReader`] is served.
+    Reader(SkillReader),
+    /// Whatever the source answers each time the list is computed.
+    Live(Arc<dyn AudienceSource>),
+}
+
+impl From<Scope> for SkillAudience {
+    fn from(scope: Scope) -> SkillAudience {
+        SkillAudience::Reader(scope.into())
+    }
+}
+
+impl From<SkillReader> for SkillAudience {
+    fn from(reader: SkillReader) -> SkillAudience {
+        SkillAudience::Reader(reader)
+    }
+}
+
+/// What a registered entry's skill list is computed for.
+#[derive(Debug, Clone)]
+pub enum SkillSubject {
+    /// A fixed reader. When its limit is pinned, `readable` holds the
+    /// domains it could read when it subscribed, and every other domain is
+    /// hidden when the list is computed, so a domain registered or renamed
+    /// later never enters its list.
+    Reader {
+        reader: SkillReader,
+        readable: Option<std::collections::BTreeSet<String>>,
+    },
+    /// An audience derived again at every compute.
+    Live(Arc<dyn AudienceSource>),
+}
+
+impl From<SkillReader> for SkillSubject {
+    fn from(reader: SkillReader) -> SkillSubject {
+        SkillSubject::Reader {
+            reader,
+            readable: None,
+        }
+    }
+}
+
+impl From<Scope> for SkillSubject {
+    fn from(scope: Scope) -> SkillSubject {
+        SkillReader::from(scope).into()
+    }
+}
+
 /// One registered stream.
 #[derive(Debug, Clone)]
 struct Entry {
     id: u64,
     sink: Arc<dyn ToolListSink>,
-    /// The caller's scope and the fingerprint of the skill list it was last
-    /// served; `None` for an entry that is never told about skills.
-    skills: Option<(Scope, String)>,
+    /// What the entry is told about skills for; `None` for an entry that is
+    /// never told about skills.
+    skills: Option<SkillEntry>,
+}
+
+/// The skill side of an entry.
+#[derive(Debug, Clone)]
+struct SkillEntry {
+    subject: SkillSubject,
+    /// The fingerprint of the skill list it was last served (`None` until
+    /// one could be read).
+    recorded: Option<String>,
+    /// Whether the registration recorded its first list yet. An announce
+    /// leaves an entry that is not seeded alone: its seed is read after the
+    /// entry is in place, in its own announce turn, so it already holds
+    /// every change committed before it.
+    seeded: bool,
 }
 
 /// Every open `subscriptions/listen` stream, keyed by a registration id this
@@ -117,6 +216,28 @@ struct Entry {
 pub struct ListSubscribers {
     sinks: std::sync::Mutex<Vec<Entry>>,
     next_id: AtomicU64,
+    /// Held by `Engine::announce_skills_changed` across its compute and its
+    /// record, so two announces never interleave them: one that computed an
+    /// older list can no longer write it back over a newer one.
+    announcing: tokio::sync::Mutex<()>,
+    /// The skill folders' stamp at the last full sync (`Engine::sync_with`),
+    /// so a sync that found them as they were re-reads no skill.
+    folder_stamp: std::sync::Mutex<Option<u64>>,
+    /// The committed changes the skill watch has not looked at yet
+    /// (`Engine::watch_skill_changes`), kept only while somebody listens.
+    pending: std::sync::Mutex<Vec<crate::changes::Change>>,
+    /// Wakes the skill watch. Shared with its task, which holds no handle on
+    /// the registry, so dropping the engine wakes it to end.
+    wake: Arc<tokio::sync::Notify>,
+    /// Whether the skill watch task runs.
+    watching: std::sync::atomic::AtomicBool,
+}
+
+impl Drop for ListSubscribers {
+    fn drop(&mut self) {
+        // The skill watch waits on `wake`; it finds the engine gone and ends.
+        self.wake.notify_one();
+    }
 }
 
 impl ListSubscribers {
@@ -129,24 +250,67 @@ impl ListSubscribers {
         Self::insert(registry, sink, None)
     }
 
-    /// Record `sink` with the caller's scope and `skills`, the fingerprint of
-    /// the skill list that scope is served now, and return the guard that
-    /// removes it again. Held by `McpServer::listen` (through
-    /// `Engine::register_list_sink`) for exactly as long as the stream is
-    /// open.
+    /// Record `sink` with `subject` and `skills`, the fingerprint of the
+    /// skill list it is served now (`None` when it could not be read: the
+    /// next announce records one and tells it), and return the guard that
+    /// removes it again.
     pub fn register_scoped(
         registry: &Arc<Self>,
         sink: Arc<dyn ToolListSink>,
-        scope: Scope,
-        skills: String,
+        subject: impl Into<SkillSubject>,
+        skills: Option<String>,
     ) -> Subscriber {
-        Self::insert(registry, sink, Some((scope, skills)))
+        Self::insert(
+            registry,
+            sink,
+            Some(SkillEntry {
+                subject: subject.into(),
+                recorded: skills,
+                seeded: true,
+            }),
+        )
+    }
+
+    /// Record `sink` with `subject` and no list yet, and return the guard
+    /// that removes it again. An announce leaves it alone until
+    /// [`ListSubscribers::seed`] records its first list. Held by
+    /// `McpServer::listen` (through `Engine::register_list_sink`) for
+    /// exactly as long as the stream is open.
+    pub fn register_seeding(
+        registry: &Arc<Self>,
+        sink: Arc<dyn ToolListSink>,
+        subject: SkillSubject,
+    ) -> Subscriber {
+        Self::insert(
+            registry,
+            sink,
+            Some(SkillEntry {
+                subject,
+                recorded: None,
+                seeded: false,
+            }),
+        )
+    }
+
+    /// Record `fingerprint` as the first list of entry `id`, from now on
+    /// compared by every announce. The caller holds
+    /// [`ListSubscribers::announce_turn`] across the compute and this call.
+    pub fn seed(&self, id: u64, fingerprint: Option<String>) {
+        let mut sinks = self.sinks.lock().unwrap();
+        if let Some(entry) = sinks
+            .iter_mut()
+            .find(|e| e.id == id)
+            .and_then(|e| e.skills.as_mut())
+        {
+            entry.recorded = fingerprint;
+            entry.seeded = true;
+        }
     }
 
     fn insert(
         registry: &Arc<Self>,
         sink: Arc<dyn ToolListSink>,
-        skills: Option<(Scope, String)>,
+        skills: Option<SkillEntry>,
     ) -> Subscriber {
         let id = registry.next_id.fetch_add(1, Ordering::Relaxed);
         registry
@@ -166,45 +330,115 @@ impl ListSubscribers {
         self.sinks.lock().unwrap().len()
     }
 
+    /// How many entries are listening with their first list recorded: a
+    /// registration that is still reading its seed is not counted. Only
+    /// used by tests, which wait for it before they change a skill.
+    pub fn seeded_len(&self) -> usize {
+        self.sinks
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.skills.as_ref().is_none_or(|skills| skills.seeded))
+            .count()
+    }
+
     /// Whether nobody is listening.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// Each scoped entry with its id and scope, for the engine to recompute
-    /// its skill list. Clones taken under the lock.
-    pub fn scoped(&self) -> Vec<(u64, Scope)> {
+    /// Each scoped entry with its id and subject, for the engine to
+    /// recompute its skill list. Clones taken under the lock.
+    pub fn scoped(&self) -> Vec<(u64, SkillSubject)> {
         self.sinks
             .lock()
             .unwrap()
             .iter()
-            .filter_map(|e| e.skills.as_ref().map(|(scope, _)| (e.id, scope.clone())))
+            .filter_map(|e| {
+                e.skills
+                    .as_ref()
+                    .map(|skills| (e.id, skills.subject.clone()))
+            })
             .collect()
     }
 
+    /// Whether any entry is told about skills. Cheap: no clone.
+    pub fn has_scoped(&self) -> bool {
+        self.sinks
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.skills.is_some())
+    }
+
     /// Record `fingerprint` for entry `id`, and answer whether it differs from
-    /// the one recorded before. `false` for an entry that has gone or was
-    /// never scoped.
+    /// the one recorded before. `false` for an entry that has gone, was
+    /// never scoped or is not seeded yet. An entry with no fingerprint yet
+    /// (its seed could not be read) records it and answers `true`: one
+    /// needless re-list is cheaper than a missed change.
     ///
-    /// The compare and the write happen under the lock, but the fingerprint
-    /// was computed before it. So two announces racing on the same change can
-    /// record their fingerprints in the other order: the older one is written
-    /// back, and the next announce sends one extra notification. That costs a
-    /// subscriber one needless re-list, never a missed change.
+    /// The fingerprint was computed before the lock is taken here, so the
+    /// caller holds [`ListSubscribers::announce_turn`] across the compute and
+    /// this call, and two announces cannot write their lists in the wrong
+    /// order.
     pub fn skills_moved(&self, id: u64, fingerprint: String) -> bool {
         let mut sinks = self.sinks.lock().unwrap();
-        let Some((_, recorded)) = sinks
+        let Some(entry) = sinks
             .iter_mut()
             .find(|e| e.id == id)
             .and_then(|e| e.skills.as_mut())
+            .filter(|entry| entry.seeded)
         else {
             return false;
         };
-        if *recorded == fingerprint {
+        if entry.recorded.as_deref() == Some(fingerprint.as_str()) {
             return false;
         }
-        *recorded = fingerprint;
+        entry.recorded = Some(fingerprint);
         true
+    }
+
+    /// Wait for the turn to announce a skill change, and hold it for as long
+    /// as the guard lives. See [`ListSubscribers::skills_moved`].
+    pub async fn announce_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.announcing.lock().await
+    }
+
+    /// Record `stamp`, the skill folders' stamp at a full sync, and answer
+    /// whether it differs from the one recorded at the sync before (`true`
+    /// the first time).
+    pub fn folder_stamp_moved(&self, stamp: u64) -> bool {
+        let mut recorded = self.folder_stamp.lock().unwrap();
+        let moved = *recorded != Some(stamp);
+        *recorded = Some(stamp);
+        moved
+    }
+
+    /// Hand `change`, a change the store just committed, to the skill watch,
+    /// when anybody is told about skills. Never awaits: called from
+    /// `Engine::announce`, which runs under writers' locks.
+    pub fn note_change(&self, change: &crate::changes::Change) {
+        if !self.has_scoped() {
+            return;
+        }
+        self.pending.lock().unwrap().push(change.clone());
+        self.wake.notify_one();
+    }
+
+    /// The changes noted since the last call, oldest first.
+    pub fn take_changes(&self) -> Vec<crate::changes::Change> {
+        std::mem::take(&mut *self.pending.lock().unwrap())
+    }
+
+    /// Mark the skill watch as running; `true` only for the first caller,
+    /// which starts it.
+    pub fn start_watch(&self) -> bool {
+        !self.watching.swap(true, Ordering::SeqCst)
+    }
+
+    /// What wakes the skill watch.
+    pub fn wake(&self) -> Arc<tokio::sync::Notify> {
+        self.wake.clone()
     }
 
     /// Announce that `tools/list` now answers differently, to every open
@@ -304,6 +538,13 @@ impl ListSubscribers {
 pub struct Subscriber {
     registry: Arc<ListSubscribers>,
     id: u64,
+}
+
+impl Subscriber {
+    /// The registration id of this stream's entry.
+    pub fn id(&self) -> u64 {
+        self.id
+    }
 }
 
 impl Drop for Subscriber {

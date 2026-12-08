@@ -917,7 +917,7 @@ const REFLECTION_ASSET_TEMPLATE_DESCRIPTION: &str = "A file in a domain's Reflec
 /// Hidden means hidden, not disabled: the lists come back empty while the
 /// tool, the resources and the prompts all keep answering a direct call.
 /// Read-only mode is not part of it either: reading a skill is a read.
-fn hidden_skills_surface(skills_serve: SkillsServe, gate: HarnessGate) -> bool {
+fn hidden_skills_surface(skills_serve: SkillsServe, gate: &HarnessGate) -> bool {
     match skills_serve {
         SkillsServe::Always => false,
         SkillsServe::Never => true,
@@ -1077,6 +1077,7 @@ use crate::mcp_skills::{
 use crate::params::*;
 use crate::scope::Scope;
 use crate::similar::SimilarProbe;
+use crate::subscribers::{SkillAudience, SkillReader};
 
 /// reflect's arguments as the MCP tool takes them: [`ReflectParams`], with a
 /// key it does not take refused instead of ignored. An agent that sent
@@ -3637,7 +3638,7 @@ impl McpServer {
     #[tool(
         name = "write_engram",
         title = "Capture engram",
-        description = "Capture a new engram - a unit of knowledge - into a domain. Writes the markdown file and indexes it. Also uploads, adds or replaces a file attachment (an image, SVG, picture, PDF, slide deck or data file): pass path under assets/ (for example assets/diagrams/flow.png) plus exactly one of content (text, SVG included) or base64 (any binary file) instead of title; overwrite true replaces an existing file, the default refuses one; title, folder, type, tags, status and metadata are refused with a path; a file is capped at 10 MiB and needs edit access; the receipt carries domain, path, mime, size, sha256 and created (and draft in a review-mode domain). Uploading the same bytes to a path that already holds them succeeds with unchanged: true, so a retry after a timeout is safe. To edit a picture, read it with read_engram and include_images: false (its base64), change it, write it back here with overwrite: true. A server older than 0.31.0 refuses with a message to update it to 0.31.0 or later. An engram write (no path) needs a title and content (empty content is allowed, a missing one is not). content is the body; if it opens with a frontmatter block, its keys are merged into the frontmatter (parameters win; permalink, recorded_at, timestamp and generated are ignored) and the receipt notices name them. Body bullets: '- [decision] we chose X #tag' become observations, '- rel_type [[Target]]' become relations. domain is required so an engram never lands in the wrong place. Pass folder to file the engram under a topic prefix: reuse the domain's existing layout (browse_domain shows it), start a subfolder when a topic cluster is forming and keep singletons at the root; the folder path becomes the permalink prefix build_context globs as crystalline://domain/folder/*. permalink, status, recorded_at and generated (who wrote it, with which model, and when) are filled in; pass model with your own model id, the one you were told you are (for example claude-opus-5), on every capture, so a later reader can weigh the page by which model wrote it - leave it out only when you do not know it; valid_from/valid_to are never auto-set - absence means always valid; to bound validity pass them inside metadata as plain ISO dates (YYYY-MM-DD). Any other date format is rejected; a sentinel far-future valid_to and an explicit null are dropped, since absence already means valid forever. Recommended type values: engram, guide, decision, architecture, runbook, reference. Recommended status values (guidance, not enforced): stable, implemented, draft, proposed, idea, poc, open, deprecated, superseded, archived, legacy. stable is the default and the word for knowledge that holds now; current is the legacy alias for the same state, and a status filter on either word matches engrams carrying either. Of those, deprecated, superseded, archived and legacy are the recognized retirement set: a status inside it softly fades in search ranking, any other value ranks at full strength. Errors if the permalink exists in the same folder unless overwrite is true, and an overwrite replaces the engram that owns the permalink in its own file, whatever that file is called; a permalink owned by an engram in another folder is refused whether or not overwrite is set, and no overwrite is offered for it (move_engram it first, or change it in place with edit_engram); it refuses a title that would file the engram as the reserved index.md or log.md (Crystalline generates the folder index itself). Pass expected_checksum (the checksum from read_engram) with overwrite to guard a whole-engram rewrite against a change since your read: a changed or deleted engram is refused as a conflict, so re-read and retry; omit it for last-write-wins. The vocabulary tool lists tags already in use; reuse one before coining a new tag. Set an optional numeric salience metadata key (0-10) to mark exceptionally valuable knowledge; salient engrams are lifted in hybrid search ranking. Raise it later to elevate an engram that proved load-bearing. The receipt may carry a similar list: up to three existing engrams closest in meaning to what was just written, with guidance - read the one that fits and merge into it, supersede it or link it, and say so; never ignore the list silently. The receipt may also carry close_folders when the write started a new folder next to existing sibling folders with a close name (planview beside planview-work, note beside notes, a typo or a case variant), each with its engram count, plus folder_guidance: if it is the same topic, move the engram into that folder with move_engram and keep one folder; if the topics differ, leave it. Replacing an engram somebody has open in the web editor is never silent: an overwrite of a live document is refused and names who is in there, so use edit_engram for the change, which composes into their document. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. To capture into somebody's shared draft rather than a copy of your own, pass the draft share-link they handed you (dl_...) as share_link on that call: it opens their draft for this session and the write lands in their copy, at the page the link was minted on and nowhere else. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know (or, in an engram, an observation inside a callout): fix them.",
+        description = "Capture a new engram - a unit of knowledge - into a domain. Writes the markdown file and indexes it. Also uploads, adds or replaces a file attachment (an image, SVG, picture, PDF, slide deck or data file): pass path under assets/ (for example assets/diagrams/flow.png) plus exactly one of content (text, SVG included) or base64 (any binary file) instead of title; overwrite true replaces an existing file, the default refuses one; title, folder, type, tags, status and metadata are refused with a path; a file is capped at 10 MiB and needs edit access; the receipt carries domain, path, mime, size, sha256 and created (and draft in a review-mode domain). Uploading the same bytes to a path that already holds them succeeds with unchanged: true, so a retry after a timeout is safe. To edit a picture, read it with read_engram and include_images: false (its base64), change it, write it back here with overwrite: true. A server older than 0.31.0 refuses with a message to update it to 0.31.0 or later. A skill is an engram of type skill, filed in agent-skills/, with name, description and version (1.0.0 on create, raised on every change) plus its files under assets/skills/<name>/ (scripts, templates, references; markdown allowed there); the receipt carries skill_notice when Crystalline set the version, skill_hint when a change left the version as it was and skill_findings when the skill cannot be served yet. An engram write (no path) needs a title and content (empty content is allowed, a missing one is not). content is the body; if it opens with a frontmatter block, its keys are merged into the frontmatter (parameters win; permalink, recorded_at, timestamp and generated are ignored) and the receipt notices name them. Body bullets: '- [decision] we chose X #tag' become observations, '- rel_type [[Target]]' become relations. domain is required so an engram never lands in the wrong place. Pass folder to file the engram under a topic prefix: reuse the domain's existing layout (browse_domain shows it), start a subfolder when a topic cluster is forming and keep singletons at the root; the folder path becomes the permalink prefix build_context globs as crystalline://domain/folder/*. permalink, status, recorded_at and generated (who wrote it, with which model, and when) are filled in; pass model with your own model id, the one you were told you are (for example claude-opus-5), on every capture, so a later reader can weigh the page by which model wrote it - leave it out only when you do not know it; valid_from/valid_to are never auto-set - absence means always valid; to bound validity pass them inside metadata as plain ISO dates (YYYY-MM-DD). Any other date format is rejected; a sentinel far-future valid_to and an explicit null are dropped, since absence already means valid forever. Recommended type values: engram, guide, decision, architecture, runbook, reference. Recommended status values (guidance, not enforced): stable, implemented, draft, proposed, idea, poc, open, deprecated, superseded, archived, legacy. stable is the default and the word for knowledge that holds now; current is the legacy alias for the same state, and a status filter on either word matches engrams carrying either. Of those, deprecated, superseded, archived and legacy are the recognized retirement set: a status inside it softly fades in search ranking, any other value ranks at full strength. Errors if the permalink exists in the same folder unless overwrite is true, and an overwrite replaces the engram that owns the permalink in its own file, whatever that file is called; a permalink owned by an engram in another folder is refused whether or not overwrite is set, and no overwrite is offered for it (move_engram it first, or change it in place with edit_engram); it refuses a title that would file the engram as the reserved index.md or log.md (Crystalline generates the folder index itself). Pass expected_checksum (the checksum from read_engram) with overwrite to guard a whole-engram rewrite against a change since your read: a changed or deleted engram is refused as a conflict, so re-read and retry; omit it for last-write-wins. The vocabulary tool lists tags already in use; reuse one before coining a new tag. Set an optional numeric salience metadata key (0-10) to mark exceptionally valuable knowledge; salient engrams are lifted in hybrid search ranking. Raise it later to elevate an engram that proved load-bearing. The receipt may carry a similar list: up to three existing engrams closest in meaning to what was just written, with guidance - read the one that fits and merge into it, supersede it or link it, and say so; never ignore the list silently. The receipt may also carry close_folders when the write started a new folder next to existing sibling folders with a close name (planview beside planview-work, note beside notes, a typo or a case variant), each with its engram count, plus folder_guidance: if it is the same topic, move the engram into that folder with move_engram and keep one folder; if the topics differ, leave it. Replacing an engram somebody has open in the web editor is never silent: an overwrite of a live document is refused and names who is in there, so use edit_engram for the change, which composes into their document. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. To capture into somebody's shared draft rather than a copy of your own, pass the draft share-link they handed you (dl_...) as share_link on that call: it opens their draft for this session and the write lands in their copy, at the page the link was minted on and nowhere else. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know (or, in an engram, an observation inside a callout): fix them.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -3712,7 +3713,7 @@ impl McpServer {
     #[tool(
         name = "edit_engram",
         title = "Edit engram",
-        description = "Refine an existing engram in place as understanding evolves. Sections are addressed by heading path such as '## API > ### Auth' (levels joined with a spaced ' > '); a heading that itself holds a '>' is named by its whole text, with or without its # marks. replace_section keeps the section's heading line and replaces the section body under it, keeping deeper subsections unless include_subsections is set; insert_after_section puts content right under that same heading line, unless the content opens with a heading of the section's own level or a higher one: then it goes after the whole section and the receipt says placed_after_section. For both, content is the section body only - send only the body, never the heading. Content that repeats the section's own heading has the repeat dropped (a duplicated heading would leave an empty section) and the receipt reports heading_stripped. An edit of a domain's MANIFEST that leaves it broken - an empty When to Use or Scope section, a duplicate heading, a wrong type - still lands, and the receipt lists manifest_findings (the validate M rules: code, severity, message, line) so you can fix the routing right away. An edit that would open the body with a frontmatter block (a prepend, an append to an empty body, an insert before the first heading, a find_replace at the top) is refused: use set_frontmatter. operation is one of append, prepend, find_replace, replace_section, insert_before_section, insert_after_section, set_frontmatter. find_replace takes find_text and an optional expected_replacements guard that fails on a count mismatch. set_frontmatter assigns one frontmatter field by key instead of text-substituting a frontmatter line. A set_frontmatter that changes nothing - the same tags, sources, status or plain value the engram already holds - writes nothing (no file write, no new generated stamp, the checksum stays) and the receipt answers unchanged: true. tags takes values, the whole new list: to add a tag, remove a tag or set tags, read the engram, check vocabulary and pass every tag it should carry (each folded to lowercase-with-hyphens, a tag that cannot be folded refused by name; an empty list removes them). sources takes values too, the whole new list of locations the engram was distilled from: to add or drop one location, read the engram and pass every location it should keep (each trimmed and kept exactly as spelled, repeats kept once, an entry whose JSON is over 1024 bytes refused by its position because a $contains filter could not find it; an empty list removes the key). The other settable keys take one value: status, valid_from, valid_to, stale_after, source_date, resource, source_version, salience, verified and evolve_ack; identity, recorded_at and the generated block are refused. Use it to retag or retire an engram, record where knowledge came from (resource, source_version, sources), close or reopen a validity window, push a review date forward, mark knowledge salient or record that you re-checked something. Omit value to remove the field (that is how a valid_to that should never have been set is cleared); status cannot be removed. The four date keys take a plain ISO date (YYYY-MM-DD), resource and source_version take plain text and salience a number from 0 to 10. verified never removes: it stamps { by, at } with the current instant, taking value as the verifying actor or else your own identity. evolve_ack is never cleared by an omitted value either: it acknowledges an evolve finding the user ruled intentional, taking value as the rule id optionally followed by a note ('V101' or 'V101 lineage citation, keep'), and the server records what evidence the finding fired on so the acknowledgment holds while that evidence holds and comes back marked stale when it changes; acknowledging the same finding again replaces its entry, and V112, V301 and V302 are the three rules that keep more than one, an entry per pair (a pair of sibling folders for V112, a twin pair for V301, a pair of observation lines for V302), so acknowledging a second pair on the same engram records it beside the first and each pair is silenced on its own; a V112 acknowledgment holds on any engram in either folder of its pair, while both folder names hold, and given on an engram other than the one its queue row names it records the pair that engram's folder is in, refused when the engram sits in more than one pair (acknowledge on the row's engram then) or in none. Every other rule keeps exactly one entry however often it fires on that engram, so a second acknowledgment of it replaces what the first said and the finding it was not given for comes back marked stale. To unacknowledge a finding - to unack it, to take back an acknowledgment so the finding resurfaces on the next sweep - pass the value 'remove <rule-id>' ('remove V101') on the same key; it takes back every entry for that rule, which for V301 and V302 means every pair you acknowledged on that engram. 'remove V112' takes back every pair this engram holds or anchors, on this engram and on every other engram of the two folders, since a pair's acknowledgment can sit on any of them: the receipt names the engrams it cleared in evolve_ack_removed_from and the ones it could not (a draft shared with you to read and not joined, or a rewrite that reported an error, which says so when the file was written first and the entry may already be gone) with the reason in evolve_ack_not_removed_from, and in a domain in review mode each engram it clears gets a draft of your own. It errors when no entry for that rule is there to take back, and the receipt reports evolve_ack_removed. Take an acknowledgment back only when the user asks. Pass expected_checksum (from read_engram) to guard an edit against a change since your read: a conflict is refused if it changed, so re-read and retry; omit it for last-write-wins. An edit of an engram somebody has open in the web editor composes into their live document instead of the file - it arrives under their cursor, keeps what they have typed, and the receipt says landed: live with present naming who is in there; their session saves it. While their editor is not saving (its save is in conflict or was refused) the edit goes to the file instead, and the receipt says landed: file with room and room_note: tell the person what room_note says. You are usually named in their participant strip while you work there, for a minute after each call, so they can tell which agent a change came from. To edit somebody's shared draft rather than your own copy of the page, pass the draft share-link they handed you (dl_...) as share_link: it opens that draft for this connection and the edit lands in its author's copy, with the receipt saying whose. A draft reached that way is read from its author's last saved text rather than from their open document, so send an edit inside one without expected_checksum: the text composes correctly either way, and a checksum taken from a granted read is refused as stale for as long as its author keeps typing. That stays open until your session ends, or - on a sessionless HTTP connection - for 30 minutes after your last call about the draft, so present the link again whenever an edit is refused as unjoined. Without it, an edit at a path somebody shared with you is refused and told the two ways forward. The generated provenance block is refreshed with who edited it, with which model, and when: pass model with your own model id (for example claude-opus-5) on every edit, and a verification you record carries it too. A content edit's receipt may carry a similar list, the existing engrams closest in meaning to the text just added, with guidance to merge, supersede, link or leave them; set_frontmatter never probes. Status values to reflect a changed lifecycle (recommended values: see write_engram). Temporal frontmatter fields (recorded_at, valid_from, valid_to, source_date, stale_after, plus the legacy last_verified and review_after spellings) must stay plain ISO dates (YYYY-MM-DD): an edit that leaves one malformed is rejected and a sentinel far-future valid_to or an explicit null is dropped, except recorded_at which is required and cannot be nulled. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know (or, in an engram, an observation inside a callout): fix them.",
+        description = "Refine an existing engram in place as understanding evolves. Sections are addressed by heading path such as '## API > ### Auth' (levels joined with a spaced ' > '); a heading that itself holds a '>' is named by its whole text, with or without its # marks. replace_section keeps the section's heading line and replaces the section body under it, keeping deeper subsections unless include_subsections is set; insert_after_section puts content right under that same heading line, unless the content opens with a heading of the section's own level or a higher one: then it goes after the whole section and the receipt says placed_after_section. For both, content is the section body only - send only the body, never the heading. Content that repeats the section's own heading has the repeat dropped (a duplicated heading would leave an empty section) and the receipt reports heading_stripped. An edit of a domain's MANIFEST that leaves it broken - an empty When to Use or Scope section, a duplicate heading, a wrong type - still lands, and the receipt lists manifest_findings (the validate M rules: code, severity, message, line) so you can fix the routing right away. An edit that would open the body with a frontmatter block (a prepend, an append to an empty body, an insert before the first heading, a find_replace at the top) is refused: use set_frontmatter. operation is one of append, prepend, find_replace, replace_section, insert_before_section, insert_after_section, set_frontmatter. find_replace takes find_text and an optional expected_replacements guard that fails on a count mismatch. set_frontmatter assigns one frontmatter field by key instead of text-substituting a frontmatter line. A set_frontmatter that changes nothing - the same tags, sources, status or plain value the engram already holds - writes nothing (no file write, no new generated stamp, the checksum stays) and the receipt answers unchanged: true. tags takes values, the whole new list: to add a tag, remove a tag or set tags, read the engram, check vocabulary and pass every tag it should carry (each folded to lowercase-with-hyphens, a tag that cannot be folded refused by name; an empty list removes them). sources takes values too, the whole new list of locations the engram was distilled from: to add or drop one location, read the engram and pass every location it should keep (each trimmed and kept exactly as spelled, repeats kept once, an entry whose JSON is over 1024 bytes refused by its position because a $contains filter could not find it; an empty list removes the key). The other settable keys take one value: status, valid_from, valid_to, stale_after, source_date, resource, source_version, salience, verified and evolve_ack (and name and version on a skill engram); identity, recorded_at and the generated block are refused. On a skill engram (type: skill) set_frontmatter also takes name and version, and neither can be removed: a new name renames the skill, moves its files from assets/skills/<old>/ to assets/skills/<new>/ (receipt skill_files_moved) and rewrites its links into that folder, refused when the name is taken, or when the skill has files and the new folder already holds files no skill owns; version takes MAJOR.MINOR.PATCH (like 1.1.0), raise it on every change. On any other engram both are refused, and type is refused everywhere. Use it to retag or retire an engram, record where knowledge came from (resource, source_version, sources), close or reopen a validity window, push a review date forward, mark knowledge salient or record that you re-checked something. Omit value to remove the field (that is how a valid_to that should never have been set is cleared); status cannot be removed. The four date keys take a plain ISO date (YYYY-MM-DD), resource and source_version take plain text and salience a number from 0 to 10. verified never removes: it stamps { by, at } with the current instant, taking value as the verifying actor or else your own identity. evolve_ack is never cleared by an omitted value either: it acknowledges an evolve finding the user ruled intentional, taking value as the rule id optionally followed by a note ('V101' or 'V101 lineage citation, keep'), and the server records what evidence the finding fired on so the acknowledgment holds while that evidence holds and comes back marked stale when it changes; acknowledging the same finding again replaces its entry, and V112, V301 and V302 are the three rules that keep more than one, an entry per pair (a pair of sibling folders for V112, a twin pair for V301, a pair of observation lines for V302), so acknowledging a second pair on the same engram records it beside the first and each pair is silenced on its own; a V112 acknowledgment holds on any engram in either folder of its pair, while both folder names hold, and given on an engram other than the one its queue row names it records the pair that engram's folder is in, refused when the engram sits in more than one pair (acknowledge on the row's engram then) or in none. Every other rule keeps exactly one entry however often it fires on that engram, so a second acknowledgment of it replaces what the first said and the finding it was not given for comes back marked stale. To unacknowledge a finding - to unack it, to take back an acknowledgment so the finding resurfaces on the next sweep - pass the value 'remove <rule-id>' ('remove V101') on the same key; it takes back every entry for that rule, which for V301 and V302 means every pair you acknowledged on that engram. 'remove V112' takes back every pair this engram holds or anchors, on this engram and on every other engram of the two folders, since a pair's acknowledgment can sit on any of them: the receipt names the engrams it cleared in evolve_ack_removed_from and the ones it could not (a draft shared with you to read and not joined, or a rewrite that reported an error, which says so when the file was written first and the entry may already be gone) with the reason in evolve_ack_not_removed_from, and in a domain in review mode each engram it clears gets a draft of your own. It errors when no entry for that rule is there to take back, and the receipt reports evolve_ack_removed. Take an acknowledgment back only when the user asks. Pass expected_checksum (from read_engram) to guard an edit against a change since your read: a conflict is refused if it changed, so re-read and retry; omit it for last-write-wins. An edit of an engram somebody has open in the web editor composes into their live document instead of the file - it arrives under their cursor, keeps what they have typed, and the receipt says landed: live with present naming who is in there; their session saves it. While their editor is not saving (its save is in conflict or was refused) the edit goes to the file instead, and the receipt says landed: file with room and room_note: tell the person what room_note says. You are usually named in their participant strip while you work there, for a minute after each call, so they can tell which agent a change came from. To edit somebody's shared draft rather than your own copy of the page, pass the draft share-link they handed you (dl_...) as share_link: it opens that draft for this connection and the edit lands in its author's copy, with the receipt saying whose. A draft reached that way is read from its author's last saved text rather than from their open document, so send an edit inside one without expected_checksum: the text composes correctly either way, and a checksum taken from a granted read is refused as stale for as long as its author keeps typing. That stays open until your session ends, or - on a sessionless HTTP connection - for 30 minutes after your last call about the draft, so present the link again whenever an edit is refused as unjoined. Without it, an edit at a path somebody shared with you is refused and told the two ways forward. The generated provenance block is refreshed with who edited it, with which model, and when: pass model with your own model id (for example claude-opus-5) on every edit, and a verification you record carries it too. A content edit's receipt may carry a similar list, the existing engrams closest in meaning to the text just added, with guidance to merge, supersede, link or leave them; set_frontmatter never probes. Status values to reflect a changed lifecycle (recommended values: see write_engram). Temporal frontmatter fields (recorded_at, valid_from, valid_to, source_date, stale_after, plus the legacy last_verified and review_after spellings) must stay plain ISO dates (YYYY-MM-DD): an edit that leaves one malformed is rejected and a sentinel far-future valid_to or an explicit null is dropped, except recorded_at which is required and cannot be nulled. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know (or, in an engram, an observation inside a callout): fix them.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -3736,7 +3737,7 @@ impl McpServer {
     #[tool(
         name = "move_engram",
         title = "Move engram",
-        description = "Move, rename or re-home an engram: a new path, a new permalink, a new domain, or any mix, as the knowledge base is reorganized. A move is a refactoring, so use this tool, never write_engram plus delete_engram, which loses recorded_at and the generated provenance. The destination may stay inside the same domain: re-filing an engram into a topic subfolder as a cluster forms is a normal move. Every reference follows the engram to its new address: [[old]], [[old#heading]] and [[domain:old]] wikilinks, relation bullets and crystalline://domain/old URLs (a #heading after a wikilink target is kept, and so is a #fragment) are rewritten in every domain you may write, and the receipt counts them (links_rewritten engrams, references_rewritten references, rewritten names them and marks one open in the editor landed live, links_failed names any engram whose references could not be rewritten, including one in a domain you may only read, whose link is left as it was); a link by title is left alone unless the domain changed. Relative Markdown links ([text](../p.md)) follow the file inside its domain; a move into another domain turns them, in the moved engram and in the engrams that link it, into wikilinks with the domain ([[domain:permalink|text]]), and links_failed names the moved engram when one of its links could not be turned. On a move into another domain the moved engram's own outgoing links follow too: each bare wikilink and relation bullet that resolved in the domain it leaves gains that domain's prefix ([[b]] becomes [[source:b]], a link by title names the permalink and keeps its words as display text, a |display text is kept), a link to the moved engram itself stays bare, and a prefix that names the destination is dropped, in the moved engram and in every destination engram the rewrite touches ([[dest:x]] becomes [[x]]). links_dead names every outgoing link of the moved engram that does not resolve after the move, as { link, reason }, reason unresolved_before for a link that was already dead and unresolved_after for one the move broke; it appears only when there is one. Set update_links to false to skip the rewrite. The permalink: omit it and it follows the move when it was in step with the old path, and stays when it was a deliberate custom one; permalink \"path\" derives it from the destination path, \"keep\" keeps it, any other value is the new permalink. Rename a permalink in place, for example to repair a permalink that drifted off its folder (evolve_engrams V109), by passing the engram's own current path as destination with permalink \"path\". A permalink another engram already holds is refused. A move that changes the address of an engram somebody has open in the editor saves their text first, then closes the editor and tells it the new address. A destination filename of index.md or log.md is refused: both names are reserved for the generated directory index and log. A domain's MANIFEST.md cannot be moved away (a file domain needs it): edit it with edit_engram instead, or remove the domain to drop it. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move; a draft keeps its permalink unless you pass one, and references in other engrams follow when the team moves the engram.",
+        description = "Move, rename or re-home an engram: a new path, a new permalink, a new domain, or any mix, as the knowledge base is reorganized. A move is a refactoring, so use this tool, never write_engram plus delete_engram, which loses recorded_at and the generated provenance. The destination may stay inside the same domain: re-filing an engram into a topic subfolder as a cluster forms is a normal move. Every reference follows the engram to its new address: [[old]], [[old#heading]] and [[domain:old]] wikilinks, relation bullets and crystalline://domain/old URLs (a #heading after a wikilink target is kept, and so is a #fragment) are rewritten in every domain you may write, and the receipt counts them (links_rewritten engrams, references_rewritten references, rewritten names them and marks one open in the editor landed live, links_failed names any engram whose references could not be rewritten, including one in a domain you may only read, whose link is left as it was); a link by title is left alone unless the domain changed. Relative Markdown links ([text](../p.md)) follow the file inside its domain; a move into another domain turns them, in the moved engram and in the engrams that link it, into wikilinks with the domain ([[domain:permalink|text]]), and links_failed names the moved engram when one of its links could not be turned. On a move into another domain the moved engram's own outgoing links follow too: each bare wikilink and relation bullet that resolved in the domain it leaves gains that domain's prefix ([[b]] becomes [[source:b]], a link by title names the permalink and keeps its words as display text, a |display text is kept), a link to the moved engram itself stays bare, and a prefix that names the destination is dropped, in the moved engram and in every destination engram the rewrite touches ([[dest:x]] becomes [[x]]). links_dead names every outgoing link of the moved engram that does not resolve after the move, as { link, reason }, reason unresolved_before for a link that was already dead and unresolved_after for one the move broke; it appears only when there is one. Set update_links to false to skip the rewrite. The permalink: omit it and it follows the move when it was in step with the old path, and stays when it was a deliberate custom one; permalink \"path\" derives it from the destination path, \"keep\" keeps it, any other value is the new permalink. Rename a permalink in place, for example to repair a permalink that drifted off its folder (evolve_engrams V109), by passing the engram's own current path as destination with permalink \"path\". A permalink another engram already holds is refused. A move that changes the address of an engram somebody has open in the editor saves their text first, then closes the editor and tells it the new address. A destination filename of index.md or log.md is refused: both names are reserved for the generated directory index and log. A domain's MANIFEST.md cannot be moved away (a file domain needs it): edit it with edit_engram instead, or remove the domain to drop it. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move; a draft keeps its permalink unless you pass one, and references in other engrams follow when the team moves the engram. A skill engram's files under assets/skills/<name>/ stay where they are on a move within a domain; changing its name moves them. A move into another domain carries the skill's whole folder at the same paths, and is refused when that domain already has a skill of that name or files under its folder; a skill engram cannot move into a folder the MANIFEST's Provisioning section declares.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -3784,7 +3785,7 @@ impl McpServer {
     #[tool(
         name = "delete_engram",
         title = "Delete engram",
-        description = "Remove an engram when its knowledge is retired. Deletes the file and its index rows. Prefer setting status to deprecated or superseded when the history still matters. An identifier under assets/ deletes that attachment instead - the stored file and its row - which is how an orphaned-attachment finding is completed after the user says yes; expected_checksum guards engram markdown and is refused for an attachment. A domain's MANIFEST.md cannot be deleted (a file domain needs it): edit it with edit_engram instead, or remove the domain to drop it. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move.",
+        description = "Remove an engram when its knowledge is retired. Deletes the file and its index rows. Prefer setting status to deprecated or superseded when the history still matters. An identifier under assets/ deletes that attachment instead - the stored file and its row - which is how an orphaned-attachment finding is completed after the user says yes; expected_checksum guards engram markdown and is refused for an attachment. A domain's MANIFEST.md cannot be deleted (a file domain needs it): edit it with edit_engram instead, or remove the domain to drop it. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. Deleting a skill engram (type: skill) also deletes its files under assets/skills/<name>/ and lists them in skill_files_deleted.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -5163,7 +5164,10 @@ impl McpServer {
         let text = |text: String| Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
         // The same served set as `skills/list` for this caller: built-ins
         // only while the extension is off or for an agent outside its run.
-        let skills = listed_skills(self.caller_skills(&ctx).await?);
+        let skills = listed_skills(self.caller_skills(&ctx).await.map_err(|e| ErrorData {
+            message: format!("skills: {}", e.message).into(),
+            ..e
+        })?);
         let Some(name) = p.name.as_deref() else {
             if p.file.is_some() {
                 return Err(refused(
@@ -5177,8 +5181,8 @@ impl McpServer {
                 .collect();
             return self.ok_list(json!({ "skills": index }));
         };
-        let skill = match resolve_skill(&skills, name) {
-            Ok(skill) => skill,
+        let (skill, shown) = match resolve_skill(&skills, name) {
+            Ok(found) => found,
             // The consolidated skill is no longer served, but its bare name
             // still reads its SKILL.md, like the legacy uri.
             // Remove in 0.39.0.
@@ -5194,17 +5198,36 @@ impl McpServer {
                 None => return Err(refused(message)),
             },
         };
-        let shown = display_names(&skills)
-            .into_iter()
-            .zip(&skills)
-            .find(|(_, s)| std::ptr::eq(*s, skill))
-            .map_or_else(|| skill.name.clone(), |(shown, _)| shown);
         match p.file.as_deref() {
             None => text(skill.skill_md().to_string()),
             Some(file) => skill_file_text(skill, &shown, file)
                 .map_err(refused)
                 .and_then(text),
         }
+    }
+}
+
+/// A `subscriptions/listen` session's skill audience, derived again from
+/// the session ([`McpServer::skill_audience`]) every time its list is
+/// computed: its leases, its run and the extension as they are then.
+#[derive(Clone)]
+struct SessionAudience {
+    server: McpServer,
+    context: RequestContext<RoleServer>,
+}
+
+impl std::fmt::Debug for SessionAudience {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionAudience")
+            .field("request", &self.context.id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::subscribers::AudienceSource for SessionAudience {
+    async fn audience(&self) -> SkillAudience {
+        self.server.skill_audience(&self.context).await
     }
 }
 
@@ -5947,30 +5970,37 @@ impl McpServer {
         ))
     }
 
-    /// Which skills this caller may be served right now: the built-ins only
-    /// while the extension is off, or for an agent of the loops whose reads
-    /// are refused (outside a run of its loop, or its leases unreadable),
-    /// else [`Engine::served_skills`] for the caller's scope under its read
-    /// limit. The list differs between callers, so its answers are private.
+    /// Which skills this caller may be served right now:
+    /// [`Engine::skills_for`] its [`McpServer::skill_audience`]. The list
+    /// differs between callers, so its answers are private.
     async fn caller_skills(
         &self,
         context: &RequestContext<RoleServer>,
     ) -> Result<Vec<ServedSkill>, ErrorData> {
+        let audience = self.skill_audience(context).await;
+        crystalline_engine::engine::as_mcp_call(self.engine.skills_for(&audience))
+            .await
+            .map_err(to_error)
+    }
+
+    /// Whose skill list this caller is served: the built-ins only while the
+    /// extension is off, or for an agent of the loops whose reads are
+    /// refused (outside a run of its loop, or its leases unreadable), else
+    /// its scope under its read limit. `caller_skills` answers by it and
+    /// `listen` subscribes with it, so a subscriber is told about exactly the
+    /// list it is answered.
+    async fn skill_audience(&self, context: &RequestContext<RoleServer>) -> SkillAudience {
         if !skills_extension_on(self.engine.skills_serve(), &self.gate) {
-            return Ok(built_in_skills());
+            return SkillAudience::BuiltInsOnly;
         }
         let leases = self.leases_of(context).await;
         if self.agent_read_refusal(context, &leases).is_err() {
-            return Ok(built_in_skills());
+            return SkillAudience::BuiltInsOnly;
         }
-        let limit = self.read_limit(context, &leases).await;
-        let scope = self.scope_of(context);
-        crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
-            limit,
-            self.engine.served_skills(&scope),
-        ))
-        .await
-        .map_err(to_error)
+        SkillAudience::Reader(SkillReader {
+            scope: self.scope_of(context),
+            limit: self.read_limit(context, &leases).await,
+        })
     }
 
     /// The one skill a single read names, under the rules every skill read
@@ -5991,17 +6021,21 @@ impl McpServer {
         name: &str,
         canonical: impl FnOnce(&ServedSkill) -> bool,
     ) -> Result<(ServedSkill, Skill), ErrorData> {
-        let leases = self.leases_of(context).await;
-        if prefix != BUILT_IN_SKILL_PREFIX {
+        // A built-in reads no domain, so it needs neither the leases nor a
+        // read limit: those are read only for a domain skill.
+        let limit = if prefix == BUILT_IN_SKILL_PREFIX {
+            None
+        } else {
+            let leases = self.leases_of(context).await;
             self.agent_read_refusal(context, &leases)?;
-        }
+            self.read_limit(context, &leases).await
+        };
         // Only a direct call gets here with the extension off on the skills
         // methods (rmcp answers method not found on the wire); `resources/read`
         // stays declared, so there this is the one refusal rmcp does not make.
         if refused_while_off(self.engine.skills_serve(), &self.gate, prefix) {
             return Err(unknown_skill(uri));
         }
-        let limit = self.read_limit(context, &leases).await;
         let scope = self.scope_of(context);
         let skill =
             crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
@@ -6594,10 +6628,16 @@ impl ServerHandler for McpServer {
     /// filter on anything sent later (`:184-257`). Both are pinned by
     /// `tests/mcp/mcp_subscriptions.rs` off the wire, not assumed.
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
-        let scope = self.scope_of(context.request_context());
+        // Derived again at every compute: a run that ends, a lease given
+        // back or revoked, takes effect at the next announce.
+        let audience = SkillAudience::Live(Arc::new(SessionAudience {
+            server: self.clone(),
+            context: context.request_context().clone(),
+        }));
+        Engine::watch_skill_changes(&self.engine);
         let _registered = self
             .engine
-            .register_list_sink(Arc::new(RmcpListSink(context.sink().clone())), scope)
+            .register_list_sink(Arc::new(RmcpListSink(context.sink().clone())), audience)
             .await;
         tracing::debug!(
             accepted = ?context.accepted(),
@@ -6658,7 +6698,7 @@ impl ServerHandler for McpServer {
     ) -> Result<ListToolsResult, ErrorData> {
         let read_only = self.engine.read_only();
         let github_enabled = self.engine.github_enabled();
-        let skills_hidden = hidden_skills_surface(self.engine.skills_serve(), self.gate.clone());
+        let skills_hidden = hidden_skills_surface(self.engine.skills_serve(), &self.gate);
         let mut tools = Self::tool_router().list_all();
         tools.retain(|t| {
             if is_write_tool(&t.name) && read_only {
@@ -6707,8 +6747,7 @@ impl ServerHandler for McpServer {
         if name == "provision" && hidden_provision_tool(read_only) {
             return None;
         }
-        if name == "skills" && hidden_skills_surface(self.engine.skills_serve(), self.gate.clone())
-        {
+        if name == "skills" && hidden_skills_surface(self.engine.skills_serve(), &self.gate) {
             return None;
         }
         let mut tool = Self::tool_router().get(name).cloned()?;
@@ -6727,7 +6766,7 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        if hidden_skills_surface(self.engine.skills_serve(), self.gate.clone()) {
+        if hidden_skills_surface(self.engine.skills_serve(), &self.gate) {
             return Ok(ListResourcesResult::with_all_items(Vec::new()).with_cache_hints(&context));
         }
         // The built-ins only: domain skills differ between callers and are
@@ -6791,7 +6830,7 @@ impl ServerHandler for McpServer {
     ) -> Result<ListSkillsResult, ErrorData> {
         let skills_serve = self.engine.skills_serve();
         let skills = if !skills_extension_on(skills_serve, &self.gate)
-            || hidden_skills_surface(skills_serve, self.gate.clone())
+            || hidden_skills_surface(skills_serve, &self.gate)
         {
             Vec::new()
         } else {
@@ -6915,7 +6954,7 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        let prompts = if hidden_skills_surface(self.engine.skills_serve(), self.gate.clone()) {
+        let prompts = if hidden_skills_surface(self.engine.skills_serve(), &self.gate) {
             Vec::new()
         } else {
             Self::prompt_router().list_all()
@@ -7836,9 +7875,10 @@ fn overlay_refusal(e: EngineError) -> Result<String, ErrorData> {
 }
 
 /// The engram paths a write receipt names, by domain: its own `path`, the
-/// `from` and `to` of a move, the `source` and `new` of a split, and every
-/// linker a move rewrote. Each object's own `domain` wins over the
-/// receipt's.
+/// `from` and `to` of a move, the `source` and `new` of a split, every
+/// linker a move rewrote, and the files a skill rename or delete and a move
+/// into another domain wrote or removed. Each object's own `domain` wins
+/// over the receipt's.
 fn written_paths(receipt: &Value) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let top = receipt["domain"].as_str();
@@ -7856,8 +7896,39 @@ fn written_paths(receipt: &Value) -> std::collections::BTreeMap<String, Vec<Stri
     for key in ["from", "to", "source", "new"] {
         note(&receipt[key]);
     }
-    for linker in receipt["rewritten"].as_array().into_iter().flatten() {
-        note(linker);
+    for key in ["rewritten", "skill_files_deleted"] {
+        for entry in receipt[key].as_array().into_iter().flatten() {
+            note(entry);
+        }
+    }
+    // A move into another domain writes each file it carries there and
+    // removes it here, each side with its own domain.
+    for carried in receipt["files_carried"].as_array().into_iter().flatten() {
+        if carried["written"] == true {
+            note(&carried["to"]);
+        }
+        if carried["removed"] == true {
+            note(&carried["from"]);
+        }
+    }
+    // A skill rename moves its files inside the receipt's own domain, each
+    // entry a pair of plain paths.
+    if let Some(domain) = top {
+        for moved in receipt["skill_files_moved"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            for path in [&moved["from"], &moved["to"]]
+                .into_iter()
+                .filter_map(Value::as_str)
+            {
+                let paths = out.entry(domain.to_string()).or_default();
+                if !paths.iter().any(|p| p == path) {
+                    paths.push(path.to_string());
+                }
+            }
+        }
     }
     out
 }
@@ -8083,6 +8154,77 @@ mod tests {
                 "eng".to_string(),
                 vec!["notes/big.md".to_string(), "notes/part.md".to_string()]
             )])
+        );
+    }
+
+    /// A skill rename moves its files and a skill delete removes them, so a
+    /// headless run's pull request carries every one of those paths too.
+    #[test]
+    fn written_paths_notes_moved_and_cascaded_skill_files() {
+        let receipt = json!({
+            "domain": "d",
+            "path": "agent-skills/n.md",
+            "skill_files_deleted": [{ "path": "assets/skills/n/a.sh" }],
+            "skill_files_moved": [{ "from": "assets/skills/o/b.sh", "to": "assets/skills/n/b.sh" }],
+        });
+        let noted = written_paths(&receipt);
+        assert_eq!(
+            noted,
+            std::collections::BTreeMap::from([(
+                "d".to_string(),
+                vec![
+                    "agent-skills/n.md".to_string(),
+                    "assets/skills/n/a.sh".to_string(),
+                    "assets/skills/o/b.sh".to_string(),
+                    "assets/skills/n/b.sh".to_string(),
+                ]
+            )])
+        );
+    }
+
+    /// A move into another domain carries files: each written one is noted
+    /// in the destination, each removed one in the source, so a headless
+    /// run's pull request carries both.
+    #[test]
+    fn written_paths_notes_the_files_a_move_carried() {
+        let receipt = json!({
+            "from": { "domain": "a", "path": "agent-skills/n.md" },
+            "to": { "domain": "b", "path": "agent-skills/n.md" },
+            "files_carried": [
+                {
+                    "from": { "domain": "a", "path": "assets/skills/n/run.sh" },
+                    "to": { "domain": "b", "path": "assets/skills/n/run.sh" },
+                    "written": true,
+                    "removed": true,
+                },
+                {
+                    "from": { "domain": "a", "path": "assets/shared.png" },
+                    "to": { "domain": "b", "path": "assets/shared.png" },
+                    "written": true,
+                    "removed": false,
+                },
+            ],
+        });
+        let noted = written_paths(&receipt);
+        assert_eq!(
+            noted,
+            std::collections::BTreeMap::from([
+                (
+                    "a".to_string(),
+                    vec![
+                        "agent-skills/n.md".to_string(),
+                        "assets/skills/n/run.sh".to_string(),
+                    ]
+                ),
+                (
+                    "b".to_string(),
+                    vec![
+                        "agent-skills/n.md".to_string(),
+                        "assets/skills/n/run.sh".to_string(),
+                        "assets/shared.png".to_string(),
+                    ]
+                ),
+            ])
         );
     }
 
@@ -8943,24 +9085,24 @@ mod tests {
         let [serve, conditional, verified] = GATES;
         for gate in GATES {
             assert!(
-                !hidden_skills_surface(SkillsServe::Always, gate.clone()),
+                !hidden_skills_surface(SkillsServe::Always, &gate),
                 "true always serves, whoever spawned us"
             );
             assert!(
-                hidden_skills_surface(SkillsServe::Never, gate.clone()),
+                hidden_skills_surface(SkillsServe::Never, &gate),
                 "false never serves, whoever spawned us"
             );
         }
         assert!(
-            hidden_skills_surface(SkillsServe::Auto, verified),
+            hidden_skills_surface(SkillsServe::Auto, &verified),
             "auto plus a verified harness is the whole point of the feature"
         );
         assert!(
-            !hidden_skills_surface(SkillsServe::Auto, conditional),
+            !hidden_skills_surface(SkillsServe::Auto, &conditional),
             "a hook that is installed but unverified keeps the skills served"
         );
         assert!(
-            !hidden_skills_surface(SkillsServe::Auto, serve),
+            !hidden_skills_surface(SkillsServe::Auto, &serve),
             "auto serves everyone else, which is every case we cannot resolve"
         );
     }
@@ -9006,7 +9148,7 @@ mod tests {
     fn the_surface_and_the_instructions_read_the_same_answer() {
         for gate in GATES {
             assert_eq!(
-                hidden_skills_surface(SkillsServe::Auto, gate.clone()),
+                hidden_skills_surface(SkillsServe::Auto, &gate),
                 instructions_variant(SkillsServe::Auto, gate.clone())
                     == InstructionsVariant::Minimal,
                 "auto decides both together for {gate:?}"

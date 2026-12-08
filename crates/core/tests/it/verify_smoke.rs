@@ -1902,6 +1902,59 @@ fn l007_ignores_urls_anchors_queries_code_fences_and_markdown_targets() {
     );
 }
 
+/// A link to a skill's markdown file is a link to a file, never a note: no
+/// `L001` either way, and `L007` when the file is missing, naming it.
+#[test]
+fn a_link_to_a_skill_markdown_file_is_no_l001() {
+    let body = "See [guide](../assets/skills/n/references/guide.md).";
+    let present = rule_messages(
+        &["assets/skills/n/references/guide.md"],
+        "agent-skills/n.md",
+        body,
+    );
+    assert!(present.is_empty(), "{present:?}");
+
+    let missing = rule_messages(&[], "agent-skills/n.md", body);
+    assert_eq!(
+        missing,
+        vec![
+            "L007 Warning `agent-skills/n.md` links to `../assets/skills/n/references/guide.md`, but the domain has no such file. Add the file, or fix or remove the link."
+        ]
+    );
+}
+
+/// Whether the temporary folder's disk folds letter case.
+fn disk_folds_case() -> bool {
+    let dir = tempdir().unwrap();
+    std::fs::write(dir.path().join("probe"), "").unwrap();
+    dir.path().join("PROBE").exists()
+}
+
+/// [`l007_messages`] for both link rules, `L001` and `L007`, each message
+/// led by its rule.
+fn rule_messages(extra: &[&str], engram_path: &str, body: &str) -> Vec<String> {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("plant");
+    write(&root, "MANIFEST.md", CLEAN_MANIFEST);
+    for rel in extra {
+        write(&root, rel, "data");
+    }
+    write(
+        &root,
+        engram_path,
+        &format!(
+            "---\ntype: engram\ntitle: Pump\npermalink: pump\ntags:\n- plant\nstatus: current\nrecorded_at: 2026-01-01\ntimestamp: 2026-01-01T00:00:00+00:00\n---\n\n# Pump\n\n{body}\n\nA second paragraph of prose, so the body clears the minimum line count.\n"
+        ),
+    );
+    let report = verify::verify_paths([root.as_path()], &VerifyOptions::default()).unwrap();
+    report
+        .issues
+        .iter()
+        .filter(|i| i.rule == "L001" || i.rule == "L007")
+        .map(|i| format!("{} {:?} {}", i.rule, i.severity, i.message))
+        .collect()
+}
+
 #[test]
 fn l007_follows_the_domains_severity_override() {
     let off = l007_messages(
@@ -1989,4 +2042,160 @@ fn an_open_status_draws_no_t002() {
         "{:#?}",
         report.issues
     );
+}
+
+#[test]
+fn verify_reports_skill_rules_with_their_paths() {
+    let dir = tempdir().unwrap();
+    write(
+        dir.path(),
+        "MANIFEST.md",
+        "---\ntype: manifest\ntitle: MANIFEST\npermalink: manifest\ntags:\n- manifest\nstatus: current\nrecorded_at: 2026-01-01\ntimestamp: 2026-01-01T00:00:00+00:00\n---\n\n## Scope\n\n- Release tooling\n\n## When to Use\n\n- When cutting a release\n\n## Provisioning\n\n- skills: skills\n",
+    );
+    let skill = |name: &str, version: &str| {
+        format!(
+            "---\ntype: skill\ntitle: {name}\npermalink: {name}\ntags:\n- skills\nstatus: current\nrecorded_at: 2026-01-01\nname: {name}\ndescription: Does {name}.\nversion: {version}\n---\n\n# {name}\n\nWhat the skill does.\n"
+        )
+    };
+    write(
+        dir.path(),
+        "agent-skills/release.md",
+        &skill("release", "1.0"),
+    );
+    write(dir.path(), "assets/skills/ghost/run.sh", "echo ghost\n");
+    write(dir.path(), "skills/hidden.md", &skill("hidden", "1.0.0"));
+
+    let report = verify::verify_paths([dir.path()], &VerifyOptions::default()).unwrap();
+    let mut k: Vec<_> = report
+        .issues
+        .iter()
+        .filter(|i| i.rule.starts_with('K'))
+        .map(|i| (i.rule, i.path.clone()))
+        .collect();
+    k.sort();
+    assert_eq!(
+        k,
+        [
+            ("K003", dir.path().join("agent-skills/release.md")),
+            ("K004", dir.path().join("assets/skills/ghost")),
+            ("K008", dir.path().join("skills/hidden.md")),
+        ],
+        "{:#?}",
+        report.issues
+    );
+    assert_eq!(report.exit_code(), 1, "K008 is an error");
+}
+
+/// A skill's files linked from the domain root (`assets/skills/...`), as the
+/// capture skill teaches, from an engram in a subfolder: the files are
+/// there, so neither `L001` nor `L007` fires.
+#[test]
+fn a_root_relative_link_to_a_skill_file_from_a_subfolder_is_sound() {
+    let body = "Run [check](assets/skills/n/run.sh) and read [guide](assets/skills/n/references/guide.md).";
+    let found = rule_messages(
+        &[
+            "assets/skills/n/run.sh",
+            "assets/skills/n/references/guide.md",
+        ],
+        "agent-skills/n.md",
+        body,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// A link from a subfolder is read from the root only in the spelling the
+/// index counts as a reference to the file (`find_asset_refs`): one leading
+/// `./`, a lowercase `assets/`, and the file's own letter case. Any other
+/// spelling is resolved against the engram's folder, where it finds nothing.
+#[test]
+fn a_root_relative_link_counts_only_in_the_spelling_the_index_reads() {
+    let sound = rule_messages(
+        &["assets/skills/n/run.sh"],
+        "agent-skills/n.md",
+        "Run [a](./assets/skills/n/run.sh).",
+    );
+    assert!(sound.is_empty(), "{sound:?}");
+    // A file on disk in `Assets/`, linked as `assets/...`: where the disk
+    // folds case the index folds the folder and holds the file, so the link
+    // is sound; where it tells case apart the index skips `Assets/`, so the
+    // same link draws L007.
+    let folded = rule_messages(
+        &["Assets/skills/n/run.sh"],
+        "agent-skills/n.md",
+        "Run [a](assets/skills/n/run.sh).",
+    );
+    if disk_folds_case() {
+        assert!(folded.is_empty(), "{folded:?}");
+    } else {
+        assert_eq!(folded.len(), 1, "{folded:?}");
+        assert!(folded[0].starts_with("L007"), "{folded:?}");
+        // With both folders on disk, the index reads only `assets/`: a file
+        // that is only in `Assets/` draws L007, one in `assets/` is sound.
+        let both = rule_messages(
+            &["assets/skills/n/keep.sh", "Assets/skills/n/run.sh"],
+            "agent-skills/n.md",
+            "Run [a](assets/skills/n/run.sh) and [b](assets/skills/n/keep.sh).",
+        );
+        assert_eq!(both.len(), 1, "{both:?}");
+        assert!(both[0].contains("assets/skills/n/run.sh"), "{both:?}");
+    }
+    // From a subfolder and from the root alike: from the root the folder
+    // fallback would land on the same path, so it must not apply.
+    for from in ["agent-skills/n.md", "pump.md"] {
+        for link in [
+            "././assets/skills/n/run.sh",
+            "Assets/skills/n/run.sh",
+            "assets/skills/n/Run.sh",
+        ] {
+            let found = rule_messages(
+                &["assets/skills/n/run.sh"],
+                from,
+                &format!("Run [a]({link})."),
+            );
+            assert_eq!(found.len(), 1, "{from} {link}: {found:?}");
+            assert!(found[0].starts_with("L007"), "{from} {link}: {found:?}");
+        }
+    }
+}
+
+/// A link that climbs into a folder named `assets` below the domain root
+/// names an engram there, not an attachment: it is checked as a note link.
+#[test]
+fn a_climbing_link_into_a_nested_assets_folder_is_a_note_link() {
+    let body = "See [x](../assets/x.md).";
+    let found = rule_messages(&[], "notes/sub/a.md", body);
+    assert_eq!(found, vec!["L001 Warning broken link to `../assets/x.md`"]);
+}
+
+/// A wikilink spelled as a file under `assets/` never resolves; its `L001`
+/// says to link the file with a relative markdown link.
+#[test]
+fn a_wikilink_to_an_asset_path_names_the_markdown_link_form() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("plant");
+    write(&root, "MANIFEST.md", CLEAN_MANIFEST);
+    write(&root, "assets/skills/n/run.sh", "echo\n");
+    write(
+        &root,
+        "agent-skills/n.md",
+        "---\ntype: engram\ntitle: Pump\npermalink: pump\ntags:\n- plant\nstatus: current\nrecorded_at: 2026-01-01\ntimestamp: 2026-01-01T00:00:00+00:00\n---\n\n# Pump\n\nRun [[assets/skills/n/run.sh]] and see [[Nothing Here]].\n\nA second paragraph of prose, so the body clears the minimum line count.\n",
+    );
+    let report = verify::verify_paths([root.as_path()], &VerifyOptions::default()).unwrap();
+    let l001: Vec<_> = report.issues.iter().filter(|i| i.rule == "L001").collect();
+    assert_eq!(l001.len(), 2, "{l001:#?}");
+    let on_asset = l001
+        .iter()
+        .find(|i| i.message.contains("assets/skills/n/run.sh"))
+        .expect("the asset wikilink");
+    assert_eq!(
+        on_asset.fix.as_deref(),
+        Some(
+            "link a file with a relative markdown link, such as [assets/skills/n/run.sh](assets/skills/n/run.sh), never with a wikilink"
+        )
+    );
+    let other = l001
+        .iter()
+        .find(|i| i.message.contains("Nothing Here"))
+        .expect("the plain wikilink");
+    assert_eq!(other.fix, None);
 }

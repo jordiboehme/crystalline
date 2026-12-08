@@ -77,12 +77,18 @@ pub(crate) fn check(
             t.form == LinkForm::Relative || (t.domain.is_none() && paths.contains(&t.target))
         };
 
+        // A relative link that lands under `assets/` names a file, which is
+        // `L007`'s to judge.
         for (target, line) in engram
             .links
             .iter()
             .map(|l| (&l.target, l.line))
             .chain(engram.relations.iter().map(|r| (&r.target, r.line)))
             .filter(|(t, _)| by_path(t))
+            .filter(|(t, _)| {
+                t.form != LinkForm::Relative
+                    || !crate::attachment::link_lands_in_assets(&own_path, &t.target)
+            })
         {
             check_relative(file, target, line, &own_path, &paths, sink);
         }
@@ -314,6 +320,17 @@ fn check_target(
                 }
                 found.sort_unstable();
             }
+            // A wikilink spelled as a file under `assets/` never resolves:
+            // files are linked with a relative markdown link.
+            let fix = (target.form == LinkForm::Wiki
+                && target.domain.is_none()
+                && crate::attachment::is_under_assets(&target.target))
+            .then(|| {
+                format!(
+                    "link a file with a relative markdown link, such as [{0}]({0}), never with a wikilink",
+                    target.target
+                )
+            });
             // Quoted with its fragment, as it is written.
             sink.emit(
                 &file.path,
@@ -321,7 +338,7 @@ fn check_target(
                 "L001",
                 Severity::Warning,
                 broken_bare_message(&target.written(), &found),
-                None,
+                fix,
             );
         }
         Resolution::CrossDomainUnresolved {
@@ -452,9 +469,14 @@ fn check_crystalline_urls(
 /// link (`.md`) is L001's, a URL, `crystalline://` link, mail link, absolute
 /// path and bare `#anchor` are not files of this domain, and a destination
 /// with a `?query` is a request rather than a path, so none of them is
-/// judged here. The path is resolved against the engram's folder and looked
-/// up under the domain root only: one that climbs out of the domain is
-/// reported without ever being read.
+/// judged here; a `.md` link that lands under `assets/` is a file and is
+/// judged here. A path written from the root into `assets/` is looked up
+/// there first, as attachments are linked from any folder, but only in the
+/// spelling the index counts as a reference (one leading `./`, a lowercase
+/// `assets/`, the file's own letter case), and nowhere else; otherwise the
+/// path is resolved against the engram's folder and looked up under the
+/// domain root only: one that climbs out of the domain is reported without
+/// ever being read.
 fn check_file_links(
     domain: &Domain,
     file: &ScannedFile,
@@ -483,13 +505,24 @@ fn check_file_links(
             if in_code(open)
                 || !is_relative(&path)
                 || path.contains('?')
-                || path.to_ascii_lowercase().ends_with(".md")
+                || (path.to_ascii_lowercase().ends_with(".md")
+                    && !crate::attachment::link_lands_in_assets(own_path, &path))
                 || seen.contains(&path)
             {
                 continue;
             }
-            let present = resolve_in_domain(own_path, &path)
-                .is_some_and(|landed| domain.root.join(landed).exists());
+            // An attachment is linked from the domain root (`assets/...`)
+            // from any folder, and counts only in the spelling the index
+            // counts as a reference, letter case included; such a link is
+            // never resolved against the engram's folder, which from the
+            // root would pass another spelling. Any other path is.
+            let present = if crate::attachment::root_relative_into_assets(&path) {
+                crate::attachment::asset_ref_of_target(&path)
+                    .is_some_and(|rel| exists_as_spelled(&domain.root, rel))
+            } else {
+                resolve_in_domain(own_path, &path)
+                    .is_some_and(|landed| domain.root.join(landed).exists())
+            };
             if !present {
                 sink.emit(
                     &file.path,
@@ -505,6 +538,41 @@ fn check_file_links(
             seen.push(path);
         }
     }
+}
+
+/// Whether the domain-relative `rel` (as [`asset_ref_of_target`] gives it,
+/// so it starts with the lowercase `assets/`) names a plain file under
+/// `root` the way the index holds it. The `assets` folder is opened by its
+/// canonical name and the disk answers, as in [`indexed_asset_path`]: a
+/// disk that folds case finds an `Assets/` folder there, which the index
+/// folds too, and a disk that tells case apart finds only `assets/`, the one
+/// folder the index reads. Every later segment must be spelled exactly as
+/// written, letter case included, so a disk that folds case does not pass a
+/// spelling the index never holds. A `.` or `..` segment never matches.
+///
+/// [`asset_ref_of_target`]: crate::attachment::asset_ref_of_target
+/// [`indexed_asset_path`]: crate::attachment::indexed_asset_path
+fn exists_as_spelled(root: &std::path::Path, rel: &str) -> bool {
+    let Some(rest) = rel.strip_prefix(crate::attachment::ASSETS_PREFIX) else {
+        return false;
+    };
+    let mut dir = root.join(crate::attachment::ASSETS_FOLDER);
+    for segment in rest.split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return false;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return false;
+        };
+        if !entries
+            .flatten()
+            .any(|entry| entry.file_name().to_str() == Some(segment))
+        {
+            return false;
+        }
+        dir.push(segment);
+    }
+    dir.is_file()
 }
 
 fn find_urls(line: &str) -> Vec<String> {

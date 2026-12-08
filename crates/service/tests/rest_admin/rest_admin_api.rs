@@ -6378,3 +6378,45 @@ async fn me_update_check_says_each_state() {
         );
     }
 }
+
+/// An archive whose two skill engrams take one name: both land, and the
+/// second carries verify's K006 as verify reports it, an error, without
+/// being withheld.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_archive_import_reports_a_skill_name_clash_as_an_error_and_lands_it() {
+    let fx = serve(Options::default()).await;
+    let admin = login(fx.addr, "root", "rootpw").await;
+    let skill = |permalink: &str| {
+        format!(
+            "---\ntype: skill\ntitle: {permalink}\npermalink: agent-skills/{permalink}\ntags:\n  - skill\nstatus: current\nrecorded_at: 2026-01-01\nname: shared\ndescription: Does it.\nversion: 1.0.0\n---\n\n# {permalink}\n\nDo it.\n"
+        )
+    };
+    let (one, two) = (skill("one"), skill("two"));
+    let archive = zip_of(&[
+        ("agent-skills/one.md", one.as_str()),
+        ("agent-skills/two.md", two.as_str()),
+    ]);
+    let resp = post_zip(
+        fx.addr,
+        "/api/v1/domains/eng/archive/import",
+        &admin,
+        archive,
+    )
+    .await;
+    assert_eq!(resp.status(), 200);
+    let done: serde_json::Value = resp.json().await.unwrap();
+    let entries = done["entries"].as_array().unwrap();
+    let two = entries
+        .iter()
+        .find(|e| e["path"] == "agent-skills/two.md")
+        .unwrap();
+    assert_eq!(two["status"], "created", "{done}");
+    let k006: Vec<_> = two["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["rule"] == "K006")
+        .collect();
+    assert_eq!(k006.len(), 1, "{done}");
+    assert_eq!(k006[0]["severity"], "error", "{done}");
+}

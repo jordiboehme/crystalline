@@ -31,7 +31,11 @@ const MAX_ASSET_PATH_BYTES: usize = 256;
 ///
 /// Matching is case-insensitive, so `Deck.PPTX` and `deck.pptx` agree. A
 /// client-supplied content type is never trusted; this table decides. `md` is
-/// deliberately absent: markdown is an Engram, never an attachment.
+/// deliberately absent: markdown is an Engram, never an attachment. Only a
+/// skill folder holds markdown files, and [`asset_mime`] is what serves them.
+///
+/// Scripts, markup and config files are `text/plain`: they stay text, and a
+/// browser never renders one as a page or runs it as a script.
 pub fn attachment_mime(filename: &str) -> Option<&'static str> {
     let (_, extension) = filename.rsplit_once('.')?;
     let extension = extension.to_lowercase();
@@ -54,9 +58,77 @@ pub fn attachment_mime(filename: &str) -> Option<&'static str> {
         "yaml" | "yml" => "application/yaml",
         "toml" => "application/toml",
         "xml" => "application/xml",
+        "sh" | "bash" | "zsh" | "ps1" | "py" | "js" | "mjs" | "ts" | "rb" | "pl" | "lua"
+        | "sql" | "html" | "css" | "jinja" | "j2" | "tmpl" | "ini" | "cfg" => "text/plain",
         _ => return None,
     };
     Some(mime)
+}
+
+/// The mime a skill's markdown file is served under.
+const SKILL_MARKDOWN_MIME: &str = "text/markdown";
+
+/// The names a skill folder never holds as a file: the generated `SKILL.md`
+/// and the OKF reserved `index.md` and `log.md`. Matched with ASCII case
+/// folded.
+const RESERVED_SKILL_FILE_NAMES: [&str; 3] = ["SKILL.md", "index.md", "log.md"];
+
+/// The mime a stored file at domain-relative `path` is served under: the
+/// name's allowlist entry, plus `text/markdown` for `.md` under
+/// `assets/skills/<name>/` only. `None` when neither applies.
+pub fn asset_mime(path: &str) -> Option<&'static str> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    if is_markdown_name(name) && crate::skill_engram::skill_name_of_asset(path).is_some() {
+        return Some(SKILL_MARKDOWN_MIME);
+    }
+    attachment_mime(name)
+}
+
+/// Whether a file name ends in `.md`, in any case.
+fn is_markdown_name(name: &str) -> bool {
+    name.len() > 3
+        && name.is_char_boundary(name.len() - 3)
+        && name[name.len() - 3..].eq_ignore_ascii_case(".md")
+}
+
+/// Whether a relative link target is written from the domain root into
+/// the reserved `assets/` folder: after any leading `./` segments, its first
+/// segment is `assets`, in any case (`assets/x.md`, `./Assets/x.md`). That
+/// is how attachments are linked from any folder, so such a link is a file
+/// link, never a note link, whatever folder the engram is in. A target that
+/// climbs (`../assets/x.md`) is not judged here: where it lands depends on
+/// the engram's folder ([`link_lands_in_assets`]).
+pub(crate) fn root_relative_into_assets(target: &str) -> bool {
+    let mut rest = target;
+    while let Some(after) = rest.strip_prefix("./") {
+        rest = after;
+    }
+    is_under_assets(rest)
+}
+
+/// The attachment path a decoded link target names when it is read the way
+/// [`find_asset_refs`] reads a reference: one leading `./` dropped, then the
+/// lowercase `assets/` prefix and something after it. `None` for any other
+/// spelling, which the index does not count as a reference from the root.
+pub(crate) fn asset_ref_of_target(target: &str) -> Option<&str> {
+    let path = target.strip_prefix("./").unwrap_or(target);
+    path.strip_prefix(ASSETS_PREFIX)
+        .is_some_and(|rest| !rest.is_empty())
+        .then_some(path)
+}
+
+/// Whether a relative link target in the engram at the domain-relative
+/// `from_path` names a file under the reserved `assets/` folder: written
+/// from the domain root (`root_relative_into_assets`), or landing there
+/// once resolved against the engram's folder (`../assets/x.md` from
+/// `notes/a.md`). An engram never lives there, so a markdown file such a
+/// link names is a file, never a note. A link that climbs into a folder
+/// named `assets` further down (`../assets/x.md` from `notes/sub/a.md`,
+/// which lands on `notes/assets/x.md`) names an engram like any other.
+pub fn link_lands_in_assets(from_path: &str, target: &str) -> bool {
+    root_relative_into_assets(target)
+        || crate::reflection::links::resolve_in_domain(from_path, target)
+            .is_some_and(|landed| is_under_assets(&landed))
 }
 
 /// Whether a mime is read and served as text rather than as bytes: every
@@ -111,6 +183,52 @@ pub fn canonical_asset_path(rel: &str) -> Option<String> {
     })
 }
 
+/// Why a file under `assets/` gets no attachment row ([`indexed_asset_path`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssetSkip {
+    /// The `assets` folder is spelled in another letter case, and on this
+    /// disk that is a folder of its own.
+    OtherCase,
+    /// A path rule refused it.
+    Path(AssetPathError),
+    /// The extension is not on the allowlist.
+    Extension,
+    /// The file is over [`MAX_ATTACHMENT_BYTES`].
+    OverCap,
+}
+
+/// The attachment path a file of `size` bytes at the domain-relative `rel`
+/// under the domain folder `root` is indexed as, or why it is not: the one
+/// rule sync walks `assets/` by, so a count from the disk (verify's skill
+/// limits) counts the files the index counts. A folder spelled `Assets` is
+/// read as `assets` where the disk folds case (the canonical path then
+/// exists) and skipped where it does not. A hidden file, a disallowed
+/// extension, a reserved skill file name and a file over the cap are
+/// skipped.
+pub fn indexed_asset_path(
+    root: &std::path::Path,
+    rel: &str,
+    size: u64,
+) -> Result<String, AssetSkip> {
+    let rel = match canonical_asset_path(rel) {
+        Some(canonical) if canonical != rel => {
+            if !root.join(&canonical).exists() {
+                return Err(AssetSkip::OtherCase);
+            }
+            canonical
+        }
+        _ => rel.to_string(),
+    };
+    validate_asset_path(&rel).map_err(AssetSkip::Path)?;
+    if asset_mime(&rel).is_none() {
+        return Err(AssetSkip::Extension);
+    }
+    if size > MAX_ATTACHMENT_BYTES {
+        return Err(AssetSkip::OverCap);
+    }
+    Ok(rel)
+}
+
 /// Why an asset path was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AssetPathError {
@@ -138,6 +256,10 @@ pub enum AssetPathError {
     /// The final segment carries no allowlisted extension.
     #[error("an attachment must carry an allowlisted file extension")]
     DisallowedExtension,
+    /// The file is `SKILL.md`, `index.md` or `log.md` inside a skill folder
+    /// (`assets/skills/<name>/`).
+    #[error("SKILL.md, index.md and log.md are reserved inside a skill folder")]
+    ReservedSkillFile,
 }
 
 /// Why an imported `assets/` file was refused: its path breaks the asset
@@ -149,6 +271,10 @@ pub const ASSET_EXTENSION_REASON: &str = "extension is not an allowed attachment
 pub const ASSET_SIZE_REASON: &str = "attachment exceeds the size limit";
 /// Why an imported `assets/` file was refused: it is markdown.
 pub const ASSET_MARKDOWN_REASON: &str = "assets entries must be attachments, not markdown";
+/// Why an imported `assets/` file was refused: it is `SKILL.md`, `index.md`
+/// or `log.md` inside a skill folder.
+pub const ASSET_SKILL_RESERVED_REASON: &str =
+    "SKILL.md, index.md and log.md are reserved inside a skill folder";
 
 /// Why an imported file at `path` under `assets/`, `len` bytes long, cannot
 /// be stored as an attachment, in the words of the constants above, or
@@ -161,6 +287,7 @@ pub fn asset_refusal(path: &str, len: u64) -> Option<&'static str> {
             Some(ASSET_MARKDOWN_REASON)
         }
         Err(AssetPathError::DisallowedExtension) => Some(ASSET_EXTENSION_REASON),
+        Err(AssetPathError::ReservedSkillFile) => Some(ASSET_SKILL_RESERVED_REASON),
         Err(_) => Some(ASSET_PATH_REASON),
     }
 }
@@ -172,7 +299,10 @@ pub fn asset_refusal(path: &str, len: u64) -> Option<&'static str> {
 /// `assets/`, uses forward slashes only, holds no empty, `.`, `..` or
 /// dot-leading segment, holds no backslash, colon, `#`, `%`, space, parenthesis
 /// or control character, is at most 256 bytes, and its final segment carries an
-/// allowlisted extension.
+/// allowlisted extension ([`asset_mime`], so a `.md` file passes inside a skill
+/// folder `assets/skills/<name>/` and nowhere else). Inside a skill folder the
+/// names `SKILL.md`, `index.md` and `log.md` (ASCII case folded) are refused:
+/// the first is generated, the other two are OKF reserved names.
 ///
 /// A colon is refused because it is a path separator on some platforms and a
 /// drive designator on Windows, so a segment shaped like `C:` would reach the
@@ -230,7 +360,14 @@ pub fn validate_asset_path(path: &str) -> Result<(), AssetPathError> {
         }
         last = segment;
     }
-    if attachment_mime(last).is_none() {
+    if crate::skill_engram::skill_name_of_asset(path).is_some()
+        && RESERVED_SKILL_FILE_NAMES
+            .iter()
+            .any(|reserved| last.eq_ignore_ascii_case(reserved))
+    {
+        return Err(AssetPathError::ReservedSkillFile);
+    }
+    if asset_mime(path).is_none() {
         return Err(AssetPathError::DisallowedExtension);
     }
     Ok(())
@@ -614,6 +751,25 @@ mod tests {
         ("yml", "application/yaml"),
         ("toml", "application/toml"),
         ("xml", "application/xml"),
+        ("sh", "text/plain"),
+        ("bash", "text/plain"),
+        ("zsh", "text/plain"),
+        ("ps1", "text/plain"),
+        ("py", "text/plain"),
+        ("js", "text/plain"),
+        ("mjs", "text/plain"),
+        ("ts", "text/plain"),
+        ("rb", "text/plain"),
+        ("pl", "text/plain"),
+        ("lua", "text/plain"),
+        ("sql", "text/plain"),
+        ("html", "text/plain"),
+        ("css", "text/plain"),
+        ("jinja", "text/plain"),
+        ("j2", "text/plain"),
+        ("tmpl", "text/plain"),
+        ("ini", "text/plain"),
+        ("cfg", "text/plain"),
     ];
 
     #[test]
@@ -641,6 +797,99 @@ mod tests {
         assert_eq!(attachment_mime("x.md"), None);
         assert_eq!(attachment_mime("x.exe"), None);
         assert_eq!(attachment_mime("noextension"), None);
+    }
+
+    #[test]
+    fn script_and_markup_types_are_plain_text() {
+        for ext in [
+            "sh", "bash", "zsh", "ps1", "py", "js", "mjs", "ts", "rb", "pl", "lua", "sql", "html",
+            "css", "jinja", "j2", "tmpl", "ini", "cfg",
+        ] {
+            assert_eq!(
+                attachment_mime(&format!("f.{ext}")),
+                Some("text/plain"),
+                "{ext}"
+            );
+        }
+        assert_eq!(attachment_mime("env.example"), None);
+    }
+
+    #[test]
+    fn markdown_is_an_attachment_only_inside_a_skill_folder() {
+        assert_eq!(
+            asset_mime("assets/skills/n/references/guide.md"),
+            Some("text/markdown")
+        );
+        assert_eq!(
+            validate_asset_path("assets/skills/n/references/guide.md"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_asset_path("assets/notes.md"),
+            Err(AssetPathError::DisallowedExtension)
+        );
+        // No skill name segment.
+        assert_eq!(
+            validate_asset_path("assets/skills/guide.md"),
+            Err(AssetPathError::DisallowedExtension)
+        );
+        assert_eq!(
+            asset_refusal("assets/notes.md", 1),
+            Some(ASSET_MARKDOWN_REASON)
+        );
+        assert_eq!(attachment_mime("x.md"), None);
+        // Every other file keeps the name's mime, in or out of a skill folder.
+        assert_eq!(asset_mime("assets/skills/n/run.sh"), Some("text/plain"));
+        assert_eq!(asset_mime("assets/shot.png"), Some("image/png"));
+        assert_eq!(asset_mime("assets/notes.md"), None);
+        assert_eq!(asset_mime("notes/guide.md"), None);
+    }
+
+    #[test]
+    fn reserved_names_inside_a_skill_folder_are_refused() {
+        for p in [
+            "assets/skills/n/SKILL.md",
+            "assets/skills/n/skill.md",
+            "assets/skills/n/ref/index.md",
+            "assets/skills/n/log.md",
+        ] {
+            assert_eq!(
+                validate_asset_path(p),
+                Err(AssetPathError::ReservedSkillFile),
+                "{p}"
+            );
+            assert_eq!(
+                asset_refusal(p, 1),
+                Some(ASSET_SKILL_RESERVED_REASON),
+                "{p}"
+            );
+        }
+        // Outside a skill folder the names are plain markdown, refused as such.
+        assert_eq!(
+            validate_asset_path("assets/SKILL.md"),
+            Err(AssetPathError::DisallowedExtension)
+        );
+    }
+
+    #[test]
+    fn a_link_into_assets_is_read_from_the_root_or_resolved_from_the_engram() {
+        // Written from the root: a file link from any folder.
+        assert!(root_relative_into_assets("assets/skills/n/a.md"));
+        assert!(root_relative_into_assets("./Assets/x.md"));
+        assert!(!root_relative_into_assets("../assets/skills/n/a.md"));
+        assert!(!root_relative_into_assets("notes/assets/x.md"));
+        assert!(link_lands_in_assets("notes/sub/a.md", "assets/x.md"));
+        // Climbing: decided by where it lands.
+        assert!(link_lands_in_assets(
+            "agent-skills/n.md",
+            "../assets/skills/n/a.md"
+        ));
+        assert!(!link_lands_in_assets("a/b.md", "./../../Assets/x.md"));
+        assert!(link_lands_in_assets("a/b/c.md", "./../../Assets/x.md"));
+        assert!(!link_lands_in_assets("notes/sub/a.md", "../assets/x.md"));
+        assert!(!link_lands_in_assets("notes/a.md", "assets-old/x.md"));
+        assert!(!link_lands_in_assets("a.md", "notes/assets/x.md"));
+        assert!(!link_lands_in_assets("notes/a.md", "../notes/x.md"));
     }
 
     #[test]

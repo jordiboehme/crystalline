@@ -215,7 +215,8 @@ pub struct EditParams {
     /// The frontmatter field to assign, for set_frontmatter. tags and sources
     /// take values (a list); status, valid_from, valid_to, stale_after,
     /// source_date, resource, source_version, salience, verified and
-    /// evolve_ack take value.
+    /// evolve_ack take value, and so do name and version on a skill engram
+    /// (type: skill).
     /// No other key is settable here: type, title, permalink, recorded_at and
     /// the generated provenance block carry identity and provenance.
     #[serde(default)]

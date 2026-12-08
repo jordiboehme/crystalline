@@ -156,6 +156,39 @@ mod tests {
         );
     }
 
+    /// The capture skill is what makes an agent write a skill engram the
+    /// right way: type, folder, files, version and limits.
+    #[test]
+    fn the_capture_skill_teaches_skill_engrams_and_their_version() {
+        let capture = skill("crystalline-capture").unwrap().content;
+        for needle in [
+            "type: skill",
+            "agent-skills",
+            "assets/skills/",
+            "version: 1.0.0",
+            "skill_hint",
+            "512 files",
+        ] {
+            assert!(capture.contains(needle), "{needle}");
+        }
+    }
+
+    #[test]
+    fn the_routing_skill_points_at_skill_engrams() {
+        assert!(
+            skill("crystalline-routing")
+                .unwrap()
+                .content
+                .contains("type: skill")
+        );
+    }
+
+    #[test]
+    fn the_intelligence_skill_teaches_skill_engrams_too() {
+        let text = skill("crystalline-intelligence").unwrap().content;
+        assert!(text.contains("assets/skills/") && text.contains("agent-skills"));
+    }
+
     /// The collaboration skill says what to offer after a refused direct
     /// share, and what to tell the user once shares fall back on their own.
     #[test]

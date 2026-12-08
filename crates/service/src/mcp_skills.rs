@@ -26,15 +26,19 @@ use crate::instance::HarnessGate;
 /// The wire form of `s`: the frontmatter parsed from the served `SKILL.md`
 /// (`name` and `description` taken out, every other key kept in `extra`),
 /// and one resource per file in file order, `SKILL.md` first, each with the
-/// digest and size of exactly the bytes a read returns.
+/// digest and size of exactly the bytes a read returns. A `name` or
+/// `description` the served text lacks (or holds as anything but text) is
+/// left empty rather than filled in from elsewhere, so the protocol's
+/// validator refuses the skill and [`servable`] leaves it out: the list
+/// never announces what a read of the `SKILL.md` would not show.
 pub(crate) fn to_rmcp_skill(s: &ServedSkill) -> Skill {
     let mut rest = s.frontmatter();
-    let text = |value: Option<Value>, fallback: &str| match value {
+    let text = |value: Option<Value>| match value {
         Some(Value::String(text)) => text,
-        _ => fallback.to_string(),
+        _ => String::new(),
     };
-    let name = text(rest.remove("name"), &s.name);
-    let description = text(rest.remove("description"), &s.description);
+    let name = text(rest.remove("name"));
+    let description = text(rest.remove("description"));
     let mut frontmatter = SkillFrontmatter::new(name, description);
     frontmatter.extra = rest;
     let resources = s
@@ -172,20 +176,21 @@ pub(crate) fn index_row(skill: &ServedSkill, display: &str) -> Value {
 }
 
 /// The skill the `skills` tool was asked for by `asked`: its shown name, or
-/// its `<domain>/<name>` even where the bare name is shown. The error text
+/// its `<domain>/<name>` even where the bare name is shown. Returns the
+/// skill with the name the index shows for it. The error text
 /// (without the tool's `skills: ` prefix) names every shown name for a name
 /// nothing has, and the qualified choices for a bare name only domain
 /// skills share.
 pub(crate) fn resolve_skill<'a>(
     skills: &'a [ServedSkill],
     asked: &str,
-) -> Result<&'a ServedSkill, String> {
+) -> Result<(&'a ServedSkill, String), String> {
     let shown = display_names(skills);
     if let Some(i) = shown.iter().position(|name| name == asked) {
-        return Ok(&skills[i]);
+        return Ok((&skills[i], shown[i].clone()));
     }
-    if let Some(skill) = skills.iter().find(|s| s.qualified_name() == asked) {
-        return Ok(skill);
+    if let Some(i) = skills.iter().position(|s| s.qualified_name() == asked) {
+        return Ok((&skills[i], shown[i].clone()));
     }
     let choices: Vec<&str> = skills
         .iter()
@@ -362,6 +367,17 @@ mod tests {
         skill
     }
 
+    /// A served `SKILL.md` without a `description` is announced with none,
+    /// never with the one the skill carries elsewhere, so the validator
+    /// refuses it and the list leaves it out.
+    #[test]
+    fn a_skill_md_without_a_description_is_not_servable() {
+        let skill = folder_skill("tide", "---\nname: tide\n---\n\n# Tide\n");
+        assert_eq!(to_rmcp_skill(&skill).frontmatter.description, "");
+        assert!(servable(&skill).is_none());
+        assert!(servable(&in_domain("eng", "tide")).is_some(), "the control");
+    }
+
     #[test]
     fn a_shared_or_built_in_name_is_shown_with_its_domain() {
         let mut skills = built_in_skills();
@@ -395,11 +411,15 @@ mod tests {
             in_domain("eng", "shared"),
             in_domain("ops", "shared"),
         ]);
-        assert_eq!(resolve_skill(&skills, "tide").unwrap().name, "tide");
-        assert_eq!(resolve_skill(&skills, "eng/tide").unwrap().name, "tide");
-        let ops = resolve_skill(&skills, "ops/shared").unwrap();
-        assert_eq!(ops.prefix, "domain/ops");
-        let routing = resolve_skill(&skills, "crystalline-routing").unwrap();
+        assert_eq!(resolve_skill(&skills, "tide").unwrap().0.name, "tide");
+        let (tide, shown) = resolve_skill(&skills, "eng/tide").unwrap();
+        assert_eq!((tide.name.as_str(), shown.as_str()), ("tide", "tide"));
+        let (ops, shown) = resolve_skill(&skills, "ops/shared").unwrap();
+        assert_eq!(
+            (ops.prefix.as_str(), shown.as_str()),
+            ("domain/ops", "ops/shared")
+        );
+        let (routing, _) = resolve_skill(&skills, "crystalline-routing").unwrap();
         assert_eq!(routing.origin, SkillOrigin::BuiltIn);
         let shared = resolve_skill(&skills, "shared").unwrap_err();
         assert!(

@@ -1,14 +1,14 @@
 //! A served skill: one skill exactly as it goes over the wire to an agent,
 //! with its files (`SKILL.md` first) and the bytes each file is served as.
-//! Built-ins come from [`SKILL_ASSETS`]; a domain's skills come from the
+//! Built-ins come from [`SKILL_ASSETS`]; a domain's skills are its skill
+//! engrams (built by `crate::skill_engram::served_from_engram`) and the
 //! `skills` folder its MANIFEST declares under `## Provisioning`, read
-//! through the same provisioning scan that installs them (skill engrams
-//! join in a later part). This module is the one place the `skill://` URI
-//! rule lives: [`ServedSkill::uri`], [`ServedSkill::file_uri`],
-//! [`ServedSkill::directory_uri`], [`parse_skill_uri`] and
-//! [`parse_skill_dir_uri`] build and read every form, built-ins under the
-//! fixed word `builtin` and domain skills under `domain/<domain>`, so no
-//! domain name can clash with a built-in.
+//! through the same provisioning scan that installs them. This module is the
+//! one place the `skill://` URI rule lives: [`ServedSkill::uri`],
+//! [`ServedSkill::file_uri`], [`ServedSkill::directory_uri`],
+//! [`parse_skill_uri`] and [`parse_skill_dir_uri`] build and read every
+//! form, built-ins under the fixed word `builtin` and domain skills under
+//! `domain/<domain>`, so no domain name can clash with a built-in.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -73,10 +73,10 @@ pub struct ServedSkill {
 
 /// The URI prefix of every built-in skill.
 pub const BUILT_IN_SKILL_PREFIX: &str = "builtin";
-/// The most files one skill may carry; a folder skill with more is skipped.
+/// The most files one skill may carry; a skill with more is not served.
 pub const SKILL_FILE_LIMIT: usize = 512;
-/// The most bytes one skill may carry in total; a folder skill with more is
-/// skipped.
+/// The most bytes one skill may carry in total; a skill with more is not
+/// served.
 pub const SKILL_BYTE_LIMIT: u64 = 16 * 1024 * 1024;
 
 /// The bytes a URI segment keeps as they are: ASCII alphanumerics and
@@ -254,9 +254,9 @@ fn parse_parts(uri: &str) -> Option<(String, String, Vec<String>)> {
         DOMAIN_WORD => (skill_prefix_for_domain(segments.get(1)?), &segments[2..]),
         _ => return None,
     };
-    // A decoded separator inside the name or a file segment would read as
-    // a different path than the one the URI shows.
-    if rest.iter().any(|s| s.contains(['/', '\\'])) {
+    // A decoded separator inside the domain, the name or a file segment
+    // would read as a different path than the one the URI shows.
+    if segments[1..].iter().any(|s| s.contains(['/', '\\'])) {
         return None;
     }
     let (name, rest) = rest.split_first()?;
@@ -297,11 +297,11 @@ pub fn skill_frontmatter(skill_md: &str) -> Option<Map<String, Value>> {
     (filled("name") && filled("description")).then_some(map)
 }
 
-/// The mime type a skill file is served under: `text/markdown` for `.md`,
-/// else the attachment table's, else `text/plain` for UTF-8 bytes and
+/// The mime type a skill file is served under: `text/markdown` for a UTF-8
+/// `.md` file, else the attachment table's, else `text/plain` for UTF-8 bytes and
 /// `application/octet-stream` for anything else.
 pub fn skill_file_mime(path: &str, bytes: &[u8]) -> &'static str {
-    if path.to_lowercase().ends_with(".md") {
+    if path.to_lowercase().ends_with(".md") && std::str::from_utf8(bytes).is_ok() {
         return "text/markdown";
     }
     if let Some(mime) = attachment_mime(path) {
@@ -431,6 +431,25 @@ pub fn folder_skills_in(
     (skills.into_values().collect(), notices)
 }
 
+/// Why a skill of `files` files and `bytes` bytes is over
+/// [`SKILL_FILE_LIMIT`] or [`SKILL_BYTE_LIMIT`], or `None` when it is
+/// within both. The file count is checked first. The one place the limit
+/// rule lives: folder skills, skill engrams and uploads into a skill folder
+/// all ask here.
+pub fn over_skill_limits(files: usize, bytes: u64) -> Option<String> {
+    if files > SKILL_FILE_LIMIT {
+        return Some(format!(
+            "has {files} files, more than the {SKILL_FILE_LIMIT} files a skill may carry"
+        ));
+    }
+    if bytes > SKILL_BYTE_LIMIT {
+        return Some(format!(
+            "holds more than the 16 MiB ({SKILL_BYTE_LIMIT} bytes) a skill may carry"
+        ));
+    }
+    None
+}
+
 /// One skill folder as a [`ServedSkill`], or why it is not served. The
 /// sizes on disk are checked against [`SKILL_BYTE_LIMIT`] before any file is
 /// read, and the bytes read are checked again. A file that cannot be read is
@@ -446,20 +465,18 @@ fn read_folder_skill(
                 .to_string(),
         );
     }
-    if files.len() > SKILL_FILE_LIMIT {
-        return Err(format!(
-            "has {} files, more than the {SKILL_FILE_LIMIT} a skill may carry",
-            files.len()
-        ));
+    // The file count first, so a folder with too many files is refused
+    // before any file is looked at.
+    if let Some(reason) = over_skill_limits(files.len(), 0) {
+        return Err(reason);
     }
-    let too_big = || format!("holds more than the {SKILL_BYTE_LIMIT} bytes a skill may carry");
     let on_disk: u64 = files
         .iter()
         .filter_map(|(_, source)| std::fs::metadata(source).ok())
         .map(|meta| meta.len())
         .sum();
-    if on_disk > SKILL_BYTE_LIMIT {
-        return Err(too_big());
+    if let Some(reason) = over_skill_limits(files.len(), on_disk) {
+        return Err(reason);
     }
     let mut served = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
@@ -468,8 +485,8 @@ fn read_folder_skill(
             continue;
         };
         total += bytes.len() as u64;
-        if total > SKILL_BYTE_LIMIT {
-            return Err(too_big());
+        if let Some(reason) = over_skill_limits(files.len(), total) {
+            return Err(reason);
         }
         served.push(SkillFile {
             path: path.clone(),
@@ -697,8 +714,15 @@ mod tests {
             "skill://domain/eng/x/a%00b",
             "skill://domain/eng/x/%2E%2E%2FSKILL.md",
             "skill://builtin/a%2Fb/SKILL.md",
+            "skill://domain/eng%2Fops/x/SKILL.md",
+            "skill://domain/eng%5Cops/x/SKILL.md",
         ] {
             assert_eq!(parse_skill_uri(bad), None, "{bad}");
+        }
+        // A decoded separator in the domain segment is refused at parse time,
+        // for a directory too.
+        for bad in ["skill://domain/eng%2Fops/x", "skill://domain/eng%5Cops/x/"] {
+            assert_eq!(parse_skill_dir_uri(bad), None, "{bad}");
         }
         for bad in [
             "skill://domain/eng",
@@ -757,6 +781,11 @@ mod tests {
         assert_eq!(
             skill_file_mime("logo.bin", &[0x89, b'P', b'N', b'G', 0, 0xff]),
             "application/octet-stream"
+        );
+        assert_eq!(
+            skill_file_mime("notes/raw.md", &[b'#', b' ', 0xff, 0xfe]),
+            "application/octet-stream",
+            "a .md file that is not UTF-8 goes out as a blob"
         );
     }
 
@@ -1003,6 +1032,16 @@ mod tests {
         let (all, notices) = folder_skills_in("eng", &roots, None);
         assert_eq!(all.len(), 2);
         assert!(notices.iter().any(|n| n.contains("broken")), "{notices:?}");
+    }
+
+    #[test]
+    fn the_skill_limits_are_512_files_and_16_mib() {
+        assert_eq!(over_skill_limits(512, 16 * 1024 * 1024), None);
+        let files = over_skill_limits(513, 0).expect("over the file limit");
+        assert!(files.contains("512 files"), "{files}");
+        let bytes = over_skill_limits(1, 16 * 1024 * 1024 + 1).expect("over the byte limit");
+        assert!(bytes.contains(&SKILL_BYTE_LIMIT.to_string()), "{bytes}");
+        assert!(bytes.contains("16 MiB"), "{bytes}");
     }
 
     #[test]

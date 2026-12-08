@@ -3258,12 +3258,22 @@ pub(crate) async fn dispatch_engine(
         // A CLI-driven write is not an MCP client, so it identifies itself as
         // the CLI process; `identity.actor` still wins when it is set.
         "write_engram" => {
+            let p = decode::<WriteParams>(args)?;
+            // A `path` uploads a file, as the MCP tool does; without this arm
+            // the upload fell through to an engram write and was refused for
+            // its missing title.
+            if p.path.is_some() {
+                return Ok(engine
+                    .upload_attachment(&p, &Scope::Unrestricted, None)
+                    .await?);
+            }
+            if p.base64.is_some() {
+                anyhow::bail!(
+                    "base64 uploads a file: pass path, the file's path under assets/, with it"
+                );
+            }
             let mut v = engine
-                .write_engram_as(
-                    &decode::<WriteParams>(args)?,
-                    Some(CLI_ACTOR),
-                    &Scope::Unrestricted,
-                )
+                .write_engram_as(&p, Some(CLI_ACTOR), &Scope::Unrestricted)
                 .await?;
             // The close-folder hint the MCP receipt carries, so `crystalline
             // write` can print it too. After the write returned, for the same
@@ -3277,9 +3287,29 @@ pub(crate) async fn dispatch_engine(
             v
         }
         "read_engram" => {
-            let mut v = engine
-                .read_engram(&decode::<ReadParams>(args)?, &Scope::Unrestricted)
+            // Localized first, as the MCP tool does, so a domain named by an
+            // old name or alias reads the domain it has now.
+            let p = engine
+                .localized_for(&decode::<ReadParams>(args)?, &Scope::Unrestricted)
                 .await?;
+            // An `assets/` identifier names a file, which is read the way
+            // the MCP tool reads it: its bytes as the owner sees the domain.
+            if let Some(path) = crate::engine::attachment_identifier(&p.identifier) {
+                let scope = Scope::Unrestricted;
+                let Some(domain) = p.domain.as_deref() else {
+                    anyhow::bail!(
+                        "reading the file '{path}' needs domain, the domain that holds it"
+                    );
+                };
+                engine.require_domain(domain, &scope).await?;
+                let hidden = engine.hidden_for(&scope).await?;
+                let (bytes, row) =
+                    crate::domain_view::DomainView::for_read(engine, domain, &hidden, &scope)?
+                        .attachment_bytes(&path)
+                        .await?;
+                return Ok(crate::engine::file_answer(domain, bytes, &row));
+            }
+            let mut v = engine.read_engram(&p, &Scope::Unrestricted).await?;
             crate::web_url::attach_engram_url(&mut v, &base);
             v
         }

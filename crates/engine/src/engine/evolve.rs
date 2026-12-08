@@ -1286,6 +1286,7 @@ impl Engine {
         // replaced or removed, which is the other half of the union `V108` asks
         // its question of. Read from the base text, never from the draft.
         let shadowed_asset_refs = view.shadowed_asset_refs(domain_id, &held).await;
+        let shadowed_skill_names = view.shadowed_skill_names(domain_id, &held).await;
 
         // Traversed in the caller's dimension too, or every draft would come
         // back with no edges at all and `V104` would report the engrams
@@ -1428,6 +1429,7 @@ impl Engine {
                 },
                 status,
                 engram_type: fm.engram_type.trim().to_ascii_lowercase(),
+                skill_name: crate::domain_view::skill_name_of(fm),
                 tags: fm.tags.clone(),
                 salience: yaml_number(fm.extra.get("salience")),
                 recorded_at: fm.recorded_at,
@@ -1499,6 +1501,7 @@ impl Engine {
             spelled_refs,
             attachments,
             shadowed_asset_refs,
+            shadowed_skill_names,
             share: self.share_facts(name).await,
             contradictions: meaning.rows,
             contradiction_model: meaning.model.map(|m| m.id.to_string()).unwrap_or_default(),

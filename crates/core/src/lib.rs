@@ -55,6 +55,7 @@ pub mod schema;
 pub mod secret_env;
 pub mod served_skill;
 pub mod similarity;
+pub mod skill_engram;
 pub mod skills;
 pub mod tags;
 pub mod temporal;
@@ -73,9 +74,9 @@ pub use address::{
     permalink_folder, slugify, validate_permalink,
 };
 pub use attachment::{
-    ASSETS_FOLDER, ASSETS_PREFIX, AssetPathError, MAX_ATTACHMENT_BYTES, attachment_mime,
-    canonical_asset_path, find_asset_refs, is_inline_attachment_mime, is_text_attachment_mime,
-    is_under_assets, validate_asset_path,
+    ASSETS_FOLDER, ASSETS_PREFIX, AssetPathError, AssetSkip, MAX_ATTACHMENT_BYTES, asset_mime,
+    attachment_mime, canonical_asset_path, find_asset_refs, indexed_asset_path,
+    is_inline_attachment_mime, is_text_attachment_mime, is_under_assets, validate_asset_path,
 };
 pub use emit::emit_engram;
 pub use engram::{
