@@ -730,7 +730,9 @@ impl Engine {
         // Delta 2, after the loop and only once: one targeted sync for the whole
         // batch, the pass the watcher runs for a small debounced set of paths,
         // rather than a full rescan or a per-file reindex. A dry run collected
-        // no path here, so it never reaches the sync either.
+        // no path here, so it never reaches the sync either. The skill name
+        // lock is still held: a create checks names against the index, which
+        // holds the imported skill engrams only once this sync is done.
         if !changed_paths.is_empty() {
             self.sync_paths(domain, changed_paths).await?;
         }
