@@ -251,7 +251,11 @@ impl Engine {
         // and for any other only when its edited text turns out to be one,
         // which runs the edit once more with them in hand. Any other edit
         // pays the one parse `is_skill_text` makes.
+        // The domain's skill name lock, held from the facts to the write
+        // (and a rename's folder move): taken before the facts are read.
+        let mut name_guard = None;
         let mut skill_facts = if desc.engram_type.trim() == SKILL_TYPE {
+            name_guard = Some(self.skill_name_guard(&desc.domain).await);
             Some(
                 self.skill_write_facts(&view, &desc.path, scope, SkillRules::Write)
                     .await?,
@@ -259,6 +263,9 @@ impl Engine {
         } else {
             None
         };
+        if name_guard.is_some() {
+            self.take_skill_check_hold().await;
+        }
         let mut skill_note: Option<(String, String, PreparedSkillWrite)> = None;
         let edited = loop {
             let mut wants_skill_facts = false;
@@ -333,6 +340,7 @@ impl Engine {
             match attempt {
                 Ok(edited) => break edited,
                 Err(_) if wants_skill_facts && skill_facts.is_none() => {
+                    name_guard = Some(self.skill_name_guard(&desc.domain).await);
                     skill_facts = Some(
                         self.skill_write_facts(&view, &desc.path, scope, SkillRules::Write)
                             .await?,
@@ -430,6 +438,7 @@ impl Engine {
                 skill_note.is_some() && edited.live.is_none(),
                 &mut response,
                 change_label(scope),
+                name_guard,
             )
             .await;
         }

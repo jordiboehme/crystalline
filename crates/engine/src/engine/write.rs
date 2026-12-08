@@ -523,7 +523,11 @@ impl Engine {
         // A skill engram meets its own rules here, ahead of all three arms
         // below, so every one of them lands the prepared text. Any other
         // text pays the one parse `is_skill_text` makes.
+        // The domain's skill name lock, held from the check to the write
+        // (and a rename's folder move). See `Engine::skill_name_guard`.
+        let mut name_guard = None;
         let skill_write = if is_skill_text(&markdown) {
+            name_guard = Some(self.skill_name_guard(&p.domain).await);
             let before = match view.own_text_at_path(domain_id, &path).await {
                 Err(EngineError::Io { source, .. })
                     if source.kind() == std::io::ErrorKind::InvalidData =>
@@ -536,6 +540,7 @@ impl Engine {
                 .prepare_skill_write(&view, &path, before.as_deref(), markdown, scope)
                 .await?;
             markdown = prepared.text.clone();
+            self.take_skill_check_hold().await;
             Some((before, prepared))
         } else {
             None
@@ -888,6 +893,7 @@ impl Engine {
                 skill_touched,
                 &mut receipt,
                 change_label(scope),
+                name_guard,
             )
             .await;
             return Ok(receipt);
@@ -1027,6 +1033,7 @@ impl Engine {
             skill_touched,
             &mut receipt,
             change_label(scope),
+            name_guard,
         )
         .await;
 
@@ -1307,7 +1314,14 @@ impl Engine {
         self.screen_granted_path(&desc.domain, &desc.path, scope, join)
             .await?;
         // A skill engram meets its rules ahead of both arms below, and the
-        // prepared text is what lands.
+        // prepared text is what lands. Outside a room the domain's skill
+        // name lock is held from the check to the write; a room's save takes
+        // no lock (see `Engine::skill_name_guard`).
+        let name_guard = if skill_rules == SkillRules::Write && is_skill_text(&p.content) {
+            Some(self.skill_name_guard(&desc.domain).await)
+        } else {
+            None
+        };
         let skill_save = match self
             .prepare_skill_save(&view, &desc, &p.content, scope, skill_rules)
             .await?
@@ -1350,6 +1364,7 @@ impl Engine {
                 skill_touched,
                 &mut receipt,
                 change_label(scope),
+                name_guard,
             )
             .await;
             return Ok(receipt);
@@ -1518,6 +1533,7 @@ impl Engine {
             skill_touched,
             &mut receipt,
             change_label(scope),
+            name_guard,
         )
         .await;
         Ok(receipt)
@@ -1813,6 +1829,14 @@ impl Engine {
         if is_manifest_path(&normalize_rel(path)) {
             self.screen_manifest_write(domain, None, content).await?;
         }
+        // The verb's restore of a skill engram holds the domain's skill name
+        // lock from the check to the write. A room's restore runs under the
+        // room's state and takes none (see `Engine::skill_name_guard`).
+        let _name_guard = if close_rooms && is_skill_text(content) {
+            Some(self.skill_name_guard(domain).await)
+        } else {
+            None
+        };
         self.restore_engram_in_view(
             &view,
             domain,

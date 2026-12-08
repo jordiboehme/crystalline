@@ -412,7 +412,39 @@ pub(crate) fn unmoved_rename_notice(old: &str) -> String {
     )
 }
 
+/// The guard of a domain's skill name lock ([`Engine::skill_name_guard`]).
+pub(crate) type SkillNameGuard = tokio::sync::OwnedMutexGuard<()>;
+
 impl Engine {
+    /// The domain's skill name lock, held across the check and the write of
+    /// every skill write that can take a name or grow a skill folder: the
+    /// create, the edit and the save of a skill engram (a rename moves the
+    /// folder under it too), a restore by the verb, a cross-domain move of a
+    /// skill engram (the destination's lock) and an upload into
+    /// `assets/skills/`. Two writers then cannot both find a name free, and
+    /// two uploads cannot both find a skill under its limits. One lock per
+    /// domain name, short: it is let go before the skill list is announced.
+    ///
+    /// **Lock order: this lock, then a room's session state, then a file's
+    /// write lock or a draft's lock, then the store.** A write that lands
+    /// live composes into a room while it holds this lock, so nothing that
+    /// runs under a room's state takes it: a room's save meets only the
+    /// room rules, and a room's restore checks the skill rules without it
+    /// (a race there is a skill name that verify's K006 reports). The lock is
+    /// not reentrant, so nothing that holds it writes a skill file as
+    /// [`FileOf::One`]: the folder a rename moves goes as
+    /// [`FileOf::WholeSkill`], which takes no lock.
+    pub(crate) async fn skill_name_guard(&self, domain: &str) -> SkillNameGuard {
+        // A key no file path takes, in the map of the per-file write locks,
+        // so an unused entry is pruned like theirs.
+        let lock = self
+            .write_locks
+            .lock()
+            .unwrap()
+            .get(&format!("\0skill names\0{domain}"));
+        lock.lock_owned().await
+    }
+
     /// Every skill engram this view shows in the domain, with its parsed
     /// text: the base rows of type `skill` seen through the view (the
     /// author's own drafts in, other authors' out), each read as this view
@@ -1072,7 +1104,10 @@ impl Engine {
     /// (its text before or after is `type: skill`) or renamed one. Best
     /// effort: the write has landed, so a failure is named on the receipt,
     /// never returned. Call it with no file, draft or store lock held: the
-    /// announcement reads every skill.
+    /// announcement reads every skill. `name_guard`, the domain's skill name
+    /// lock the write held, is held across the folder move and let go
+    /// before the announcement.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn finish_skill_write(
         &self,
         view: &DomainView<'_>,
@@ -1081,12 +1116,14 @@ impl Engine {
         touched: bool,
         receipt: &mut Value,
         label: Option<String>,
+        name_guard: Option<SkillNameGuard>,
     ) {
         let rename = prepared.and_then(|p| p.rename.as_ref());
         if let Some((old, new)) = rename {
             self.move_renamed_skill_files(view, rel, old, new, receipt, label)
                 .await;
         }
+        drop(name_guard);
         // A rename changed the list's names, whether or not a file moved.
         if touched || rename.is_some() {
             boxed(|| self.announce_skills_changed()).await;

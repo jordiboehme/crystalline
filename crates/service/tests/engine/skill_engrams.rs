@@ -2233,3 +2233,84 @@ async fn a_rename_is_refused_while_another_skill_links_into_its_folder() {
     assert!(read_file(&dir, "agent-skills/one.md").contains("\nname: one\n"));
     assert_eq!(listed(&engine, "eng").await, ["assets/skills/one/run.sh"]);
 }
+
+// --- the domain's skill name lock -----------------------------------------
+
+/// Two creates of one skill name at once: the first is held after its check
+/// and before its write, and the second waits for the domain's skill name
+/// lock instead of finding the name free. One lands, the other is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_creates_of_one_skill_name_at_once_land_one() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    let (entered, release) = engine.hold_next_skill_check_until();
+    let first = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.write_engram(&full("First", "shared")).await }
+    });
+    entered.notified().await;
+    let second = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.write_engram(&full("Second", "shared")).await }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !second.is_finished(),
+        "the second create waits for the lock"
+    );
+    release.notify_one();
+    let first = first.await.unwrap();
+    let second = second.await.unwrap();
+    assert!(first.is_ok(), "{first:?}");
+    let refused = second.unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert!(
+        message(&refused).contains("agent-skills/first.md"),
+        "{refused}"
+    );
+    assert!(!dir.join("agent-skills/second.md").exists());
+}
+
+/// Two uploads into a skill at its 511th and 512th place at once: the first
+/// is held after its limit check, and the second waits for the lock and
+/// then counts the first's file, so it is the 513th and is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_uploads_at_once_cannot_both_pass_the_skill_limit() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    upload_many(&engine, "full", 511, &Scope::Unrestricted).await;
+    let (entered, release) = engine.hold_next_skill_check_until();
+    let first = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            engine
+                .upload_attachment(
+                    &upload("assets/skills/full/a.txt", "x", false),
+                    &Scope::Unrestricted,
+                    None,
+                )
+                .await
+        }
+    });
+    entered.notified().await;
+    let second = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            engine
+                .upload_attachment(
+                    &upload("assets/skills/full/b.txt", "x", false),
+                    &Scope::Unrestricted,
+                    None,
+                )
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !second.is_finished(),
+        "the second upload waits for the lock"
+    );
+    release.notify_one();
+    assert!(first.await.unwrap().is_ok());
+    let refused = second.await.unwrap().unwrap_err();
+    assert!(message(&refused).contains("512 files"), "{refused}");
+    assert!(!dir.join("assets/skills/full/b.txt").exists());
+}

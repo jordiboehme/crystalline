@@ -492,7 +492,11 @@ impl Engine {
         // A skill's whole folder travels with it into another domain, at the
         // same paths, so a destination that already has the skill's name or
         // files in its folder is refused before anything moves.
+        // The destination's skill name lock is held from that check until
+        // the folder has been carried. See `Engine::skill_name_guard`.
+        let mut dest_name_guard = None;
         if let (Some(text), Some(dest)) = (&skill_text, &dest_view) {
+            dest_name_guard = Some(self.skill_name_guard(&dest_domain).await);
             self.refuse_skill_move(text, &src, dest, &dest_rel, true, scope)
                 .await?;
         }
@@ -1020,6 +1024,7 @@ impl Engine {
             self.carry_attachments(&src.domain, &dest_domain, &carried)
                 .await;
         }
+        drop(dest_name_guard);
 
         // Rewrite every reference that followed the engram. The referencing
         // engrams were not authored by whoever asked for the move, so their

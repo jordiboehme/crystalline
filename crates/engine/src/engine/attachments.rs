@@ -226,18 +226,30 @@ impl Engine {
                 bytes.len() as u64,
             )));
         }
+        let skill_file = of == FileOf::One
+            && crystalline_core::skill_engram::skill_name_of_asset(path).is_some();
+        // The limit check and the write hold the domain's skill name lock,
+        // so two uploads cannot both find the skill under its limits. A
+        // whole folder being moved holds it already, through its mover.
+        let name_guard = if skill_file {
+            Some(self.skill_name_guard(view.domain()).await)
+        } else {
+            None
+        };
         if of == FileOf::One {
             self.refuse_over_skill_limits(view, path, bytes.len() as u64)
                 .await?;
         }
-        let skill_file = of == FileOf::One
-            && crystalline_core::skill_engram::skill_name_of_asset(path).is_some();
+        if name_guard.is_some() {
+            self.take_skill_check_hold().await;
+        }
         if view.actor().is_some() {
             let put = if create_only {
                 view.put_file_if_absent(path, &bytes).await?
             } else {
                 view.put_file(path, &bytes).await?
             };
+            drop(name_guard);
             // An upload settles no conflict: the record keeps where the file
             // started, and only her choice in `origin_resolve` moves it.
             if !put.unchanged {
@@ -265,6 +277,7 @@ impl Engine {
         } = self
             .asset_write_in(AssetHome::Engram, view.domain(), path, bytes, replace)
             .await?;
+        drop(name_guard);
         if !unchanged {
             self.announce_attachment(
                 view.domain(),
