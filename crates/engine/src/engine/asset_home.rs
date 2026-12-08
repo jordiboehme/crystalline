@@ -1263,7 +1263,7 @@ mod tests {
         assert!(written.draft);
 
         let hidden = HashSet::new();
-        let view = DomainView::for_actor(&engine, "eng", &hidden, "ada").unwrap();
+        let view = DomainView::for_read(&engine, "eng", &hidden, &ada).unwrap();
         let base = DomainView::base(&engine, "eng", &hidden).unwrap();
         async fn probe(view: &DomainView<'_>) -> Result<u64> {
             view.attachment_probe("assets/flow.png", &mut None).await
