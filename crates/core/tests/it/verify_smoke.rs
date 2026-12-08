@@ -1902,6 +1902,52 @@ fn l007_ignores_urls_anchors_queries_code_fences_and_markdown_targets() {
     );
 }
 
+/// A link to a skill's markdown file is a link to a file, never a note: no
+/// `L001` either way, and `L007` when the file is missing, naming it.
+#[test]
+fn a_link_to_a_skill_markdown_file_is_no_l001() {
+    let body = "See [guide](../assets/skills/n/references/guide.md).";
+    let present = rule_messages(
+        &["assets/skills/n/references/guide.md"],
+        "agent-skills/n.md",
+        body,
+    );
+    assert!(present.is_empty(), "{present:?}");
+
+    let missing = rule_messages(&[], "agent-skills/n.md", body);
+    assert_eq!(
+        missing,
+        vec![
+            "L007 Warning `agent-skills/n.md` links to `../assets/skills/n/references/guide.md`, but the domain has no such file. Add the file, or fix or remove the link."
+        ]
+    );
+}
+
+/// [`l007_messages`] for both link rules, `L001` and `L007`, each message
+/// led by its rule.
+fn rule_messages(extra: &[&str], engram_path: &str, body: &str) -> Vec<String> {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("plant");
+    write(&root, "MANIFEST.md", CLEAN_MANIFEST);
+    for rel in extra {
+        write(&root, rel, "data");
+    }
+    write(
+        &root,
+        engram_path,
+        &format!(
+            "---\ntype: engram\ntitle: Pump\npermalink: pump\ntags:\n- plant\nstatus: current\nrecorded_at: 2026-01-01\ntimestamp: 2026-01-01T00:00:00+00:00\n---\n\n# Pump\n\n{body}\n\nA second paragraph of prose, so the body clears the minimum line count.\n"
+        ),
+    );
+    let report = verify::verify_paths([root.as_path()], &VerifyOptions::default()).unwrap();
+    report
+        .issues
+        .iter()
+        .filter(|i| i.rule == "L001" || i.rule == "L007")
+        .map(|i| format!("{} {:?} {}", i.rule, i.severity, i.message))
+        .collect()
+}
+
 #[test]
 fn l007_follows_the_domains_severity_override() {
     let off = l007_messages(

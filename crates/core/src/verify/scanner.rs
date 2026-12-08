@@ -221,12 +221,16 @@ fn collect_markdown_files(root: &Path) -> Result<Vec<PathBuf>, ScanError> {
         // verifying it would flag every frontmatter rule. The layout says
         // which files are engrams (an attachment folder's markdown is read
         // too, as it always was); the extension test is verify's own.
+        // A skill folder's markdown (`assets/skills/<name>/...`) is a skill
+        // file, never an engram, so it is not read.
+        let rel = slash_rel(root, entry.path());
         if entry.file_type().is_file()
             && entry.path().extension().and_then(OsStr::to_str) == Some("md")
             && matches!(
-                layout.classify(&slash_rel(root, entry.path())),
+                layout.classify(&rel),
                 PathClass::Engram | PathClass::EngramAsset
             )
+            && crate::skill_engram::skill_name_of_asset(&rel).is_none()
         {
             out.push(entry.path().to_path_buf());
         }
@@ -272,6 +276,42 @@ mod tests {
         assert_eq!(
             domains[1].name, "b",
             "the folder name is still the fallback when the MANIFEST declares no domain_name"
+        );
+    }
+
+    /// A `.md` file inside a skill folder is a skill file, never an engram,
+    /// so verify does not read it. Other markdown under `assets/` is read as
+    /// it always was.
+    #[test]
+    fn markdown_in_a_skill_folder_is_not_verified_as_an_engram() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(
+            root,
+            "MANIFEST.md",
+            "---\ntype: manifest\ntitle: MANIFEST\npermalink: manifest\ntags:\n- manifest\nstatus: current\nrecorded_at: 2026-01-01\ntimestamp: 2026-01-01T00:00:00+00:00\n---\n\n## Scope\n\n- Scope text here for the domain\n\n## When to Use\n\n- When testing\n",
+        );
+        write(
+            root,
+            "assets/skills/n/references/guide.md",
+            "# A guide with no frontmatter\n",
+        );
+        write(root, "assets/notes.md", "# Stray markdown\n");
+        let files = collect_markdown_files(root).unwrap();
+        assert!(
+            !files.contains(&root.join("assets/skills/n/references/guide.md")),
+            "{files:?}"
+        );
+        assert!(files.contains(&root.join("assets/notes.md")), "{files:?}");
+
+        let report = crate::verify::verify_paths([root], &VerifyOptions::default()).unwrap();
+        assert!(
+            report
+                .issues
+                .iter()
+                .all(|i| !i.path.to_string_lossy().contains("guide.md")),
+            "{:?}",
+            report.issues
         );
     }
 

@@ -759,9 +759,18 @@ impl Engine {
                     let markdown = rel.to_lowercase().ends_with(".md");
                     let keep = match &class {
                         PathClass::Engram => true,
-                        // Markdown only: an attachment travels through its
-                        // row, below.
-                        PathClass::Artifact | PathClass::EngramAsset => markdown,
+                        PathClass::Artifact => markdown,
+                        // Markdown the attachment rules refuse only: an
+                        // attachment, a skill's markdown file included,
+                        // travels once, through its row, below.
+                        PathClass::EngramAsset => {
+                            markdown
+                                && crystalline_core::canonical_asset_path(&rel).is_none_or(
+                                    |canonical| {
+                                        crystalline_core::validate_asset_path(&canonical).is_err()
+                                    },
+                                )
+                        }
                         // A Reflection's own files while the switch is on or
                         // pending: pages, the pact, threads, the baseline and
                         // its files, never a temp or stray file. Markdown the

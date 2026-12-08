@@ -37,15 +37,12 @@ pub fn upload_bytes(path: &str, content: Option<&str>, base64: Option<&str>) -> 
         (None, None) => Err(EngineError::Invalid(format!(
             "an upload of '{path}' needs content (the text of a text file) or base64 (the file's bytes)"
         ))),
-        (Some(text), None) => {
-            let name = path.rsplit('/').next().unwrap_or(path);
-            match crystalline_core::attachment_mime(name) {
-                Some(mime) if !is_text_file_mime(mime) => Err(EngineError::Invalid(format!(
-                    "content carries text, and '{path}' is {mime}; send its bytes as base64 instead"
-                ))),
-                _ => Ok(text.as_bytes().to_vec()),
-            }
-        }
+        (Some(text), None) => match crystalline_core::asset_mime(path) {
+            Some(mime) if !is_text_file_mime(mime) => Err(EngineError::Invalid(format!(
+                "content carries text, and '{path}' is {mime}; send its bytes as base64 instead"
+            ))),
+            _ => Ok(text.as_bytes().to_vec()),
+        },
         (None, Some(encoded)) => {
             let compact: String = encoded
                 .chars()

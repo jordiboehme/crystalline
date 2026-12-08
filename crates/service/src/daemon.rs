@@ -4333,10 +4333,7 @@ fn classify_in_root(path: &Path, root: &Path) -> DirtyKind {
     // the same directory, and the targeted pass folds the path back to the one
     // spelling rows are keyed by.
     let is_asset = class == crystalline_core::PathClass::EngramAsset
-        && rel
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| crystalline_core::attachment_mime(name).is_some());
+        && crystalline_core::asset_mime(&rel).is_some();
     if path.exists() {
         // An existing non-markdown regular file is never indexed (directories
         // were escalated above), so ignore it; a markdown file or an

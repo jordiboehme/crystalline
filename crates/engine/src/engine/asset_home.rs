@@ -337,6 +337,14 @@ impl Engine {
         self.refuse_read_only_domain(domain, &crate::scope::Scope::Unrestricted)
             .await?;
         validate_attachment_path(path)?;
+        // A Reflection's file is never markdown: only the domain's own
+        // `assets/skills/<name>/` holds a skill's markdown files.
+        if matches!(home, AssetHome::Reflection) && path.to_ascii_lowercase().ends_with(".md") {
+            return Err(EngineError::Invalid(format!(
+                "attachment path '{path}': {}",
+                crystalline_core::AssetPathError::DisallowedExtension
+            )));
+        }
         if bytes.len() as u64 > crystalline_core::MAX_ATTACHMENT_BYTES {
             return Err(EngineError::Invalid(over_cap_error(
                 path,
@@ -894,8 +902,7 @@ pub(crate) fn refuse_extension_change(from: &str, to: &str) -> Result<()> {
 /// The row a moved file gets when its stored row still describes it: the
 /// same bytes at the new path, the mime read off the new name.
 fn moved_row(prior: AttachmentRow, to: &str) -> Result<AttachmentRow> {
-    let name = to.rsplit('/').next().unwrap_or(to);
-    let mime = crystalline_core::attachment_mime(name).ok_or_else(|| {
+    let mime = crystalline_core::asset_mime(to).ok_or_else(|| {
         EngineError::Invalid(format!(
             "attachment path '{to}': an attachment must carry an allowlisted file extension"
         ))

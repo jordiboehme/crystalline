@@ -122,6 +122,7 @@ const MAX_ASSET_ENTRY_BYTES: u64 = crystalline_core::MAX_ATTACHMENT_BYTES;
 // the tests and read by a user in the preview dialog.
 use crystalline_core::attachment::{
     ASSET_EXTENSION_REASON, ASSET_MARKDOWN_REASON, ASSET_PATH_REASON, ASSET_SIZE_REASON,
+    ASSET_SKILL_RESERVED_REASON,
 };
 /// Why a linked file is not written: the domain holds the same bytes at the
 /// attachment path it would take.
@@ -498,6 +499,7 @@ fn asset_name_verdict(path: &str) -> Option<Screened> {
                 ASSET_EXTENSION_REASON
             }
         }
+        Err(crystalline_core::AssetPathError::ReservedSkillFile) => ASSET_SKILL_RESERVED_REASON,
         Err(_) => ASSET_PATH_REASON,
     };
     let path = path.to_string();

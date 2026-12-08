@@ -11722,8 +11722,7 @@ pub struct WrittenAttachment {
 /// the extension and never from a caller, which is why this cannot be built
 /// before [`validate_attachment_path`] has accepted the path.
 pub(crate) fn attachment_row(path: &str, bytes: &[u8], modified: String) -> Result<AttachmentRow> {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let mime = crystalline_core::attachment_mime(name).ok_or_else(|| {
+    let mime = crystalline_core::asset_mime(path).ok_or_else(|| {
         EngineError::Invalid(format!(
             "attachment path '{path}': an attachment must carry an allowlisted file extension"
         ))

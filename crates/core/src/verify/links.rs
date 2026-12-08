@@ -483,7 +483,8 @@ fn check_file_links(
             if in_code(open)
                 || !is_relative(&path)
                 || path.contains('?')
-                || path.to_ascii_lowercase().ends_with(".md")
+                || (path.to_ascii_lowercase().ends_with(".md")
+                    && !crate::attachment::points_into_assets(&path))
                 || seen.contains(&path)
             {
                 continue;

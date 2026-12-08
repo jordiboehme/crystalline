@@ -214,7 +214,9 @@ fn threads_of(path: &str) -> Option<String> {
 
 /// Classify a path inside `reflections/`. A path under `assets/` (the folder
 /// matched with ASCII case folded) is never a reflection: an allowlisted file
-/// there is the Reflection's own file, anything else is `Other`. The pact's
+/// there is the Reflection's own file, anything else is `Other`. A
+/// Reflection's file is never markdown, so a `.md` path there is `Other` even
+/// where the domain's own `assets/` would take it (a skill folder). The pact's
 /// name is matched with
 /// ASCII case folded, as the folder is. The baseline prefix is read first,
 /// so a baseline of a page or of a threads file is a baseline. A threads
@@ -227,7 +229,8 @@ pub fn classify(path: &str) -> ReflectionFile {
     // Nothing under assets/ is a reflection: an allowlisted file is the
     // Reflection's own attachment, everything else there is nobody's.
     if let Some(canonical) = crate::canonical_asset_path(path) {
-        return if crate::validate_asset_path(&canonical).is_ok() {
+        let markdown = canonical.to_ascii_lowercase().ends_with(".md");
+        return if !markdown && crate::validate_asset_path(&canonical).is_ok() {
             ReflectionFile::Asset(canonical)
         } else {
             ReflectionFile::Other
@@ -587,6 +590,18 @@ mod tests {
             classify(".tmp-a.md"),
             ReflectionFile::Other,
             "a hidden temp file is nobody's page"
+        );
+    }
+
+    /// A Reflection's files are never markdown: a skill folder lives only
+    /// under the domain's own `assets/`.
+    #[test]
+    fn markdown_under_reflection_assets_is_never_a_file() {
+        assert_eq!(classify("assets/skills/n/a.md"), ReflectionFile::Other);
+        assert_eq!(classify("Assets/skills/n/A.MD"), ReflectionFile::Other);
+        assert_eq!(
+            classify("assets/skills/n/run.sh"),
+            ReflectionFile::Asset("assets/skills/n/run.sh".into())
         );
     }
 

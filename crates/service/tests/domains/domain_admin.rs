@@ -191,6 +191,68 @@ async fn domain_files_carries_attachments_of_both_kinds() {
     );
 }
 
+/// A skill's markdown file travels once, through its attachment row, and an
+/// import stores it as a file again, never as an engram.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_markdown_file_exports_once_and_imports_as_a_file() {
+    let _state = crate::support::ScratchStateDir::acquire();
+    let (tmp, engine) = engine().await;
+    const GUIDE: &str = "---\ntitle: looks like an engram\n---\n\n# Guide\n";
+    let refs = tmp.path().join("eng/assets/skills/n/references");
+    std::fs::create_dir_all(&refs).unwrap();
+    std::fs::write(refs.join("guide.md"), GUIDE).unwrap();
+    engine.sync(None).await.unwrap();
+
+    let files = engine.domain_files("eng").await.unwrap();
+    let entries = files
+        .iter()
+        .filter(|(p, _)| p == "assets/skills/n/references/guide.md")
+        .count();
+    assert_eq!(entries, 1, "one archive entry: {files:?}");
+
+    let dest = tempfile::tempdir().unwrap();
+    engine
+        .export_domain("eng", dest.path(), true, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dest.path().join("assets/skills/n/references/guide.md")).unwrap(),
+        GUIDE
+    );
+
+    engine.domain_add_virtual("scratch").await.unwrap();
+    engine
+        .import_domain("scratch", dest.path(), false, false)
+        .await
+        .unwrap();
+    let rows = engine.attachment_list("scratch").await.unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r.path == "assets/skills/n/references/guide.md")
+        .unwrap_or_else(|| panic!("no attachment row: {rows:?}"));
+    assert_eq!(row.mime, "text/markdown");
+    let imported = engine.domain_files("scratch").await.unwrap();
+    assert_eq!(
+        imported
+            .iter()
+            .filter(|(p, _)| p == "assets/skills/n/references/guide.md")
+            .count(),
+        1,
+        "{imported:?}"
+    );
+    let as_engram = engine
+        .read_engram(
+            &ReadParams {
+                identifier: "looks-like-an-engram".to_string(),
+                domain: Some("scratch".to_string()),
+                ..ReadParams::default()
+            },
+            &Scope::Unrestricted,
+        )
+        .await;
+    assert!(as_engram.is_err(), "no engram: {as_engram:?}");
+}
+
 /// `domain export` of a FILE domain copies the domain, it does not
 /// re-serialize the index: the emitted files carry their frontmatter, the
 /// MANIFEST comes along and the reserved names stay behind. The index rows of

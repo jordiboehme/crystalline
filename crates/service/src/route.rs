@@ -704,7 +704,10 @@ pub fn file_mime(path: &str) -> Option<&'static str> {
     };
     let (_, inner) = url.asset_ref()?;
     crystalline_core::validate_asset_path(inner).ok()?;
-    crystalline_core::attachment_mime(inner.rsplit('/').next().unwrap_or(inner))
+    // By the domain-relative path, so a skill's markdown file under the
+    // domain's own `assets/skills/<name>/` is a file and one under a
+    // Reflection's `assets/` is not.
+    crystalline_core::asset_mime(path)
 }
 
 /// Whether a server's refusal is the one a server without the `file`
