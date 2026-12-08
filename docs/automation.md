@@ -28,7 +28,7 @@ Every runner asks first. When nothing is due, it ends at once and starts no agen
 | `--runner LABEL` | `cli` | The label the lease and the run record show, for example `k8s` or `n8n`. |
 | `--no-share` | off | Keep the run's changes local instead of sharing them. |
 | `--dry-run` | off | `run` only: show the command it would start, take no lease and start no agent. |
-| `--force` | off | `run` only: run even while the loop backs off after failed runs. |
+| `--force` | off | `run` only: run even while the loop backs off after failed runs, or when nothing changed since the last run. |
 
 Exit codes, so a shell `if` reads naturally:
 
@@ -109,7 +109,7 @@ What an agent of the loops may do:
 - On the ctl route it reaches only the eight automation verbs: `automation_status`, `automation_prompt`, `automation_lease_take`, `automation_lease_renew`, `automation_lease_release`, `automation_run_record`, `automation_share` and `automation_runs`. `tool`, `file` and every other command are refused. The JSON API takes no agent token: a request with one is answered like a request without a sign-in.
 - Inside a run the server refuses, when the tool is called, the tools of the prompt's `disallowed_tools`, the `write_reflection` action `delete_asset` and every call with `overwrite: true`. Like every unattended session, it may not delete a Reflection page or a page pact, write pact text, move a page that has its own page pact or change a page's `freshness` or `follows` (see [What a headless run leaves for a person](#what-a-headless-run-leaves-for-a-person)).
 - A loop's work needs a live lease of that loop on that domain, and the call must name the domain. Evolve work is `write_engram`, `edit_engram`, `move_engram`, `split_engram`, `delete_engram` and `evolve_engrams`. Reflect work is `write_reflection`, `discuss` (every action, `list` included) and `reflect`. A read goes ahead within what the run may read. So an evolve run cannot call `discuss`, and a reflect run bound to its loop never writes a knowledge engram: every `crystalline reflect run` sends the loop header, and an agent with only the reflect loop is bound without it. A session bound to one loop is refused the other loop's work, whatever leases the agent holds. Only an agent with both loops that sends no loop header can write an engram during a reflect run, and only on a domain where it also holds the evolve lease; that write is noted in the evolve lease. When an engram write is refused, the reflect prompt says what to do: answer the feedback in a thread or settle it as kept, and name it in the summary.
-- A lease take by an agent is refused when nothing is due for its loop on that domain. `force` (`crystalline <loop> run --force`) lifts only the wait after failed runs, never this rule. An agent may try at most 30 lease takes in 10 minutes, refused tries included. The instance that answers keeps this count in memory, so it starts over after a restart or a takeover.
+- A lease take by an agent is refused when nothing is due for its loop on that domain. `force` (`crystalline <loop> run --force`) lifts the wait after failed runs and the rule that nothing changed since the last run, never this rule. An agent may try at most 30 lease takes in 10 minutes, refused tries included. The instance that answers keeps this count in memory, so it starts over after a restart or a takeover.
 - Every MCP tool call and every ctl command of an agent is logged at INFO with the agent's name, the tool or command, the domain and whether it was refused.
 - An agent token does not work with `crystalline connect`: `connect` asks the server's `status`, which an agent token is refused. A runner sets `CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN` instead (see [Local or remote](#local-or-remote)).
 
@@ -190,7 +190,9 @@ The prompt starts by calling the `skills` tool. Where the server does not serve 
 - A file only a person can add.
 - A pending rename question.
 
-A `done` run records each item that was due when it started and is still due when it ends, at its version at that moment. `status` leaves such an item out of what is due and counts it as "left for a person" instead, until the item changes: a new message in the thread, a new edit of the feedback, a new source change, new evidence for the finding. So an item no run can settle does not start a run every 5 minutes all day. A run that stopped at its cap, failed or expired leaves nothing for a person, so what it did not reach stays due.
+A `done` run records each item that was due when it started and is still due when it ends, at its version at that moment. `status` leaves such an item out of what is due and counts it as "left for a person" instead, until the item changes: a new message in the thread, a new edit of the feedback, a new source change, new evidence for the finding. So an item no run can settle does not start a run every 5 minutes all day. A run that stopped at its cap, failed or expired leaves nothing for a person, so what it did not reach stays due. Every run carries forward what earlier runs left while it does not change, so an item left long ago does not come back when its run is no longer among the 50 runs kept.
+
+A run also keeps the items that were due when it started. When the last run ended `done` and every item due now was due then, at the same version, nothing changed since that run. The loop is then not due: status says `nothing changed since the last run` in `reason`, the counts still show what waits, and the webhook does not send. A new item or a change to an item makes the loop due again. A run that failed, stopped at its cap or expired does not count, so its work is tried again. `crystalline <loop> run --force` starts a run anyway. An agent of the loops takes no lease while nothing changed, unless it passes `force`. With `"counts": false` the status does not work this out.
 
 ## Sharing as a pull request
 
@@ -216,7 +218,7 @@ The lease token is a bearer secret. Whoever holds it can renew, share and record
 
 A run record keeps when the run started and ended, the runner label, the account or the agent, the outcome (`done`, `stopped_at_cap`, `failed`, `nothing_due` or `expired`), the items done, the items left for a person, the judgment findings waiting (evolve), a summary of at most 2 KiB and the pull request. The last 50 runs per domain and loop are kept in the index, so a full reindex that rebuilds the index loses them.
 
-After a failed run the loop backs off on that domain: status says `backing off after N failed runs` and is not due, and the webhook waits too, until 5 minutes after the last failure, doubled for each further failed run in a row and at most 6 hours. A run that did not fail ends the wait; an `expired` run neither counts nor ends it. `crystalline <loop> run --force` starts a run anyway.
+After a failed run the loop backs off on that domain: status says `backing off after N failed runs` and is not due, and the webhook waits too, until 5 minutes after the last failure, doubled for each further failed run in a row and at most 6 hours. A run that did not fail ends the wait; an `expired` run neither counts nor ends it. `crystalline <loop> run --force` starts a run anyway, also when nothing changed since the last run.
 
 A stop signal (SIGTERM or Ctrl-C) stops the agent, records the run as failed and releases the lease. All of it ends within about 25 seconds, so a Kubernetes pod with the default grace period of 30 seconds records its run. A run that cannot record leaves a lease that goes stale by itself within 5 minutes.
 
