@@ -296,9 +296,13 @@ pub fn normalize_account_name(name: &str) -> Result<String> {
 }
 
 /// [`normalize_account_name`] for a name that is about to become an ACCOUNT,
-/// which is where one name is reserved: [`crate::OWNER_IDENTITY_NAME`],
+/// which is where names are reserved: [`crate::OWNER_IDENTITY_NAME`],
 /// the key the machine owner's own private drafts are written under in every
-/// domain that reviews changes.
+/// domain that reviews changes, [`CREATED_BY_CLI`], the creator an agent made
+/// on the command line names (such an agent goes by this machine's
+/// provisioning decision, so an account under that name would hand its own
+/// agents the machine's decision), and every name starting with
+/// [`crate::scope::AGENT_KEY_PREFIX`].
 ///
 /// An account keyed on it would act inside those drafts - read them, edit them,
 /// share them, fold them - in every reviewing domain at once, and the machine
@@ -321,6 +325,15 @@ pub fn normalize_new_account_name(name: &str) -> Result<String> {
                 "'{}' is the name this machine's own work is filed under, so it is not a login \
                  anybody can hold: pick another name for this account",
                 crate::scope::OWNER_IDENTITY_NAME
+            ),
+        ));
+    }
+    if folded == CREATED_BY_CLI {
+        return Err(refuse(
+            RefusalKind::InvalidName,
+            format!(
+                "'{CREATED_BY_CLI}' is how an agent made on this machine's command line names \
+                 its creator, so it is not a name anybody can hold: pick another name"
             ),
         ));
     }
@@ -6461,22 +6474,36 @@ impl AuthStore {
             }
             // The provisioning decisions move the same way, also before the
             // early return: a shared domain keeps nothing else here. The
-            // renamed row wins over a stale one under `new`.
-            self.db
-                .execute(
-                    "DELETE FROM account_provision WHERE domain = ?2 AND account IN \
-                     (SELECT account FROM account_provision WHERE domain = ?1)",
-                    names.clone(),
+            // renamed row wins over a stale one under `new`. Both statements
+            // need an ephemeral table in the embedded engine (a subquery, an
+            // update of a key column), which Windows now and then refuses, so
+            // a domain with no decision rows (the common rename) runs neither.
+            let has_decisions = self
+                .db
+                .query_first(
+                    "SELECT 1 FROM account_provision WHERE domain = ?1 LIMIT 1",
+                    vec![Value::Text(old.clone())],
                 )
                 .await
-                .with_context(context)?;
-            self.db
-                .execute(
-                    "UPDATE account_provision SET domain = ?2 WHERE domain = ?1",
-                    names.clone(),
-                )
-                .await
-                .with_context(context)?;
+                .with_context(context)?
+                .is_some();
+            if has_decisions {
+                self.db
+                    .execute(
+                        "DELETE FROM account_provision WHERE domain = ?2 AND account IN \
+                         (SELECT account FROM account_provision WHERE domain = ?1)",
+                        names.clone(),
+                    )
+                    .await
+                    .with_context(context)?;
+                self.db
+                    .execute(
+                        "UPDATE account_provision SET domain = ?2 WHERE domain = ?1",
+                        names.clone(),
+                    )
+                    .await
+                    .with_context(context)?;
+            }
             let mut old_has_records = false;
             for sql in [
                 "SELECT 1 FROM domain_acl WHERE domain = ?1",

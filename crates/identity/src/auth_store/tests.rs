@@ -1479,6 +1479,41 @@ fn normalize_account_name_trims_folds_and_rejects_empty() {
     assert!(normalize_new_account_name("Owner").is_err());
 }
 
+/// `cli` is what an agent made by the command line names as its creator, and
+/// such an agent goes by this machine's provisioning decision. An account
+/// under that name would make its own agents go by the machine's decision
+/// too, so no account or agent may take it, in any letter case.
+#[tokio::test]
+async fn the_command_line_creator_mark_is_not_a_name_anybody_can_take() {
+    assert!(normalize_new_account_name(CREATED_BY_CLI).is_err());
+    assert!(normalize_new_account_name(" CLI ").is_err());
+    // A lookup still folds it like any other name.
+    assert_eq!(normalize_account_name("Cli").unwrap(), CREATED_BY_CLI);
+    let (store, _guard) = test_store().await;
+    let refused = store
+        .add_user("Cli", "Cli", None, Role::Admin, "pw")
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("'cli'"),
+        "the refusal names the reserved name: {refused:#}"
+    );
+    assert!(store.add_first_admin("cli", "Cli", "pw").await.is_err());
+    assert!(
+        store
+            .ensure_user_created("cli", Role::Editor, 10)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .add_agent("cli", None, AgentLoops::Both, "ada", "", 86_400)
+            .await
+            .is_err()
+    );
+    assert!(store.user("cli").await.unwrap().is_none());
+}
+
 #[tokio::test]
 async fn duplicate_add_errors() {
     let (store, _guard) = test_store().await;
@@ -2432,6 +2467,33 @@ async fn rename_moves_account_provision_of_a_shared_domain_with_no_other_records
     assert_eq!(
         store.account_provisions("carol").await.unwrap(),
         vec![("port".to_string(), Provision::all())]
+    );
+}
+
+/// A rename of a domain nobody decided on runs no decision statement and
+/// leaves every other decision as it was, a row under the new name included.
+#[tokio::test]
+async fn rename_of_a_domain_with_no_decisions_leaves_the_other_rows_alone() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    let decision = Provision::Only(skill_keys(&["skills/a"]));
+    store
+        .set_account_provision("ada", "port", &decision)
+        .await
+        .unwrap();
+    store
+        .set_account_provision("ada", "dock", &Provision::Deny)
+        .await
+        .unwrap();
+    store.rename_domain("harbor", "port").await.unwrap();
+    let mut rows = store.account_provisions("ada").await.unwrap();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        rows,
+        vec![
+            ("dock".to_string(), Provision::Deny),
+            ("port".to_string(), decision),
+        ]
     );
 }
 
