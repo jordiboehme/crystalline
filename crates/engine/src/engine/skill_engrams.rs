@@ -999,7 +999,11 @@ impl Engine {
     ///
     /// The skill is looked up by its name in the index (a filter-only search
     /// on the `name` key, this view's own drafts folded in), so an upload
-    /// reads one engram, not every skill engram of the domain.
+    /// reads one engram, not every skill engram of the domain. `$contains`
+    /// on a key with one value matches that value exactly, as `$eq` does,
+    /// and reads the indexed side table: skills whose names only contain
+    /// the name (`test-1` for `test`) are no hits, so the page of ten holds
+    /// only engrams of exactly this name.
     pub(crate) async fn skill_file_hint(
         &self,
         view: &DomainView<'_>,

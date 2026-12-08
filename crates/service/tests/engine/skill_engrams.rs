@@ -2778,3 +2778,27 @@ async fn a_new_skill_created_during_a_delete_cascade_keeps_its_file() {
     assert!(dir.join("assets/skills/n/new.sh").exists());
     assert_eq!(listed(&engine, "eng").await, ["assets/skills/n/new.sh"]);
 }
+
+/// The upload's hint finds its skill by the exact name: a dozen skills whose
+/// names contain it (and fill the search's page) do not push it out.
+#[tokio::test]
+async fn an_upload_hint_finds_its_skill_among_many_names_that_contain_it() {
+    let (_tmp, engine, _dir, _scratch) = fixture().await;
+    for n in 1..=12 {
+        engine
+            .write_engram(&full(&format!("Test {n}"), &format!("test-{n}")))
+            .await
+            .unwrap();
+    }
+    engine.write_engram(&full("Test", "test")).await.unwrap();
+    let receipt = engine
+        .upload_attachment(
+            &upload("assets/skills/test/run.sh", "echo hi\n", false),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap();
+    let hint = receipt["skill_hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("skill `test`"), "{receipt}");
+}
