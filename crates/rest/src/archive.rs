@@ -1359,9 +1359,11 @@ async fn run_archive(
                 })?;
                 let mut findings = findings;
                 // A skill engram whose name the domain already uses lands,
-                // and the clash is noted in verify's words.
+                // and the clash is reported as verify reports it: an error.
+                // It is added after the entry was let through, so it does
+                // not withhold it.
                 if let Some(clash) = row["skill_clash"].as_str() {
-                    findings.push(super::engrams::ValidateFinding::warning("K006", clash));
+                    findings.push(super::engrams::ValidateFinding::error("K006", clash));
                 }
                 entries.push(ArchiveEntryReport {
                     path,

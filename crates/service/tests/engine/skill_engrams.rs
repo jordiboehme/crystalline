@@ -2543,3 +2543,63 @@ async fn draft_text(engine: &Engine, scope: &Scope) -> String {
         .unwrap();
     read.to_string()
 }
+
+// --- fix round ---------------------------------------------------------------
+
+/// An import takes the domain's skill name lock, as a create does: a create
+/// of `shared` held after its check makes the import wait, and the import
+/// then finds the name taken and notes the clash. Without the lock both
+/// would land with no note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_import_and_a_create_of_one_name_at_once_note_the_clash() {
+    let (_tmp, engine, _dir, _scratch) = fixture().await;
+    let (entered, release) = engine.hold_next_skill_check_until();
+    let create = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.write_engram(&full("First", "shared")).await }
+    });
+    entered.notified().await;
+    let import = tokio::spawn({
+        let engine = engine.clone();
+        async move {
+            let files = vec![(
+                "agent-skills/imported.md".to_string(),
+                skill_text(
+                    "imported",
+                    "name: shared\ndescription: Imported.\nversion: 1.0.0\n",
+                ),
+            )];
+            engine
+                .import_domain_files("eng", &files, false, false)
+                .await
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!import.is_finished(), "the import waits for the lock");
+    release.notify_one();
+    create.await.unwrap().unwrap();
+    let outcome = import.await.unwrap().unwrap();
+    let clash = outcome["files"][0]["skill_clash"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(clash.contains("shared"), "{outcome}");
+}
+
+/// A restore over a skill engram that stands at the path is an edit with no
+/// folder move: a text whose name is not a valid skill name lands as sent,
+/// the files stay in the folder of the name the engram had, and the
+/// receipt notes K002.
+#[tokio::test]
+async fn a_restore_with_an_invalid_name_lands_and_keeps_the_files() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    skill_with_files(&engine, "N", "n").await;
+    let older = skill_text("n", "name: Not_Valid\ndescription: N.\nversion: 1.0.0\n");
+    let receipt = engine
+        .restore_engram("eng", "agent-skills/n.md", &older, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(read_file(&dir, "agent-skills/n.md"), older);
+    let findings = receipt["skill_findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| f["code"] == "K002"), "{receipt}");
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+}

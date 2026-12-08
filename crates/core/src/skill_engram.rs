@@ -151,6 +151,26 @@ impl SkillFolder {
         matches!(self, SkillFolder::One(folder) if path.starts_with(folder.as_str()))
     }
 
+    /// Whether the file `path` counts toward the skill limits: it lies in
+    /// the skill's folder, or, in a clash, in any spelling of it (none is
+    /// the skill's, so all of them count). Serving, the upload limit, a
+    /// rename and verify's `K005` all count by this one rule.
+    pub fn counts(&self, path: &str) -> bool {
+        match self {
+            SkillFolder::Empty => false,
+            SkillFolder::One(_) => self.holds(path),
+            SkillFolder::Clash(_) => true,
+        }
+    }
+
+    /// The folder this names, when there is one.
+    pub fn folder(&self) -> Option<&str> {
+        match self {
+            SkillFolder::One(folder) => Some(folder),
+            _ => None,
+        }
+    }
+
     /// The sentence for a clash: the folders, each in backticks.
     pub fn clash_text(&self) -> Option<String> {
         match self {

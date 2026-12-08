@@ -301,7 +301,10 @@ impl Engine {
         }
 
         // A skill engram whose name the domain already uses is imported
-        // and noted, in verify's K006 words.
+        // and noted, in verify's K006 words. The domain's skill name lock
+        // is held from that read until the import is done, so a create of
+        // one of its names waits or is seen.
+        let _skill_names_guard = self.skill_name_guard(domain).await;
         let mut skill_names = self.import_skill_names(domain).await;
         let mut note_skill = |rel: &str, text: &str, warnings: &mut Vec<String>| {
             let clash = super::skill_engrams::note_imported_skill(&mut skill_names, rel, text);
@@ -447,7 +450,10 @@ impl Engine {
         drop(store);
         // The skill names the domain holds, so an imported skill engram whose
         // name is taken is noted the way verify's K006 notes it. Only noted:
-        // an import restores what an archive holds.
+        // an import restores what an archive holds. The domain's skill name
+        // lock is held from that read until the import is done, so a create
+        // of one of its names waits or is seen.
+        let _skill_names_guard = self.skill_name_guard(domain).await;
         let mut skill_names = self.import_skill_names(domain).await;
 
         // The snapshot is taken once, before the loop, and then kept live as the

@@ -1326,3 +1326,87 @@ async fn a_skill_folder_in_two_letter_cases_serves_one_spelling_or_none() {
         "{refused}"
     );
 }
+
+/// Serving, the upload limit and K005 count one folder of a skill: with an
+/// exact spelling, the other spelling's files count in none of them, so a
+/// skill can take 512 files in `foo/` beside files in `Foo/`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_limits_count_the_folder_serving_reads() {
+    let (_tmp, engine) = build(&[], ENG_AND_OPS, true).await;
+    let mut files: Vec<String> = (0..511)
+        .map(|i| format!("assets/skills/foo/f{i}.txt"))
+        .collect();
+    files.push("assets/skills/Foo/other.txt".to_string());
+    let refs: Vec<&str> = files.iter().map(String::as_str).collect();
+    virtual_skill(&engine, "foo", &refs).await;
+    let upload = |path: &str| crystalline_service::params::WriteParams {
+        path: Some(path.to_string()),
+        base64: None,
+        domain: "notes".to_string(),
+        title: String::new(),
+        content: Some("x".to_string()),
+        folder: None,
+        engram_type: None,
+        tags: Vec::new(),
+        status: None,
+        metadata: None,
+        overwrite: false,
+        share_link: None,
+        model: None,
+        expected_checksum: None,
+    };
+    engine
+        .upload_attachment(
+            &upload("assets/skills/foo/last.txt"),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap();
+    let refused = engine
+        .upload_attachment(
+            &upload("assets/skills/foo/over.txt"),
+            &Scope::Unrestricted,
+            None,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("512 files"), "{refused}");
+}
+
+/// A delete of a skill whose files lie in its exact folder and in another
+/// spelling removes the exact folder's files and names each of the other
+/// spelling's files in `skill_files_left`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delete_names_the_other_spelling_as_left() {
+    let (_tmp, engine) = build(&[], ENG_AND_OPS, true).await;
+    virtual_skill(
+        &engine,
+        "foo",
+        &["assets/skills/foo/run.sh", "assets/skills/Foo/run.sh"],
+    )
+    .await;
+    let receipt = engine
+        .delete_engram(&crystalline_service::params::DeleteParams {
+            identifier: "agent-skills/foo".to_string(),
+            domain: "notes".to_string(),
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    let left: Vec<&str> = receipt["skill_files_left"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["path"].as_str())
+        .collect();
+    assert_eq!(left, ["assets/skills/Foo/run.sh"], "{receipt}");
+    let deleted: Vec<&str> = receipt["skill_files_deleted"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["path"].as_str())
+        .collect();
+    assert_eq!(deleted, ["assets/skills/foo/run.sh"], "{receipt}");
+}

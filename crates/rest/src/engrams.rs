@@ -1824,12 +1824,13 @@ pub(super) fn findings_of(issues: Vec<crystalline_core::verify::Issue>) -> Vec<V
 }
 
 impl ValidateFinding {
-    /// A warning of `rule` with no line and no fix: a note a surface adds
-    /// beside the verify pass, such as an import's skill name clash.
-    pub(super) fn warning(rule: &str, message: &str) -> ValidateFinding {
+    /// An error of `rule` with no line and no fix: a finding a surface adds
+    /// beside the verify pass, such as an import's skill name clash (verify's
+    /// K006 is an error too).
+    pub(super) fn error(rule: &str, message: &str) -> ValidateFinding {
         ValidateFinding {
             rule: rule.to_string(),
-            severity: "warning".to_string(),
+            severity: "error".to_string(),
             message: message.to_string(),
             line: None,
             fix: None,

@@ -31,7 +31,7 @@
 //! while another skill engram still has the name. A move inside a domain
 //! leaves them alone: the folder follows the name, not the path.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crystalline_core::provision::skill_folders;
 use crystalline_core::served_skill::{
@@ -64,7 +64,11 @@ pub(crate) enum SkillRules {
     /// when nothing stands at the path and an edit when something does,
     /// but the text lands as sent. No `1.0.0` fill and no link rewrite,
     /// since the room goes on with its own text, and a rename leaves the
-    /// files where they are, as a room's save does.
+    /// files where they are, as a room's save does. A restore over a skill
+    /// engram that stands at the path is an edit with no folder move: a
+    /// name it brings back that is not a valid skill name is not refused
+    /// (a restore brings back what was there), the files stay in the folder
+    /// of the name the engram had, and the receipt notes `K002`.
     Restore,
 }
 
@@ -445,7 +449,10 @@ impl Engine {
     /// live composes into a room while it holds this lock, so nothing that
     /// runs under a room's state takes it: a room's save meets only the
     /// room rules, and a room's restore checks the skill rules without it
-    /// (a race there is a skill name that verify's K006 reports). The lock is
+    /// (a race there is a skill name that verify's K006 reports). A write
+    /// that lands live in a room checks under this lock, but its text lands
+    /// later, through the room's save, which does not take it; a clash in
+    /// that window is reported by K006. The lock is
     /// not reentrant, so nothing that holds it writes a skill file as
     /// [`FileOf::One`]: the folder a rename moves goes as
     /// [`FileOf::WholeSkill`], which takes no lock.
@@ -843,18 +850,24 @@ impl Engine {
         }
         facts.names = self.skill_names_besides(view, rel, scope).await?;
         let rows = view.attachments().await?;
-        for row in &rows {
-            if let Some(name) = skill_name_of_asset(&row.path) {
-                let held = facts.held.entry(name).or_default();
+        let names: BTreeSet<String> = rows
+            .iter()
+            .filter_map(|row| skill_name_of_asset(&row.path))
+            .collect();
+        // A skill holds the files of the folder serving reads (every
+        // spelling in a clash), counted as the upload limit counts them.
+        for name in names {
+            let folder = skill_folder_spelling(&name, rows.iter().map(|row| row.path.as_str()));
+            for row in rows.iter().filter(|row| {
+                skill_name_of_asset(&row.path).as_deref() == Some(name.as_str())
+                    && folder.counts(&row.path)
+            }) {
+                let held = facts.held.entry(name.clone()).or_default();
                 held.0 += 1;
                 held.1 += row.size;
             }
-        }
-        for name in facts.held.keys() {
-            if let Some(clash) =
-                skill_folder_spelling(name, rows.iter().map(|row| row.path.as_str())).clash_text()
-            {
-                facts.clashes.insert(name.clone(), clash);
+            if let Some(clash) = folder.clash_text() {
+                facts.clashes.insert(name, clash);
             }
         }
         facts.linked = self.skill_folder_linkers(view, rel).await?;
@@ -907,8 +920,24 @@ impl Engine {
         let mut files = 1usize;
         let mut bytes = new_len;
         let mut replaced = None;
-        for row in view.attachments().await? {
-            if skill_name_of_asset(&row.path).as_ref() != Some(&name) {
+        let rows = view.attachments().await?;
+        // The files of the folder `path` lies in count, as serving and
+        // verify's K005 count: the skill's own spelling of the folder (or
+        // every spelling in a clash), and for a write into another
+        // spelling, that spelling alone.
+        let folder = skill_folder_spelling(
+            &name,
+            rows.iter().map(|row| row.path.as_str()).chain([path]),
+        );
+        let own = |row_path: &str| {
+            if folder.counts(path) {
+                folder.counts(row_path)
+            } else {
+                same_spelling(row_path, path)
+            }
+        };
+        for row in rows {
+            if skill_name_of_asset(&row.path).as_ref() != Some(&name) || !own(&row.path) {
                 continue;
             }
             if row.path == path {
@@ -996,6 +1025,21 @@ impl Engine {
         facts.keys_in = SkillKeysIn::Metadata;
         facts.prepare(before, text, SkillRules::Write)
     }
+}
+
+/// The skill folder an asset path lies in, spelled as the path spells it
+/// (`assets/skills/Foo/` for `assets/skills/Foo/run.sh`); the whole path for
+/// one outside a skill folder.
+fn spelling_of(path: &str) -> &str {
+    match crystalline_core::skill_engram::skill_file_of_asset(path) {
+        Some((_, below)) => &path[..path.len() - below.len()],
+        None => path,
+    }
+}
+
+/// Whether two asset paths lie in one spelling of one skill folder.
+fn same_spelling(a: &str, b: &str) -> bool {
+    spelling_of(a) == spelling_of(b)
 }
 
 /// The folder skills a blocking read of `domain`'s skills roots found, or
@@ -1182,6 +1226,16 @@ impl Engine {
                 continue;
             }
             if !folder.holds(&row.path) {
+                // Another spelling of the folder is not the skill's: it is
+                // left, and named, for a person to sort out.
+                let exact = folder.folder().unwrap_or_default().to_string();
+                let other = spelling_of(&row.path).to_string();
+                files.left.push((
+                    row.path,
+                    format!(
+                        "it lies in `{other}`, which differs from the skill's folder `{exact}` only in letter case"
+                    ),
+                ));
                 continue;
             }
             match self
