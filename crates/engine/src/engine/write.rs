@@ -1820,6 +1820,7 @@ impl Engine {
             content,
             change_label(scope),
             close_rooms,
+            scope,
         )
         .await
     }
@@ -1851,7 +1852,14 @@ impl Engine {
     /// keeps - and no scope to derive one from. A request reaches it through
     /// the verb above, with the view its scope routed to; both write exactly
     /// what they always wrote. `actor` is the label the change events carry:
-    /// the verb's account, and nobody for a room.
+    /// the verb's account, and nobody for a room. `scope` decides which
+    /// folder skills a restored skill engram's name is checked against.
+    ///
+    /// A restored skill engram meets the skill rules
+    /// ([`SkillRules::Restore`]): with nothing at the path it is a create
+    /// (a name, a description, a free name and a sound version), with a text
+    /// there it is an edit of that text. Its text lands as sent.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn restore_engram_in_view(
         &self,
         view: &DomainView<'_>,
@@ -1860,6 +1868,7 @@ impl Engine {
         content: &str,
         actor: Option<String>,
         close_rooms: bool,
+        scope: &crate::scope::Scope,
     ) -> Result<Value> {
         if self.read_only {
             return Err(EngineError::ReadOnly);
@@ -1889,6 +1898,28 @@ impl Engine {
             ReflectionMode::declared(self.reflection_switch(domain)),
         )?;
         let (domain_id, source) = self.domain_source(domain).await?;
+        let skill_restore = if is_skill_text(content) {
+            let before = match view.own_text_at_path(domain_id, path).await {
+                Err(EngineError::Io { source, .. })
+                    if source.kind() == std::io::ErrorKind::InvalidData =>
+                {
+                    None
+                }
+                other => other?,
+            };
+            let prepared = self
+                .skill_write_facts(view, path, scope, SkillRules::Write)
+                .await?
+                .prepare(before.as_deref(), content.to_string(), SkillRules::Restore)?;
+            Some((before, prepared))
+        } else {
+            None
+        };
+        let note = |receipt: &mut Value| {
+            if let Some((before, prepared)) = &skill_restore {
+                note_skill_write(receipt, before.as_deref(), content, prepared);
+            }
+        };
         // The third place a restore can land: in review mode the recovered
         // document is this actor's draft of the path, never a file written
         // back into what the team reviewed.
@@ -1909,6 +1940,7 @@ impl Engine {
                 "draft": true,
             });
             note_unmirrored(&mut receipt, warning);
+            note(&mut receipt);
             return Ok(receipt);
         }
         let switch_before = is_manifest_path(path).then(|| self.reflection_switch(domain));
@@ -2000,12 +2032,14 @@ impl Engine {
         let (_, title) = engram_names(content, &permalink);
         self.bind_references_to(domain, &permalink, &title).await;
         self.nudge_embed();
-        Ok(json!({
+        let mut receipt = json!({
             "domain": domain,
             "permalink": permalink,
             "path": path,
             "checksum": sha256_hex(content.as_bytes()),
-        }))
+        });
+        note(&mut receipt);
+        Ok(receipt)
     }
 
     /// The teaching sentence for a write that named a draft this caller holds

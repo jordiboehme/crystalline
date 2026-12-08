@@ -1189,3 +1189,36 @@ async fn the_decision_runs_before_two_engrams_of_one_name_are_weighed() {
         x.origin
     );
 }
+
+/// An import into a virtual domain lands a second skill engram of a name the
+/// batch already took, and notes the clash in verify's K006 words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_into_a_virtual_domain_notes_a_skill_name_clash() {
+    let (tmp, engine) = build(&[], ENG_AND_OPS, true).await;
+    let src = tmp.path().join("export");
+    std::fs::create_dir_all(src.join("agent-skills")).unwrap();
+    for (file, permalink) in [
+        ("tide.md", "agent-skills/tide"),
+        ("ebb.md", "agent-skills/ebb"),
+    ] {
+        std::fs::write(
+            src.join("agent-skills").join(file),
+            skill_engram_md("tide", permalink),
+        )
+        .unwrap();
+    }
+    let outcome = engine
+        .import_domain("notes", &src, false, false)
+        .await
+        .unwrap();
+    let clashes: Vec<&str> = outcome["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["skill_clash"].as_str())
+        .collect();
+    assert_eq!(clashes.len(), 1, "{outcome}");
+    assert!(clashes[0].contains("skill name `tide`"), "{outcome}");
+    let warnings = outcome["warnings"].to_string();
+    assert!(warnings.contains("K006"), "{outcome}");
+}

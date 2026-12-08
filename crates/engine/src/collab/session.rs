@@ -3616,6 +3616,7 @@ impl CollabSession {
                                 file,
                                 None,
                                 false,
+                                &crate::scope::Scope::Unrestricted,
                             )
                             .await
                     }

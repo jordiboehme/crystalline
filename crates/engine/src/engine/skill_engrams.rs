@@ -10,7 +10,10 @@
 //! renames a skill that holds files onto a folder that already holds files
 //! (unless the engram already links into that folder: its own files,
 //! stranded there by a room save) or onto a name that is not a valid skill
-//! name. A new skill (a write, or an edit that makes an engram `type:
+//! name, and when it renames a skill whose folder another skill engram
+//! links into (the move would break those links; the refusal names the
+//! engram). A refusal names no path for a writer inside somebody else's
+//! draft. A new skill (a write, or an edit that makes an engram `type:
 //! skill`) is refused without a `name` or a `description`, as the Agent
 //! Skills rules ask, and gets `1.0.0` when it has no version. An edit of an
 //! existing skill is never refused over a missing key: it goes to the
@@ -56,6 +59,24 @@ pub(crate) enum SkillRules {
     /// refusal and the receipt notes. Text the engine changed would not
     /// flow back into the room's document.
     Room,
+    /// A restore of a deleted engram's text (a room keeps its text after
+    /// the file went): every refusal [`SkillRules::Write`] makes, a create
+    /// when nothing stands at the path and an edit when something does,
+    /// but the text lands as sent. No `1.0.0` fill and no link rewrite,
+    /// since the room goes on with its own text, and a rename leaves the
+    /// files where they are, as a room's save does.
+    Restore,
+}
+
+/// Where a new skill's `name` and `description` are written, for the
+/// refusal that misses them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum SkillKeysIn {
+    /// A `write_engram`: plain keys in its `metadata` parameter.
+    Metadata,
+    /// An edit, a save or a restore: keys in the text's frontmatter.
+    #[default]
+    Frontmatter,
 }
 
 /// What a skill write does to its text before it lands.
@@ -102,6 +123,13 @@ pub(crate) struct SkillWriteFacts {
     /// The skill folders another skill engram links into: name -> where
     /// that engram lives. Its files are that engram's, whatever its name.
     linked: BTreeMap<String, String>,
+    /// Whether the writer works inside somebody else's draft (a join): a
+    /// refusal then names no path, since the path can be one only the
+    /// owner's draft holds.
+    joined: bool,
+    /// Where the refusal for a new skill without a name or a description
+    /// tells the writer to put them.
+    pub(crate) keys_in: SkillKeysIn,
 }
 
 /// The refusal for a skill engram that would land in `folder`, a folder the
@@ -152,6 +180,14 @@ impl SkillWriteFacts {
                 ..PreparedSkillWrite::untouched(text)
             });
         }
+        // Where a refusal says a skill lives: nowhere under a join.
+        let at = |path: &str| {
+            if self.joined {
+                String::new()
+            } else {
+                format!(" by {path}")
+            }
+        };
         let create = before.is_none();
         // A new skill needs a name and a description, as the Agent Skills
         // rules ask. An edit of a skill that has neither (one from before
@@ -163,8 +199,12 @@ impl SkillWriteFacts {
                 .map(|f| f.message)
                 .collect();
             if !missing.is_empty() {
+                let fix = match self.keys_in {
+                    SkillKeysIn::Metadata => "pass them as plain keys in metadata",
+                    SkillKeysIn::Frontmatter => "add them as keys to the frontmatter",
+                };
                 return Err(EngineError::Invalid(format!(
-                    "{}; pass them as plain keys in metadata, or write the engram with another type",
+                    "{}; {fix}, or write the engram with another type",
                     missing.join("; ")
                 )));
             }
@@ -173,11 +213,12 @@ impl SkillWriteFacts {
         // through a merge with a clash still edits.
         if let Some(name) = new_name
             && (create || old_name != Some(name))
-            && let Some(at) = self.names.get(name)
+            && let Some(holder) = self.names.get(name)
         {
             return Err(EngineError::Conflict(format!(
-                "skill name `{name}` is already used in domain `{}` by {at}; pick another name",
-                self.domain
+                "skill name `{name}` is already used in domain `{}`{}; pick another name",
+                self.domain,
+                at(holder)
             )));
         }
         // A version is checked when the write sets it: an old malformed one
@@ -198,13 +239,39 @@ impl SkillWriteFacts {
         if let Some(name) = new_name
             && (create || renamed.is_some())
             && self.held.contains_key(name)
-            && let Some(at) = self.linked.get(name)
+            && let Some(linker) = self.linked.get(name)
         {
-            return Err(EngineError::Conflict(format!(
-                "assets/skills/{name}/ holds the files of skill engram {at}, which links into it; pick another name"
-            )));
+            return Err(EngineError::Conflict(match self.joined {
+                false => format!(
+                    "assets/skills/{name}/ holds the files of skill engram {linker}, which links into it; pick another name"
+                ),
+                true => format!(
+                    "assets/skills/{name}/ holds the files of another skill engram, which links into it; pick another name"
+                ),
+            }));
+        }
+        // A rename moves the whole folder, so it would break the links
+        // another skill engram has into it. Refused while one does.
+        if let Some((old, _)) = &renamed
+            && rules == SkillRules::Write
+            && self.held.contains_key(old.as_str())
+            && let Some(linker) = self.linked.get(old.as_str())
+        {
+            return Err(EngineError::Conflict(match self.joined {
+                false => format!(
+                    "skill `{old}` cannot be renamed while skill engram {linker} links into assets/skills/{old}/: the rename would move the files it links; change that link first"
+                ),
+                true => format!(
+                    "skill `{old}` cannot be renamed while another skill engram links into assets/skills/{old}/: the rename would move the files it links"
+                ),
+            }));
         }
         let mut prepared = PreparedSkillWrite::untouched(text);
+        if rules == SkillRules::Restore {
+            // Every refusal ran; the text lands as the room holds it.
+            prepared.unmoved_rename = renamed.map(|(old, _)| old);
+            return Ok(prepared);
+        }
         if let Some((old, new)) = &renamed {
             // The folder a rename moves the files into is named after the
             // skill, so a name that is not a skill name has no folder.
@@ -302,6 +369,38 @@ pub(crate) fn note_skill_write(
         });
     } else if let Some(old) = &prepared.unmoved_rename {
         receipt["skill_notice"] = json!(unmoved_rename_notice(old));
+    }
+}
+
+/// The K006 note for a skill engram an import lands at `path` with `text`,
+/// when another skill of the domain already has its name; `names` (name ->
+/// where it lives, as [`Engine::skill_names_besides`] gives it) then claims
+/// the name for the rest of the batch. `None` for a text that is not a
+/// named skill engram, or one whose name is free. An overwrite at a path
+/// lets go of the name that path held before.
+pub(crate) fn note_imported_skill(
+    names: &mut BTreeMap<String, String>,
+    path: &str,
+    text: &str,
+) -> Option<String> {
+    names.retain(|_, at| at != path);
+    let skill = SkillEngram::from_source(path, text)?;
+    let name = present(skill.name.as_ref())?;
+    match names.get(name) {
+        Some(at) => {
+            let at = if at.ends_with(".md") {
+                format!("`{at}`")
+            } else {
+                at.clone()
+            };
+            Some(format!(
+                "skill name `{name}` is already used by {at} in this domain: a domain serves each skill name once; rename one of the two skills"
+            ))
+        }
+        None => {
+            names.insert(name.to_string(), path.to_string());
+            None
+        }
     }
 }
 
@@ -647,6 +746,25 @@ impl Engine {
         Ok(names)
     }
 
+    /// The skill names `domain` holds as everybody reads it (its skill
+    /// engrams and its folder skills), for an import to note a clash
+    /// against. Empty when they cannot be read: the import only notes.
+    pub(crate) async fn import_skill_names(&self, domain: &str) -> BTreeMap<String, String> {
+        let scope = Scope::Unrestricted;
+        let names = async {
+            let hidden = self.hidden_for(&scope).await?;
+            let view = DomainView::for_read(self, domain, &hidden, &scope)?;
+            self.skill_names_besides(&view, "", &scope).await
+        };
+        match names.await {
+            Ok(names) => names,
+            Err(e) => {
+                tracing::warn!(domain, "reading the skill names for an import failed: {e}");
+                BTreeMap::new()
+            }
+        }
+    }
+
     /// The facts the `rules` check a skill write of `rel` against, read
     /// through the writer's `view`. A room's save needs the provisioned
     /// folder alone.
@@ -662,6 +780,7 @@ impl Engine {
             domain: domain.clone(),
             rel: rel.to_string(),
             provisioned: self.provisioned_folder_of(&domain, rel),
+            joined: view.joined().is_some(),
             ..SkillWriteFacts::default()
         };
         if rules == SkillRules::Room {
@@ -780,9 +899,11 @@ impl Engine {
         text: String,
         scope: &Scope,
     ) -> Result<PreparedSkillWrite> {
-        self.skill_write_facts(view, rel, scope, SkillRules::Write)
-            .await?
-            .prepare(before, text, SkillRules::Write)
+        let mut facts = self
+            .skill_write_facts(view, rel, scope, SkillRules::Write)
+            .await?;
+        facts.keys_in = SkillKeysIn::Metadata;
+        facts.prepare(before, text, SkillRules::Write)
     }
 }
 

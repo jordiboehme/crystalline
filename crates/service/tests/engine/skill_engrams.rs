@@ -417,6 +417,9 @@ async fn an_edit_that_turns_an_engram_into_a_skill_is_checked_like_a_create() {
         text.contains("`name`") && text.contains("`description`"),
         "{text}"
     );
+    // An edit writes frontmatter, not the metadata parameter.
+    assert!(text.contains("keys to the frontmatter"), "{text}");
+    assert!(!text.contains("metadata"), "{text}");
     assert!(read_file(&dir, "alpha.md").contains("type: engram"));
 
     let receipt = engine
@@ -464,6 +467,7 @@ async fn a_new_skill_without_name_or_description_is_refused() {
     let text = message(&refused);
     assert!(text.contains("`description`"), "{text}");
     assert!(!text.contains("`name`"), "{text}");
+    assert!(text.contains("plain keys in metadata"), "{text}");
     assert!(!dir.join("agent-skills/one.md").exists());
 
     let refused = engine
@@ -2042,4 +2046,190 @@ async fn a_rename_leaves_a_split_off_link_into_the_folder_behind() {
     assert!(part.contains("assets/skills/one/run.sh"), "{part}");
     assert!(dir.join("assets/skills/two/run.sh").exists());
     assert!(!dir.join("assets/skills/one/run.sh").exists());
+}
+
+// --- restore and import meet the skill rules ------------------------------
+
+/// The text of a skill engram at `agent-skills/<name>.md` with these
+/// frontmatter lines between `type` and `status`.
+fn skill_text(title: &str, keys: &str) -> String {
+    format!(
+        "---\ntype: skill\ntitle: {title}\npermalink: {title}\n{keys}status: stable\n---\n\n# {title}\n\nSteps.\n"
+    )
+}
+
+/// A restore that recreates a skill engram meets the create rules: a name,
+/// a description, a free name and a sound version. What lands is the text
+/// as sent: no version is filled in, since a room goes on with its own text.
+#[tokio::test]
+async fn a_restore_that_recreates_a_skill_meets_the_create_rules() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    let restore = |path: &'static str, text: String| {
+        let engine = engine.clone();
+        async move {
+            engine
+                .restore_engram("eng", path, &text, &Scope::Unrestricted)
+                .await
+        }
+    };
+
+    let refused = restore("agent-skills/two.md", skill_text("two", "name: two\n"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Invalid(_)), "{refused:?}");
+    let text = message(&refused);
+    assert!(text.contains("`description`"), "{text}");
+    assert!(text.contains("keys to the frontmatter"), "{text}");
+    assert!(!dir.join("agent-skills/two.md").exists());
+
+    let refused = restore(
+        "agent-skills/two.md",
+        skill_text("two", "name: one\ndescription: Two.\nversion: 1.0.0\n"),
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    assert!(
+        message(&refused).contains("agent-skills/one.md"),
+        "{refused}"
+    );
+
+    let refused = restore(
+        "agent-skills/two.md",
+        skill_text("two", "name: two\ndescription: Two.\nversion: 1.0\n"),
+    )
+    .await
+    .unwrap_err();
+    assert!(message(&refused).contains("MAJOR.MINOR.PATCH"), "{refused}");
+    assert!(!dir.join("agent-skills/two.md").exists());
+
+    // No version: it lands as sent, and the receipt says why it is not served.
+    let sent = skill_text("two", "name: two\ndescription: Two.\n");
+    let receipt = restore("agent-skills/two.md", sent.clone()).await.unwrap();
+    assert_eq!(read_file(&dir, "agent-skills/two.md"), sent);
+    let findings = receipt["skill_findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| f["code"] == "K001"), "{receipt}");
+}
+
+/// A restore over a skill engram that stands at the path is an edit of it:
+/// an older text without a description lands, with the finding noted.
+#[tokio::test]
+async fn a_restore_over_an_existing_skill_is_an_edit() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    let older = skill_text("one", "name: one\nversion: 0.9.0\n");
+    let receipt = engine
+        .restore_engram("eng", "agent-skills/one.md", &older, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(read_file(&dir, "agent-skills/one.md"), older);
+    let findings = receipt["skill_findings"].as_array().unwrap();
+    assert!(findings.iter().any(|f| f["code"] == "K001"), "{receipt}");
+}
+
+/// An import lands a skill engram whose name the domain already uses, and
+/// notes the clash in verify's K006 words; so does a second engram of one
+/// batch that takes a name an earlier one took.
+#[tokio::test]
+async fn an_import_notes_a_skill_name_clash_the_way_verify_does() {
+    let (_tmp, engine, dir, _scratch) = fixture().await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    let files = vec![
+        (
+            "agent-skills/two.md".to_string(),
+            skill_text("two", "name: one\ndescription: Two.\nversion: 1.0.0\n"),
+        ),
+        (
+            "agent-skills/three.md".to_string(),
+            skill_text(
+                "three",
+                "name: fresh\ndescription: Three.\nversion: 1.0.0\n",
+            ),
+        ),
+        (
+            "agent-skills/four.md".to_string(),
+            skill_text("four", "name: fresh\ndescription: Four.\nversion: 1.0.0\n"),
+        ),
+    ];
+    for dry_run in [true, false] {
+        let outcome = engine
+            .import_domain_files("eng", &files, false, dry_run)
+            .await
+            .unwrap();
+        let rows = outcome["files"].as_array().unwrap();
+        let clash = |i: usize| {
+            rows[i]["skill_clash"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        };
+        assert!(clash(0).contains("skill name `one`"), "{outcome}");
+        assert!(clash(0).contains("`agent-skills/one.md`"), "{outcome}");
+        assert!(rows[1].get("skill_clash").is_none(), "{outcome}");
+        assert!(clash(2).contains("`agent-skills/three.md`"), "{outcome}");
+        assert_eq!(rows[0]["action"], "create", "{outcome}");
+    }
+    assert!(dir.join("agent-skills/two.md").exists());
+}
+
+/// Somebody working inside another person's draft is refused a taken name
+/// without the path of the owner's other draft.
+#[tokio::test]
+async fn a_joined_refusal_names_the_skill_and_no_draft_path() {
+    let (_tmp, engine, _dir, _scratch) = fixture_with(None, true, |_, _| {}).await;
+    for (title, name) in [("Secret plan", "one"), ("Two", "two")] {
+        engine
+            .write_engram_as(&full(title, name), None, &alice())
+            .await
+            .unwrap();
+    }
+    let join = crystalline_service::Join {
+        account: "bob".to_string(),
+        holder: crystalline_service::Holder::Process(1),
+        domain: "eng".to_string(),
+        path: "agent-skills/two.md".to_string(),
+        owner: "alice".to_string(),
+        expires_at: None,
+    };
+    let refused = engine
+        .edit_engram_joined(
+            &set_key("agent-skills/two", "name", "one"),
+            None,
+            &bob(),
+            Some(&join),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    let text = message(&refused);
+    assert!(text.contains("skill name `one`"), "{text}");
+    assert!(!text.contains("secret-plan"), "{text}");
+    assert!(!text.contains("agent-skills/"), "{text}");
+}
+
+/// Renaming a skill moves its whole folder, which would break the links
+/// another skill engram has into it; the rename is refused while one does,
+/// naming that engram, and nothing moves.
+#[tokio::test]
+async fn a_rename_is_refused_while_another_skill_links_into_its_folder() {
+    let (_tmp, engine, dir, _scratch) = fixture_with(None, false, |_, dir| {
+        stranded_x(dir, "release-c");
+        std::fs::write(
+            dir.join("agent-skills/one.md"),
+            "---\ntype: skill\ntitle: One\npermalink: one\nname: one\ndescription: The one skill.\nversion: 1.0.0\nstatus: stable\n---\n\n# One\n\nSteps.\n",
+        )
+        .unwrap();
+    })
+    .await;
+    let refused = engine
+        .edit_engram(&set_key("one", "name", "two"))
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Conflict(_)), "{refused:?}");
+    let text = message(&refused);
+    assert!(text.contains("agent-skills/x.md"), "{text}");
+    assert!(text.contains("skill `one` cannot be renamed"), "{text}");
+    assert!(read_file(&dir, "agent-skills/one.md").contains("\nname: one\n"));
+    assert_eq!(listed(&engine, "eng").await, ["assets/skills/one/run.sh"]);
 }

@@ -1357,6 +1357,12 @@ async fn run_archive(
                 let row = rows.next().ok_or_else(|| {
                     ApiError::internal(format!("the import reported no outcome for '{path}'"))
                 })?;
+                let mut findings = findings;
+                // A skill engram whose name the domain already uses lands,
+                // and the clash is noted in verify's words.
+                if let Some(clash) = row["skill_clash"].as_str() {
+                    findings.push(super::engrams::ValidateFinding::warning("K006", clash));
+                }
                 entries.push(ArchiveEntryReport {
                     path,
                     status: status_of(row["action"].as_str().unwrap_or("invalid"), dry_run),

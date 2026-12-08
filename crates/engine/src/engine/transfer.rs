@@ -300,6 +300,16 @@ impl Engine {
             }
         }
 
+        // A skill engram whose name the domain already uses is imported
+        // and noted, in verify's K006 words.
+        let mut skill_names = self.import_skill_names(domain).await;
+        let mut note_skill = |rel: &str, text: &str, warnings: &mut Vec<String>| {
+            let clash = super::skill_engrams::note_imported_skill(&mut skill_names, rel, text);
+            if let Some(clash) = &clash {
+                warnings.push(format!("{rel}: K006 {clash}"));
+            }
+            clash
+        };
         for crystalline_core::linked::LinkedNote { rel, text } in notes {
             let engram = match parse_engram(&text) {
                 Ok(e) => e,
@@ -310,7 +320,11 @@ impl Engine {
             };
             let record = EngramRecord::from_engram(&engram, &rel, virtual_stamp(&text));
             if dry_run {
-                changes.push(json!({ "path": rel, "permalink": record.permalink }));
+                let mut row = json!({ "path": rel, "permalink": record.permalink });
+                if let Some(clash) = note_skill(&rel, &text, &mut warnings) {
+                    row["skill_clash"] = json!(clash);
+                }
+                changes.push(row);
                 written += 1;
                 continue;
             }
@@ -333,7 +347,11 @@ impl Engine {
                         permalink: Some(record.permalink.clone()),
                         checksum: Some(record.stamp.sha256.clone()),
                     });
-                    changes.push(json!({ "path": rel, "permalink": record.permalink }));
+                    let mut row = json!({ "path": rel, "permalink": record.permalink });
+                    if let Some(clash) = note_skill(&rel, &text, &mut warnings) {
+                        row["skill_clash"] = json!(clash);
+                    }
+                    changes.push(row);
                     written += 1;
                 }
                 Err(e) => {
@@ -427,6 +445,10 @@ impl Engine {
         };
         let existing = store.all_engram_contents(domain_id).await?;
         drop(store);
+        // The skill names the domain holds, so an imported skill engram whose
+        // name is taken is noted the way verify's K006 notes it. Only noted:
+        // an import restores what an archive holds.
+        let mut skill_names = self.import_skill_names(domain).await;
 
         // The snapshot is taken once, before the loop, and then kept live as the
         // batch is classified: an entry accepted here claims its path and its
@@ -675,12 +697,18 @@ impl Engine {
             } else {
                 created += 1;
             }
-            entries.push(json!({
+            let mut row = json!({
                 "path": path,
                 "permalink": record.permalink,
                 "action": if exists { "overwrite" } else { "create" },
                 "reason": Value::Null,
-            }));
+            });
+            if let Some(clash) =
+                super::skill_engrams::note_imported_skill(&mut skill_names, path, text)
+            {
+                row["skill_clash"] = json!(clash);
+            }
+            entries.push(row);
             // Claim both for the rest of the batch. An overwrite that changes an
             // engram's permalink releases the one that path used to hold, so a
             // later entry is judged against what the batch will really leave

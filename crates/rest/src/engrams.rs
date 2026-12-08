@@ -1824,6 +1824,18 @@ pub(super) fn findings_of(issues: Vec<crystalline_core::verify::Issue>) -> Vec<V
 }
 
 impl ValidateFinding {
+    /// A warning of `rule` with no line and no fix: a note a surface adds
+    /// beside the verify pass, such as an import's skill name clash.
+    pub(super) fn warning(rule: &str, message: &str) -> ValidateFinding {
+        ValidateFinding {
+            rule: rule.to_string(),
+            severity: "warning".to_string(),
+            message: message.to_string(),
+            line: None,
+            fix: None,
+        }
+    }
+
     /// Whether this is a hard error - the severity that withholds a document
     /// from a write. A method rather than a comparison at every call site, so
     /// nothing has to know how the severity is spelled on the wire.

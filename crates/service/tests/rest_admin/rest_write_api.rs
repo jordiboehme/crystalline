@@ -5694,3 +5694,67 @@ async fn an_agent_is_refused_while_auth_mcp_is_off() {
     assert_eq!(listed["auth_mcp"], false, "{listed}");
     assert!(fx.auth.agents().await.unwrap().is_empty());
 }
+
+/// A new skill engram needs a name and a description, on the REST routes as
+/// on the agent's: a create without them is a 422 naming the field and the
+/// metadata keys, and a save that turns an engram into a skill without them
+/// is a 422 naming the frontmatter. The engram stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_without_name_or_description_is_refused_on_create_and_save() {
+    let _serialized = crate::support::maintenance_guard().await;
+    let fx = serve(Options::default()).await;
+    let editor = login(fx.addr, "eddy", "eddypw").await;
+
+    let created = as_session(
+        fx.addr,
+        reqwest::Method::POST,
+        "/api/v1/domains/eng/engrams",
+        &editor,
+    )
+    .json(&serde_json::json!({
+        "title": "Release checks",
+        "folder": "agent-skills",
+        "type": "skill",
+        "metadata": {"name": "release-checks"},
+        "content": "Run the checks."
+    }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(created.status(), 422);
+    let problem: serde_json::Value = created.json().await.unwrap();
+    let detail = problem["detail"].as_str().unwrap_or_default();
+    assert!(detail.contains("`description`"), "{problem}");
+    assert!(detail.contains("plain keys in metadata"), "{problem}");
+    assert!(
+        !fx._tmp
+            .path()
+            .join("eng/agent-skills/release-checks.md")
+            .exists()
+    );
+
+    let (etag, content) = read_alpha(fx.addr, &editor).await;
+    let retyped = content.replacen("type: engram", "type: skill", 1);
+    assert_ne!(retyped, content, "alpha is typed engram");
+    let saved = as_session(
+        fx.addr,
+        reqwest::Method::PUT,
+        "/api/v1/domains/eng/engrams/alpha",
+        &editor,
+    )
+    .header("if-match", format!("\"{etag}\""))
+    .json(&serde_json::json!({"content": retyped}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(saved.status(), 422);
+    let problem: serde_json::Value = saved.json().await.unwrap();
+    let detail = problem["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("`name`") && detail.contains("`description`"),
+        "{problem}"
+    );
+    assert!(detail.contains("keys to the frontmatter"), "{problem}");
+    let (_, after) = read_alpha(fx.addr, &editor).await;
+    assert_eq!(after, content);
+}
