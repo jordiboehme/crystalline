@@ -814,6 +814,294 @@ pub fn served_from_engram(
     }
 }
 
+/// The frontmatter keys an adopted `SKILL.md` carries into the skill
+/// engram, in served order. `version` is taken from `metadata.version`.
+const ADOPTED_KEYS: [&str; 6] = [
+    "name",
+    "description",
+    "license",
+    "compatibility",
+    "allowed-tools",
+    "metadata",
+];
+
+/// What adopting one folder skill writes: the skill engram and the files it
+/// uploads. Built by [`adopt_plan`] before anything moves.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdoptPlan {
+    /// The skill's name, also its folder under `assets/skills/`.
+    pub name: String,
+    /// The domain-relative folder the engram is written to, without a
+    /// trailing slash.
+    pub engram_folder: String,
+    /// The engram title: the first H1 of `SKILL.md`, else the name.
+    pub title: String,
+    /// The engram frontmatter besides `type`, `title`, `tags` and `status`:
+    /// the carried `SKILL.md` keys plus `version`. A JSON object, so its keys
+    /// are sorted, the nested `metadata` mapping too.
+    pub metadata: serde_json::Value,
+    /// The `SKILL.md` body with its skill-relative links pointed at
+    /// `assets/skills/<name>/` ([`rewrite_links_to_assets`]).
+    pub body: String,
+    /// Every other file of the skill: its attachment path under
+    /// `assets/skills/<name>/` and where it is on disk, sorted by path.
+    pub files: Vec<(String, std::path::PathBuf)>,
+    /// What the adoption changes or leaves out, one sentence each.
+    pub notes: Vec<String>,
+}
+
+/// The plan for adopting the folder skill `name` at `skill_dir` as a skill
+/// engram in `engram_folder`. Every file in the folder is looked at, hidden
+/// ones too, because the folder is removed once the engram is written: a
+/// file that cannot become an attachment ([`validate_asset_path`]), a file
+/// over [`MAX_ATTACHMENT_BYTES`], a symbolic link and anything else that is
+/// not a plain file refuse the plan, each one named. So do a skill over the
+/// skill limits ([`over_skill_limits`]) and a `SKILL.md` whose `name` is not
+/// `name` or whose `description` is missing, empty or too long.
+///
+/// `version` is `metadata.version` when it is MAJOR.MINOR.PATCH, else
+/// [`FIRST_SKILL_VERSION`] with a note; it is kept once, at the top level,
+/// and left out of the carried `metadata` mapping.
+pub fn adopt_plan(
+    name: &str,
+    skill_dir: &std::path::Path,
+    engram_folder: &str,
+) -> Result<AdoptPlan, String> {
+    use crate::attachment::{MAX_ATTACHMENT_BYTES, validate_asset_path};
+    use crate::served_skill::over_skill_limits;
+
+    if !is_valid_skill_name(name) {
+        return Err(format!(
+            "`{name}` is not a valid skill name. Use lowercase letters, digits and single hyphens, at most 64 characters."
+        ));
+    }
+    let skill_md_path = skill_dir.join(SKILL_MD);
+    let text = std::fs::read_to_string(&skill_md_path)
+        .map_err(|e| format!("cannot read {}: {e}", skill_md_path.display()))?;
+    let parts = crate::frontmatter::split_frontmatter(&text)
+        .ok_or_else(|| format!("skill `{name}` has a SKILL.md without frontmatter."))?;
+    let front: Mapping = serde_yaml_ng::from_str(parts.yaml)
+        .map_err(|e| format!("the frontmatter of skill `{name}` is not a YAML mapping: {e}"))?;
+    let get = |key: &str| front.get(key);
+
+    match get("name").and_then(Value::as_str) {
+        Some(found) if found == name => {}
+        Some(found) => {
+            return Err(format!(
+                "SKILL.md of skill `{name}` has name `{found}`. The name must match the folder name."
+            ));
+        }
+        None => {
+            return Err(format!(
+                "SKILL.md of skill `{name}` has no name. Add `name: {name}` to its frontmatter."
+            ));
+        }
+    }
+    let description = get("description")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    if description.is_empty() {
+        return Err(format!(
+            "SKILL.md of skill `{name}` has no description. Add one to its frontmatter."
+        ));
+    }
+    if description.chars().count() > SKILL_DESCRIPTION_LIMIT {
+        return Err(format!(
+            "the description of skill `{name}` is longer than {SKILL_DESCRIPTION_LIMIT} characters. Shorten it."
+        ));
+    }
+
+    let mut notes = Vec::new();
+    let json = |key: &str, value: &Value| {
+        serde_json::to_value(value)
+            .map_err(|e| format!("the `{key}` of skill `{name}` cannot be carried: {e}"))
+    };
+    let mut metadata = serde_json::Map::new();
+    let mut version = None;
+    for key in ADOPTED_KEYS {
+        let Some(value) = get(key) else {
+            continue;
+        };
+        if key != "metadata" {
+            metadata.insert(key.to_string(), json(key, value)?);
+            continue;
+        }
+        let Value::Mapping(map) = value else {
+            notes.push("`metadata` is not a mapping, so it is not carried.".to_string());
+            continue;
+        };
+        let mut carried = serde_json::Map::new();
+        for (k, v) in map {
+            let Some(k) = k.as_str() else {
+                notes.push("a `metadata` key that is not text is not carried.".to_string());
+                continue;
+            };
+            if k == "version" {
+                version = Some(v.clone());
+                continue;
+            }
+            carried.insert(k.to_string(), json(k, v)?);
+        }
+        if !carried.is_empty() {
+            metadata.insert(key.to_string(), serde_json::Value::Object(carried));
+        }
+    }
+    let version_text = version.as_ref().and_then(|v| match v {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    });
+    let version = match version_text {
+        Some(v) if SkillVersion::parse(&v).is_some() => v,
+        Some(v) => {
+            notes.push(format!(
+                "metadata.version `{v}` is not MAJOR.MINOR.PATCH, so the engram starts at {FIRST_SKILL_VERSION}."
+            ));
+            FIRST_SKILL_VERSION.to_string()
+        }
+        None if version.is_some() => {
+            notes.push(format!(
+                "metadata.version is not text, so the engram starts at {FIRST_SKILL_VERSION}."
+            ));
+            FIRST_SKILL_VERSION.to_string()
+        }
+        None => {
+            notes.push(format!(
+                "SKILL.md has no metadata.version, so the engram starts at {FIRST_SKILL_VERSION}."
+            ));
+            FIRST_SKILL_VERSION.to_string()
+        }
+    };
+    metadata.insert("version".to_string(), serde_json::Value::String(version));
+    for key in front.keys() {
+        let key = key.as_str().unwrap_or("?");
+        if !ADOPTED_KEYS.contains(&key) {
+            notes.push(format!("frontmatter key `{key}` is not carried."));
+        }
+    }
+
+    let mut found = Vec::new();
+    let mut refused = Vec::new();
+    walk_skill_dir(skill_dir, "", &mut found, &mut refused);
+    let mut files = Vec::new();
+    let mut bytes: u64 = 0;
+    for (rel, source, len) in found {
+        if rel == SKILL_MD {
+            continue;
+        }
+        let path = format!("{}{rel}", skill_asset_dir(name));
+        if let Err(why) = validate_asset_path(&path) {
+            refused.push(format!("`{rel}`: {why}"));
+            continue;
+        }
+        if len > MAX_ATTACHMENT_BYTES {
+            refused.push(format!(
+                "`{rel}`: it is larger than the 10 MiB a file may have"
+            ));
+            continue;
+        }
+        bytes += len;
+        files.push((path, source));
+    }
+    if !refused.is_empty() {
+        refused.sort();
+        return Err(format!(
+            "skill `{name}` has files that cannot be adopted:\n{}\nRename or remove them, then run adopt again.",
+            refused
+                .iter()
+                .map(|line| format!("  - {line}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if let Some(reason) = over_skill_limits(files.len(), bytes) {
+        return Err(format!("skill `{name}` {reason}."));
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let body = parts.body.trim_start_matches(['\n', '\r']);
+    let title = first_h1(body).unwrap_or_else(|| name.to_string());
+    Ok(AdoptPlan {
+        name: name.to_string(),
+        engram_folder: engram_folder.trim_matches('/').to_string(),
+        title,
+        metadata: serde_json::Value::Object(metadata),
+        body: rewrite_links_to_assets(body, name),
+        files,
+        notes,
+    })
+}
+
+/// Every entry under `dir` at any depth, hidden ones too: a plain file as
+/// `(rel, path, size)` into `found`, anything else (a symbolic link, a
+/// name that is not UTF-8, an entry that cannot be read) as a reason into
+/// `refused`.
+fn walk_skill_dir(
+    dir: &std::path::Path,
+    prefix: &str,
+    found: &mut Vec<(String, std::path::PathBuf, u64)>,
+    refused: &mut Vec<String>,
+) {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            let shown = if prefix.is_empty() { "." } else { prefix };
+            refused.push(format!("`{shown}`: cannot be read: {e}"));
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                refused.push(format!(
+                    "an entry in `{}` cannot be read: {e}",
+                    dir.display()
+                ));
+                continue;
+            }
+        };
+        let raw = entry.file_name();
+        let Some(file_name) = raw.to_str() else {
+            refused.push(format!(
+                "`{prefix}{}`: its name is not UTF-8",
+                raw.to_string_lossy()
+            ));
+            continue;
+        };
+        let rel = format!("{prefix}{file_name}");
+        let path = entry.path();
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => walk_skill_dir(&path, &format!("{rel}/"), found, refused),
+            Ok(meta) if meta.is_file() => found.push((rel, path, meta.len())),
+            Ok(meta) if meta.file_type().is_symlink() => {
+                refused.push(format!("`{rel}`: it is a symbolic link"));
+            }
+            Ok(_) => refused.push(format!("`{rel}`: it is not a plain file")),
+            Err(e) => refused.push(format!("`{rel}`: cannot be read: {e}")),
+        }
+    }
+}
+
+/// The text of the first `# ` heading outside fenced code, without closing
+/// hashes, or `None` when there is none.
+fn first_h1(body: &str) -> Option<String> {
+    let mut fences = FenceTracker::new();
+    for line in body.lines() {
+        if fences.in_fence(line) {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("# ") {
+            let title = rest.trim().trim_end_matches('#').trim();
+            if !title.is_empty() {
+                return Some(title.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1332,5 +1620,146 @@ mod tests {
         assert_eq!(served.uri(), "skill://domain/eng/release-checks/SKILL.md");
         assert_eq!(served.version().as_deref(), Some("1.2.0"));
         assert!(served.is_optional());
+    }
+
+    /// A folder skill `n` in a temp dir: `SKILL.md` with `front` as its
+    /// frontmatter and `body`, plus every `(rel, bytes)` in `files`.
+    fn skill_dir(front: &str, body: &str, files: &[(&str, &[u8])]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("SKILL.md"),
+            format!("---\n{front}---\n{body}"),
+        )
+        .unwrap();
+        for (rel, bytes) in files {
+            let path = dir.path().join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        dir
+    }
+
+    #[test]
+    fn an_adopt_plan_maps_files_and_rewrites_links() {
+        let dir = skill_dir(
+            "name: n\ndescription: Checks things\nlicense: MIT\n",
+            "\n# Release checks\n\nRun [check](scripts/check.sh) and [web](https://example.com).\n",
+            &[("scripts/check.sh", b"echo ok\n")],
+        );
+        let plan = adopt_plan("n", dir.path(), "agent-skills").unwrap();
+        assert_eq!(plan.name, "n");
+        assert_eq!(plan.engram_folder, "agent-skills");
+        assert_eq!(plan.title, "Release checks");
+        assert!(
+            plan.body
+                .contains("[check](assets/skills/n/scripts/check.sh)"),
+            "{}",
+            plan.body
+        );
+        assert!(plan.body.contains("[web](https://example.com)"));
+        assert!(!plan.body.starts_with('\n'));
+        let files: Vec<&str> = plan.files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(files, ["assets/skills/n/scripts/check.sh"]);
+        assert_eq!(plan.files[0].1, dir.path().join("scripts/check.sh"));
+        assert_eq!(plan.metadata["name"], "n");
+        assert_eq!(plan.metadata["description"], "Checks things");
+        assert_eq!(plan.metadata["license"], "MIT");
+        assert!(plan.metadata.get("type").is_none());
+    }
+
+    #[test]
+    fn an_adopt_plan_title_falls_back_to_the_name() {
+        let dir = skill_dir("name: n\ndescription: d\n", "\nNo heading here.\n", &[]);
+        let plan = adopt_plan("n", dir.path(), "agent-skills").unwrap();
+        assert_eq!(plan.title, "n");
+        assert!(plan.files.is_empty());
+    }
+
+    #[test]
+    fn an_adopt_plan_keeps_a_valid_version_and_defaults_to_1_0_0() {
+        let kept = skill_dir(
+            "name: n\ndescription: d\nmetadata:\n  zeta: 1\n  version: 2.3.4\n  alpha: two\n",
+            "\nBody.\n",
+            &[],
+        );
+        let plan = adopt_plan("n", kept.path(), "agent-skills").unwrap();
+        assert_eq!(plan.metadata["version"], "2.3.4");
+        let carried = plan.metadata["metadata"].as_object().unwrap();
+        assert!(carried.get("version").is_none(), "{carried:?}");
+        assert_eq!(carried.get("zeta"), Some(&serde_json::json!(1)));
+        assert_eq!(carried.get("alpha"), Some(&serde_json::json!("two")));
+
+        for front in [
+            "name: n\ndescription: d\n",
+            "name: n\ndescription: d\nmetadata:\n  version: v1.2\n",
+        ] {
+            let dir = skill_dir(front, "\nBody.\n", &[]);
+            let plan = adopt_plan("n", dir.path(), "agent-skills").unwrap();
+            assert_eq!(plan.metadata["version"], "1.0.0", "{front}");
+            assert!(plan.metadata.get("metadata").is_none(), "{front}");
+            assert!(
+                plan.notes.iter().any(|n| n.contains("1.0.0")),
+                "{front}: {:?}",
+                plan.notes
+            );
+        }
+    }
+
+    #[test]
+    fn an_adopt_plan_refuses_files_that_cannot_be_attachments() {
+        let dir = skill_dir(
+            "name: n\ndescription: d\n",
+            "\nBody.\n",
+            &[
+                ("tool.exe", b"MZ"),
+                (".hidden", b"x"),
+                ("scripts/ok.sh", b"echo\n"),
+            ],
+        );
+        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+        assert!(err.contains("tool.exe"), "{err}");
+        assert!(err.contains(".hidden"), "{err}");
+        assert!(!err.contains("ok.sh"), "{err}");
+    }
+
+    #[test]
+    fn an_adopt_plan_refuses_a_skill_md_it_cannot_carry() {
+        let cases = [
+            ("description: d\n", "name"),
+            ("name: other\ndescription: d\n", "other"),
+            ("name: n\n", "description"),
+            ("name: n\ndescription: \"\"\n", "description"),
+        ];
+        for (front, named) in cases {
+            let dir = skill_dir(front, "\nBody.\n", &[]);
+            let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+            assert!(err.contains(named), "{front}: {err}");
+        }
+        let long = format!("name: n\ndescription: {}\n", "x".repeat(1025));
+        let dir = skill_dir(&long, "\nBody.\n", &[]);
+        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+        assert!(err.contains("1024"), "{err}");
+
+        let dir = skill_dir("name: N_bad\ndescription: d\n", "\nBody.\n", &[]);
+        assert!(adopt_plan("N_bad", dir.path(), "agent-skills").is_err());
+    }
+
+    #[test]
+    fn an_adopt_plan_refuses_a_skill_over_the_limits() {
+        let dir = skill_dir("name: n\ndescription: d\n", "\nBody.\n", &[]);
+        for i in 0..=crate::served_skill::SKILL_FILE_LIMIT {
+            std::fs::write(dir.path().join(format!("f{i}.txt")), b"x").unwrap();
+        }
+        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+        assert!(err.contains("512"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_adopt_plan_refuses_a_symbolic_link() {
+        let dir = skill_dir("name: n\ndescription: d\n", "\nBody.\n", &[("a.txt", b"x")]);
+        std::os::unix::fs::symlink(dir.path().join("a.txt"), dir.path().join("b.txt")).unwrap();
+        let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+        assert!(err.contains("b.txt"), "{err}");
     }
 }
