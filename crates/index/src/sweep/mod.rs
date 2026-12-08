@@ -756,6 +756,10 @@ pub struct EngramFacts {
     pub status: String,
     /// The frontmatter `type`, lowercased.
     pub engram_type: String,
+    /// The skill name when this is a `type: skill` engram whose `name` is a
+    /// string. A skill engram owns its whole asset folder, so `V108` and
+    /// `V007` leave the files under it alone while the engram exists.
+    pub skill_name: Option<String>,
     /// The tags in use on this engram.
     pub tags: Vec<String>,
     /// The raw `salience` frontmatter value, `None` when absent. Feeds the
@@ -844,6 +848,7 @@ impl EngramFacts {
             actor: String::new(),
             status: "stable".to_string(),
             engram_type: "engram".to_string(),
+            skill_name: None,
             tags: Vec::new(),
             salience: None,
             recorded_at: None,
@@ -1163,6 +1168,12 @@ pub struct SweepInput {
     /// `V107`, which is about a reference pointing at nothing, stays the
     /// reader's own: that one is about their text, not about the file.
     pub shadowed_asset_refs: Vec<String>,
+    /// The skill names of the domain's own skill engrams at the paths this
+    /// sweep's facts replaced or removed, the skill-folder twin of
+    /// [`SweepInput::shadowed_asset_refs`]: a draft that renames, retypes or
+    /// deletes a base skill engram must not make the team's folder look
+    /// ownerless. Empty unless the listing was shadowed.
+    pub shadowed_skill_names: Vec<String>,
     /// What this domain owes its team origin, or `None` for a domain with no
     /// origin (and for one whose origin state could not be read, which is the
     /// same thing as far as a detector is concerned: nothing is known to be
@@ -1234,6 +1245,7 @@ impl SweepInput {
             spelled_refs: Vec::new(),
             attachments: Vec::new(),
             shadowed_asset_refs: Vec::new(),
+            shadowed_skill_names: Vec::new(),
             share: None,
             contradictions: Vec::new(),
             contradiction_model: String::new(),
@@ -3529,6 +3541,10 @@ fn detect_tag_drift(input: &SweepInput, report: &mut SweepReport) {
 ///   `V008` and `V107` - speaks only about a live one, since prescribing work
 ///   on retired knowledge is what retirement already answered.
 ///
+/// - **A skill engram claims its whole folder.** A path under
+///   `assets/skills/<name>/` of a skill engram that exists, live or retired,
+///   draws neither `V108` nor `V007`, linked or not. `V107` is unchanged.
+///
 /// `V007` and `V108` are disjoint by construction: `V007` needs a live body
 /// reference, `V108` needs no reference of any kind. Both wait until the
 /// attachment's modified date is behind `today`, so an upload is never nagged
@@ -3554,10 +3570,20 @@ fn detect_attachments(input: &SweepInput, report: &mut SweepReport) {
         .map(String::as_str)
         .collect();
     let mut claimed_live: BTreeSet<&str> = BTreeSet::new();
+    // The folders skill engrams own, live and retired alike, plus the ones the
+    // caller's drafts shadow.
+    let mut owned: BTreeSet<String> = input
+        .shadowed_skill_names
+        .iter()
+        .map(|name| crystalline_core::skill_engram::skill_asset_dir(name))
+        .collect();
     let mut first_referent: BTreeMap<&str, &EngramFacts> = BTreeMap::new();
 
     for fact in &input.engrams {
         let claim = fact.analyzes.as_deref();
+        if let Some(name) = &fact.skill_name {
+            owned.insert(crystalline_core::skill_engram::skill_asset_dir(name));
+        }
         for path in fact.asset_refs.iter().map(String::as_str).chain(claim) {
             referenced.insert(path);
         }
@@ -3670,6 +3696,12 @@ fn detect_attachments(input: &SweepInput, report: &mut SweepReport) {
             row.size,
             modified.ymd()
         );
+
+        // A skill engram owns its folder: its files are neither orphans nor
+        // unanalyzed while the engram exists.
+        if owned.iter().any(|dir| path.starts_with(dir.as_str())) {
+            continue;
+        }
 
         // V108: nothing in the domain says this file is part of its teaching.
         if !referenced.contains(path) {
