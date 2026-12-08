@@ -562,8 +562,9 @@ where
 /// the agent exited 0 with a summary below it, `failed` otherwise: no
 /// summary, an exit code that is not 0, a stop signal or a lost lease.
 /// One exception: an agent that exited 0 without a summary and `wrote`
-/// nothing looked and found nothing to do, so its run is `done` and what was
-/// due is left for a person.
+/// nothing ([`Scan::wrote`]: no tool that writes, and a session that ended
+/// in success) looked and found nothing to do, so its run is `done` and
+/// what was due is left for a person.
 pub(super) fn judge(
     ended: &Ended,
     summary: Option<&RunSummary>,
@@ -800,6 +801,8 @@ pub(super) struct Scan {
     result: Option<String>,
     assistant: Option<String>,
     wrote: bool,
+    /// The session's `result` event said success.
+    succeeded: bool,
 }
 
 /// The harness tools that can change a file or run a command.
@@ -822,6 +825,7 @@ impl Scan {
         };
         match event["type"].as_str() {
             Some("result") => {
+                self.succeeded = event["subtype"] == "success" && event["is_error"] == false;
                 if let Some(text) = event["result"].as_str() {
                     self.result = Some(text.to_string());
                 }
@@ -853,9 +857,11 @@ impl Scan {
         }
     }
 
-    /// Whether the agent called a tool that may write.
+    /// Whether the agent may have written: it called a tool that may
+    /// write, or its session did not end in success (an API error also
+    /// exits 0, and then nobody can tell what it did).
     pub(super) fn wrote(&self) -> bool {
-        self.wrote
+        self.wrote || !self.succeeded
     }
 
     pub(super) fn last(self) -> Option<String> {
@@ -1235,7 +1241,9 @@ mod tests {
                 r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","name":"{name}","input":{{}}}}]}}}}"#
             )
         };
+        let success = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#;
         let mut scan = Scan::default();
+        scan.read(success);
         for read in [
             "mcp__crystalline__skills",
             "mcp__crystalline__reflect",
@@ -1258,8 +1266,14 @@ mod tests {
         ] {
             let mut scan = Scan::default();
             scan.read(&call(write));
+            scan.read(success);
             assert!(scan.wrote(), "{write} is a write");
         }
+        // A session that did not end in success may have written anything.
+        let mut scan = Scan::default();
+        assert!(scan.wrote(), "no result event");
+        scan.read(r#"{"type":"result","subtype":"success","is_error":true,"result":"API Error"}"#);
+        assert!(scan.wrote(), "an error result");
     }
 
     #[test]
