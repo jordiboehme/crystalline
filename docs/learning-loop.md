@@ -190,7 +190,7 @@ The verify rules for skills are:
 | K004 | warning | Every folder under `assets/skills/` belongs to a skill engram of that name. |
 | K005 | error | A skill holds at most 512 files and 16 MiB. |
 | K006 | error | No two skills in a domain share a name. |
-| K007 | warning | The domains checked together serve at most 100 skills, built-ins included. |
+| K007 | warning | The domains checked together serve at most 100 skills, built-ins included. It is reported on the first domain checked, so that domain's settings decide its severity. |
 | K008 | error | No skill engram lives inside a folder the Provisioning section declares. |
 | K009 | info | A skill engram that is not served because of its status or `valid_to`. |
 | K010 | warning | No skill name is served by two of the domains checked together. |

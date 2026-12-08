@@ -97,7 +97,7 @@ pub const VERIFY_RULES: &[VerifyRule] = &[
     rule(
         "K007",
         "warning",
-        "The domains checked together serve at most 100 skills, built-ins included.",
+        "The domains checked together serve at most 100 skills, built-ins included. Reported on the first domain checked, so that domain's settings decide its severity.",
     ),
     rule(
         "K008",

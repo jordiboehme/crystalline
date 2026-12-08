@@ -81,14 +81,17 @@ pub(crate) fn check(domain: &scanner::Domain, sink: &mut Sink) -> Vec<String> {
             holders.push(Holder {
                 name: name.to_string(),
                 path: file.path.clone(),
-                label: format!("`{rel}`"),
+                label: format!("`{}`", rel.replace('\\', "/")),
             });
         }
     }
 
-    check_provisioned_folders(&domain.root, sink);
+    // A skill engram inside a provisioned folder is `K008` and is never
+    // indexed; a folder only it names is that finding's business, not
+    // `K004`'s as well.
+    let unindexed = check_provisioned_folders(&domain.root, sink);
     let owners: BTreeSet<&str> = holders.iter().map(|h| h.name.as_str()).collect();
-    check_asset_folders(&domain.root, &owners, sink);
+    check_asset_folders(&domain.root, &owners, &unindexed, sink);
 
     // Verify is the machine owner's check, so every declared root counts,
     // also one outside the domain.
@@ -96,10 +99,14 @@ pub(crate) fn check(domain: &scanner::Domain, sink: &mut Sink) -> Vec<String> {
     let mut notices = Vec::new();
     for root in skills_roots(&domain.name, &entry) {
         for (name, _) in skill_folders(&root, None, &mut notices) {
-            let path = root.join(&name);
+            // A root declared with `..` reads as the folder it names.
+            let path = lexical(&root.join(&name));
             push_once(&mut served, &name);
             holders.push(Holder {
-                label: format!("the skill folder `{}`", path.display()),
+                label: format!(
+                    "the skill folder `{}`",
+                    crate::verify::forward_slashes(&path).display()
+                ),
                 name,
                 path,
             });
@@ -143,7 +150,8 @@ pub(crate) struct AcrossFinding {
 /// names [`check`] returned for each: `K010` once per name a later domain
 /// serves again, against that domain, and `K007` once, against the first
 /// domain, when the domains and the built-in skills serve more than
-/// [`SERVED_SKILL_LIMIT`].
+/// [`SERVED_SKILL_LIMIT`]. `K007` goes through the first domain's sink, so
+/// that domain's rule settings decide its severity (the catalog says so).
 pub(crate) fn check_across(
     domains: &[scanner::Domain],
     served: &[Vec<String>],
@@ -212,11 +220,33 @@ fn key_severity(code: &str) -> Severity {
     }
 }
 
-/// Add `name` to `names` unless it is there already.
+/// Add `name` to `names` unless it is there already or blank: a blank
+/// name serves no skill.
 fn push_once(names: &mut Vec<String>, name: &str) {
-    if !names.iter().any(|n| n == name) {
+    if !name.trim().is_empty() && !names.iter().any(|n| n == name) {
         names.push(name.to_string());
     }
+}
+
+/// `path` with its `.` and `..` components resolved by text, never on
+/// disk: a `..` takes back the component before it. Following links would
+/// turn a macOS temp path into its `/private` twin.
+fn lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !matches!(out.components().next_back(), Some(Component::Normal(_))) || !out.pop()
+                {
+                    out.push(component);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Why a skill engram with no key findings is not served on `today`.
@@ -245,8 +275,10 @@ fn hidden(entry: &walkdir::DirEntry) -> bool {
 
 /// `K008`: a skill engram inside a folder the MANIFEST's Provisioning
 /// section declares. The scan leaves those folders out, so they are walked
-/// here; a `SKILL.md` is a folder skill, never an engram.
-fn check_provisioned_folders(root: &Path, sink: &mut Sink) {
+/// here; a `SKILL.md` is a folder skill, never an engram. Returns the names
+/// those engrams carry.
+fn check_provisioned_folders(root: &Path, sink: &mut Sink) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
     for dir in crate::manifest::in_root_artifact_dirs(root) {
         let folder = format!("{}/", slash_rel(root, &dir));
         for entry in WalkDir::new(&dir)
@@ -265,9 +297,15 @@ fn check_provisioned_folders(root: &Path, sink: &mut Sink) {
                 continue;
             };
             let rel = slash_rel(root, path);
-            if SkillEngram::from_source(&rel, &source).is_none() {
+            let Some(engram) = SkillEngram::from_source(&rel, &source) else {
                 continue;
-            }
+            };
+            names.extend(
+                engram
+                    .name
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty()),
+            );
             sink.emit(
                 path,
                 None,
@@ -280,11 +318,19 @@ fn check_provisioned_folders(root: &Path, sink: &mut Sink) {
             );
         }
     }
+    names
 }
 
 /// `K004` and `K005` over every folder under `assets/skills/`: one no skill
-/// engram of its name owns, and one over the file or byte limit.
-fn check_asset_folders(root: &Path, owners: &BTreeSet<&str>, sink: &mut Sink) {
+/// engram of its name owns, and one over the file or byte limit. A folder
+/// whose only owner is a skill engram `unindexed` names (one `K008`
+/// reports) draws no `K004`.
+fn check_asset_folders(
+    root: &Path,
+    owners: &BTreeSet<&str>,
+    unindexed: &BTreeSet<String>,
+    sink: &mut Sink,
+) {
     let Ok(entries) = std::fs::read_dir(root) else {
         return;
     };
@@ -308,7 +354,7 @@ fn check_asset_folders(root: &Path, owners: &BTreeSet<&str>, sink: &mut Sink) {
         for folder in folders {
             let name = folder.file_name().to_string_lossy().into_owned();
             let path = folder.path();
-            if !owners.contains(name.as_str()) {
+            if !owners.contains(name.as_str()) && !unindexed.contains(&name) {
                 sink.emit(
                     &path,
                     None,
@@ -542,6 +588,48 @@ mod tests {
         assert!(on_x.message.contains("agent-skills/x.md"), "{on_x:?}");
     }
 
+    #[test]
+    fn a_k006_names_a_folder_skill_declared_with_dot_dot_by_its_plain_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = domain(tmp.path(), "eng", "- skills: ../tools/skills");
+        write(
+            &tmp.path().join("tools/skills/x"),
+            "SKILL.md",
+            "---\nname: x\ndescription: Does x.\n---\n\n# x\n",
+        );
+        write(&root, "agent-skills/x.md", &good_skill("x"));
+        let issues = k_issues(&[&root]);
+        let on_x = issues
+            .iter()
+            .find(|i| i.rule == "K006" && i.path.ends_with("tools/skills/x"))
+            .expect("K006 on the folder skill");
+        let plain = crate::verify::forward_slashes(&tmp.path().join("tools/skills/x"));
+        assert_eq!(on_x.path, plain, "{on_x:?}");
+        assert!(!on_x.path.to_string_lossy().contains(".."), "{on_x:?}");
+        let other = issues.iter().filter(|i| i.rule == "K006").count();
+        assert_eq!(other, 1, "{issues:#?}");
+    }
+
+    #[test]
+    fn lexical_resolves_dot_and_dot_dot_by_text() {
+        assert_eq!(
+            super::lexical(Path::new("/a/eng/../tools/./skills/x")),
+            Path::new("/a/tools/skills/x")
+        );
+        assert_eq!(super::lexical(Path::new("../x")), Path::new("../x"));
+        assert_eq!(super::lexical(Path::new("a/../../x")), Path::new("../x"));
+    }
+
+    #[test]
+    fn push_once_keeps_one_of_each_name_and_no_blank_one() {
+        let mut names = Vec::new();
+        super::push_once(&mut names, "a");
+        super::push_once(&mut names, "a");
+        super::push_once(&mut names, "");
+        super::push_once(&mut names, "  ");
+        assert_eq!(names, ["a"]);
+    }
+
     /// `count` served skill engrams in `root`, named `<prefix>-<i>`.
     fn many_skills(root: &Path, prefix: &str, count: usize) {
         for i in 0..count {
@@ -627,6 +715,20 @@ mod tests {
             .find(|i| i.path.ends_with("cmds/y.md"))
             .expect("cmds/y.md");
         assert!(on_y.message.contains("`cmds/`"), "{on_y:?}");
+    }
+
+    #[test]
+    fn a_folder_owned_only_by_a_k008_engram_draws_no_k004() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = domain(tmp.path(), "eng", "- skills: skills");
+        write(&root, "skills/x.md", &good_skill("x"));
+        write(&root, "assets/skills/x/run.sh", "echo x\n");
+        write(&root, "assets/skills/ghost/run.sh", "echo ghost\n");
+        let issues = k_issues(&[&root]);
+        assert!(issues.iter().any(|i| i.rule == "K008"), "{issues:#?}");
+        let k004: Vec<_> = issues.iter().filter(|i| i.rule == "K004").collect();
+        assert_eq!(k004.len(), 1, "{issues:#?}");
+        assert!(k004[0].path.ends_with("assets/skills/ghost"), "{issues:#?}");
     }
 
     #[test]

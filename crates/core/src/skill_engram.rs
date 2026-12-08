@@ -198,6 +198,18 @@ fn scalar_text(value: &YamlValue) -> Option<String> {
     }
 }
 
+/// The text of the top-level frontmatter key `key` of `source` as it is
+/// written, without a trailing comment: `version: 1.10 # x` gives `1.10`.
+/// `None` when the key is not on one line of its own at the top level.
+fn written_scalar(source: &str, key: &str) -> Option<String> {
+    let parts = crate::frontmatter::split_frontmatter(source)?;
+    parts.yaml.lines().find_map(|line| {
+        let rest = line.strip_prefix(key)?.strip_prefix(':')?;
+        let rest = rest.split(" #").next().unwrap_or(rest).trim();
+        (!rest.is_empty()).then(|| rest.to_string())
+    })
+}
+
 /// Whether a frontmatter text is absent or blank.
 fn blank(value: Option<&str>) -> bool {
     value.is_none_or(|s| s.trim().is_empty())
@@ -296,9 +308,17 @@ impl SkillEngram {
         }
         let text = |key: &str| front.extra.get(key).and_then(scalar_text);
         let value = |key: &str| front.extra.get(key).cloned();
+        // A version YAML read as a number keeps the text it was written as:
+        // `1.10` is a float to YAML, which would print it as `1.1`.
+        let version = match front.extra.get("version") {
+            Some(YamlValue::Int(_) | YamlValue::Float(_)) => {
+                written_scalar(source, "version").or_else(|| text("version"))
+            }
+            _ => text("version"),
+        };
         Some(SkillEngram {
             name: text("name"),
-            version: text("version"),
+            version,
             license: value("license"),
             compatibility: value("compatibility"),
             allowed_tools: value("allowed-tools"),
@@ -1473,6 +1493,17 @@ mod tests {
         let bad_version = with("version: 1.2.0", "version: 1.0");
         assert_eq!(bad_version.findings()[0].code, "K003");
         assert!(bad_version.findings()[0].message.contains("1.0"));
+        // YAML reads `1.10` as the number 1.1; the finding names what was
+        // written.
+        for (written, named) in [
+            ("version: 1.10", "`1.10`"),
+            ("version: 1.10 # minor", "`1.10`"),
+            ("version: 2", "`2`"),
+        ] {
+            let found = with("version: 1.2.0", written).findings();
+            assert_eq!(found[0].code, "K003", "{written}");
+            assert!(found[0].message.contains(named), "{written}: {found:?}");
+        }
     }
 
     /// The codes and messages of `skill`'s findings.
