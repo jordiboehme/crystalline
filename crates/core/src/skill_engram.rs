@@ -733,8 +733,8 @@ pub fn linked_skill_folders(body: &str, engram_path: &str) -> BTreeSet<String> {
 /// A served `SKILL.md` body adopted as a skill engram named `name`: every
 /// skill-relative link (`scripts/check.sh`, `./references/guide.md`) points
 /// at `assets/skills/<name>/...`. A URL, an absolute path, a path that
-/// climbs (`../x.md`), one already under `assets/` and every wikilink stay
-/// as written.
+/// climbs (`../x.md`), one already under `assets/`, a link to the skill's
+/// own `SKILL.md` and every wikilink stay as written.
 pub fn rewrite_links_to_assets(body: &str, name: &str) -> String {
     map_body(body, &|link| {
         let Link::Path(path) = link else {
@@ -748,6 +748,11 @@ pub fn rewrite_links_to_assets(body: &str, name: &str) -> String {
             return None;
         }
         let inside = resolve("", path).filter(|p| !p.is_empty())?;
+        // The skill's own SKILL.md is the engram itself once adopted: no
+        // file of that name is uploaded, so the link is left as written.
+        if inside == SKILL_MD {
+            return None;
+        }
         Some(format!("{}{inside}", skill_asset_dir(name)))
     })
 }
@@ -857,7 +862,9 @@ pub struct AdoptPlan {
 /// over [`MAX_ATTACHMENT_BYTES`](crate::attachment::MAX_ATTACHMENT_BYTES), a symbolic link and anything else that is
 /// not a plain file refuse the plan, each one named. So do a skill over the
 /// skill limits ([`over_skill_limits`](crate::served_skill::over_skill_limits)) and a `SKILL.md` whose `name` is not
-/// `name` or whose `description` is missing, empty or too long.
+/// `name` or whose `description` is missing, empty or too long, a skill
+/// folder that is itself a symbolic link, and a first heading that gives no
+/// file name. A `.DS_Store` or `Thumbs.db` is skipped with a note.
 ///
 /// `version` is `metadata.version` when it is MAJOR.MINOR.PATCH, else
 /// [`FIRST_SKILL_VERSION`] with a note; it is kept once, at the top level,
@@ -873,6 +880,13 @@ pub fn adopt_plan(
     if !is_valid_skill_name(name) {
         return Err(format!(
             "`{name}` is not a valid skill name. Use lowercase letters, digits and single hyphens, at most 64 characters."
+        ));
+    }
+    // The skills scan never serves a folder that is a symbolic link, and
+    // removing one afterwards would remove only the link.
+    if std::fs::symlink_metadata(skill_dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(format!(
+            "the folder of skill `{name}` is a symbolic link. Adopt only a plain folder."
         ));
     }
     let skill_md_path = skill_dir.join(SKILL_MD);
@@ -983,7 +997,14 @@ pub fn adopt_plan(
 
     let mut found = Vec::new();
     let mut refused = Vec::new();
-    walk_skill_dir(skill_dir, "", &mut found, &mut refused);
+    let mut skipped = Vec::new();
+    walk_skill_dir(skill_dir, "", &mut found, &mut refused, &mut skipped);
+    skipped.sort();
+    for rel in skipped {
+        notes.push(format!(
+            "`{rel}` is a system file, so it is not carried and is removed with the folder."
+        ));
+    }
     let mut files = Vec::new();
     let mut bytes: u64 = 0;
     for (rel, source, len) in found {
@@ -1022,6 +1043,12 @@ pub fn adopt_plan(
 
     let body = parts.body.trim_start_matches(['\n', '\r']);
     let title = first_h1(body).unwrap_or_else(|| name.to_string());
+    let slug = crate::address::slugify(&title);
+    if slug.is_empty() || slug.contains('/') {
+        return Err(format!(
+            "the first heading of skill `{name}`, `{title}`, does not give a file name: it needs letters or digits and no `/`. Change the heading."
+        ));
+    }
     Ok(AdoptPlan {
         name: name.to_string(),
         engram_folder: engram_folder.trim_matches('/').to_string(),
@@ -1033,7 +1060,13 @@ pub fn adopt_plan(
     })
 }
 
-/// Every entry under `dir` at any depth, hidden ones too: a plain file as
+/// File names a desktop leaves in a folder on its own: they are never part
+/// of a skill, so adopting skips them, names them, and removes them with
+/// the folder.
+const SYSTEM_FILES: [&str; 2] = [".DS_Store", "Thumbs.db"];
+
+/// Every entry under `dir` at any depth, hidden ones too, except the
+/// [`SYSTEM_FILES`], which go into `skipped`: a plain file as
 /// `(rel, path, size)` into `found`, anything else (a symbolic link, a
 /// name that is not UTF-8, an entry that cannot be read) as a reason into
 /// `refused`.
@@ -1042,6 +1075,7 @@ fn walk_skill_dir(
     prefix: &str,
     found: &mut Vec<(String, std::path::PathBuf, u64)>,
     refused: &mut Vec<String>,
+    skipped: &mut Vec<String>,
 ) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -1071,9 +1105,15 @@ fn walk_skill_dir(
             continue;
         };
         let rel = format!("{prefix}{file_name}");
+        if SYSTEM_FILES.contains(&file_name) {
+            skipped.push(rel);
+            continue;
+        }
         let path = entry.path();
         match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.is_dir() => walk_skill_dir(&path, &format!("{rel}/"), found, refused),
+            Ok(meta) if meta.is_dir() => {
+                walk_skill_dir(&path, &format!("{rel}/"), found, refused, skipped);
+            }
             Ok(meta) if meta.is_file() => found.push((rel, path, meta.len())),
             Ok(meta) if meta.file_type().is_symlink() => {
                 refused.push(format!("`{rel}`: it is a symbolic link"));
@@ -1688,6 +1728,10 @@ mod tests {
         assert!(carried.get("version").is_none(), "{carried:?}");
         assert_eq!(carried.get("zeta"), Some(&serde_json::json!(1)));
         assert_eq!(carried.get("alpha"), Some(&serde_json::json!("two")));
+        // JSON sorts the keys (serde_json's preserve_order is off in this
+        // workspace), so the engram holds them alphabetically, not as written.
+        let order: Vec<&str> = carried.keys().map(String::as_str).collect();
+        assert_eq!(order, ["alpha", "zeta"]);
 
         for front in [
             "name: n\ndescription: d\n",
@@ -1761,5 +1805,72 @@ mod tests {
         std::os::unix::fs::symlink(dir.path().join("a.txt"), dir.path().join("b.txt")).unwrap();
         let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
         assert!(err.contains("b.txt"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_adopt_plan_refuses_a_skill_folder_that_is_a_symbolic_link() {
+        let dir = skill_dir("name: n\ndescription: d\n", "\nBody.\n", &[]);
+        let outside = tempfile::tempdir().unwrap();
+        let link = outside.path().join("n");
+        std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+        let err = adopt_plan("n", &link, "agent-skills").unwrap_err();
+        assert!(err.contains("symbolic link"), "{err}");
+    }
+
+    #[test]
+    fn an_adopt_plan_refuses_a_title_without_a_usable_slug() {
+        for heading in ["# ???", "# a/b"] {
+            let dir = skill_dir(
+                "name: n\ndescription: d\n",
+                &format!("\n{heading}\n\nBody.\n"),
+                &[],
+            );
+            let err = adopt_plan("n", dir.path(), "agent-skills").unwrap_err();
+            assert!(err.contains("heading"), "{heading}: {err}");
+        }
+    }
+
+    #[test]
+    fn an_adopt_plan_leaves_links_to_skill_md_as_written() {
+        let dir = skill_dir(
+            "name: n\ndescription: d\n",
+            "\nSee [this](SKILL.md), [again](./SKILL.md) and [x](scripts/x.sh).\n",
+            &[("scripts/x.sh", b"x")],
+        );
+        let plan = adopt_plan("n", dir.path(), "agent-skills").unwrap();
+        assert!(plan.body.contains("[this](SKILL.md)"), "{}", plan.body);
+        assert!(plan.body.contains("[again](./SKILL.md)"), "{}", plan.body);
+        assert!(
+            plan.body.contains("[x](assets/skills/n/scripts/x.sh)"),
+            "{}",
+            plan.body
+        );
+    }
+
+    #[test]
+    fn an_adopt_plan_skips_system_files_and_names_them() {
+        let dir = skill_dir(
+            "name: n\ndescription: d\n",
+            "\nBody.\n",
+            &[
+                (".DS_Store", b"x"),
+                ("scripts/Thumbs.db", b"x"),
+                ("scripts/x.sh", b"x"),
+            ],
+        );
+        let plan = adopt_plan("n", dir.path(), "agent-skills").unwrap();
+        let files: Vec<&str> = plan.files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(files, ["assets/skills/n/scripts/x.sh"]);
+        assert!(
+            plan.notes.iter().any(|n| n.contains("`.DS_Store`")),
+            "{:?}",
+            plan.notes
+        );
+        assert!(
+            plan.notes.iter().any(|n| n.contains("`scripts/Thumbs.db`")),
+            "{:?}",
+            plan.notes
+        );
     }
 }
