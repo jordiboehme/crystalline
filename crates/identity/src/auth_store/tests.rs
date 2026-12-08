@@ -2339,6 +2339,19 @@ async fn a_decision_needs_a_real_account_and_never_the_owner_name() {
         format!("{owner:#}").contains("reserved name of the machine owner"),
         "{owner:#}"
     );
+    // The name is compared after normalization, so another letter case of
+    // it is the owner's name too.
+    let mut cased = crate::scope::OWNER_IDENTITY_NAME.to_string();
+    cased[..1].make_ascii_uppercase();
+    assert_ne!(cased, crate::scope::OWNER_IDENTITY_NAME);
+    let owner = store
+        .set_account_provision(&cased, "harbor", &Provision::all())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{owner:#}").contains("reserved name of the machine owner"),
+        "{owner:#}"
+    );
 }
 
 #[tokio::test]
@@ -2385,6 +2398,22 @@ async fn rename_moves_account_provision_of_a_shared_domain_with_no_other_records
         .set_account_provision("ada", "port", &Provision::Deny)
         .await
         .unwrap();
+    // bob decided on `port` only, so no row of his moves onto it and his
+    // own must stay; carol decided on `harbor` only, and hers moves.
+    for name in ["bob", "carol"] {
+        store
+            .add_user(name, name, None, Role::Editor, "pw")
+            .await
+            .unwrap();
+    }
+    store
+        .set_account_provision("bob", "port", &Provision::Deny)
+        .await
+        .unwrap();
+    store
+        .set_account_provision("carol", "harbor", &Provision::all())
+        .await
+        .unwrap();
     store.rename_domain("harbor", "port").await.unwrap();
     assert_eq!(
         store.account_provision("ada", "port").await.unwrap(),
@@ -2395,6 +2424,42 @@ async fn rename_moves_account_provision_of_a_shared_domain_with_no_other_records
         store.account_provision("ada", "harbor").await.unwrap(),
         None
     );
+    assert_eq!(
+        store.account_provision("bob", "port").await.unwrap(),
+        Some(Provision::Deny),
+        "an account with no row under the old name keeps its own"
+    );
+    assert_eq!(
+        store.account_provisions("carol").await.unwrap(),
+        vec![("port".to_string(), Provision::all())]
+    );
+}
+
+/// A store that cannot answer whose decision an agent goes by is an error,
+/// never the machine's decision: neither when the creator's row cannot be
+/// read nor when the agent's own row cannot.
+#[tokio::test]
+async fn a_store_error_in_the_decision_holder_is_an_error_not_the_machine() {
+    use crate::scope::{DomainAccess, Scope};
+    let (store, _guard) = provision_store_with_ada().await;
+    store
+        .add_agent("aide", None, AgentLoops::Both, "ada", "", 86_400)
+        .await
+        .unwrap();
+    let store = std::sync::Arc::new(store);
+    let access = DomainAccess::new(store.clone());
+    let aide = Scope::Agent {
+        name: "aide".into(),
+        loops: AgentLoops::Both,
+        token_id: 1,
+        token_expires_at: String::new(),
+    };
+    store.db.execute("DROP TABLE users", vec![]).await.unwrap();
+    let creator = access.decision_holder(&aide).await;
+    assert!(creator.is_err(), "{creator:?}");
+    store.db.execute("DROP TABLE agents", vec![]).await.unwrap();
+    let agent = access.decision_holder(&aide).await;
+    assert!(agent.is_err(), "{agent:?}");
 }
 
 #[tokio::test]

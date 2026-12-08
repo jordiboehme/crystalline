@@ -66,9 +66,11 @@ use crate::auth_store::{
 /// Two admin predicates are in play. For a signed-in person it is the `admin`
 /// field of [`Scope::User`], which the edge filled from the account's role.
 /// For an agent's creator, a stored name, it is
-/// [`DomainAccess::account_is_admin`]: the account exists, is enabled and
-/// holds the admin role. It is read at call time, so the agents of an admin
-/// who is later demoted fall back to that account's own rows.
+/// the test of [`DomainAccess::account_is_admin`]: the account exists, is
+/// enabled and holds the admin role. One read of the creator's row answers it
+/// and the enabled check together. It is read at call time, so the agents of
+/// an admin who is later demoted fall back to that account's own rows, and
+/// those of an admin who is later disabled hold no decision.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DecisionHolder {
     /// This machine's `config.yaml`.
@@ -2231,12 +2233,17 @@ impl DomainAccess {
                     return Ok(DecisionHolder::Nobody);
                 };
                 let creator = agent.created_by;
-                if creator == CREATED_BY_CLI || self.account_is_admin(&creator).await? {
-                    DecisionHolder::Machine
-                } else if self.account_enabled(&creator).await? {
-                    DecisionHolder::Account(creator)
-                } else {
-                    DecisionHolder::Nobody
+                if creator == CREATED_BY_CLI {
+                    return Ok(DecisionHolder::Machine);
+                }
+                // One read of the creator answers both questions: an enabled
+                // admin goes by the machine, any other enabled account by its
+                // own rows, a disabled or removed one by nothing.
+                match self.auth.user(&creator).await? {
+                    Some(user) if user.disabled => DecisionHolder::Nobody,
+                    Some(user) if user.role == Role::Admin => DecisionHolder::Machine,
+                    Some(_) => DecisionHolder::Account(creator),
+                    None => DecisionHolder::Nobody,
                 }
             }
         })
@@ -2617,9 +2624,13 @@ mod tests {
         auth.add_user("temp", "temp", None, Role::Editor, "pw12345678")
             .await
             .unwrap();
+        auth.add_user("chief", "chief", None, Role::Admin, "pw12345678")
+            .await
+            .unwrap();
         for (name, by) in [
             ("nightly", CREATED_BY_CLI),
             ("helper", "boss"),
+            ("deputy", "chief"),
             ("aide", "mem"),
             ("orphan", "temp"),
         ] {
@@ -2649,6 +2660,7 @@ mod tests {
             user("boss", true),
             agent("nightly"),
             agent("helper"),
+            agent("deputy"),
         ] {
             assert_eq!(
                 holder(scope.clone()).await,
@@ -2659,6 +2671,12 @@ mod tests {
         assert_eq!(holder(user("mem", false)).await, account("mem"));
         assert_eq!(holder(agent("aide")).await, account("mem"));
         assert_eq!(holder(agent("gone")).await, DecisionHolder::Nobody);
+
+        // An admin who is disabled keeps the role, but the agents they made
+        // go by nothing, neither the machine nor the account's rows. Done
+        // while `boss` is still an admin: the last one cannot be disabled.
+        auth.set_disabled("chief", true).await.unwrap();
+        assert_eq!(holder(agent("deputy")).await, DecisionHolder::Nobody);
 
         auth.set_role_force("boss", Role::Editor).await.unwrap();
         assert_eq!(holder(agent("helper")).await, account("boss"));
