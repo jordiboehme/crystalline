@@ -124,20 +124,27 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Harness {
+        Harness::with_domains(&["eng"]).await
+    }
+
+    /// A harness whose file domains are `names`, each decided "serve
+    /// everything", so a skill written into one later is served at once.
+    async fn with_domains(names: &[&str]) -> Harness {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         let mut cfg = GlobalConfig::default();
-        let dir = root.join("eng");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("MANIFEST.md"),
-            "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n",
-        )
-        .unwrap();
-        // Decided, so a skill written into eng later is served at once.
-        let mut entry = DomainEntry::file(dir);
-        entry.provision = Some(Provision::all());
-        cfg.domains.insert("eng".to_string(), entry);
+        for name in names {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("MANIFEST.md"),
+                format!("---\ntype: manifest\ntitle: {name}\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# {name}\n\n## Scope\n\n- Everything about {name}\n\n## When to Use\n\n- Route here for {name} questions\n"),
+            )
+            .unwrap();
+            let mut entry = DomainEntry::file(dir);
+            entry.provision = Some(Provision::all());
+            cfg.domains.insert(name.to_string(), entry);
+        }
         cfg.service = Some(ServiceConfig {
             response_format: Some(ResponseFormat::Json),
             ..ServiceConfig::default()
@@ -157,6 +164,33 @@ impl Harness {
         Harness { _tmp: tmp, engine }
     }
 
+    /// [`Harness::new`] with a second domain `lab`, decided "serve
+    /// everything" like `eng` and private to the account `keeper`, so an
+    /// unattended session's read limit hides it.
+    async fn with_private_lab() -> Harness {
+        let h = Harness::with_domains(&["eng", "lab"]).await;
+        let auth = Arc::new(
+            crystalline_service::rest::AuthStore::open(&h.root().join("web-auth.db"))
+                .await
+                .unwrap(),
+        );
+        auth.add_user(
+            "keeper",
+            "keeper",
+            None,
+            crystalline_service::rest::Role::Editor,
+            "pw12345678",
+        )
+        .await
+        .unwrap();
+        auth.set_domain_visibility("lab", true, "keeper")
+            .await
+            .unwrap();
+        h.engine
+            .set_domain_access(Arc::new(crystalline_service::DomainAccess::new(auth)));
+        h
+    }
+
     /// The folder the domains of this harness live in.
     fn root(&self) -> &std::path::Path {
         self._tmp.path()
@@ -174,8 +208,22 @@ impl Harness {
         ServedSession<McpServer>,
         Recorder,
     ) {
+        self.connect_modern_to(McpServer::new(self.engine.clone()))
+            .await
+    }
+
+    /// [`Harness::connect_modern`] to `server`, a server this harness's
+    /// engine was given with settings of its own.
+    async fn connect_modern_to(
+        &self,
+        server: McpServer,
+    ) -> (
+        RunningService<RoleClient, Recorder>,
+        ServedSession<McpServer>,
+        Recorder,
+    ) {
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
-        let server = ServedSession::spawn(McpServer::new(self.engine.clone()), server_io);
+        let server = ServedSession::spawn(server, server_io);
         let recorder = Recorder::default();
         let client = recorder
             .clone()
@@ -399,6 +447,9 @@ async fn the_acknowledgment_is_the_first_message_and_names_the_subscription() {
         "the accepted filter names what this stream will carry: {first}"
     );
 
+    // The acknowledgment goes out before `listen` runs, so the flip waits
+    // until the stream is registered.
+    wait_for_subscribers(&h, 1, "the stream").await;
     // What follows it is the announcement, and it names this subscription in
     // the same `_meta` slot the acknowledgment used - `SubscriptionSink::send`
     // re-attaches the id to everything it carries (`:184-257`).
@@ -1201,4 +1252,66 @@ async fn a_hand_edit_of_a_skill_engram_is_announced() {
         .await
         .unwrap();
     expect_list_changed(&mut sub, "an engram made a skill by hand").await;
+}
+
+/// A skill engram named `name` written into `domain` through the engine.
+async fn write_skill(h: &Harness, domain: &str, name: &str) {
+    h.engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: domain.to_string(),
+            title: name.to_string(),
+            content: Some("## Steps\n\nRun the checks.".to_string()),
+            folder: Some("agent-skills".to_string()),
+            engram_type: Some("skill".to_string()),
+            tags: vec![domain.to_string()],
+            status: None,
+            metadata: Some(json!({
+                "name": name,
+                "description": format!("The {name} skill."),
+                "version": "1.0.0"
+            })),
+            overwrite: false,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// An unattended stdio session subscribes with the read limit it is
+/// answered by, so a skill that appears in a domain its limit hides tells
+/// it nothing, while the owner's interactive session, the control, is told;
+/// a skill in a domain it may read tells it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_session_is_never_told_about_a_domain_its_limit_hides() {
+    let h = Harness::with_private_lab().await;
+    let (_owner_client, _owner_server, mut owner) = subscribe_resources(&h).await;
+    let (run_client, _run_server, _recorder) = h
+        .connect_modern_to(McpServer::new(h.engine.clone()).with_unattended(true))
+        .await;
+    let mut run = run_client
+        .peer()
+        .listen(
+            SubscriptionFilter::builder()
+                .resources_list_changed()
+                .build(),
+        )
+        .await
+        .unwrap();
+    wait_for_subscribers(&h, 2, "both streams").await;
+
+    write_skill(&h, "lab", "lab-checks").await;
+    expect_list_changed(&mut owner, "the owner reads lab").await;
+    assert!(
+        next_within(&mut run).await.is_none(),
+        "lab is hidden from the unattended session"
+    );
+
+    write_skill(&h, "eng", "eng-checks").await;
+    expect_list_changed(&mut run, "the unattended session reads eng").await;
+    expect_list_changed(&mut owner, "and so does the owner").await;
+    assert!(next_within(&mut run).await.is_none(), "once");
 }

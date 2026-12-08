@@ -133,18 +133,28 @@ impl Engine {
         // A one-shot command gives back the locks it took, success or not.
         self.release_taken_hosts().await;
         // A walk may have moved the skills a subscriber is served (a skill
-        // folder or a MANIFEST changed), whatever its result.
-        self.announce_skills_changed().await;
-        walked
+        // folder or a MANIFEST changed). Recomputed only when it could have:
+        // the walk changed a row, failed, or a skill folder on disk is not
+        // what it was at the last sync. A periodic sync that found nothing
+        // re-reads no skill.
+        if self.list_subscribers().has_scoped() {
+            let changed = walked.as_ref().map_or(true, |(_, changed)| *changed);
+            let stamp = self.skill_folder_stamp().await;
+            let folders_moved = self.list_subscribers().folder_stamp_moved(stamp);
+            if changed || folders_moved {
+                self.announce_skills_changed().await;
+            }
+        }
+        walked.map(|(value, _)| value)
     }
 
-    /// The body of [`Engine::sync_with`].
+    /// The body of [`Engine::sync_with`], and whether it changed a row.
     async fn sync_walk(
         &self,
         only: Option<&str>,
         take_over: bool,
         accept_disk: bool,
-    ) -> Result<Value> {
+    ) -> Result<(Value, bool)> {
         let _activity = ActivityState::begin(&self.activity, "sync", only);
         let targets = self.sync_targets(only)?;
         // The virtual domains have no files to walk, but an older parser may
@@ -315,11 +325,15 @@ impl Engine {
         // the first time has just been given the row its spellings hang on.
         self.refresh_names().await;
         let reports: Vec<SyncReport> = applied.into_iter().map(|(_, report)| report).collect();
-        Ok(json!({
-            "reports": serde_json::to_value(&reports).unwrap_or(Value::Null),
-            "skipped": skipped,
-            "failed": failed,
-        }))
+        let changed = !failed.is_empty() || reports.iter().any(changed_anything);
+        Ok((
+            json!({
+                "reports": serde_json::to_value(&reports).unwrap_or(Value::Null),
+                "skipped": skipped,
+                "failed": failed,
+            }),
+            changed,
+        ))
     }
 
     /// Sync only the given relative paths of one file domain: the targeted path

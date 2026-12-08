@@ -2348,6 +2348,103 @@ pub async fn raw_post(
     String::from_utf8_lossy_owned(buf)
 }
 
+/// One `subscriptions/listen` stream over HTTP, read as it arrives: the POST
+/// is sent with the era's `_meta` and standard headers, and the stream stays
+/// open for [`ListenStream::next_within`] to read notifications off.
+pub struct ListenStream {
+    stream: tokio::net::TcpStream,
+    seen: String,
+}
+
+impl ListenStream {
+    /// Open a resources subscription at `addr` with `token` and `headers`
+    /// beside the standard ones, and wait for its acknowledgment.
+    pub async fn open(
+        addr: &std::net::SocketAddr,
+        token: &str,
+        headers: &[(&str, &str)],
+    ) -> ListenStream {
+        use tokio::io::AsyncWriteExt;
+        let era = "2026-07-28";
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "subscriptions/listen",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": era,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": { "name": "listen-test", "version": "0.0.0" },
+                },
+                "notifications": { "resourcesListChanged": true },
+            },
+        })
+        .to_string();
+        let mut request = format!(
+            "POST / HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\
+             Content-Type: application/json\r\n\
+             Accept: application/json, text/event-stream\r\n\
+             Authorization: Bearer {token}\r\n\
+             MCP-Protocol-Version: {era}\r\n\
+             Mcp-Method: subscriptions/listen\r\n"
+        );
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+        let mut listen = ListenStream {
+            stream,
+            seen: String::new(),
+        };
+        let ack = listen
+            .next_within(std::time::Duration::from_secs(5))
+            .await
+            .unwrap_or_else(|| panic!("no acknowledgment:\n{}", listen.seen));
+        assert_eq!(ack, "notifications/subscriptions/acknowledged");
+        listen
+    }
+
+    /// The method of the next message on the stream, or `None` when nothing
+    /// came within `wait`.
+    pub async fn next_within(&mut self, wait: std::time::Duration) -> Option<String> {
+        use tokio::io::AsyncReadExt;
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(method) = self.take_message() {
+                return Some(method);
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let mut chunk = [0u8; 8192];
+            match tokio::time::timeout(remaining, self.stream.read(&mut chunk)).await {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return None,
+                Ok(Ok(n)) => self.seen.push_str(&String::from_utf8_lossy(&chunk[..n])),
+            }
+        }
+    }
+
+    /// The method of the first whole `data:` line read so far, taken off.
+    fn take_message(&mut self) -> Option<String> {
+        loop {
+            let start = self.seen.find("data: ")?;
+            let end = start + self.seen[start..].find('\n')?;
+            let line = self.seen[start + "data: ".len()..end].trim().to_string();
+            self.seen.drain(..end);
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
+                && let Some(method) = value["method"].as_str()
+            {
+                return Some(method.to_string());
+            }
+        }
+    }
+}
+
 /// The `mcp-session-id` header out of a raw response head, case-insensitively.
 pub fn raw_session_id(raw: &str) -> String {
     for line in raw.split("\r\n") {

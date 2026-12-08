@@ -1077,6 +1077,7 @@ use crate::mcp_skills::{
 use crate::params::*;
 use crate::scope::Scope;
 use crate::similar::SimilarProbe;
+use crate::subscribers::{SkillAudience, SkillReader};
 
 /// reflect's arguments as the MCP tool takes them: [`ReflectParams`], with a
 /// key it does not take refused instead of ignored. An agent that sent
@@ -5947,30 +5948,37 @@ impl McpServer {
         ))
     }
 
-    /// Which skills this caller may be served right now: the built-ins only
-    /// while the extension is off, or for an agent of the loops whose reads
-    /// are refused (outside a run of its loop, or its leases unreadable),
-    /// else [`Engine::served_skills`] for the caller's scope under its read
-    /// limit. The list differs between callers, so its answers are private.
+    /// Which skills this caller may be served right now:
+    /// [`Engine::skills_for`] its [`McpServer::skill_audience`]. The list
+    /// differs between callers, so its answers are private.
     async fn caller_skills(
         &self,
         context: &RequestContext<RoleServer>,
     ) -> Result<Vec<ServedSkill>, ErrorData> {
+        let audience = self.skill_audience(context).await;
+        crystalline_engine::engine::as_mcp_call(self.engine.skills_for(&audience))
+            .await
+            .map_err(to_error)
+    }
+
+    /// Whose skill list this caller is served: the built-ins only while the
+    /// extension is off, or for an agent of the loops whose reads are
+    /// refused (outside a run of its loop, or its leases unreadable), else
+    /// its scope under its read limit. `caller_skills` answers by it and
+    /// `listen` subscribes with it, so a subscriber is told about exactly the
+    /// list it is answered.
+    async fn skill_audience(&self, context: &RequestContext<RoleServer>) -> SkillAudience {
         if !skills_extension_on(self.engine.skills_serve(), &self.gate) {
-            return Ok(built_in_skills());
+            return SkillAudience::BuiltInsOnly;
         }
         let leases = self.leases_of(context).await;
         if self.agent_read_refusal(context, &leases).is_err() {
-            return Ok(built_in_skills());
+            return SkillAudience::BuiltInsOnly;
         }
-        let limit = self.read_limit(context, &leases).await;
-        let scope = self.scope_of(context);
-        crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
-            limit,
-            self.engine.served_skills(&scope),
-        ))
-        .await
-        .map_err(to_error)
+        SkillAudience::Reader(SkillReader {
+            scope: self.scope_of(context),
+            limit: self.read_limit(context, &leases).await,
+        })
     }
 
     /// The one skill a single read names, under the rules every skill read
@@ -6594,10 +6602,11 @@ impl ServerHandler for McpServer {
     /// filter on anything sent later (`:184-257`). Both are pinned by
     /// `tests/mcp/mcp_subscriptions.rs` off the wire, not assumed.
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
-        let scope = self.scope_of(context.request_context());
+        let audience = self.skill_audience(context.request_context()).await;
+        Engine::watch_skill_changes(&self.engine);
         let _registered = self
             .engine
-            .register_list_sink(Arc::new(RmcpListSink(context.sink().clone())), scope)
+            .register_list_sink(Arc::new(RmcpListSink(context.sink().clone())), audience)
             .await;
         tracing::debug!(
             accepted = ?context.accepted(),

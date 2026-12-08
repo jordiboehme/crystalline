@@ -274,8 +274,8 @@ async fn skills_moved_reports_only_a_change() {
     let _g = ListSubscribers::register_scoped(
         &subs,
         Arc::new(Recording::default()),
-        Scope::Unrestricted,
-        "a".into(),
+        Scope::Unrestricted.into(),
+        Some("a".into()),
     );
     let (id, _) = subs.scoped()[0].clone();
     assert!(!subs.skills_moved(id, "a".into()));
@@ -297,8 +297,8 @@ async fn only_a_scoped_entry_is_recomputed() {
     let scoped = ListSubscribers::register_scoped(
         &subs,
         Arc::new(Recording::default()),
-        Scope::Anonymous,
-        "a".into(),
+        Scope::Anonymous.into(),
+        Some("a".into()),
     );
     assert_eq!(subs.scoped().len(), 1);
     assert_eq!(subs.len(), 2);
@@ -353,6 +353,136 @@ async fn removing_a_domain_with_a_served_skill_tells_a_subscriber() {
         .map(ServedSkill::uri)
         .collect();
     assert!(!uris.iter().any(|u| u.contains("/ops/")), "{uris:?}");
+}
+
+/// An entry whose seed could not be read is told at the next announce and
+/// records the list then; the announce count a registration compares moves
+/// with every announce turn.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unseeded_entry_is_told_once_and_every_turn_is_counted() {
+    let subs = Arc::new(ListSubscribers::default());
+    let _g = ListSubscribers::register_scoped(
+        &subs,
+        Arc::new(Recording::default()),
+        Scope::Unrestricted.into(),
+        None,
+    );
+    let (id, _) = subs.scoped()[0].clone();
+    assert!(
+        subs.skills_moved(id, "a".into()),
+        "an unseeded entry is told"
+    );
+    assert!(!subs.skills_moved(id, "a".into()), "and records the list");
+    let before = subs.announces();
+    drop(subs.announce_turn().await);
+    assert_eq!(subs.announces(), before + 1);
+}
+
+/// A subscriber's list is computed under the read limit its session had
+/// when it subscribed, so a skill that appears in a domain that limit hides
+/// tells it nothing, while a subscriber with no limit is told; a skill in a
+/// domain it may read tells it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscriber_is_told_only_about_domains_its_read_limit_shows() {
+    use crystalline_service::subscribers::SkillReader;
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let open = Arc::new(Recording::default());
+    let _open = engine
+        .register_list_sink(open.clone(), Scope::Unrestricted)
+        .await;
+    let limited = Arc::new(Recording::default());
+    let _limited = engine
+        .register_list_sink(
+            limited.clone(),
+            SkillReader {
+                scope: Scope::Unrestricted,
+                limit: Some(read_limit::Limit {
+                    hidden: ["eng".to_string()].into(),
+                    unattended: true,
+                    ..Default::default()
+                }),
+            },
+        )
+        .await;
+    let gamma = skill_md("gamma", false);
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("eng"),
+        "gamma",
+        &[("SKILL.md", gamma.as_bytes())],
+    );
+    engine.announce_skills_changed().await;
+    assert_eq!(open.resources(), 1, "the control is told about eng");
+    assert_eq!(limited.resources(), 0, "eng is hidden from the limited one");
+    let delta = skill_md("delta", false);
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("ops"),
+        "delta",
+        &[("SKILL.md", delta.as_bytes())],
+    );
+    engine.announce_skills_changed().await;
+    assert_eq!((open.resources(), limited.resources()), (2, 1));
+}
+
+/// A caller served the built-ins only (an agent outside its run, or the
+/// extension off) subscribes with no reader: it is never told about a
+/// skill, and still hears a tool list change.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_built_ins_only_subscriber_is_never_told_about_a_skill() {
+    use crystalline_service::subscribers::SkillAudience;
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let control = Arc::new(Recording::default());
+    let _control = engine
+        .register_list_sink(control.clone(), Scope::Unrestricted)
+        .await;
+    let built_ins = Arc::new(Recording::default());
+    let _built_ins = engine
+        .register_list_sink(built_ins.clone(), SkillAudience::BuiltInsOnly)
+        .await;
+    let gamma = skill_md("gamma", false);
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("ops"),
+        "gamma",
+        &[("SKILL.md", gamma.as_bytes())],
+    );
+    engine.announce_skills_changed().await;
+    assert_eq!(control.resources(), 1);
+    assert_eq!(built_ins.resources(), 0);
+    engine.list_subscribers().notify_tool_list_changed().await;
+    assert_eq!(built_ins.tools(), 1, "it still hears the tool list");
+}
+
+/// A full sync that finds the skill folders as they were and changes no row
+/// re-reads no skill: a skill file rewritten to the same size with its old
+/// modification time is not seen, until its time moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_sync_that_found_nothing_reads_no_skill() {
+    let (tmp, engine) = engine_with(&[], ENG_AND_OPS).await;
+    let sink = Arc::new(Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    engine.sync(None).await.unwrap();
+    assert_eq!(sink.resources(), 0, "nothing moved");
+    let file = tmp.path().join("ops/skills/beta/SKILL.md");
+    let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("The beta", "One beta")).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    engine.sync(None).await.unwrap();
+    assert_eq!(sink.resources(), 0, "the folders look as they were");
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(modified + std::time::Duration::from_secs(5))
+        .unwrap();
+    engine.sync(None).await.unwrap();
+    assert_eq!(sink.resources(), 1, "a changed folder is read again");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -551,4 +681,50 @@ async fn a_skill_engram_with_a_listed_allowed_tools_is_not_served() {
         .collect();
     assert!(names.contains(&"spaced"), "{names:?}");
     assert!(!names.contains(&"listed"), "{names:?}");
+}
+
+/// Wait up to five seconds for `sink` to have been told `n` times.
+async fn told(sink: &Recording, n: usize) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while sink.resources() < n {
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    true
+}
+
+/// An import into a virtual domain (the transfer verb an archive import of a
+/// virtual domain runs too) writes rows and files with no announce of its
+/// own; the skill watch hears it, and a subscriber is told about the skill
+/// engram it brought in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_import_into_a_virtual_domain_is_announced() {
+    let (tmp, engine) = build(&[], ENG_AND_OPS, true).await;
+    Engine::watch_skill_changes(&engine);
+    let sink = Arc::new(Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let src = tmp.path().join("export");
+    std::fs::create_dir_all(src.join("agent-skills")).unwrap();
+    std::fs::create_dir_all(src.join("assets/skills/tide")).unwrap();
+    std::fs::write(
+        src.join("agent-skills/tide.md"),
+        skill_engram_md("tide", "agent-skills/tide"),
+    )
+    .unwrap();
+    std::fs::write(src.join("assets/skills/tide/run.sh"), "echo tide\n").unwrap();
+    engine
+        .import_domain("notes", &src, false, false)
+        .await
+        .unwrap();
+    assert!(told(&sink, 1).await, "the import is announced");
+    let tide = engine
+        .served_skill(&Scope::Unrestricted, "domain/notes", "tide")
+        .await
+        .unwrap()
+        .expect("the imported skill is served");
+    assert!(tide.files.iter().any(|f| f.path == "run.sh"), "{tide:?}");
 }

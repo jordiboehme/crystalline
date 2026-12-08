@@ -3,8 +3,8 @@
 //! Built-ins come from [`SKILL_ASSETS`]; a domain's skills are its skill
 //! engrams (built by `crate::skill_engram::served_from_engram`) and the
 //! `skills` folder its MANIFEST declares under `## Provisioning`, read
-//! through the same provisioning scan that installs them. This module is the one place the `skill://` URI
-//! rule lives: [`ServedSkill::uri`], [`ServedSkill::file_uri`],
+//! through the same provisioning scan that installs them. This module is the
+//! one place the `skill://` URI rule lives: [`ServedSkill::uri`], [`ServedSkill::file_uri`],
 //! [`ServedSkill::directory_uri`], [`parse_skill_uri`] and
 //! [`parse_skill_dir_uri`] build and read every form, built-ins under the
 //! fixed word `builtin` and domain skills under `domain/<domain>`, so no

@@ -1348,7 +1348,12 @@ impl Engine {
                     title: title.clone(),
                     content: Some(body),
                     folder: p.folder.clone(),
-                    engram_type: Some(engram.frontmatter.engram_type.clone()),
+                    // The part split off a skill is knowledge about it, not a
+                    // second skill: it has no name or description of its
+                    // own, and a new skill engram without them is refused.
+                    engram_type: (engram.frontmatter.engram_type.trim()
+                        != crystalline_core::skill_engram::SKILL_TYPE)
+                        .then(|| engram.frontmatter.engram_type.clone()),
                     tags: engram.frontmatter.tags.clone(),
                     status: Some("stable".to_string()),
                     metadata: None,

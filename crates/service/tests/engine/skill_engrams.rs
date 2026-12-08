@@ -66,6 +66,36 @@ async fn fixture_in(
     std::path::PathBuf,
     crate::support::ScratchStateDir,
 ) {
+    fixture_built(provisioning, review, ops, false, setup).await
+}
+
+/// [`fixture`] with `eng` decided "serve everything", so its skills are
+/// served, reviewing changes when `review` is set.
+async fn served_fixture(
+    review: bool,
+) -> (
+    tempfile::TempDir,
+    Arc<Engine>,
+    std::path::PathBuf,
+    crate::support::ScratchStateDir,
+) {
+    fixture_built(None, review, false, true, |_, _| {}).await
+}
+
+/// [`fixture_in`], with `eng` decided "serve everything" when `decided` is
+/// set.
+async fn fixture_built(
+    provisioning: Option<&str>,
+    review: bool,
+    ops: bool,
+    decided: bool,
+    setup: impl FnOnce(&std::path::Path, &std::path::Path),
+) -> (
+    tempfile::TempDir,
+    Arc<Engine>,
+    std::path::PathBuf,
+    crate::support::ScratchStateDir,
+) {
     let scratch = crate::support::ScratchStateDir::acquire();
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
@@ -78,6 +108,9 @@ async fn fixture_in(
     let mut entry = DomainEntry::file(dir.clone());
     if review {
         entry.review = Some(ReviewMode::Overlay);
+    }
+    if decided {
+        entry.provision = Some(crystalline_core::config::Provision::all());
     }
     cfg.domains.insert("eng".to_string(), entry);
     if ops {
@@ -1692,4 +1725,169 @@ async fn a_cross_domain_move_into_a_read_only_domain_names_that_first() {
         matches!(refused, EngineError::DomainReadOnly(_)),
         "{refused:?}"
     );
+}
+
+// --- the skill watch: writers with no announce of their own ---------------
+
+/// Wait up to five seconds for `sink` to have been told `n` times about the
+/// skill list.
+async fn told(sink: &crate::support::Recording, n: usize) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while sink.resources() < n {
+        if Instant::now() > deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    true
+}
+
+/// A room's save of a skill engram announces nothing itself (it runs on a
+/// debounce while somebody types), and with no daemon watcher nothing walks
+/// the file it wrote; the skill watch hears its committed change and tells
+/// the subscriber.
+#[tokio::test]
+async fn a_room_save_of_a_skill_is_announced_with_no_watcher() {
+    let (_tmp, engine, dir, _scratch) = served_fixture(false).await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    Engine::watch_skill_changes(&engine);
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let typed = read_file(&dir, "agent-skills/one.md").replace("Do it.", "Do it twice.");
+
+    let sessions = CollabSessions::new(engine.clone());
+    let mut joined = sessions.join("eng", "one", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    replace_all(&joined, &doc, &typed).await;
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    let saved = next_control(&mut joined.rx).await;
+    assert!(matches!(saved, Control::Saved { .. }), "{saved:?}");
+    assert_eq!(read_file(&dir, "agent-skills/one.md"), typed);
+    assert!(told(&sink, 1).await, "the room's save is announced");
+}
+
+/// A room's save into its author's draft moves her own skill list (she is
+/// served her draft), and she is told; decided by test (Task 8 sweep).
+#[tokio::test]
+async fn a_room_save_into_a_draft_tells_its_author() {
+    let (_tmp, engine, _dir, _scratch) = served_fixture(true).await;
+    let ada = Scope::User {
+        account: "ada".into(),
+        admin: false,
+    };
+    engine
+        .write_engram_as(&full("One", "one"), None, &ada)
+        .await
+        .unwrap();
+    Engine::watch_skill_changes(&engine);
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = engine.register_list_sink(sink.clone(), ada.clone()).await;
+    let served = |engine: Arc<Engine>, ada: Scope| async move {
+        let skill = engine
+            .served_skill(&ada, "domain/eng", "one")
+            .await
+            .unwrap()
+            .expect("her draft skill is served to her");
+        String::from_utf8(skill.files[0].bytes.clone()).unwrap()
+    };
+    assert!(
+        !served(engine.clone(), ada.clone())
+            .await
+            .contains("Do it twice.")
+    );
+
+    let sessions = CollabSessions::new(engine.clone());
+    engine.set_collab_sessions(&sessions);
+    let mut joined = sessions
+        .join("eng", "agent-skills/one", Some("ada"))
+        .await
+        .unwrap();
+    let doc = sync_client(&joined).await;
+    let text = doc.get_or_insert_text("content");
+    let typed = text
+        .get_string(&doc.transact())
+        .replace("Do it.", "Do it twice.");
+    replace_all(&joined, &doc, &typed).await;
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    let saved = next_control(&mut joined.rx).await;
+    assert!(matches!(saved, Control::Saved { .. }), "{saved:?}");
+    assert!(
+        served(engine.clone(), ada.clone())
+            .await
+            .contains("Do it twice.")
+    );
+    assert!(told(&sink, 1).await, "the draft room's save is announced");
+}
+
+/// A file written into a skill's folder by a bulk path (an archive import,
+/// a transfer or a carried move write through the engine's own file write,
+/// which announces nothing) is heard by the skill watch.
+#[tokio::test]
+async fn a_skill_file_a_bulk_path_writes_is_announced() {
+    let (_tmp, engine, _dir, _scratch) = served_fixture(false).await;
+    engine.write_engram(&full("One", "one")).await.unwrap();
+    Engine::watch_skill_changes(&engine);
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    engine
+        .attachment_write("eng", "assets/skills/one/run.sh", b"echo hi\n".to_vec())
+        .await
+        .unwrap();
+    assert!(told(&sink, 1).await, "the bulk write is announced");
+    engine
+        .attachment_write("eng", "assets/pic.png", b"\x89PNG".to_vec())
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(sink.resources(), 1, "a file outside a skill moves nothing");
+}
+
+/// A split of a skill engram rewrites the skill's text through the edit's
+/// common path and writes the split-off part as a plain engram, and the
+/// skill watch tells the subscriber that the skill moved.
+#[tokio::test]
+async fn a_split_of_a_skill_engram_is_announced() {
+    let (_tmp, engine, _dir, _scratch) = served_fixture(false).await;
+    let mut params = full("One", "one");
+    params.content = Some(
+        "## Steps\n\n- Do it.\n- Check it.\n- Ship it.\n\n## Background\n\n- Why it is done.\n- Who asked.\n- When.".to_string(),
+    );
+    engine.write_engram(&params).await.unwrap();
+    Engine::watch_skill_changes(&engine);
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let split = engine
+        .split_engram(&crystalline_service::params::SplitParams {
+            domain: "eng".to_string(),
+            identifier: "one".to_string(),
+            title: "One background".to_string(),
+            folder: None,
+            observations: Vec::new(),
+            sections: vec!["Background".to_string()],
+            expected_checksum: None,
+        })
+        .await;
+    assert!(split.is_ok(), "{split:?}");
+    assert!(told(&sink, 1).await, "the split is announced");
+    let skill = engine
+        .served_skill(&Scope::Unrestricted, "domain/eng", "one")
+        .await
+        .unwrap()
+        .expect("still served");
+    let md = String::from_utf8(skill.files[0].bytes.clone()).unwrap();
+    assert!(!md.contains("Why it is done."), "{md}");
 }

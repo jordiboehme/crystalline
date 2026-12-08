@@ -503,7 +503,7 @@ impl Engine {
             }
             (AssetHome::Reflection, ContentSource::Virtual) => return Err(home.no_virtual()),
         };
-        self.after_asset_change(home, domain);
+        self.after_asset_change(home, domain, &[path]);
         Ok(written)
     }
 
@@ -617,7 +617,7 @@ impl Engine {
         if !file_removed && !row_removed {
             return Err(EngineError::NotFound(home.missing(domain, path)));
         }
-        self.after_asset_change(home, domain);
+        self.after_asset_change(home, domain, &[path]);
         Ok(())
     }
 
@@ -732,7 +732,7 @@ impl Engine {
             .move_asset_rows(home, domain, domain_id, from, &row)
             .await;
         let Err(e) = rows_followed else {
-            self.after_asset_change(home, domain);
+            self.after_asset_change(home, domain, &[from, to]);
             return Ok(None);
         };
         // The rows of a move commit in one transaction or not at all, so a
@@ -756,7 +756,7 @@ impl Engine {
                     "{} '{from}' in '{domain}' moved to '{to}', its row could not follow ({e}) and the move could not be undone ({undo})",
                     home.noun()
                 );
-                self.after_asset_change(home, domain);
+                self.after_asset_change(home, domain, &[from, to]);
                 let why = if undo.kind() == std::io::ErrorKind::AlreadyExists {
                     format!("a new file appeared at '{from}' meanwhile, so the move was not undone")
                 } else {
@@ -868,11 +868,20 @@ impl Engine {
     }
 
     /// What a change to a file of `home` owes afterwards.
-    fn after_asset_change(&self, home: AssetHome, domain: &str) {
+    fn after_asset_change(&self, home: AssetHome, domain: &str, paths: &[&str]) {
         match home {
             // A human just added something the agent has not read yet, which
-            // is exactly what a consolidation sweep is for.
-            AssetHome::Engram => crate::maintenance::record_pending(domain),
+            // is exactly what a consolidation sweep is for. A skill's file
+            // goes to the skill watch, whoever wrote it: this is the one
+            // place every write, delete and move of a domain's own file
+            // passes, the bulk ones (an archive import, a transfer, a carried
+            // move) included.
+            AssetHome::Engram => {
+                crate::maintenance::record_pending(domain);
+                for path in paths {
+                    self.note_skill_file(domain, path);
+                }
+            }
             // A Reflection's file is the backup branch's business, never the
             // evolve sweep's (D4).
             AssetHome::Reflection => {

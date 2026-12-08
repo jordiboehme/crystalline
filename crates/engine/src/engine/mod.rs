@@ -5388,6 +5388,11 @@ impl Engine {
             Change::Domain(changed) => self.bump_reflection_generation(&changed.domain),
             Change::Engram(_) | Change::Reflection(_) => {}
         }
+        // A change that can move a skill list is looked at by the skill
+        // watch (`Engine::watch_skill_changes`), off this writer's locks.
+        if !matches!(change, Change::Reflection(_)) {
+            self.list_subscribers.note_change(&change);
+        }
         let id = self.changes.announce(change);
         if let Some(id) = id {
             tracing::trace!(%id, "announced a change");
