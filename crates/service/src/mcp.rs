@@ -4560,9 +4560,10 @@ impl McpServer {
 
         // A newly added (or adopted) domain may already carry a MANIFEST that
         // declares a `Provisioning` section or a skill engram, so
-        // `Engine::provisioning_offered` can flip on this call. That no longer moves any list - `provision` is
-        // listed whatever is declared and refuses its mutating actions instead
-        // - so nothing is announced; see [`McpServer::listen`].
+        // `Engine::provisioning_offered` can flip on this call. That no
+        // longer moves any list - `provision` is listed whatever is declared
+        // and refuses its mutating actions instead - so nothing is
+        // announced; see [`McpServer::listen`].
         // Decides only how a note names a connected server: by name for the
         // machine owner, not at all for an HTTP caller.
         let scope = self.scope_of(&ctx);
@@ -5764,7 +5765,7 @@ fn applied_failure(applied: &[String], failed_key: &str, e: EngineError) -> Erro
 /// What a run is refused with when it tries to change the instance it runs
 /// on: register or remove a domain, change an instance setting, or change a
 /// provisioning decision (its owner's own included) or reconcile one.
-const RUN_INSTANCE_REFUSAL: &str = "a run cannot change this instance: it may not add or remove a domain, change an instance setting or change a provisioning decision; ask a person";
+const RUN_INSTANCE_REFUSAL: &str = "a run cannot change this instance or a provisioning decision: it may not add or remove a domain or change an instance setting, and it may not record or apply a provisioning decision, not even its owner's; ask a person";
 
 /// Whether the current request is a run limited to the domains it works on.
 fn run_writes_limited() -> bool {
@@ -9739,6 +9740,11 @@ mod tests {
             );
         })
         .await;
+        // The one text reaches a member's own decision and `apply` too, so it
+        // names both and does not call a member's decision the instance's.
+        for word in ["record or apply a provisioning decision", "owner's"] {
+            assert!(RUN_INSTANCE_REFUSAL.contains(word), "{word}");
+        }
     }
 
     /// The refusal a caller reads has to name what to change; a listed tool
