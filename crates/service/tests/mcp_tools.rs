@@ -6378,6 +6378,27 @@ async fn annotation_server(read_only: bool) -> McpServer {
     McpServer::new(engine)
 }
 
+/// A headless run counts every tool outside `HEADLESS_READ_TOOLS` as a
+/// write, so each tool in that list must really only read: it is a real
+/// tool and advertises the read-only hint (`skills` serves the skill text
+/// and carries no annotations).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_headless_read_tools_only_read() {
+    use rmcp::ServerHandler;
+
+    let server = annotation_server(false).await;
+    for name in crystalline_core::automation::HEADLESS_READ_TOOLS {
+        let tool = server
+            .get_tool(name)
+            .unwrap_or_else(|| panic!("{name} is a tool"));
+        if *name == "skills" {
+            continue;
+        }
+        let read_only = tool.annotations.as_ref().and_then(|a| a.read_only_hint);
+        assert_eq!(read_only, Some(true), "{name} only reads");
+    }
+}
+
 /// Every tool advertises exactly the title and the four annotation hints from
 /// the locked table, and never the annotation-level title (only the top-level
 /// `Tool.title`). The engine is read-write, so every row is visible.
@@ -9908,4 +9929,108 @@ async fn the_reflection_tools_teach_pages_that_keep_themselves_current() {
             "read_reflection lacks {needle}: {read}"
         );
     }
+}
+
+/// Every file under `dir`, with its text.
+fn texts_under(dir: &Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(texts_under(&path));
+        } else if let Ok(text) = std::fs::read_to_string(&path) {
+            out.push((path, text));
+        }
+    }
+    out
+}
+
+/// A headless reflect run answers a person's thread through the MCP
+/// `discuss` tool. Its entry is written as the agent's, read back from the
+/// file as the agent's, and the thread then waits for people: the reflect
+/// loop is not due for it any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_answer_over_mcp_is_the_agents_and_ends_the_loops_wait() {
+    use crystalline_core::automation::Loop;
+    use crystalline_service::params::{DiscussParams, WriteReflectionParams};
+    use crystalline_service::{ReflectionCaller, Scope};
+
+    let h = Harness::build_tweaked(&["eng"], false, true, |_, root| {
+        std::fs::write(
+            root.join("eng/MANIFEST.md"),
+            "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\nreflection: on\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n",
+        )
+        .unwrap();
+    })
+    .await;
+    h.engine
+        .write_reflection(
+            &WriteReflectionParams {
+                domain: "eng".into(),
+                path: "d.md".into(),
+                markdown: Some("# D\n\n## Night deploys\n\nDeploys run at night.\n".into()),
+                ..Default::default()
+            },
+            &ReflectionCaller::agent(Scope::Unrestricted, "claude-code", false),
+        )
+        .await
+        .unwrap();
+    let opened = h
+        .engine
+        .discuss(
+            &DiscussParams {
+                domain: "eng".into(),
+                action: Some("open".into()),
+                path: Some("d.md".into()),
+                section: Some("Night deploys".into()),
+                text: Some("Who decides this?".into()),
+                ..Default::default()
+            },
+            &ReflectionCaller::person(Scope::Unrestricted, "jordi"),
+        )
+        .await
+        .unwrap();
+    let id = opened["id"].as_str().unwrap().to_string();
+    let status = |engine: Arc<Engine>| async move {
+        engine
+            .automation_status(Loop::Reflect, &["eng".to_string()], &Scope::Unrestricted)
+            .await
+            .unwrap()["domains"][0]
+            .clone()
+    };
+    let s = status(h.engine.clone()).await;
+    assert_eq!(s["counts"]["waiting_for_the_agent"], 1, "{s}");
+    assert_eq!(s["due"], true, "{s}");
+
+    // The run's agent answers over MCP, as `crystalline reflect run` does.
+    let (client, _server) = h.connect().await;
+    let answered = call(
+        client.peer(),
+        "discuss",
+        json!({
+            "domain": "eng",
+            "action": "answer",
+            "path": "d.md",
+            "thread": id,
+            "text": "A person has to decide; I left it open for you."
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answered["waiting_on"], "people", "{answered}");
+
+    // The flag survives the file: the entry reads back as the agent's.
+    let entry = texts_under(&h.root.join("eng"))
+        .into_iter()
+        .flat_map(|(_, text)| text.lines().map(str::to_string).collect::<Vec<_>>())
+        .find(|line| line.contains("I left it open for you."))
+        .expect("the answer is in a file");
+    assert!(entry.contains("(agent)"), "{entry}");
+    h.engine.sync(None).await.unwrap();
+    let s = status(h.engine.clone()).await;
+    assert_eq!(s["counts"]["waiting_for_the_agent"], 0, "{s}");
+    assert_eq!(s["due"], false, "{s}");
 }

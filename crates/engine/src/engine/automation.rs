@@ -10,8 +10,8 @@
 
 use super::*;
 use crystalline_core::automation::{
-    LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES,
-    backoff_reason, backoff_secs, cap_summary,
+    HELD_AFTER_FAILURES_REASON, LEASE_RENEW_SECS, LEASE_STALE_SECS, Loop, NO_SUMMARY_AFTER_WRITES,
+    RUNS_KEPT, RunOutcome, RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
 };
 use crystalline_index::{
     AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum,
@@ -109,11 +109,43 @@ struct Work {
     judgment: u64,
 }
 
-/// [`Work`] less the items a finished run left for a person.
+/// [`Work`] less the items the newest run left for a person.
 struct Due {
     items: Vec<(DueKey, String)>,
     left: usize,
     judgment: u64,
+    /// The items the newest run left that are still due at the same
+    /// version: what an expired record carries on.
+    still_left: Vec<DueKey>,
+    /// Held after two failed runs: see [`held_after_failures`].
+    held: bool,
+}
+
+/// Whether the loop is held: the two newest runs in `runs` (newest first)
+/// both failed the deterministic way (their summary starts with
+/// [`NO_SUMMARY_AFTER_WRITES`]) and started with the same items, and every
+/// item in `items` (due now) is one of them at the same version. A change
+/// (a new item, a new version) ends the hold. A transient failure holds
+/// nothing, and neither does a row from before the due set was kept, whose
+/// due set is empty.
+fn held_after_failures(runs: &[AutomationRun], items: &[(DueKey, String)]) -> bool {
+    let [newest, before, ..] = runs else {
+        return false;
+    };
+    let failed = RunOutcome::Failed.as_str();
+    let deterministic = |run: &AutomationRun| {
+        run.outcome == failed && run.summary.starts_with(NO_SUMMARY_AFTER_WRITES)
+    };
+    let within = |a: &[DueKey], b: &[DueKey]| a.iter().all(|x| b.iter().any(|y| same_item(x, y)));
+    !items.is_empty()
+        && deterministic(newest)
+        && deterministic(before)
+        && !newest.due_at_start.is_empty()
+        && within(&newest.due_at_start, &before.due_at_start)
+        && within(&before.due_at_start, &newest.due_at_start)
+        && items
+            .iter()
+            .all(|(item, _)| newest.due_at_start.iter().any(|seen| same_item(seen, item)))
 }
 
 /// The reflection caller a loop's rights are decided for.
@@ -201,13 +233,14 @@ fn version_of<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     crystalline_index::hex_lower(&hasher.finalize())
 }
 
-/// A run as the answers show it: everything but the items it left, which
-/// are bookkeeping keyed by page paths and folder names (`left` counts
-/// them).
+/// A run as the answers show it: everything but the items it left and the
+/// items it started with, which are bookkeeping keyed by page paths and
+/// folder names (`left` counts the first).
 fn run_json(run: &AutomationRun) -> Value {
     let mut value = json!(run);
     if let Some(obj) = value.as_object_mut() {
         obj.remove("left_items");
+        obj.remove("due_at_start");
     }
     split_holder(&mut value);
     value
@@ -561,9 +594,9 @@ impl Engine {
         let id = self.loop_domain_id(domain).await?;
         let due = self.loop_due(lp, domain, id, scope).await?;
         if matches!(scope, Scope::Agent { .. }) {
-            self.agent_take_refusal(lp, domain, id, due.items.is_empty(), force)
-                .await?;
+            self.agent_take_refusal(lp, domain, id, &due, force).await?;
         }
+        let still_left = due.still_left.clone();
         let mut unshared_at_start = self.unshared_now(domain, scope).await?;
         // A claim of the evolve home an earlier run wrote and never shared
         // (it failed, was stopped or ran with --no-share) rides with this
@@ -591,7 +624,7 @@ impl Engine {
             due_at_start: due.items.into_iter().map(|(key, _)| key).collect(),
         };
         let mut taken = self
-            .take_lease(lp, id, &holder, &now, &stale_before)
+            .take_lease(lp, id, &holder, &still_left, &now, &stale_before)
             .await?;
         // An agent account shares on its own GitHub identity. Without one the
         // whole run would end in a refusal, so the runner hears it now. An
@@ -625,18 +658,19 @@ impl Engine {
     }
 
     /// Why an agent of the loops may not take the lease of `lp` on `domain`
-    /// now, when it may not: nothing is due (`nothing_due`), or the loop
-    /// waits after failed runs and `force` does not lift it. A lease another
-    /// run holds is left to the take, which refuses it as for anybody.
+    /// now, when it may not: nothing is due, or the loop waits after failed
+    /// runs or is held after them and `force` does not lift it. A lease
+    /// another run holds is left to the take, which refuses it as for
+    /// anybody.
     async fn agent_take_refusal(
         &self,
         lp: Loop,
         domain: &str,
         id: DomainId,
-        nothing_due: bool,
+        due: &Due,
         force: bool,
     ) -> Result<()> {
-        if nothing_due {
+        if due.items.is_empty() {
             return Err(EngineError::Refused(format!(
                 "Nothing is due for the {lp} loop on '{domain}', so an agent takes no lease there. Ask automation_status which domains are due."
             )));
@@ -652,6 +686,11 @@ impl Engine {
             return Err(EngineError::Refused(format!(
                 "The {lp} loop on '{domain}' is {}, so an agent takes no lease there yet. A person who starts the run by hand passes force to start it anyway.",
                 backoff_reason(failed)
+            )));
+        }
+        if due.held {
+            return Err(EngineError::Refused(format!(
+                "The {lp} loop on '{domain}' is held: {HELD_AFTER_FAILURES_REASON}. An agent takes no lease there until something changes. A person who starts the run by hand passes force to start it anyway."
             )));
         }
         Ok(())
@@ -675,12 +714,15 @@ impl Engine {
     }
 
     /// The store half of [`Engine::automation_lease_take`]: claim the lease
-    /// and record a stale lease it replaced as expired.
+    /// and record a stale lease it replaced as expired. The expired record
+    /// carries `still_left`, what the newest run left that is still due, so
+    /// it does not break the chain of left items.
     async fn take_lease(
         &self,
         lp: Loop,
         id: DomainId,
         holder: &LeaseHolder,
+        still_left: &[DueKey],
         now: &str,
         stale_before: &str,
     ) -> Result<Value> {
@@ -701,11 +743,12 @@ impl Engine {
                         account: old.holder.account.clone(),
                         outcome: RunOutcome::Expired.as_str().to_string(),
                         done: 0,
-                        left: 0,
+                        left: still_left.len() as u64,
                         judgment_waiting: 0,
                         summary: EXPIRED_SUMMARY.to_string(),
                         pr_url: old.pr_url.clone(),
-                        left_items: Vec::new(),
+                        left_items: still_left.to_vec(),
+                        due_at_start: old.holder.due_at_start.clone(),
                     };
                     store
                         .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
@@ -768,10 +811,17 @@ impl Engine {
     /// another run took it, or it was never this lease's) is refused and
     /// records nothing.
     ///
-    /// Only a `done` run leaves items for a person: every item due when the
-    /// lease was taken that is still due at the same version (R3). A run that
-    /// stopped at its cap, failed or expired leaves none, so what it did not
-    /// reach stays due. An evolve run also counts the judgment findings
+    /// Only a `done` run leaves new items for a person: every item due when
+    /// the lease was taken that is still due at the same version (R3). A run
+    /// that stopped at its cap, failed or expired leaves no new ones, so what
+    /// it did not reach stays due. Every record also carries what the newest
+    /// run before it left, so the newest record alone says what is left.
+    /// Where the work is counted anyway (a done run, every evolve run, a
+    /// capped run), only what is still due at the same version is carried.
+    /// A failed run copies it as it is: it may be recorded on a stop signal
+    /// with little time left, so it does not count the reflect queue, and
+    /// the copy hides nothing the newest row did not hide already. An evolve
+    /// run also counts the judgment findings
     /// waiting. The summary keeps its first 2 KiB, and the pull request the
     /// run shared in rides along from the lease.
     pub async fn automation_run_record(
@@ -795,7 +845,19 @@ impl Engine {
         self.held_lease(lp, domain, id, token).await?;
         // Counted before the lock, so a long evolve sweep holds no store
         // lock; it may be a moment old by the time the run is recorded.
-        let needs_work = report.outcome == RunOutcome::Done || lp == Loop::Evolve;
+        // What the newest run left: carried on.
+        let earlier_left: Vec<DueKey> = self
+            .reader()
+            .automation_runs(id, lp.as_str(), 1)
+            .await?
+            .into_iter()
+            .next()
+            .map(|run| run.left_items)
+            .unwrap_or_default();
+        let failed = report.outcome == RunOutcome::Failed;
+        let needs_work = report.outcome == RunOutcome::Done
+            || lp == Loop::Evolve
+            || (!earlier_left.is_empty() && !failed);
         let work = if needs_work {
             self.loop_work(lp, domain, scope).await?
         } else {
@@ -809,17 +871,26 @@ impl Engine {
         else {
             return Err(lease_lost(lp, domain));
         };
-        let left_items: Vec<DueKey> = if report.outcome == RunOutcome::Done {
+        let still_due = |item: &DueKey| work.items.iter().any(|(now, _)| same_item(item, now));
+        let mut left_items: Vec<DueKey> = if report.outcome == RunOutcome::Done {
             lease
                 .holder
                 .due_at_start
                 .iter()
-                .filter(|start| work.items.iter().any(|(now, _)| same_item(start, now)))
+                .filter(|start| still_due(start))
                 .cloned()
                 .collect()
         } else {
             Vec::new()
         };
+        // Not counted (a failed reflect run): copied as it is.
+        for item in earlier_left {
+            if (!needs_work || still_due(&item))
+                && !left_items.iter().any(|seen| same_item(seen, &item))
+            {
+                left_items.push(item);
+            }
+        }
         // The run started when its lease was taken, on the server's clock.
         // The runner's own `started_at` is checked and not kept: a runner
         // whose clock is behind would hide a page the run missed, one whose
@@ -836,6 +907,7 @@ impl Engine {
             summary: cap_summary(&report.summary, SUMMARY_MAX_BYTES).to_string(),
             pr_url: lease.pr_url.clone(),
             left_items,
+            due_at_start: lease.holder.due_at_start.clone(),
         };
         store
             .record_automation_run(id, lp.as_str(), &run, RUNS_KEPT)
@@ -1568,23 +1640,22 @@ impl Engine {
         }
     }
 
-    /// [`Engine::loop_work`] less what a finished run among the last
-    /// [`RUNS_KEPT`] left for a person at the same version.
+    /// [`Engine::loop_work`] less what the newest run left for a person at
+    /// the same version (every record carries what the run before it left,
+    /// so the newest says it all), and whether the loop is held after two
+    /// failed runs ([`held_after_failures`]).
     async fn loop_due(&self, lp: Loop, domain: &str, id: DomainId, scope: &Scope) -> Result<Due> {
         let work = self.loop_work(lp, domain, scope).await?;
-        let runs = self
-            .reader()
-            .automation_runs(id, lp.as_str(), RUNS_KEPT)
-            .await?;
-        let left: Vec<&DueKey> = runs.iter().flat_map(|run| run.left_items.iter()).collect();
-        let total = work.items.len();
-        let items: Vec<(DueKey, String)> = work
+        let runs = self.reader().automation_runs(id, lp.as_str(), 2).await?;
+        let left: &[DueKey] = runs.first().map_or(&[], |run| run.left_items.as_slice());
+        let (still_left, items): (Vec<_>, Vec<_>) = work
             .items
             .into_iter()
-            .filter(|(item, _)| !left.iter().any(|l| same_item(l, item)))
-            .collect();
+            .partition(|(item, _)| left.iter().any(|l| same_item(l, item)));
         Ok(Due {
-            left: total - items.len(),
+            left: still_left.len(),
+            held: held_after_failures(&runs, &items),
+            still_left: still_left.into_iter().map(|(key, _)| key).collect(),
             items,
             judgment: work.judgment,
         })
@@ -1667,8 +1738,16 @@ impl Engine {
             (Loop::Reflect, Runs::Here, Some(_)) => self.next_stale(domain).await?,
             _ => None,
         };
+        // Held after two failed runs on the same items, once their backoff
+        // is over: no run until something changes. The counts stay, so a
+        // person still sees what waits.
+        let held = running.is_none()
+            && !force
+            && backing_off.is_none()
+            && due.as_ref().is_some_and(|d| d.held);
         let is_due = running.is_none()
             && (force || backing_off.is_none())
+            && !held
             && due.as_ref().is_some_and(|d| !d.items.is_empty());
         // The trigger's delivery only where the MANIFEST turns it on.
         let delivery = if self.loop_trigger(domain, lp).await == crystalline_core::Trigger::Webhook
@@ -1690,6 +1769,7 @@ impl Engine {
             },
             "reason": match runs_on {
                 Runs::Nowhere(_) => Some(NOT_HOSTED_HERE.to_string()),
+                _ if held => Some(HELD_AFTER_FAILURES_REASON.to_string()),
                 _ => backing_off.map(backoff_reason),
             },
             "last_run": last_run.map(run_json),
@@ -2152,4 +2232,158 @@ fn lease_lost(lp: Loop, domain: &str) -> EngineError {
     EngineError::Refused(format!(
         "lease is not held: this run's {lp} lease of '{domain}' expired or another run took it"
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(key: &str, version: &str) -> DueKey {
+        DueKey {
+            kind: "thread".to_string(),
+            key: key.to_string(),
+            version: version.to_string(),
+        }
+    }
+
+    fn due(keys: &[DueKey]) -> Vec<(DueKey, String)> {
+        keys.iter().map(|k| (k.clone(), String::new())).collect()
+    }
+
+    fn run(outcome: RunOutcome, due_at_start: Vec<DueKey>) -> AutomationRun {
+        AutomationRun {
+            started_at: "2026-12-08T10:00:00+00:00".to_string(),
+            ended_at: "2026-12-08T10:05:00+00:00".to_string(),
+            runner: "cli".to_string(),
+            account: None,
+            outcome: outcome.as_str().to_string(),
+            done: 0,
+            left: 0,
+            judgment_waiting: 0,
+            // A failed run here failed the deterministic way.
+            summary: if outcome == RunOutcome::Failed {
+                NO_SUMMARY_AFTER_WRITES.to_string()
+            } else {
+                String::new()
+            },
+            pr_url: None,
+            left_items: Vec::new(),
+            due_at_start,
+        }
+    }
+
+    /// Two failed runs, newest first.
+    fn failed_twice(first: Vec<DueKey>, second: Vec<DueKey>) -> [AutomationRun; 2] {
+        [
+            run(RunOutcome::Failed, second),
+            run(RunOutcome::Failed, first),
+        ]
+    }
+
+    #[test]
+    fn two_failures_on_the_same_items_hold_what_is_still_due() {
+        let a = key("thread:a", "v1");
+        let b = key("thread:b", "v1");
+        let runs = failed_twice(vec![a.clone(), b.clone()], vec![b.clone(), a.clone()]);
+        assert!(held_after_failures(&runs, &due(&[a.clone(), b])));
+        assert!(held_after_failures(&runs, &due(std::slice::from_ref(&a))));
+        assert!(
+            !held_after_failures(&runs, &[]),
+            "nothing due holds nothing"
+        );
+    }
+
+    #[test]
+    fn a_change_or_another_due_set_is_no_hold() {
+        let a = key("thread:a", "v1");
+        let b = key("thread:b", "v1");
+        let runs = failed_twice(vec![a.clone()], vec![a.clone()]);
+        assert!(!held_after_failures(&runs, &due(&[key("thread:a", "v2")])));
+        assert!(!held_after_failures(&runs, &due(&[a.clone(), b.clone()])));
+        let runs = failed_twice(vec![a.clone()], vec![a.clone(), b]);
+        assert!(!held_after_failures(&runs, &due(std::slice::from_ref(&a))));
+    }
+
+    #[test]
+    fn only_two_failed_runs_in_a_row_hold() {
+        let a = key("thread:a", "v1");
+        for other in [
+            RunOutcome::Done,
+            RunOutcome::StoppedAtCap,
+            RunOutcome::Expired,
+            RunOutcome::NothingDue,
+        ] {
+            let runs = [
+                run(RunOutcome::Failed, vec![a.clone()]),
+                run(other, vec![a.clone()]),
+            ];
+            assert!(
+                !held_after_failures(&runs, &due(std::slice::from_ref(&a))),
+                "{other:?}"
+            );
+        }
+        let one = [run(RunOutcome::Failed, vec![a.clone()])];
+        assert!(!held_after_failures(&one, &due(std::slice::from_ref(&a))));
+    }
+
+    /// A failure of the transient kind (a broken session, an exit code, a
+    /// signal, a lost lease) holds nothing, beside either kind.
+    #[test]
+    fn only_deterministic_failures_hold() {
+        let a = key("thread:a", "v1");
+        let transient = |why: &str| AutomationRun {
+            summary: why.to_string(),
+            ..run(RunOutcome::Failed, vec![a.clone()])
+        };
+        let deterministic = || run(RunOutcome::Failed, vec![a.clone()]);
+        let now = due(std::slice::from_ref(&a));
+        for why in [
+            "The agent exited with code 1.",
+            "The run was stopped by a signal.",
+            "Another run took the lease.",
+            "",
+        ] {
+            assert!(
+                !held_after_failures(&[transient(why), transient(why)], &now),
+                "{why}"
+            );
+            assert!(
+                !held_after_failures(&[deterministic(), transient(why)], &now),
+                "{why}"
+            );
+            assert!(
+                !held_after_failures(&[transient(why), deterministic()], &now),
+                "{why}"
+            );
+        }
+        assert!(held_after_failures(
+            &[deterministic(), deterministic()],
+            &now
+        ));
+    }
+
+    #[test]
+    fn runs_from_before_the_due_set_was_kept_hold_nothing() {
+        let old = || -> AutomationRun {
+            serde_json::from_value(json!({
+                "started_at": "2026-12-01T10:00:00+00:00",
+                "ended_at": "2026-12-01T10:05:00+00:00",
+                "runner": "cli",
+                "account": null,
+                "outcome": "failed",
+                "done": 0,
+                "left": 0,
+                "judgment_waiting": 0,
+                "summary": NO_SUMMARY_AFTER_WRITES,
+                "pr_url": null,
+                "left_items": [],
+            }))
+            .unwrap()
+        };
+        assert!(old().due_at_start.is_empty());
+        assert!(!held_after_failures(
+            &[old(), old()],
+            &due(&[key("thread:a", "v1")])
+        ));
+    }
 }

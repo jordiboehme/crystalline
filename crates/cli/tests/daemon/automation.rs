@@ -18,6 +18,15 @@ use crate::daemon_env::DaemonEnv;
 const SUMMARY: &str =
     "Fixed one reciprocal.\\n\\nDone: 1\\nLeft for a person: 0\\nErrors: 0\\nNothing waits.";
 
+/// A stream line of a fake agent that calls a tool that writes.
+const WROTE: &str = r#"printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__crystalline__write_engram","input":{}}]}}'"#;
+
+/// A stream line of a fake agent that reads the evolve loop's queue.
+const READ_QUEUE: &str = r#"printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"mcp__crystalline__evolve_engrams","input":{}}]}}'"#;
+
+/// A stream line of a fake agent that reads a file and nothing else.
+const READ_A_FILE: &str = r#"printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{}}]}}'"#;
+
 fn manifest(name: &str) -> String {
     format!(
         "---\ntype: manifest\ntitle: {name}\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# {name}\n\n## Scope\n\n- Everything about {name}\n\n## When to Use\n\n- Route here for {name} questions\n"
@@ -305,7 +314,8 @@ fn run_records_the_run_and_releases_the_lease() {
 #[test]
 fn a_run_without_a_summary_is_recorded_as_failed() {
     let env = env_with_domains("ns");
-    env.fake_claude("", "I could not finish.", 0);
+    // It wrote something and did not say what.
+    env.fake_claude(WROTE, "I could not finish.", 0);
     let out = env.output(&["evolve", "run", "--domain", "busy"]);
     // claude exits 0 on an API error too: a failed record is exit 2.
     assert_eq!(code(&out), Some(2), "{}", explain(&out));
@@ -338,6 +348,41 @@ fn a_run_without_a_summary_is_recorded_as_failed() {
         s["domains"][0]["reason"], "backing off after 2 failed runs",
         "{s}"
     );
+}
+
+/// An agent that read its queue, ends without a summary and called no
+/// tool that writes looked and found nothing to do: the run is done, and
+/// what was due is left for a person instead of being due again.
+#[test]
+fn a_run_without_a_summary_that_wrote_nothing_is_done() {
+    let env = env_with_domains("nw");
+    env.fake_claude(READ_QUEUE, "Nothing here for me.", 0);
+    let out = env.output(&["evolve", "run", "--domain", "busy"]);
+    assert_eq!(code(&out), Some(0), "{}", explain(&out));
+    let s = status_json(&env, "busy");
+    let d = &s["domains"][0];
+    assert_eq!(d["last_run"]["outcome"], "done", "{s}");
+    assert_eq!(d["due"], false, "{s}");
+    assert_eq!(d["left_for_person"], 1, "{s}");
+    assert_eq!(d["reason"], Value::Null, "{s}");
+}
+
+/// An agent that never read its queue did not look, so a run without a
+/// summary stays failed even though it wrote nothing: a start where the
+/// MCP server never connected calls no tool at all, and an agent that
+/// only answers in prose calls none of the loop's.
+#[test]
+fn a_run_that_never_read_its_queue_is_failed() {
+    for (tag, extra) in [("nq", ""), ("pr", READ_A_FILE)] {
+        let env = env_with_domains(tag);
+        env.fake_claude(extra, "Here is what I think about your domain.", 0);
+        let out = env.output(&["evolve", "run", "--domain", "busy"]);
+        assert_eq!(code(&out), Some(2), "{tag}: {}", explain(&out));
+        let s = status_json(&env, "busy");
+        let d = &s["domains"][0];
+        assert_eq!(d["last_run"]["outcome"], "failed", "{tag}: {s}");
+        assert_eq!(d["left_for_person"], 0, "{tag}: {s}");
+    }
 }
 
 #[test]
