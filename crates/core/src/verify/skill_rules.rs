@@ -411,8 +411,8 @@ fn check_asset_folders(
 }
 
 /// Every file below the `skills_dirs` (inside the domain folder `root`)
-/// the index holds, as `(domain-relative path, bytes)`, without following
-/// links.
+/// the index holds, as `(the path the index holds it at, bytes)`, without
+/// following links.
 fn indexed_skill_files(root: &Path, skills_dirs: &[PathBuf]) -> Vec<(String, u64)> {
     skills_dirs
         .iter()
@@ -426,7 +426,9 @@ fn indexed_skill_files(root: &Path, skills_dirs: &[PathBuf]) -> Vec<(String, u64
         .filter_map(|e| {
             let len = e.metadata().map(|m| m.len()).unwrap_or(0);
             let rel = slash_rel(root, e.path());
-            indexed_asset_path(root, &rel, len).ok().map(|_| (rel, len))
+            indexed_asset_path(root, &rel, len)
+                .ok()
+                .map(|indexed| (indexed, len))
         })
         .collect()
 }
@@ -665,7 +667,7 @@ mod tests {
             .map(|(name, folder, _)| (name.as_str(), folder.as_str()))
             .collect();
         assert_eq!(named, [("bar", "assets/skills/BAR/")], "{over:?}");
-        // Foo/ alone holds 300 files; one more file there passes the limit.
+        // Foo/ alone holds 300 files; 300 more there pass the 512 limit.
         for i in 300..600 {
             files.push((format!("assets/skills/Foo/g{i}.txt"), 1));
         }
@@ -676,6 +678,28 @@ mod tests {
                 && reason.contains("600")),
             "{over:?}"
         );
+    }
+
+    /// K005 works on the paths the index holds: where the disk folds case, a
+    /// folder spelled `Assets/` is held as `assets/`, and K005 names it so.
+    #[test]
+    fn k005_names_the_folder_by_the_path_the_index_holds() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("probe"), "").unwrap();
+        if !tmp.path().join("PROBE").exists() {
+            // This disk tells case apart: the index skips `Assets/` there.
+            return;
+        }
+        let root = domain(tmp.path(), "eng", "");
+        write(&root, "agent-skills/big.md", &good_skill("big"));
+        for i in 0..600 {
+            write(&root, &format!("Assets/skills/big/f{i}.txt"), "x");
+        }
+        let issues = k_issues(&[&root]);
+        let k005: Vec<_> = issues.iter().filter(|i| i.rule == "K005").collect();
+        assert_eq!(k005.len(), 1, "{issues:#?}");
+        let path = k005[0].path.to_string_lossy().replace('\\', "/");
+        assert!(path.ends_with("assets/skills/big"), "{path}");
     }
 
     /// An exact spelling of the folder that holds no indexed file does not
