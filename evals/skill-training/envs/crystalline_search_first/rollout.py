@@ -29,6 +29,7 @@ touch and writes ``home_guard.json`` to its out_root.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -95,6 +96,15 @@ def check_session(events: list[dict]) -> list[str]:
     return problems
 
 
+def models_dir() -> Path:
+    """The embedding model cache of a normal install on this machine."""
+    explicit = os.environ.get("CRYSTALLINE_MODELS_DIR")
+    if explicit:
+        return Path(explicit).expanduser()
+    cache = os.environ.get("XDG_CACHE_HOME") or str(Path.home() / ".cache")
+    return Path(cache) / "crystalline" / "models"
+
+
 def setup_search_first_sandbox(
     item: dict,
     sandbox: Path,
@@ -102,14 +112,30 @@ def setup_search_first_sandbox(
     crystalline_bin: str,
 ) -> tuple[Path, None]:
     (sandbox / "cache").mkdir(exist_ok=True)
+    extra_env = {
+        "XDG_CACHE_HOME": str(sandbox / "cache"),
+        "CRYSTALLINE_TEST_NO_KEYCHAIN": "1",
+        # The embedding model is read from the person's own cache. A cache
+        # folder inside the sandbox holds no model.
+        "CRYSTALLINE_MODELS_DIR": str(models_dir()),
+    }
     mcp_config = common.setup_sandbox(
         sandbox, fixture_root / str(item["workspace"]), crystalline_bin,
-        extra_env={
-            "XDG_CACHE_HOME": str(sandbox / "cache"),
-            "CRYSTALLINE_TEST_NO_KEYCHAIN": "1",
-        },
-        isolate_home=True,
+        extra_env=extra_env, isolate_home=True,
     )
+    # Embed before the session starts. Without it every search runs in
+    # text mode, where all query words must match, so a natural question
+    # finds nothing; a real install has its engrams embedded.
+    env = {**common.sandbox_env(sandbox), **common.home_env(sandbox), **extra_env}
+    proc = common.run_cmd(
+        [
+            crystalline_bin, "--db", str(sandbox / "index.db"), "sync", "--embed",
+            "--config", str(sandbox / "config.yaml"),
+        ],
+        env=env, timeout=300,
+    )
+    if proc.returncode != 0 or "embedded" not in proc.stdout + proc.stderr:
+        raise RuntimeError(f"sync --embed failed: {(proc.stdout + proc.stderr)[-500:]}")
     return mcp_config, None
 
 
