@@ -1096,7 +1096,11 @@ pub struct ApplyReport {
 /// servers, but its skills leave its desired set, so a skill file it holds is
 /// retired (a clean copy removed, an edited one kept as `.bak`) and the
 /// shared-folder hand-over goes on without it. Every caller passes it, or an
-/// apply copies the skills back.
+/// apply copies the skills back. When that harness's own reconcile fails, its
+/// skill files stay and its delivery is not recorded, so the next session
+/// start tries again; a harness it covered (Cursor under Claude Code) is a
+/// writer already and writes its own copy in the same run, so it sees each
+/// skill twice until the retry succeeds.
 pub fn apply(
     global: &GlobalConfig,
     receipt_path: &Path,

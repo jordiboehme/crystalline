@@ -1322,6 +1322,68 @@ fn doctor_prints_covered_by_for_a_harness_that_shares_the_folder() {
     assert!(human.contains("  codex: "), "{human}");
 }
 
+#[test]
+fn status_and_doctor_mark_a_harness_that_reads_skills_over_mcp() {
+    let work = tempfile::tempdir().unwrap();
+    let home = work.path().join("home-over-mcp");
+    let bin_dir = work.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let harbor_dir = work.path().join("kb-harbor");
+    write_install_receipt_for(&home, &["claude-code", "cursor"]);
+    // Claude Code reads its skills over MCP, as the session step records it.
+    let receipt = home.join("state").join("crystalline").join("installs.json");
+    let mut installs: Value =
+        serde_json::from_str(&std::fs::read_to_string(&receipt).unwrap()).unwrap();
+    installs["installs"][0]["skills_delivery"] = json!("mcp");
+    std::fs::write(&receipt, serde_json::to_string_pretty(&installs).unwrap()).unwrap();
+    write_harbor(&harbor_dir);
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+
+    assert!(
+        !home.join(".claude/skills/tide-tables").exists(),
+        "no skill files for a harness that reads skills over MCP"
+    );
+    assert!(
+        home.join(".agents/skills/tide-tables/SKILL.md").is_file(),
+        "Cursor is no longer covered and writes its own copy"
+    );
+
+    let data = status_json(&home, &bin_dir);
+    assert_eq!(
+        status_of(&data, "claude-code")["skills_over_mcp"],
+        true,
+        "{data}"
+    );
+    assert_eq!(
+        status_of(&data, "cursor")["skills_over_mcp"],
+        false,
+        "{data}"
+    );
+    assert!(status_of(&data, "cursor")["covered_by"].is_null(), "{data}");
+
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["--json", "doctor", "--db"])
+        .arg(work.path().join("index.db"))
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let harness = |id: &str| {
+        report["provisioning"]["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["harness"] == id)
+            .unwrap_or_else(|| panic!("{id}: {report}"))
+            .clone()
+    };
+    assert_eq!(harness("claude-code")["skills_over_mcp"], true, "{report}");
+    assert!(
+        harness("cursor").get("skills_over_mcp").is_none(),
+        "left out when false: {report}"
+    );
+}
+
 /// The number in doctor's closing "N problems remaining" line.
 fn doctor_problems(human: &str) -> usize {
     human

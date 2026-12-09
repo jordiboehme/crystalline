@@ -1272,6 +1272,125 @@ fn an_mcp_owner_hands_a_shared_folder_to_the_next_writer() {
 }
 
 #[test]
+fn status_reports_an_mcp_owner_of_a_shared_folder_with_no_skills() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skills_only_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let both = [Codex, Gemini];
+
+    let previous = set_home(home.path());
+    provision::apply(&global, &receipt, &both, &[], &mut NoMcp, &no_env()).unwrap();
+    provision::apply(&global, &receipt, &both, &[Codex], &mut NoMcp, &no_env()).unwrap();
+    let status = provision::status(&global, &receipt, &both, &[Codex], &no_env());
+    restore_home(previous);
+    let status = status.unwrap();
+
+    let codex = &status.harnesses[0];
+    assert_eq!(codex.covered_by, None);
+    assert!(codex.skills_over_mcp);
+    assert_eq!(
+        (
+            codex.installed_files,
+            codex.edited,
+            codex.missing,
+            codex.drift,
+            codex.orphaned
+        ),
+        (0, 0, 0, 0, 0)
+    );
+    let gemini = &status.harnesses[1];
+    assert_eq!(gemini.covered_by, None, "Gemini owns the folder now");
+    assert!(!gemini.skills_over_mcp);
+    assert_eq!(gemini.installed_files, 1);
+    assert_eq!((gemini.drift, gemini.orphaned), (0, 0));
+    assert!(status.stranded.is_empty());
+}
+
+/// The Cursor actions of one apply, sorted, for comparing two runs.
+fn sorted_statuses(report: &provision::ApplyReport, h: HarnessKind) -> Vec<String> {
+    let mut out: Vec<String> = statuses(report, h)
+        .into_iter()
+        .map(|s| format!("{s:?}"))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_cursor_no_longer_covered_reconciles_like_any_uncovered_cursor() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_harbor(dir.path());
+    let mut entry = DomainEntry::file(dir.path());
+    entry.provision = Some(crystalline_core::config::Provision::all());
+    let global = config_with("harbor", entry);
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let home = tempfile::tempdir().unwrap();
+    let alone_home = tempfile::tempdir().unwrap();
+    let alone_receipt = receipt_dir.path().join("alone.json");
+
+    // Covered by Claude Code: Cursor reconciles nothing, MCP servers included.
+    let previous = set_home(home.path());
+    let mut first = RecordingRunner::new();
+    let covered = provision::apply(
+        &global,
+        &receipt,
+        &[ClaudeCode, Cursor],
+        &[],
+        &mut first,
+        &no_env(),
+    )
+    .unwrap();
+    // Claude Code goes MCP: Cursor is uncovered and asks for the server too.
+    let mut second = RecordingRunner::new().on_add(McpOutcome::Unsupported);
+    let uncovered = provision::apply(
+        &global,
+        &receipt,
+        &[ClaudeCode, Cursor],
+        &[ClaudeCode],
+        &mut second,
+        &no_env(),
+    )
+    .unwrap();
+    restore_home(previous);
+
+    // The same Cursor, installed alone.
+    let previous = set_home(alone_home.path());
+    let mut third = RecordingRunner::new().on_add(McpOutcome::Unsupported);
+    let alone = provision::apply(
+        &global,
+        &alone_receipt,
+        &[Cursor],
+        &[],
+        &mut third,
+        &no_env(),
+    )
+    .unwrap();
+    restore_home(previous);
+
+    assert!(statuses(&covered, Cursor).is_empty(), "{covered:?}");
+    assert_eq!(first.calls, vec!["add:lighthouse"], "Claude Code only");
+    assert_eq!(second.calls, vec!["add:lighthouse"], "Cursor's own add");
+    assert!(statuses(&uncovered, Cursor).contains(&ActionStatus::McpSkipped));
+    assert_eq!(
+        sorted_statuses(&uncovered, Cursor),
+        sorted_statuses(&alone, Cursor)
+    );
+    let notices = |r: &provision::ApplyReport| -> Vec<String> {
+        r.notices
+            .iter()
+            .filter(|n| n.contains("Cursor"))
+            .cloned()
+            .collect()
+    };
+    assert!(!notices(&uncovered).is_empty(), "{uncovered:?}");
+    assert_eq!(notices(&uncovered), notices(&alone));
+}
+
+#[test]
 fn the_session_fast_path_notices_a_delivery_change() {
     let _guard = HOME_LOCK.lock().unwrap();
     let home = tempfile::tempdir().unwrap();
