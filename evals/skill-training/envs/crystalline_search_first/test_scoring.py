@@ -215,6 +215,8 @@ def test_the_command_turns_off_every_user_source():
     assert cmd[cmd.index("--setting-sources") + 1] == ""
     assert cmd[cmd.index("--tools") + 1] == "WebSearch,WebFetch"
     assert "--append-system-prompt-file" not in cmd
+    assert cmd[cmd.index("--system-prompt") + 1] == rollout.NEUTRAL_SYSTEM_PROMPT
+    assert "code" not in rollout.NEUTRAL_SYSTEM_PROMPT.lower()
     assert rollout.SESSION_ENV == {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
 

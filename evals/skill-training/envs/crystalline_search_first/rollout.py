@@ -13,6 +13,8 @@ real ``~/.claude`` may reach the session, so the command carries
 - ``--strict-mcp-config``: the sandbox server is the only MCP server;
 - ``--setting-sources ""``: no user, project or local settings, so no
   hooks, permissions, plugins enabled there or CLAUDE.md and rules files;
+- ``--system-prompt``: a short neutral prompt in place of Claude Code's
+  coding-assistant prompt, close to what Claude Desktop gives;
 - ``--disable-slash-commands``: no skills, not even the bundled ones
   (one of them is a web research playbook);
 - ``CLAUDE_CODE_DISABLE_AUTO_MEMORY=1``: no auto-memory section in the
@@ -41,7 +43,18 @@ WEB_TOOLS = ["WebSearch", "WebFetch"]
 BUILTIN_TOOLS = WEB_TOOLS
 ALLOWED_TOOLS = ["mcp__crystalline", *WEB_TOOLS]
 DISALLOWED_TOOLS = [t for t in common.DISALLOWED_TOOLS if t not in WEB_TOOLS]
-EXTRA_ARGS = ["--disable-slash-commands", "--include-hook-events"]
+# Claude Code's own system prompt frames the agent as a coding assistant,
+# and with it a personal question ("what running shoes should I get?")
+# drew refusals. Claude Desktop has no such framing, so the session gets a
+# short neutral prompt in its place; the skill arm appends to it.
+NEUTRAL_SYSTEM_PROMPT = (
+    "You are Claude, a helpful AI assistant. "
+    "Use the tools you have when they help."
+)
+EXTRA_ARGS = [
+    "--system-prompt", NEUTRAL_SYSTEM_PROMPT,
+    "--disable-slash-commands", "--include-hook-events",
+]
 SESSION_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
 # The real files a leak would read from or write to. Left out: the state
