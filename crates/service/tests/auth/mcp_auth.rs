@@ -5864,6 +5864,96 @@ async fn no_write_makes_the_manifest_a_skill() {
     );
 }
 
+/// The other writers of MANIFEST text refuse a skill engram too: a restore
+/// of a skill text at `MANIFEST.md`, a move of a skill engram onto a missing
+/// virtual MANIFEST and an import whose `MANIFEST.md` is a skill, each by
+/// the machine owner, and nothing lands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restore_a_move_and_an_import_never_make_the_manifest_a_skill() {
+    use crystalline_service::params::{DeleteParams, MoveParams, WriteParams};
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let manifest = ctx.scratch_manifest_text().await;
+    let skilled = manifest.replace(
+        "type: manifest",
+        "type: skill\nname: scratch-checks\ndescription: Runs the scratch checks.",
+    );
+    assert_ne!(skilled, manifest);
+
+    let restored = ctx
+        .engine
+        .restore_engram("scratch", "MANIFEST.md", &skilled, &owner)
+        .await
+        .unwrap_err();
+    assert_eq!(restored.to_string(), MANIFEST_NO_SKILL);
+    assert_eq!(ctx.scratch_manifest_text().await, manifest);
+
+    let src = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join("MANIFEST.md"), &skilled).unwrap();
+    let imported = ctx
+        .engine
+        .import_domain("scratch", src.path(), true, false)
+        .await
+        .unwrap_err();
+    assert_eq!(imported.to_string(), MANIFEST_NO_SKILL);
+    assert_eq!(ctx.scratch_manifest_text().await, manifest);
+
+    ctx.engine
+        .write_engram_as(
+            &WriteParams {
+                path: None,
+                base64: None,
+                domain: "scratch".into(),
+                title: "Scratch Checks".into(),
+                content: Some("- run the checks".into()),
+                folder: Some("agent-skills".into()),
+                engram_type: Some("skill".into()),
+                tags: vec![],
+                status: None,
+                metadata: Some(serde_json::json!({
+                    "name": "scratch-checks",
+                    "description": "Runs the scratch checks.",
+                })),
+                overwrite: false,
+                model: None,
+                share_link: None,
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        )
+        .await
+        .expect("the machine owner writes a skill");
+    ctx.engine
+        .delete_engram_as(
+            &DeleteParams {
+                identifier: "manifest".into(),
+                domain: "scratch".into(),
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        )
+        .await
+        .expect("the machine owner deletes the virtual MANIFEST");
+    let moved = ctx
+        .engine
+        .move_engram(
+            &serde_json::from_value::<MoveParams>(serde_json::json!({
+                "identifier": "agent-skills/scratch-checks",
+                "domain": "scratch",
+                "destination": "MANIFEST.md",
+            }))
+            .unwrap(),
+            &owner,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(moved.to_string(), MANIFEST_NO_SKILL);
+    assert!(ctx.engine.manifest_markdown("scratch").await.is_err());
+}
+
 /// A MANIFEST that is a skill engram from before writes refused it keeps
 /// its folder: renaming the skill, which would move the folder, is refused
 /// for everyone, and a delete the manager fallback admitted, which would

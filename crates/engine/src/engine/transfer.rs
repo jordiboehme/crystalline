@@ -161,6 +161,7 @@ impl Engine {
         {
             self.refuse_policy_changes(domain, &text, &crate::scope::Scope::Unrestricted)
                 .await?;
+            super::refuse_skill_manifest_text(&text)?;
         }
         let store = self.store.lock().await;
         let domain_id = store

@@ -1083,6 +1083,9 @@ impl Engine {
             let overlay = view.actor().map(str::to_string);
             let actor = self.actor_for(None, overlay.as_deref());
             let (desc, source) = view.resolve("manifest").await?;
+            // The precheck asked this already; the permalink may have moved
+            // since, and the name goes into the MANIFEST or nowhere.
+            super::refuse_unless_manifest_row(&journal.old, &desc.path)?;
             let new = journal.new.clone();
             self.apply_source_edit(
                 &desc,
@@ -1550,6 +1553,9 @@ impl Engine {
             }
             Err(e) => return Err(e),
         };
+        // The name goes into the MANIFEST or nowhere: refused here, before
+        // the rename's journal starts.
+        super::refuse_unless_manifest_row(old, &desc.path)?;
         Ok(match view.text_at(&source, &desc).await? {
             Some(text) => crystalline_core::manifest::can_declare_name(&text),
             // A draft that deletes the MANIFEST: nothing to judge here, and

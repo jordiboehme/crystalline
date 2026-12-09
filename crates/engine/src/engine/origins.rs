@@ -835,6 +835,9 @@ impl Engine {
         let scope = crate::scope::Scope::Unrestricted;
         let view = DomainView::for_write(self, domain, &scope).await?;
         let (desc, _) = view.resolve("manifest").await?;
+        // `marked` is the MANIFEST's text: it goes into the MANIFEST or
+        // nowhere.
+        super::refuse_unless_manifest_row(domain, &desc.path)?;
         if let Some(rooms) = self.collab_rooms()
             && rooms
                 .live_text(&desc.domain, &desc.permalink, None)

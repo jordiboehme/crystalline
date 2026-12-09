@@ -407,6 +407,7 @@ impl Engine {
         let scope = crate::scope::Scope::Unrestricted;
         let view = DomainView::for_write(self, local, &scope).await?;
         let (desc, source) = view.resolve("manifest").await?;
+        super::refuse_unless_manifest_row(local, &desc.path)?;
         let current = view.text_at(&source, &desc).await?.ok_or_else(|| {
             EngineError::Internal(format!(
                 "the MANIFEST of '{local}' vanished between registering it and writing its \

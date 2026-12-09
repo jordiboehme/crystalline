@@ -1130,6 +1130,37 @@ async fn an_instance_viewer_who_manages_a_domain_renames_it() {
     assert_eq!(report["manifest_written"], true, "{report}");
 }
 
+/// A rename writes the new name into the MANIFEST and nothing else: once an
+/// editor gave the permalink `manifest` to `secret`, the manager's rename is
+/// refused before it starts, and `secret.md` keeps its text.
+#[tokio::test]
+async fn a_rename_never_writes_the_engram_that_took_the_manifest_permalink() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let mgr = ctx.as_user("vmgr").await;
+    give_the_manifest_permalink_away(&ctx, "lab", "secret").await;
+    let secret = ctx._tmp.path().join("lab/secret.md");
+    let before = std::fs::read_to_string(&secret).unwrap();
+    // The rename routes answer a conflict as 409, not 422.
+    let refused = mgr
+        .post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
+        .await;
+    let status = refused.status();
+    let body = refused.text().await.unwrap();
+    assert_eq!(status, 409, "{body}");
+    let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        problem["detail"],
+        "the permalink 'manifest' in 'lab' names another engram than its MANIFEST; give the \
+         MANIFEST its permalink back first",
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&secret).unwrap(), before);
+    assert_eq!(
+        mgr.get("/api/v1/domains/lab/engrams/secret").await.status(),
+        200
+    );
+}
+
 /// The two answers to a rename question reach the engine's rename rule:
 /// the manager passes it and learns there is no question open, an editor
 /// member is refused by it.

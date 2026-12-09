@@ -13026,9 +13026,10 @@ pub(crate) const MANIFEST_NO_SKILL: &str = "a MANIFEST cannot be a skill engram:
 
 /// Refuse a write that resolved the MANIFEST of `domain` by its permalink
 /// `manifest` when that permalink names the engram at `rel`, which is not
-/// the MANIFEST: an editor gave the permalink away. The policies and the
-/// whole-MANIFEST save are a manager's, and a manager writes the MANIFEST
-/// and nothing else.
+/// the MANIFEST: an editor gave the permalink away. Every write that finds
+/// the MANIFEST this way (the policies, the whole-MANIFEST save, a domain
+/// rename, the name write-back, the team marker) writes the MANIFEST and
+/// nothing else, whoever asks.
 pub(crate) fn refuse_unless_manifest_row(domain: &str, rel: &str) -> Result<()> {
     if is_manifest_path(rel) {
         return Ok(());
@@ -16281,6 +16282,53 @@ mod hidden_copy_tests {
         assert!(
             matches!(refused, EngineError::UnknownDomain { .. }),
             "{refused}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod manifest_skill_tests {
+    use super::*;
+    use crystalline_index::TursoStore;
+
+    /// A co-editing room's save into a draft of the MANIFEST refuses a skill
+    /// text, as every other writer of MANIFEST text does.
+    #[tokio::test]
+    async fn a_room_draft_save_never_makes_the_manifest_a_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("notes");
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = "---\ntype: manifest\ntitle: notes\npermalink: manifest\ntags:\n  - \
+                        manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# notes\n\n\
+                        ## When to Use\n\n- Route here for notes questions\n";
+        std::fs::write(root.join("MANIFEST.md"), manifest).unwrap();
+        let mut config = GlobalConfig::default();
+        config
+            .domains
+            .insert("notes".to_string(), DomainEntry::file(root.clone()));
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+            .with_state_dir(tmp.path().join("state"));
+        engine.sync(Some("notes")).await.unwrap();
+        let view = DomainView::for_actor(&engine, "notes", &HashSet::new(), "ada").unwrap();
+        let p: crate::params::SaveParams = serde_json::from_value(json!({
+            "domain": "notes",
+            "identifier": "manifest",
+            "content": manifest.replace(
+                "type: manifest",
+                "type: skill\nname: notes-checks\ndescription: Runs the notes checks.",
+            ),
+            "expected_checksum": sha256_hex(manifest.as_bytes()),
+        }))
+        .unwrap();
+        let refused = engine
+            .save_engram_in_overlay(&view, &p, "MANIFEST.md")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), MANIFEST_NO_SKILL);
+        assert_eq!(
+            std::fs::read_to_string(root.join("MANIFEST.md")).unwrap(),
+            manifest
         );
     }
 }
