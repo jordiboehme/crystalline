@@ -799,6 +799,11 @@ describe("who may change a policy", () => {
     });
   }
 
+  /** The members read has landed: its caller's own row is drawn by the members card. */
+  async function membersRead(): Promise<void> {
+    await screen.findByRole("region", { name: "Members" });
+  }
+
   it("enables the rows and Change name for a manager who is an instance viewer", async () => {
     serveAs("viewer", "manager");
     renderApp("/d/eng/settings");
@@ -820,6 +825,7 @@ describe("who may change a policy", () => {
     serveAs("editor", "editor");
     const first = renderApp("/d/eng/settings");
     let card = await policiesCard();
+    await membersRead();
     expect(within(card).getByRole("group", { name: /^sharing/ })).toBeVisible();
     expect(within(card).queryByRole("combobox")).toBeNull();
     expect(
@@ -830,6 +836,7 @@ describe("who may change a policy", () => {
     serveAs("viewer", "viewer");
     renderApp("/d/eng/settings");
     card = await policiesCard();
+    await membersRead();
     expect(within(card).getByRole("group", { name: /^sharing/ })).toBeVisible();
     expect(within(card).queryByRole("combobox")).toBeNull();
   });

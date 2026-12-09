@@ -68,7 +68,9 @@ export function mayManageDomain(
  * write may land in. `canWrite` is the caller's own write verdict, which an
  * instance viewer never has (the listing caps it), yet the server takes a
  * viewer's MANIFEST save when the viewer manages the domain, so a viewer
- * only has to see neither the instance nor the domain shut.
+ * only has to see neither the instance nor the domain shut. The write list is
+ * the server's to apply: an account off it sees these doors and is refused
+ * with the write list's own sentence.
  */
 export function mayEditManifestIn(
   manage: boolean,
@@ -76,9 +78,18 @@ export function mayEditManifestIn(
   capabilities: Capabilities,
   domainLocked: boolean,
 ): boolean {
-  const viewerWhoManages =
-    capabilities.role === "viewer" && !capabilities.readOnly && !domainLocked;
-  return manage && (canWrite || viewerWhoManages);
+  // An editor in the same position (the listing marks a domain off its
+  // write list as read-only too) is treated like a viewer, so the two roles
+  // see the same doors; the server applies the write list itself.
+  // An admin is not in that position: the listing's mark for an admin is a
+  // real block, so it stays shut.
+  const signedIn =
+    (capabilities.role === "viewer" || capabilities.role === "editor") &&
+    !capabilities.anonymous;
+  return (
+    manage &&
+    (canWrite || (signedIn && !capabilities.readOnly && !domainLocked))
+  );
 }
 
 export function useDomainRights(domain: string) {

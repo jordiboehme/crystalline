@@ -21,6 +21,7 @@ import type { Answer } from "../test/harness";
 import {
   STARTER_DOCUMENT,
   answersFor,
+  defaultPolicyRows,
   domainsResponse,
   manifestSectionsResponse,
   meResponse,
@@ -184,10 +185,52 @@ describe("the MANIFEST editor", () => {
       "/domains/eng/members": members("editor"),
     });
     renderApp("/d/eng/manifest/edit");
-    await waitFor(() => {
-      expect(screen.queryByLabelText("MANIFEST source")).toBeNull();
-      expect(screen.queryByText("Loading the editor")).toBeNull();
+    expect(
+      await screen.findByText("nothing is filed at this address"),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("MANIFEST source")).toBeNull();
+  });
+
+  it("is not found on a locked domain, and on a read-only instance, even for a manager", async () => {
+    const lockedPolicies = defaultPolicyRows().map((row) =>
+      row.key === "read_only"
+        ? { ...row, declared: "on", effective: "on" }
+        : row,
+    );
+    serveEditor({
+      "/domains/eng/manifest": () =>
+        manifestResponse({
+          sections: manifestSectionsResponse({ policies: lockedPolicies }),
+        }),
     });
+    const first = renderApp("/d/eng/manifest/edit");
+    expect(
+      await screen.findByText("nothing is filed at this address"),
+    ).toBeVisible();
+    first.unmount();
+
+    serveEditor({
+      "/auth/me": () =>
+        meResponse({ user: userFixture({ role: "admin" }), read_only: true }),
+    });
+    renderApp("/d/eng/manifest/edit");
+    expect(
+      await screen.findByText("nothing is filed at this address"),
+    ).toBeVisible();
+  });
+
+  it("says so when the members read fails, instead of claiming nothing is there", async () => {
+    serveEditor({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "editor" }) }),
+      "/domains/eng/members": () => {
+        throw new ApiProblem(500, "boom", "The members could not be read.");
+      },
+    });
+    renderApp("/d/eng/manifest/edit");
+    expect(
+      await screen.findByText("The members could not be read."),
+    ).toBeVisible();
+    expect(screen.queryByText("nothing is filed at this address")).toBeNull();
   });
 
   it("keeps the findings under the buffer at full width", async () => {

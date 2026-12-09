@@ -36,7 +36,8 @@ import {
   saveManifest,
 } from "../api/domain";
 import { useAuth } from "../auth/AuthContext";
-import { useDomainRights } from "../domainRights";
+import { mayEditManifestIn, useDomainRights } from "../domainRights";
+import { useDomainWritable } from "../domainWritable";
 import { Breadcrumbs, crumbsOf } from "../components/Breadcrumbs";
 import { followRename, landOnRenamed } from "../components/followRename";
 import { ManifestRenameDialog } from "../components/ManifestRenameDialog";
@@ -170,8 +171,17 @@ export default function ManifestEditor() {
   // The server saves a MANIFEST for the Manage right: the owner, a manager
   // (an instance viewer included) or an instance admin. The members read
   // that says which is the one the settings screen already makes.
-  const { manage, members } = useDomainRights(domain);
-  const mayEdit = manage;
+  const { manage, members, listing } = useDomainRights(domain);
+  const { capabilities } = useAuth();
+  const { canWrite, domainLocked, lockKnown } = useDomainWritable(domain);
+  // The same rule as the Edit MANIFEST link on the front page: a locked
+  // domain or a read-only instance has no editor to open.
+  const mayEdit = mayEditManifestIn(
+    manage,
+    canWrite,
+    capabilities,
+    domainLocked,
+  );
 
   const detail = useQuery({
     queryKey: manifestDetailKey(domain),
@@ -181,11 +191,23 @@ export default function ManifestEditor() {
 
   usePageTitle(mayEdit && !detail.error ? `${domain} MANIFEST` : null);
   if (!mayEdit) {
-    return members.isPending ? (
-      <Loading label="Loading the editor" subject={`${domain} manifest`} />
-    ) : (
-      <NotFound />
-    );
+    if (members.isPending || listing.isPending || !lockKnown) {
+      return (
+        <Loading label="Loading the editor" subject={`${domain} manifest`} />
+      );
+    }
+    // A members read that failed says nothing about the caller's right.
+    if (members.error) {
+      return (
+        <p
+          role="alert"
+          className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
+        >
+          {problemDetail(members.error)}
+        </p>
+      );
+    }
+    return <NotFound />;
   }
   if (detail.error) {
     return (

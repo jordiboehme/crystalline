@@ -136,14 +136,14 @@ describe("the draft conflicts notice", () => {
       conflicts: [entry("notes/a.md")],
       merged: [],
       settle_note:
-        "This domain is read-only. Until its owner turns read-only off, you can only take the team's text for these drafts.",
+        "This domain is read-only. Until its owner or a manager turns read-only off, you can only take the team's text for these drafts.",
     }));
     mount();
 
     const notice = await screen.findByRole("region", { name: "Your drafts" });
     expect(
       within(notice).getByText(
-        "This domain is read-only. Until its owner turns read-only off, you can only take the team's text for these drafts.",
+        "This domain is read-only. Until its owner or a manager turns read-only off, you can only take the team's text for these drafts.",
       ),
     ).toBeVisible();
     expect(
