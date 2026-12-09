@@ -1,19 +1,151 @@
 //! The built-in skill files follow a harness's skill delivery.
 //!
 //! A harness gets the shipped skills either over MCP or as copied files in
-//! its skills folder. The session hook decides which (the session half of
-//! this module); this half carries the decision out on one user-scope
-//! receipt row and on disk. Moving to MCP withdraws the files (an edited one
+//! its skills folder. The session hook decides which ([`session_start`], the
+//! session half of this module); [`apply_delivery`] carries the decision out
+//! on one user-scope receipt row and on disk. Moving to MCP withdraws the files (an edited one
 //! is kept as `SKILL.md.bak`), going back to files writes them again at once,
 //! and the rebalance hands Cursor its own copies when the Claude Code folder
 //! it reads goes away. Project-scope rows are never touched: a project's
 //! skills folder may be committed and shared.
 
-use crystalline_core::{HarnessKind, SkillDelivery};
+use crystalline_core::config::{GlobalConfig, SkillsServe};
+use crystalline_core::harness::skill_delivery::{WHY_UNCHANGED, decide, session_counted};
+use crystalline_core::time::{self, Stamp};
+use crystalline_core::{DeliveryEvidence, HarnessKind, SkillDelivery};
 
 use crate::install::{self, ReconcileMode};
-use crate::receipt::{InstallRecord, Receipt};
+use crate::receipt::{self, InstallRecord, Receipt};
 use crate::skills_placement::{self, Folders, Placement};
+
+/// Why a harness with `skills.serve` off keeps its files.
+pub(crate) const WHY_SERVE_OFF: &str = "skills.serve is off";
+
+/// Why a harness installed without the MCP part keeps its files.
+pub(crate) const WHY_NO_MCP_PART: &str = "no Crystalline MCP server is registered for this harness";
+
+/// The harness whose session start counts and decides its skill delivery,
+/// from the hook's `--harness` flag and its payload.
+///
+/// Only a fresh start counts: the payload's `source` is `startup`, `new`
+/// (Copilot) or absent. A `clear`, `compact` or `resume` is the same session
+/// going on. A missing or unknown flag names no harness (a hook written
+/// before the flag existed decides nothing). A Claude Code hook that runs
+/// inside Cursor (its payload has `cursor_version`) is Cursor's session, not
+/// a Claude Code one.
+pub(crate) fn session_harness(
+    flag: Option<&str>,
+    source: Option<&str>,
+    payload_has_cursor_version: bool,
+) -> Option<HarnessKind> {
+    if !matches!(source, None | Some("startup" | "new")) {
+        return None;
+    }
+    let kind = HarnessKind::from_id(flag?)?;
+    if kind == HarnessKind::ClaudeCode && payload_has_cursor_version {
+        return None;
+    }
+    Some(kind)
+}
+
+/// Whether `ANTHROPIC_BASE_URL` is set for this session. An empty value
+/// counts as not set.
+pub(crate) fn anthropic_base_url_set() -> bool {
+    std::env::var_os("ANTHROPIC_BASE_URL").is_some_and(|v| !v.is_empty())
+}
+
+/// Count this session start for `kind`'s user-scope row, decide its skill
+/// delivery and carry it out.
+///
+/// `skills.serve` off and a row without the MCP part decide files before
+/// anything else, so a recorded `skills/list` (the bridge records it
+/// whatever the daemon answers) never moves skills to MCP where they are
+/// not served; the override `off` decides files inside [`decide`]. A new
+/// reason is recorded only when it says more than "nothing changes", so the
+/// reason for the last real decision stays. Files are removed only while
+/// `ANTHROPIC_BASE_URL` is not set. No user row means nothing to do.
+///
+/// Returns the notice lines without the `[crystalline] ` prefix; there is a
+/// line only when something changed on disk or the delivery moved.
+pub(crate) fn decide_and_apply(
+    book: &mut Receipt,
+    kind: HarnessKind,
+    global: &GlobalConfig,
+    base_url_set: bool,
+    now: Stamp,
+    folders: &Folders<'_>,
+) -> Vec<String> {
+    let Some(mut row) = book.find(kind.id(), "user", None).cloned() else {
+        return Vec::new();
+    };
+    let (decided, why) = if global.skills_serve() == SkillsServe::Never {
+        (SkillDelivery::Files, WHY_SERVE_OFF)
+    } else if !row.parts.mcp {
+        (SkillDelivery::Files, WHY_NO_MCP_PART)
+    } else {
+        let counted = session_counted(
+            &DeliveryEvidence {
+                skills_list_seen_at: row.skills_list_seen_at,
+                sessions_since_seen: row.sessions_since_seen,
+                last_session_start: row.last_session_start,
+                anthropic_base_url_set: base_url_set,
+            },
+            now,
+        );
+        row.sessions_since_seen = counted.sessions_since_seen;
+        row.last_session_start = counted.last_session_start;
+        let decision = decide(
+            row.skills_delivery,
+            global.skill_delivery_override(kind),
+            &counted,
+            now,
+        );
+        // `apply_delivery` reads the row from the book again.
+        book.upsert(row.clone());
+        decision
+    };
+    let kept_why = row
+        .skills_delivery_why
+        .clone()
+        .filter(|_| why == WHY_UNCHANGED && row.skills_delivery == Some(decided));
+    let why = kept_why.as_deref().unwrap_or(why);
+    apply_delivery(book, kind, decided, why, !base_url_set, folders)
+}
+
+/// The session step of `crystalline prompt system`: [`decide_and_apply`]
+/// for `kind` on this user's install receipt, its folders and this
+/// session's environment, under the receipt lock.
+///
+/// Best-effort: a busy lock (200 ms) or no receipt gives no line, and a
+/// lock or write the write fence refuses (inside an app package) or any
+/// other failure is one notice line. The lines carry the `[crystalline] `
+/// prefix and go to stderr.
+pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<String> {
+    let Ok(path) = receipt::receipt_path() else {
+        return Vec::new();
+    };
+    let base_url_set = anthropic_base_url_set();
+    let mut notices = Vec::new();
+    let saved = receipt::update(&path, |book| {
+        let (home, copilot_home) = skills_placement::real_roots();
+        let folders = Folders {
+            home: &home,
+            copilot_home: &copilot_home,
+        };
+        notices = decide_and_apply(book, kind, global, base_url_set, time::now(), &folders);
+        book.find(kind.id(), "user", None).is_some()
+    });
+    match saved {
+        Ok(_) => notices
+            .into_iter()
+            .map(|n| format!("[crystalline] {n}"))
+            .collect(),
+        Err(e) => vec![format!(
+            "[crystalline] Could not record how {} gets its skills: {e}",
+            kind.display_name()
+        )],
+    }
+}
 
 /// Carry out `decided` for `kind`'s user-scope row in `book` and on disk.
 ///
@@ -182,7 +314,22 @@ fn to_files(
                         .chain(row.skills.iter().cloned())
                         .collect();
                     match install::reconcile_skills(&dir, &prior, ReconcileMode::Install, None) {
-                        Ok((_, records)) => row.skills = records,
+                        Ok((report, records)) => {
+                            row.skills = records;
+                            line.push_str(&format!(" Wrote them to {}.", dir.display()));
+                            // An edited copy in the way was moved aside, as
+                            // the move to MCP names the ones it keeps.
+                            for skill in report
+                                .statuses()
+                                .filter(|(_, s)| matches!(*s, "updated-backup" | "retired-backup"))
+                                .map(|(n, _)| n)
+                            {
+                                line.push_str(&format!(
+                                    " Kept your edited {skill} as {}.",
+                                    dir.join(skill).join("SKILL.md.bak").display()
+                                ));
+                            }
+                        }
                         Err(e) => {
                             return vec![format!(
                                 "Could not write the {name} skill files to {}: {e}",
@@ -190,7 +337,6 @@ fn to_files(
                             )];
                         }
                     }
-                    line.push_str(&format!(" Wrote them to {}.", dir.display()));
                 }
             }
         }
@@ -798,5 +944,265 @@ mod tests {
             .find("claude-code", "project", proj.project_path.as_deref())
             .unwrap();
         assert_eq!(p.skills_delivery, None);
+    }
+
+    // --- the session half ------------------------------------------------
+
+    use crystalline_core::harness::skill_delivery as why;
+    use crystalline_core::time::saturating_seconds;
+
+    fn now() -> Stamp {
+        Stamp::from_ymd_hms(2026, 12, 9, 12, 0, 0).unwrap()
+    }
+
+    fn days_ago(days: i64) -> Stamp {
+        now() - saturating_seconds(days * 86_400)
+    }
+
+    fn config(yaml: &str) -> GlobalConfig {
+        serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn only_a_startup_counts_and_decides() {
+        use HarnessKind::{ClaudeCode, Cursor};
+        for source in ["clear", "compact", "resume", ""] {
+            assert_eq!(
+                session_harness(Some("claude-code"), Some(source), false),
+                None,
+                "{source}"
+            );
+        }
+        for source in [Some("startup"), Some("new"), None] {
+            assert_eq!(
+                session_harness(Some("claude-code"), source, false),
+                Some(ClaudeCode),
+                "{source:?}"
+            );
+        }
+        assert_eq!(
+            session_harness(Some("claude-code"), Some("startup"), true),
+            None,
+            "a Claude Code hook inside Cursor"
+        );
+        assert_eq!(
+            session_harness(Some("cursor"), Some("startup"), true),
+            Some(Cursor)
+        );
+        assert_eq!(session_harness(None, Some("startup"), false), None);
+        assert_eq!(
+            session_harness(Some("a-future-harness"), Some("startup"), false),
+            None
+        );
+    }
+
+    /// Interface note 5 and the promise on the bridge's `RelayState`: a
+    /// fresh `skills/list` never moves skills to MCP while they are not
+    /// served, nor for a harness without the MCP part, nor against `off`.
+    #[test]
+    fn the_guards_keep_files() {
+        let cases = [
+            (
+                false,
+                "skills:\n  mcp:\n    claude-code: on\n",
+                WHY_NO_MCP_PART,
+            ),
+            (true, "skills:\n  serve: false\n", WHY_SERVE_OFF),
+            (
+                true,
+                "skills:\n  serve: false\n  mcp:\n    claude-code: on\n",
+                WHY_SERVE_OFF,
+            ),
+            (
+                true,
+                "skills:\n  mcp:\n    claude-code: off\n",
+                why::WHY_OVERRIDE_OFF,
+            ),
+        ];
+        for (mcp_part, yaml, expected_why) in cases {
+            let h = Home::new();
+            seed(&h.claude());
+            let mut start = user_row("claude-code", records());
+            start.parts.mcp = mcp_part;
+            start.skills_list_seen_at = Some(now());
+            let mut b = book(vec![start]);
+            let notices = decide_and_apply(
+                &mut b,
+                HarnessKind::ClaudeCode,
+                &config(yaml),
+                false,
+                now(),
+                &h.folders(),
+            );
+            assert!(notices.is_empty(), "{yaml}: {notices:?}");
+            assert_eq!(entries(&h.claude()), managed().len(), "{yaml}");
+            let r = row(&b, "claude-code");
+            assert_eq!(r.skills_delivery, Some(SkillDelivery::Files), "{yaml}");
+            assert_eq!(r.skills_delivery_why.as_deref(), Some(expected_why));
+            assert_eq!(r.skills, records(), "{yaml}");
+        }
+    }
+
+    /// A harness on MCP gets its files back at once when serving stops.
+    #[test]
+    fn serving_turned_off_brings_the_files_back() {
+        let h = Home::new();
+        let mut start = user_row("claude-code", Vec::new());
+        start.skills_delivery = Some(SkillDelivery::Mcp);
+        start.skills_delivery_why = Some(why::WHY_LISTED.to_string());
+        start.skills_list_seen_at = Some(now());
+        let mut b = book(vec![start]);
+        let notices = decide_and_apply(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            &config("skills:\n  serve: false\n"),
+            false,
+            now(),
+            &h.folders(),
+        );
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(entries(&h.claude()), managed().len());
+        let r = row(&b, "claude-code");
+        assert_eq!(r.skills_delivery, Some(SkillDelivery::Files));
+        assert_eq!(r.skills_delivery_why.as_deref(), Some(WHY_SERVE_OFF));
+    }
+
+    /// Review Focus 2.
+    #[test]
+    fn a_harness_whose_org_turns_it_off_gets_its_files_back() {
+        let h = Home::new();
+        let mut start = user_row("claude-code", Vec::new());
+        start.skills_delivery = Some(SkillDelivery::Mcp);
+        start.skills_delivery_why = Some(why::WHY_LISTED.to_string());
+        // The list stopped 15 days ago, one day after the last start before
+        // a holiday.
+        start.skills_list_seen_at = Some(days_ago(15));
+        start.last_session_start = Some(days_ago(16));
+        let mut b = book(vec![start]);
+        let global = GlobalConfig::default();
+        let run = |b: &mut Receipt, at: Stamp| {
+            decide_and_apply(b, HarnessKind::ClaudeCode, &global, false, at, &h.folders())
+        };
+
+        // The first session after it is one session since the list, so
+        // nothing changes yet.
+        assert!(run(&mut b, now()).is_empty());
+        let r = row(&b, "claude-code");
+        assert_eq!(r.sessions_since_seen, 1);
+        assert_eq!(r.skills_delivery, Some(SkillDelivery::Mcp));
+        assert_eq!(
+            r.skills_delivery_why.as_deref(),
+            Some(why::WHY_LISTED),
+            "a real reason is not overwritten by nothing changing"
+        );
+        assert_eq!(entries(&h.claude()), 0);
+
+        let notices = run(&mut b, now() + saturating_seconds(3_600));
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(
+            entries(&h.claude()),
+            managed().len(),
+            "the six files are back"
+        );
+        let r = row(&b, "claude-code");
+        assert_eq!(r.sessions_since_seen, 2);
+        assert_eq!(r.skills_delivery, Some(SkillDelivery::Files));
+        assert_eq!(
+            r.skills_delivery_why.as_deref(),
+            Some(why::WHY_NO_LIST_FOR_14_DAYS)
+        );
+
+        assert!(run(&mut b, now() + saturating_seconds(7_200)).is_empty());
+        let r = row(&b, "claude-code");
+        assert_eq!(r.skills_delivery, Some(SkillDelivery::Files));
+        assert_eq!(
+            r.skills_delivery_why.as_deref(),
+            Some(why::WHY_NO_LIST_FOR_14_DAYS)
+        );
+        assert_eq!(entries(&h.claude()), managed().len());
+    }
+
+    #[test]
+    fn a_fresh_list_moves_to_mcp_and_a_custom_endpoint_keeps_the_files() {
+        for base_url in [false, true] {
+            let h = Home::new();
+            seed(&h.claude());
+            let mut start = user_row("claude-code", records());
+            start.skills_list_seen_at = Some(now() - saturating_seconds(60));
+            start.last_session_start = Some(now() - saturating_seconds(600));
+            start.sessions_since_seen = 1;
+            let mut b = book(vec![start]);
+            let notices = decide_and_apply(
+                &mut b,
+                HarnessKind::ClaudeCode,
+                &GlobalConfig::default(),
+                base_url,
+                now(),
+                &h.folders(),
+            );
+            let r = row(&b, "claude-code");
+            assert_eq!(r.last_session_start, Some(now()));
+            assert_eq!(r.sessions_since_seen, 1);
+            if base_url {
+                assert!(notices.is_empty(), "{notices:?}");
+                assert_eq!(r.skills_delivery, Some(SkillDelivery::Files));
+                assert_eq!(
+                    r.skills_delivery_why.as_deref(),
+                    Some(why::WHY_BASE_URL_KEEPS_FILES)
+                );
+                assert_eq!(entries(&h.claude()), managed().len());
+            } else {
+                assert_eq!(notices.len(), 1, "{notices:?}");
+                assert_eq!(r.skills_delivery, Some(SkillDelivery::Mcp));
+                assert_eq!(r.skills_delivery_why.as_deref(), Some(why::WHY_LISTED));
+                assert_eq!(entries(&h.claude()), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn no_user_row_decides_nothing() {
+        let h = Home::new();
+        let mut b = book(vec![user_row("codex", Vec::new())]);
+        assert!(
+            decide_and_apply(
+                &mut b,
+                HarnessKind::ClaudeCode,
+                &GlobalConfig::default(),
+                false,
+                now(),
+                &h.folders(),
+            )
+            .is_empty()
+        );
+        let r = row(&b, "codex");
+        assert_eq!(r.skills_delivery, None);
+        assert_eq!(r.last_session_start, None);
+    }
+
+    /// The Task 4 review: the way back names an edited copy it moved aside.
+    #[test]
+    fn the_way_back_names_an_edited_copy_it_kept() {
+        let h = Home::new();
+        let edited = managed()[0].0;
+        write(&h.claude(), edited, "my own words");
+        let mut start = user_row("claude-code", Vec::new());
+        start.skills_delivery = Some(SkillDelivery::Mcp);
+        let mut b = book(vec![start]);
+        let notices = apply_delivery(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            SkillDelivery::Files,
+            "back",
+            true,
+            &h.folders(),
+        );
+        let bak = h.claude().join(edited).join("SKILL.md.bak");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), "my own words");
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains(&format!("Kept your edited {edited} as {}.", bak.display())),
+            "{notices:?}"
+        );
     }
 }

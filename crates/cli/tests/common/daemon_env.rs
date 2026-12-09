@@ -60,6 +60,9 @@ impl DaemonEnv {
                 crate::common::TEST_PARENT_PID_VAR,
                 crate::common::parent_pid(),
             );
+        for name in crate::common::SHELL_ONLY_VARS {
+            cmd.env_remove(name);
+        }
     }
 
     /// Start the daemon against this environment's config and wait until it

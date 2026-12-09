@@ -37,11 +37,6 @@ mod recall;
 mod receipt;
 mod render;
 mod skill_adopt;
-// Task 5's session step is the caller; until it lands only the tests are.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the session step in Task 5 calls it")
-)]
 mod skill_delivery;
 mod skills_placement;
 mod sources;
@@ -6621,6 +6616,19 @@ fn run_prompt(
     global.domains.retain(|name, _| {
         !shadowed.contains(name) && !mounted_rows.iter().any(|m| &m.name == name)
     });
+    // Session-start skill delivery: a fresh start of a known harness counts
+    // the session and decides whether its skills come over MCP or as files,
+    // moving the built-in skill files to match. Before provisioning, so it
+    // sees this session's delivery. Best-effort, notice lines only.
+    if let Some(kind) = skill_delivery::session_harness(
+        harness.as_deref(),
+        session_start.as_ref().and_then(SessionStartPayload::source),
+        session_start
+            .as_ref()
+            .is_some_and(SessionStartPayload::has_cursor_version),
+    ) {
+        reconcile_notices.extend(skill_delivery::session_start(kind, &global));
+    }
     // Named so an env-defined domain never nags the pending block for a
     // decision it can never record - see `session_notices`'s doc comment.
     let env_domains: std::collections::HashSet<&str> =

@@ -22,16 +22,13 @@ fn bin() -> Command {
     crate::common::crystalline()
 }
 
-/// Redirect `HOME` and the XDG base directories into `home` and point `PATH`
-/// at `bin_dir` alone, the same isolation `install.rs`'s `install_cmd` uses.
+/// Isolate into `home` (`crate::common::isolate`: `HOME`, the XDG base
+/// directories under it, no `ANTHROPIC_BASE_URL` or `COPILOT_HOME`) and
+/// point `PATH` at `bin_dir` alone.
 fn provision_cmd(home: &Path, bin_dir: &Path) -> Command {
     let mut cmd = bin();
-    cmd.env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("COPILOT_HOME")
-        .env("PATH", bin_dir);
+    crate::common::isolate(&mut cmd, home);
+    cmd.env("PATH", bin_dir);
     cmd
 }
 
