@@ -24,6 +24,7 @@ use crate::mcp::McpServer;
 use crate::overlay;
 use crate::params::*;
 use crate::scope::Scope;
+use crate::skills_seen::SkillsListRecorder;
 
 /// Whether a CLI verb may route to a running daemon instead of opening the
 /// index (or config) directly. An explicit `db` or `config_path` override means
@@ -112,6 +113,11 @@ where
 /// can be overridden by the environment, which this process inherits from the
 /// harness and the daemon does not.
 ///
+/// The same reasons put the one write this process makes to the receipt
+/// here: when its harness asks for `skills/list`, the process records it in
+/// the harness's row (see [`skills_list_recorder`] and
+/// [`crate::skills_seen`]). Only this process knows which harness asked.
+///
 /// Every uncertain input resolves to [`HarnessGate::default`], meaning serve
 /// everything with the full instructions: no argument (a registration
 /// predating the flag), an id this binary does not know, a missing or corrupt
@@ -123,6 +129,33 @@ fn resolve_harness_gate(harness: Option<&str>) -> HarnessGate {
         return HarnessGate::default();
     };
     resolve_harness_gate_at(harness, &receipt)
+}
+
+/// The recorder for this process's `skills/list` requests: `Some` when the
+/// `--harness` argument names a harness this binary knows, the session is
+/// not unattended (a headless run is not the harness at work) and the
+/// install receipt's path resolves. The gate is the resolved one, with
+/// `--unattended`, `--domain` and `--loop` already folded into
+/// [`HarnessGate::unattended`].
+fn skills_list_recorder(
+    harness: Option<&str>,
+    gate: &HarnessGate,
+) -> Option<Arc<SkillsListRecorder>> {
+    let receipt = crystalline_core::provision::install_receipt_path().ok()?;
+    skills_list_recorder_at(harness, gate, &receipt)
+}
+
+/// [`skills_list_recorder`] against an explicit receipt path, for the tests.
+fn skills_list_recorder_at(
+    harness: Option<&str>,
+    gate: &HarnessGate,
+    receipt: &Path,
+) -> Option<Arc<SkillsListRecorder>> {
+    if gate.unattended {
+        return None;
+    }
+    let kind = crystalline_core::HarnessKind::from_id(harness?)?;
+    Some(SkillsListRecorder::new(kind, receipt.to_path_buf()))
 }
 
 /// [`resolve_harness_gate`] against an explicit receipt path, so the decision
@@ -194,6 +227,9 @@ pub async fn run_mcp(
         run_loop,
         ..resolve_harness_gate(harness)
     };
+    // Built once, for whichever path serves: the relay records the request
+    // on its way to the daemon, the embedded server when it answers it.
+    let skills_list = skills_list_recorder(harness, &harness_gate);
 
     // Inside an app package (Claude Desktop's MSIX package on Windows) this
     // process is only a bridge to the daemon outside: every file it wrote
@@ -312,6 +348,7 @@ pub async fn run_mcp(
                     read_only,
                     harness_gate,
                     note,
+                    skills_list,
                 )
                 .await;
             }
@@ -338,7 +375,7 @@ pub async fn run_mcp(
     // still intact for the stub. Only if the stub itself fails to serve do we
     // fall back to the old `-32000` reply and a non-zero exit (stderr carries
     // the chain for the Desktop log).
-    match build_embedded(db, config_path, read_only, harness_gate).await {
+    match build_embedded(db, config_path, read_only, harness_gate, skills_list).await {
         Ok(stack) => run_embedded_stdio(stack, stdin).await,
         // Another instance owns the Postgres database, or this process has
         // no secret key for it: no status server would help, the client gets
@@ -567,7 +604,8 @@ enum SessionEnd {
 /// lines to replay verbatim and the ids of requests still waiting for a
 /// response, which get an error answer after a restart instead of silence.
 /// It also holds the launcher note, when there is one, and the ids of the
-/// requests whose answers carry the onboarding instructions it goes into.
+/// requests whose answers carry the onboarding instructions it goes into,
+/// and the recorder for the client's `skills/list` requests.
 #[derive(Default)]
 struct RelayState {
     init_request: Option<String>,
@@ -582,13 +620,19 @@ struct RelayState {
     /// The ids of `initialize` and `server/discover` requests still waiting
     /// for their answer, keyed like `outstanding`.
     onboarding: HashSet<String>,
+    /// Records the client's `skills/list` requests in the install receipt,
+    /// the one field of it this bridge writes (see [`crate::skills_seen`]).
+    /// The daemon cannot: it does not know which harness sent a request.
+    /// `None` without a known `--harness` and in an unattended session.
+    skills_list: Option<Arc<SkillsListRecorder>>,
 }
 
 impl RelayState {
     /// Record a client-to-daemon line: the initialize handshake, the
     /// initialized notification and every request id awaiting a response. A
     /// client line with an id but no method is the client answering a
-    /// server-initiated request and is not tracked.
+    /// server-initiated request and is not tracked. A `skills/list` request
+    /// is also noted with the recorder, which never blocks.
     fn note_client_line(&mut self, line: &str) {
         let Ok(msg) = serde_json::from_str::<Value>(line) else {
             return;
@@ -620,6 +664,12 @@ impl RelayState {
                     self.outstanding.remove(&id.to_string());
                     self.onboarding.remove(&id.to_string());
                 }
+            }
+            (Some("skills/list"), Some(id)) => {
+                if let Some(recorder) = &self.skills_list {
+                    recorder.note();
+                }
+                self.outstanding.insert(id.to_string(), id.clone());
             }
             (Some(_), Some(id)) => {
                 self.outstanding.insert(id.to_string(), id.clone());
@@ -837,6 +887,7 @@ where
 /// goes away mid-session. Gives up after several consecutive reconnects that
 /// never manage to serve a line, so a crash-looping daemon fails the bridge
 /// loudly instead of spinning forever.
+#[allow(clippy::too_many_arguments)]
 async fn pump_stdio<R>(
     stream: IpcStream,
     mut stdin: BoundedLines<R>,
@@ -845,12 +896,14 @@ async fn pump_stdio<R>(
     read_only: bool,
     harness_gate: HarnessGate,
     launcher_note: Option<String>,
+    skills_list: Option<Arc<SkillsListRecorder>>,
 ) -> anyhow::Result<()>
 where
     R: AsyncRead + Unpin,
 {
     let mut relay = RelayState {
         launcher_note,
+        skills_list,
         ..RelayState::default()
     };
     let mut stdout = tokio::io::stdout();
@@ -946,6 +999,7 @@ async fn build_embedded(
     config_path: Option<&Path>,
     read_only: bool,
     harness_gate: HarnessGate,
+    skills_list: Option<Arc<SkillsListRecorder>>,
 ) -> anyhow::Result<EmbeddedStack> {
     let ownership = acquire_ownership()
         .map_err(|e| anyhow::anyhow!("cannot run an embedded MCP server: {e}"))?;
@@ -1084,7 +1138,13 @@ async fn build_embedded(
     engine.refresh_routing_cache().await;
 
     Ok(EmbeddedStack {
-        server: McpServer::new(engine.clone()).with_harness_gate(harness_gate),
+        server: {
+            let server = McpServer::new(engine.clone()).with_harness_gate(harness_gate);
+            match skills_list {
+                Some(recorder) => server.with_skills_list_recorder(recorder),
+                None => server,
+            }
+        },
         engine,
         ownership,
         stop_sources,
@@ -3933,6 +3993,55 @@ mod tests {
             resolve_harness_gate_at(Some("claude-code"), &receipt),
             serve
         );
+    }
+
+    #[test]
+    fn the_relay_records_a_skills_list_and_nothing_else() {
+        use crate::skills_seen::tests::{seen_at, write_receipt};
+        let tmp = tempfile::tempdir().unwrap();
+        let receipt = tmp.path().join("installs.json");
+        write_receipt(&receipt, &["claude-code"], "");
+        let recorder =
+            SkillsListRecorder::new(crystalline_core::HarnessKind::ClaudeCode, receipt.clone());
+        let mut relay = RelayState {
+            skills_list: Some(recorder.clone()),
+            ..RelayState::default()
+        };
+
+        relay.note_client_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#);
+        relay.note_client_line(r#"{"jsonrpc":"2.0","id":2,"result":{"method":"skills/list"}}"#);
+        relay.note_client_line(r#"{"jsonrpc":"2.0","method":"skills/list"}"#);
+        recorder.wait_idle();
+        assert_eq!(recorder.started(), 0, "only a skills/list request counts");
+        assert_eq!(seen_at(&receipt, "claude-code"), None);
+
+        relay.note_client_line(r#"{"jsonrpc":"2.0","id":3,"method":"skills/list","params":{}}"#);
+        recorder.wait_idle();
+        assert_eq!(recorder.started(), 1);
+        assert!(seen_at(&receipt, "claude-code").is_some());
+        assert!(
+            relay.outstanding.contains_key("3"),
+            "the request still waits for its answer"
+        );
+    }
+
+    #[test]
+    fn no_recorder_without_a_known_harness_or_when_unattended() {
+        let tmp = tempfile::tempdir().unwrap();
+        let receipt = tmp.path().join("installs.json");
+        let attended = HarnessGate::default();
+        let unattended = HarnessGate {
+            unattended: true,
+            ..HarnessGate::default()
+        };
+
+        assert!(skills_list_recorder_at(None, &attended, &receipt).is_none());
+        assert!(
+            skills_list_recorder_at(Some("a-harness-from-a-future-release"), &attended, &receipt)
+                .is_none()
+        );
+        assert!(skills_list_recorder_at(Some("claude-code"), &unattended, &receipt).is_none());
+        assert!(skills_list_recorder_at(Some("claude-code"), &attended, &receipt).is_some());
     }
 
     #[test]

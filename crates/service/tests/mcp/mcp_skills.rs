@@ -18,6 +18,7 @@ use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, Servic
 use crystalline_index::TursoStore;
 use crystalline_service::Engine;
 use crystalline_service::mcp::{HarnessGate, McpServer};
+use crystalline_service::skills_seen::SkillsListRecorder;
 use rmcp::RoleClient;
 use rmcp::model::{
     CallToolRequestParams, GetPromptRequestParams, GetSkillRequestParams,
@@ -162,6 +163,7 @@ impl Harness {
         let engine = Arc::new(
             Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
                 .with_token_store_dir(token_store)
+                .with_state_dir(root.join("state"))
                 .with_read_only(read_only),
         );
         engine.sync(None).await.unwrap();
@@ -208,6 +210,30 @@ impl Harness {
                 server_io,
             )
             .await
+        });
+        let client = rmcp::serve_client((), client_io).await.unwrap();
+        let server = server_task.await.unwrap().unwrap();
+        (client, server)
+    }
+
+    /// Open a stdio connection served the way the embedded stack of
+    /// `crystalline mcp --harness <id>` serves one: with `gate` and a
+    /// recorder for the harness's `skills/list` requests.
+    async fn connect_recording(
+        &self,
+        gate: HarnessGate,
+        recorder: Arc<SkillsListRecorder>,
+    ) -> (
+        RunningService<RoleClient, ()>,
+        RunningService<rmcp::RoleServer, McpServer>,
+    ) {
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let engine = self.engine.clone();
+        let server_task = tokio::spawn(async move {
+            let server = McpServer::new(engine)
+                .with_harness_gate(gate)
+                .with_skills_list_recorder(recorder);
+            rmcp::serve_server(server, server_io).await
         });
         let client = rmcp::serve_client((), client_io).await.unwrap();
         let server = server_task.await.unwrap().unwrap();
@@ -2246,4 +2272,120 @@ async fn an_over_limit_skill_engram_is_not_served() {
         .unwrap_err()
         .to_string();
     assert!(err.contains(&format!("unknown skill '{uri}'")), "{err}");
+}
+
+/// A receipt with one user row for `harness`, in the shape the cli writes.
+fn write_install_receipt(path: &std::path::Path, harness: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        format!(
+            r#"{{"format": 1, "installs": [{{"harness": "{harness}", "scope": "user", "version": "0.38.0", "parts": {{"mcp": true, "hooks": true, "skills": true}}, "skills": [], "skills_delivery": "files"}}]}}"#
+        ),
+    )
+    .unwrap();
+}
+
+/// The stored `skills_list_seen_at` of the receipt's first row.
+fn list_seen_at(path: &std::path::Path) -> Option<String> {
+    let value: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    value["installs"][0]["skills_list_seen_at"]
+        .as_str()
+        .map(str::to_string)
+}
+
+/// A harness that has its skill files is served an empty `skills/list`, and
+/// the request is still recorded: asking for the list is the evidence that
+/// the harness reads skills over MCP, whatever the list holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_surface_still_records_the_list_request() {
+    let h = Harness::new(&["eng"]).await;
+    let receipt = h._tmp.path().join("state").join("installs.json");
+    write_install_receipt(&receipt, "claude-code");
+    let recorder =
+        SkillsListRecorder::new(crystalline_core::HarnessKind::ClaudeCode, receipt.clone());
+    let verified = HarnessGate {
+        hook_installed: true,
+        onboarding_verified: true,
+        ..HarnessGate::default()
+    };
+    let (client, _server) = h.connect_recording(verified, recorder).await;
+
+    assert!(client.peer().list_all_skills().await.unwrap().is_empty());
+    // The record runs on a thread of its own.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while list_seen_at(&receipt).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the skills/list request was never recorded"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// The daemon's HTTP endpoint has no bridge and so no recorder: a
+/// `skills/list` over HTTP is answered and leaves the receipt alone. Only a
+/// `crystalline mcp` process knows which harness asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_http_session_records_nothing() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h = Harness::new(&["eng"]).await;
+    let receipt = h._tmp.path().join("state").join("installs.json");
+    write_install_receipt(&receipt, "claude-code");
+    let before = std::fs::read(&receipt).unwrap();
+    let auth = Arc::new(
+        crystalline_service::rest::AuthStore::open(&h._tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    let sessions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let router =
+        crystalline_service::daemon::http_router(h.engine.clone(), sessions, &[], auth, None)
+            .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"skills/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}"#;
+    let request = format!(
+        "POST / HTTP/1.1\r\n\
+         Host: 127.0.0.1\r\n\
+         Content-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\n\
+         MCP-Protocol-Version: 2026-07-28\r\n\
+         Mcp-Method: skills/list\r\n\
+         Connection: close\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = Vec::new();
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        stream.read_to_end(&mut raw),
+    )
+    .await;
+    let raw = String::from_utf8_lossy(&raw);
+    assert!(raw.starts_with("HTTP/1.1 200 OK"), "{raw}");
+    assert!(
+        raw.contains("skill://builtin/crystalline-routing/SKILL.md"),
+        "{raw}"
+    );
+
+    // Give a stray record thread the time the stdio test waits for one.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(
+        std::fs::read(&receipt).unwrap(),
+        before,
+        "the receipt is untouched"
+    );
 }

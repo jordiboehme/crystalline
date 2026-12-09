@@ -187,7 +187,8 @@ const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 /// beside `install_receipt`, created when missing and never truncated.
 /// Tries once, then every 10 ms until `wait` has passed; `Ok(None)` when
 /// another handle still holds it then. The lock is held until the returned
-/// file drops.
+/// file drops. A process under the write fence (inside an app package) gets
+/// a `PermissionDenied` error and no file is made.
 ///
 /// The lock belongs to an open file, not to a thread or process: a second
 /// call in the same process while the first file is alive waits too, so a
@@ -196,12 +197,25 @@ pub fn lock_install_receipt(
     install_receipt: &Path,
     wait: std::time::Duration,
 ) -> std::io::Result<Option<std::fs::File>> {
+    lock_install_receipt_in(install_receipt, wait, config::fence())
+}
+
+/// [`lock_install_receipt`] under `fence`, the process's own one in
+/// production.
+fn lock_install_receipt_in(
+    install_receipt: &Path,
+    wait: std::time::Duration,
+    fence: Option<&config::WriteFence>,
+) -> std::io::Result<Option<std::fs::File>> {
     let mut name = install_receipt
         .file_name()
         .map(|n| n.to_os_string())
         .unwrap_or_else(|| "installs.json".into());
     name.push(".lock");
     let lock_path = install_receipt.with_file_name(name);
+    // Before anything is created: inside an app package a new lock file
+    // under AppData would land in the package's private copy.
+    config::write_fence::check_io(fence, &lock_path)?;
     if let Some(parent) = lock_path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -329,8 +343,10 @@ fn row_delivery(row: &serde_json::Value) -> Option<SkillDelivery> {
 }
 
 /// `kind`'s user-scope row as the decision reads it: the delivery as stored
-/// (`None` when the row has none, which [`crate::harness::skill_delivery::decide`]
-/// reads as files) and its evidence. `anthropic_base_url_set` is always
+/// (`None` when the row has none or it is null, which
+/// [`crate::harness::skill_delivery::decide`] reads as files; a value this
+/// binary does not know reads [`SkillDelivery::Files`], as in
+/// [`skill_delivery`]) and its evidence. `anthropic_base_url_set` is always
 /// false here; the caller fills it from its own environment. `None` when
 /// there is no user row or the file cannot be read.
 pub fn delivery_row(
@@ -344,8 +360,12 @@ pub fn delivery_row(
         .and_then(|v| v.as_u64())
         .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
         .unwrap_or(0);
+    let delivery = match row.get("skills_delivery") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(_) => Some(row_delivery(row).unwrap_or(SkillDelivery::Files)),
+    };
     Some((
-        row_delivery(row),
+        delivery,
         DeliveryEvidence {
             skills_list_seen_at: row_stamp(row, "skills_list_seen_at"),
             sessions_since_seen,
@@ -2692,6 +2712,54 @@ mod tests {
             "a project row alone never moves to mcp"
         );
         assert!(harnesses_with_mcp_skills(&dir.path().join("missing.json")).is_empty());
+    }
+
+    #[test]
+    fn an_unknown_delivery_in_the_row_reads_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        write_receipt(
+            &path,
+            &[
+                delivery_row_json(
+                    "claude-code",
+                    "user",
+                    r#""skills_delivery": "carrier-pigeon""#,
+                ),
+                delivery_row_json("codex", "user", r#""skills_delivery": null"#),
+            ],
+            "",
+        );
+        let (delivery, _) = delivery_row(&path, HarnessKind::ClaudeCode).unwrap();
+        assert_eq!(
+            delivery,
+            Some(SkillDelivery::Files),
+            "an unknown value reads files, as skill_delivery reads it"
+        );
+        assert_eq!(
+            skill_delivery(&path, HarnessKind::ClaudeCode),
+            Some(SkillDelivery::Files)
+        );
+        let (delivery, _) = delivery_row(&path, HarnessKind::Codex).unwrap();
+        assert_eq!(delivery, None, "null is no stored value");
+    }
+
+    #[test]
+    fn a_fenced_receipt_takes_no_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state").join("installs.json");
+        let fence = crate::config::WriteFence::new(
+            "inside an app package",
+            vec![dir.path().to_path_buf()],
+            Vec::new(),
+        );
+        let err = lock_install_receipt_in(&path, std::time::Duration::ZERO, Some(&fence))
+            .expect_err("the fence refuses the lock file");
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            !dir.path().join("state").exists(),
+            "neither the folder nor the lock file is made"
+        );
     }
 
     // --- any_domain_declares ---------------------------------------------------

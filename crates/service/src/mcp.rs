@@ -1812,6 +1812,11 @@ pub struct McpServer {
     /// test building a server directly - where no request is a legacy session
     /// anyway.
     sessions: Option<Arc<crate::mcp_gate::SessionOwners>>,
+    /// Records the harness's `skills/list` requests in the install receipt
+    /// (see [`crate::skills_seen`]). Only the embedded stack of a
+    /// `crystalline mcp` process with a known `--harness` sets it; the
+    /// daemon never does, since its bridge records on the way in.
+    skills_list: Option<Arc<crate::skills_seen::SkillsListRecorder>>,
 }
 
 impl McpServer {
@@ -1834,6 +1839,7 @@ impl McpServer {
             joins,
             server: NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             sessions: None,
+            skills_list: None,
         }
     }
 
@@ -2101,6 +2107,17 @@ impl McpServer {
     /// handshake line. Never set on the HTTP path.
     pub fn with_harness_gate(mut self, gate: HarnessGate) -> McpServer {
         self.gate = gate;
+        self
+    }
+
+    /// Record every `skills/list` this server answers with `recorder`. Set
+    /// by the embedded stdio stack only: on the relay path the bridge
+    /// records the request itself, and the daemon never sets it.
+    pub fn with_skills_list_recorder(
+        mut self,
+        recorder: Arc<crate::skills_seen::SkillsListRecorder>,
+    ) -> McpServer {
+        self.skills_list = Some(recorder);
         self
     }
 
@@ -6872,11 +6889,18 @@ impl ServerHandler for McpServer {
     /// duplicates. Empty too when the extension is off, which only a direct
     /// call reaches (rmcp answers method not found on the wire). Always
     /// private: the list differs between callers.
+    ///
+    /// The request is recorded first, whatever the list holds: an empty
+    /// list for a harness with its skill files is still the evidence that
+    /// it can read skills over MCP.
     async fn list_skills(
         &self,
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, ErrorData> {
+        if let Some(recorder) = &self.skills_list {
+            recorder.note();
+        }
         let skills_serve = self.engine.skills_serve();
         let skills = if !skills_extension_on(skills_serve, &self.gate)
             || hidden_skills_surface(skills_serve, &self.gate)
