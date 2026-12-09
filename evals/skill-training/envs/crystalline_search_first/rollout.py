@@ -44,15 +44,20 @@ DISALLOWED_TOOLS = [t for t in common.DISALLOWED_TOOLS if t not in WEB_TOOLS]
 EXTRA_ARGS = ["--disable-slash-commands", "--include-hook-events"]
 SESSION_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}
 
-# The real files a leak would read from or write to. The state folder's
-# hooks/ and daemon.log are left out: the person's own live sessions write
-# them while a batch runs.
+# The real files a leak would read from or write to. Left out: the state
+# folder's hooks/ and daemon.log, which the person's own live sessions
+# write while a batch runs, and ~/.claude/skills/synced, which every claude
+# process refreshes from the account's cloud skills at start (seen in the
+# first baseline batch, at 12:47:22 on 2026-12-09, mid-batch).
 GUARDED = [
     ".claude/skills", ".claude/commands", ".claude/agents", ".claude/rules",
     ".claude/CLAUDE.md", ".claude/settings.json",
     ".config/crystalline", ".local/state/crystalline",
 ]
-GUARD_EXCLUDE = {".local/state/crystalline": {"hooks", "daemon.log"}}
+GUARD_EXCLUDE = {
+    ".local/state/crystalline": {"hooks", "daemon.log"},
+    ".claude/skills": {"synced"},
+}
 
 
 def check_session(events: list[dict]) -> list[str]:
