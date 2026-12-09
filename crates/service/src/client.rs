@@ -11,6 +11,11 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 
+use crystalline_core::config::GlobalConfig;
+use crystalline_core::harness::skill_delivery::{
+    ANTHROPIC_BASE_URL, anthropic_base_url_set, session_decision,
+};
+use crystalline_core::{DeliveryEvidence, SkillDelivery, SkillDeliveryOverride};
 use crystalline_remote::ops::DiscardTarget;
 
 use crate::daemon::{Departure, SHUTDOWN_DEADLINE, resolve_db};
@@ -96,10 +101,11 @@ where
 /// What the harness that spawned this process already does for itself, from
 /// the `--harness` argument its MCP registration carries plus this machine's
 /// install receipt: whether its session hook is installed (the routing block
-/// probably arrives at session start) and whether its onboarding is verified
+/// probably arrives at session start), whether its onboarding is verified
 /// (the hook is installed **and** the harness's profile says a live check
-/// confirmed that it loads the hook's block and the shipped skills as files).
-/// See [`HarnessGate`].
+/// confirmed that it loads the hook's block and the shipped skills as files),
+/// and how it gets the shipped skills, with config.yaml's override and this
+/// process's environment beside the receipt. See [`HarnessGate`].
 ///
 /// Neither input is the connecting client: one is the deployment's own
 /// configuration, the other is machine state. That is what makes the answer
@@ -124,11 +130,17 @@ where
 /// receipt, or a harness the receipt does not list with hooks. An over-served
 /// client pays duplicated context; an under-served one loses onboarding it
 /// cannot rediscover.
-fn resolve_harness_gate(harness: Option<&str>) -> HarnessGate {
+fn resolve_harness_gate(harness: Option<&str>, global: &GlobalConfig) -> HarnessGate {
     let Ok(receipt) = crystalline_core::provision::install_receipt_path() else {
         return HarnessGate::default();
     };
-    resolve_harness_gate_at(harness, &receipt)
+    resolve_harness_gate_at(
+        harness,
+        &receipt,
+        global,
+        &|name: &str| std::env::var_os(name),
+        crystalline_core::time::now(),
+    )
 }
 
 /// The recorder for this process's `skills/list` requests: `Some` when the
@@ -158,10 +170,27 @@ fn skills_list_recorder_at(
     Some(SkillsListRecorder::new(kind, receipt.to_path_buf()))
 }
 
-/// [`resolve_harness_gate`] against an explicit receipt path, so the decision
-/// table can be tested without touching this machine's real state directory
-/// or its environment.
-fn resolve_harness_gate_at(harness: Option<&str>, receipt: &Path) -> HarnessGate {
+/// [`resolve_harness_gate`] against an explicit receipt path, configuration,
+/// environment and time, so the decision table can be tested without
+/// touching this machine's real state directory or its environment.
+///
+/// The delivery is read so that this session never reads files where its
+/// session hook reads MCP: the hook and this process read the receipt in
+/// either order. So it runs the hook's own decision
+/// ([`session_decision`]: the same guards, the same session count and the
+/// same `ANTHROPIC_BASE_URL` test) on the row as this process finds it. A
+/// setting that decided (`skills.serve` off, no MCP part, the override)
+/// is the answer, as it is for the hook. Otherwise the answer is MCP when
+/// the row already says MCP (the hook ran first and counted this session)
+/// or the decision gives MCP, else files. Reading MCP where the hook reads
+/// files only lists the tool next to the files, the safe direction.
+fn resolve_harness_gate_at(
+    harness: Option<&str>,
+    receipt: &Path,
+    global: &GlobalConfig,
+    env: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+    now: crystalline_core::time::Stamp,
+) -> HarnessGate {
     let Some(id) = harness else {
         return HarnessGate::default();
     };
@@ -178,17 +207,45 @@ fn resolve_harness_gate_at(harness: Option<&str>, receipt: &Path) -> HarnessGate
         return HarnessGate::default();
     };
     let hook_installed = crystalline_core::harnesses_with_hooks(receipt).contains(&kind);
+    let ovr = global.skill_delivery_override(kind);
+    let skill_delivery = crystalline_core::provision::delivery_row(receipt, kind).map(|row| {
+        let evidence = DeliveryEvidence {
+            anthropic_base_url_set: anthropic_base_url_set(env(ANTHROPIC_BASE_URL).as_deref()),
+            ..row.evidence
+        };
+        let decision = session_decision(
+            global.skills_serve(),
+            row.mcp_part,
+            row.delivery,
+            ovr,
+            &evidence,
+            now,
+        );
+        if decision.by_setting {
+            decision.delivery
+        } else if row.delivery == Some(SkillDelivery::Mcp)
+            || decision.delivery == SkillDelivery::Mcp
+        {
+            SkillDelivery::Mcp
+        } else {
+            SkillDelivery::Files
+        }
+    });
     let gate = HarnessGate {
         hook_installed,
         onboarding_verified: hook_installed && kind.profile().onboarding_verified,
         unattended: false,
         run_domain: None,
         run_loop: None,
+        skill_delivery,
+        skills_mcp_off: ovr == SkillDeliveryOverride::Off,
     };
     tracing::debug!(
         harness = %id,
         hook_installed = gate.hook_installed,
         onboarding_verified = gate.onboarding_verified,
+        skill_delivery = gate.skill_delivery.map(SkillDelivery::as_str),
+        skills_mcp_off = gate.skills_mcp_off,
         "resolved the skill surface for this session from the install receipt"
     );
     gate
@@ -221,11 +278,18 @@ pub async fn run_mcp(
     // fixed at startup is invariant for every connection it can ever serve,
     // which is what SEP-2567 needs of a gate that stays on a listing. It is
     // re-sent on each daemon reconnect and never re-derived daemon-side.
+    // config.yaml's `skills.mcp.<harness>` override and `skills.serve` go
+    // into the gate, loaded the way the session hook loads them. A config
+    // that does not load leaves both at their defaults here; the daemon or
+    // the embedded stack below reports it.
+    let global = overlay::load(config_path)
+        .map(|loaded| loaded.effective)
+        .unwrap_or_default();
     let harness_gate = HarnessGate {
         unattended: unattended || run_domain.is_some() || run_loop.is_some(),
         run_domain: run_domain.map(str::to_string),
         run_loop,
-        ..resolve_harness_gate(harness)
+        ..resolve_harness_gate(harness, &global)
     };
     // Built once, for whichever path serves: the relay records the request
     // on its way to the daemon, the embedded server when it answers it.
@@ -3915,14 +3979,50 @@ mod tests {
         .unwrap();
     }
 
-    /// The gate a verified harness with its hooks wired resolves to.
+    /// The gate a verified harness with its hooks wired and no skill list
+    /// seen yet resolves to.
     const VERIFIED: HarnessGate = HarnessGate {
         hook_installed: true,
         onboarding_verified: true,
         unattended: false,
         run_domain: None,
         run_loop: None,
+        skill_delivery: Some(SkillDelivery::Files),
+        skills_mcp_off: false,
     };
+
+    /// The gate for a harness whose row has its hooks skipped.
+    const HOOKS_SKIPPED: HarnessGate = HarnessGate {
+        hook_installed: false,
+        onboarding_verified: false,
+        unattended: false,
+        run_domain: None,
+        run_loop: None,
+        skill_delivery: Some(SkillDelivery::Files),
+        skills_mcp_off: false,
+    };
+
+    /// [`resolve_harness_gate_at`] with the default configuration, an empty
+    /// environment and the test clock.
+    fn gate_at(harness: Option<&str>, receipt: &std::path::Path) -> HarnessGate {
+        resolve_harness_gate_at(
+            harness,
+            receipt,
+            &GlobalConfig::default(),
+            &|_| None,
+            test_now(),
+        )
+    }
+
+    fn test_now() -> crystalline_core::time::Stamp {
+        crystalline_core::time::Stamp::from_ymd_hms(2026, 12, 9, 12, 0, 0).unwrap()
+    }
+
+    fn days_before_now(days: f64) -> crystalline_core::time::Stamp {
+        test_now().saturating_sub(crystalline_core::time::saturating_seconds(
+            (days * 86_400.0) as i64,
+        ))
+    }
 
     #[test]
     fn the_resolved_answer_is_the_named_harness_plus_this_machines_receipt() {
@@ -3931,72 +4031,53 @@ mod tests {
 
         // The row the feature exists for.
         write_receipt(&receipt, "claude-code", true);
-        assert_eq!(
-            resolve_harness_gate_at(Some("claude-code"), &receipt),
-            VERIFIED
-        );
+        assert_eq!(gate_at(Some("claude-code"), &receipt), VERIFIED);
 
         // Per harness, not per machine: the receipt knows claude-code, and a
         // codex-spawned process still gets the surface. This is the whole
         // reason the argument exists rather than the receipt alone.
-        assert_eq!(
-            resolve_harness_gate_at(Some("codex"), &receipt),
-            HarnessGate::default()
-        );
+        assert_eq!(gate_at(Some("codex"), &receipt), HarnessGate::default());
 
         // Hooks skipped: nothing onboards that session, so the block and the
         // surface both have to come from here.
         write_receipt(&receipt, "claude-code", false);
-        assert_eq!(
-            resolve_harness_gate_at(Some("claude-code"), &receipt),
-            HarnessGate::default()
-        );
+        assert_eq!(gate_at(Some("claude-code"), &receipt), HOOKS_SKIPPED);
     }
 
-    /// The gate is two facts. A hook in the receipt is enough for the short
-    /// instructions with a conditional pointer, but the skills stay served
-    /// until the harness's profile says a live check confirmed that it loads
-    /// the hook's routing block and the skills as files.
+    /// The gate is two facts plus the delivery. A hook in the receipt is
+    /// enough for the short instructions with a conditional pointer, but the
+    /// skills stay served until the harness's profile says a live check
+    /// confirmed that it loads the hook's routing block and the skills as
+    /// files, and then only while it gets them as files.
     #[test]
     fn the_gate_is_two_facts_and_only_a_verified_profile_hides_the_skills() {
         let tmp = tempfile::tempdir().unwrap();
         let receipt = tmp.path().join("installs.json");
         write_receipt(&receipt, "claude-code", true);
-        assert_eq!(
-            resolve_harness_gate_at(Some("claude-code"), &receipt),
-            HarnessGate {
-                hook_installed: true,
-                onboarding_verified: true,
-                unattended: false,
-                run_domain: None,
-                run_loop: None,
-            }
-        );
+        let gate = gate_at(Some("claude-code"), &receipt);
+        assert_eq!(gate, VERIFIED);
+        assert!(crate::mcp::hidden_skills_surface(
+            crystalline_core::config::SkillsServe::Auto,
+            &gate
+        ));
         for id in ["codex", "copilot"] {
             write_receipt(&receipt, id, true);
-            assert_eq!(
-                resolve_harness_gate_at(Some(id), &receipt),
-                VERIFIED,
-                "{id} is verified"
-            );
+            assert_eq!(gate_at(Some(id), &receipt), VERIFIED, "{id} is verified");
         }
         for id in ["cursor", "kiro", "gemini", "qwen"] {
             write_receipt(&receipt, id, true);
             assert_eq!(
-                resolve_harness_gate_at(Some(id), &receipt),
+                gate_at(Some(id), &receipt),
                 HarnessGate {
-                    hook_installed: true,
                     onboarding_verified: false,
-                    unattended: false,
-                    run_domain: None,
-                    run_loop: None,
+                    ..VERIFIED
                 },
                 "{id} is unverified"
             );
             write_receipt(&receipt, id, false);
             assert_eq!(
-                resolve_harness_gate_at(Some(id), &receipt),
-                HarnessGate::default(),
+                gate_at(Some(id), &receipt),
+                HOOKS_SKIPPED,
                 "{id} with --skip-hooks"
             );
         }
@@ -4012,29 +4093,285 @@ mod tests {
         // No argument at all: a registration written before `--harness`
         // existed. This is the pre-existing-install case and it must behave
         // exactly as it did before the flag.
-        assert_eq!(resolve_harness_gate_at(None, &receipt), serve);
+        assert_eq!(gate_at(None, &receipt), serve);
 
         // An id this binary does not know: a downgrade meeting a newer
         // registration, or a harness rolled out ahead of the binaries. Warns
         // and serves; it must never be a usage error, which would leave the
         // harness with a server that will not start.
-        assert_eq!(
-            resolve_harness_gate_at(Some("nextgen-harness"), &receipt),
-            serve
-        );
-        assert_eq!(resolve_harness_gate_at(Some(""), &receipt), serve);
+        assert_eq!(gate_at(Some("nextgen-harness"), &receipt), serve);
+        assert_eq!(gate_at(Some(""), &receipt), serve);
 
         // A missing receipt and a corrupt one both read as "nothing onboarded"
         // through the tolerant shallow reader, never as an error.
         let missing = tmp.path().join("nope.json");
-        assert_eq!(
-            resolve_harness_gate_at(Some("claude-code"), &missing),
-            serve
-        );
+        assert_eq!(gate_at(Some("claude-code"), &missing), serve);
         std::fs::write(&receipt, "not json at all").unwrap();
+        assert_eq!(gate_at(Some("claude-code"), &receipt), serve);
+    }
+
+    // --- the delivery the gate reads ------------------------------------------
+
+    /// One claude-code user row with its hooks wired and the delivery fields
+    /// as given.
+    struct Row {
+        delivery: Option<SkillDelivery>,
+        seen: Option<crystalline_core::time::Stamp>,
+        sessions: u32,
+        last_start: Option<crystalline_core::time::Stamp>,
+        mcp_part: bool,
+    }
+
+    fn write_row(path: &std::path::Path, row: &Row) {
+        use crystalline_core::time::serde::stamp_json;
+        let mut value = serde_json::json!({
+            "harness": "claude-code",
+            "scope": "user",
+            "version": "0.38.0",
+            "parts": {"mcp": row.mcp_part, "hooks": true, "skills": true},
+            "skills": [],
+            "sessions_since_seen": row.sessions,
+        });
+        if let Some(d) = row.delivery {
+            value["skills_delivery"] = serde_json::json!(d.as_str());
+        }
+        if let Some(seen) = row.seen {
+            value["skills_list_seen_at"] = stamp_json(seen);
+        }
+        if let Some(start) = row.last_start {
+            value["last_session_start"] = stamp_json(start);
+        }
+        let receipt = serde_json::json!({"format": 1, "installs": [value]});
+        std::fs::write(path, serde_json::to_vec_pretty(&receipt).unwrap()).unwrap();
+    }
+
+    fn config(yaml: &str) -> GlobalConfig {
+        serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    fn gate_with(
+        receipt: &std::path::Path,
+        global: &GlobalConfig,
+        base_url: bool,
+        now: crystalline_core::time::Stamp,
+    ) -> HarnessGate {
+        let env = move |name: &str| {
+            (base_url && name == ANTHROPIC_BASE_URL).then(|| "http://proxy".into())
+        };
+        resolve_harness_gate_at(Some("claude-code"), receipt, global, &env, now)
+    }
+
+    /// Review focus 6: session 2, the first session after a recorded
+    /// `skills/list`. Whether the bridge reads the receipt before the hook
+    /// or after it, it reads MCP, so the files can go in this session.
+    #[test]
+    fn the_gate_reads_mcp_in_session_two_in_either_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let receipt = tmp.path().join("installs.json");
+        let global = GlobalConfig::default();
+        let before_hook = Row {
+            delivery: Some(SkillDelivery::Files),
+            seen: Some(days_before_now(1.0 / 1440.0)),
+            sessions: 1,
+            last_start: Some(days_before_now(1.0)),
+            mcp_part: true,
+        };
+        write_row(&receipt, &before_hook);
+        let gate = gate_with(&receipt, &global, false, test_now());
         assert_eq!(
-            resolve_harness_gate_at(Some("claude-code"), &receipt),
-            serve
+            gate.skill_delivery,
+            Some(SkillDelivery::Mcp),
+            "bridge first"
+        );
+        assert!(!crate::mcp::hidden_skills_surface(
+            crystalline_core::config::SkillsServe::Auto,
+            &gate
+        ));
+
+        let after_hook = Row {
+            delivery: Some(SkillDelivery::Mcp),
+            sessions: 1,
+            last_start: Some(test_now()),
+            ..before_hook
+        };
+        write_row(&receipt, &after_hook);
+        assert_eq!(
+            gate_with(&receipt, &global, false, test_now()).skill_delivery,
+            Some(SkillDelivery::Mcp),
+            "hook first"
+        );
+    }
+
+    /// Review focus 4: a `claude -p` session after the move, with
+    /// `ANTHROPIC_BASE_URL` set. The row says MCP and the files are gone, so
+    /// the tool is listed.
+    #[test]
+    fn a_claude_p_session_after_the_move_lists_the_tool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let receipt = tmp.path().join("installs.json");
+        write_row(
+            &receipt,
+            &Row {
+                delivery: Some(SkillDelivery::Mcp),
+                seen: Some(days_before_now(2.0)),
+                sessions: 1,
+                last_start: Some(days_before_now(2.0)),
+                mcp_part: true,
+            },
+        );
+        for base_url in [false, true] {
+            let gate = gate_with(&receipt, &GlobalConfig::default(), base_url, test_now());
+            assert_eq!(gate.skill_delivery, Some(SkillDelivery::Mcp), "{base_url}");
+            assert!(!crate::mcp::hidden_skills_surface(
+                crystalline_core::config::SkillsServe::Auto,
+                &gate
+            ));
+        }
+    }
+
+    /// The override travels in the gate: `off` reads files and takes the
+    /// extension away even from a row that says MCP, as the hook reads it.
+    #[test]
+    fn the_gate_carries_the_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let receipt = tmp.path().join("installs.json");
+        write_row(
+            &receipt,
+            &Row {
+                delivery: Some(SkillDelivery::Mcp),
+                seen: Some(days_before_now(1.0)),
+                sessions: 1,
+                last_start: Some(days_before_now(1.0)),
+                mcp_part: true,
+            },
+        );
+        let off = config("skills:\n  mcp:\n    claude-code: off\n");
+        let gate = gate_with(&receipt, &off, false, test_now());
+        assert!(gate.skills_mcp_off);
+        assert_eq!(gate.skill_delivery, Some(SkillDelivery::Files));
+
+        let on = config("skills:\n  mcp:\n    claude-code: on\n");
+        let gate = gate_with(&receipt, &on, false, test_now());
+        assert!(!gate.skills_mcp_off);
+        assert_eq!(gate.skill_delivery, Some(SkillDelivery::Mcp));
+
+        // Another harness's override is not this one's.
+        let other = config("skills:\n  mcp:\n    codex: off\n");
+        assert!(!gate_with(&receipt, &other, false, test_now()).skills_mcp_off);
+    }
+
+    /// The bridge and the session hook read the receipt in either order, so
+    /// the gate must never read files in a session whose hook reads MCP.
+    /// The hook's view is [`session_decision`], the function
+    /// `decide_and_apply` in the cli runs, over the same row, settings and
+    /// environment. Both orders are checked: the bridge before the hook
+    /// (the raw row), and after it (the row the hook wrote, and the row as
+    /// it stays when the hook's move failed and only the count was saved).
+    #[test]
+    fn the_gate_never_reads_files_where_the_hook_reads_mcp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let receipt = tmp.path().join("installs.json");
+        let now = test_now();
+        let later = now.saturating_add(crystalline_core::time::saturating_seconds(1));
+        let configs = [
+            ("", config("{}")),
+            ("serve off", config("skills:\n  serve: false\n")),
+            ("serve on", config("skills:\n  serve: true\n")),
+            ("on", config("skills:\n  mcp:\n    claude-code: on\n")),
+            ("off", config("skills:\n  mcp:\n    claude-code: off\n")),
+        ];
+        let currents = [None, Some(SkillDelivery::Files), Some(SkillDelivery::Mcp)];
+        let seens = [
+            None,
+            Some(days_before_now(1.0 / 1440.0)),
+            Some(days_before_now(1.0)),
+            Some(days_before_now(20.0)),
+        ];
+        let starts = [
+            None,
+            Some(days_before_now(3.0)),
+            Some(days_before_now(25.0)),
+        ];
+        let mut checked = 0;
+        let mut hook_mcp = 0;
+        for (name, global) in &configs {
+            for current in currents {
+                for seen in seens {
+                    for sessions in 0..=3 {
+                        for last_start in starts {
+                            for mcp_part in [true, false] {
+                                for base_url in [false, true] {
+                                    let row = Row {
+                                        delivery: current,
+                                        seen,
+                                        sessions,
+                                        last_start,
+                                        mcp_part,
+                                    };
+                                    let hook = session_decision(
+                                        global.skills_serve(),
+                                        mcp_part,
+                                        current,
+                                        global.skill_delivery_override(
+                                            crystalline_core::HarnessKind::ClaudeCode,
+                                        ),
+                                        &DeliveryEvidence {
+                                            skills_list_seen_at: seen,
+                                            sessions_since_seen: sessions,
+                                            last_session_start: last_start,
+                                            anthropic_base_url_set: base_url,
+                                        },
+                                        now,
+                                    );
+                                    checked += 1;
+                                    if hook.delivery != SkillDelivery::Mcp {
+                                        continue;
+                                    }
+                                    hook_mcp += 1;
+                                    let case = format!(
+                                        "config {name:?}, current {current:?}, seen {seen:?}, \
+                                         sessions {sessions}, last start {last_start:?}, \
+                                         mcp part {mcp_part}, base url {base_url}"
+                                    );
+                                    write_row(&receipt, &row);
+                                    assert_eq!(
+                                        gate_with(&receipt, global, base_url, now).skill_delivery,
+                                        Some(SkillDelivery::Mcp),
+                                        "bridge first: {case}"
+                                    );
+                                    // The hook saves its count with the row.
+                                    let (sessions, last_start) = match &hook.counted {
+                                        Some(c) => (c.sessions_since_seen, c.last_session_start),
+                                        None => (sessions, last_start),
+                                    };
+                                    for delivery in [Some(SkillDelivery::Mcp), current] {
+                                        write_row(
+                                            &receipt,
+                                            &Row {
+                                                delivery,
+                                                seen,
+                                                sessions,
+                                                last_start,
+                                                mcp_part,
+                                            },
+                                        );
+                                        assert_eq!(
+                                            gate_with(&receipt, global, base_url, later)
+                                                .skill_delivery,
+                                            Some(SkillDelivery::Mcp),
+                                            "hook first, row {delivery:?}: {case}"
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            hook_mcp > 0 && hook_mcp < checked,
+            "{hook_mcp} of {checked}"
         );
     }
 

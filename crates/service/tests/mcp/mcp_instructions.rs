@@ -651,6 +651,8 @@ async fn an_installed_but_unverified_hook_gets_the_conditional_block() {
         unattended: false,
         run_domain: None,
         run_loop: None,
+        skill_delivery: None,
+        skills_mcp_off: false,
     };
     let verified = HarnessGate {
         hook_installed: true,
@@ -658,6 +660,8 @@ async fn an_installed_but_unverified_hook_gets_the_conditional_block() {
         unattended: false,
         run_domain: None,
         run_loop: None,
+        skill_delivery: None,
+        skills_mcp_off: false,
     };
 
     let (client, _server) = h.connect_gated(unverified.clone()).await;
@@ -1094,6 +1098,8 @@ async fn the_full_block_points_at_the_skills_tool_by_every_path() {
         unattended: false,
         run_domain: None,
         run_loop: None,
+        skill_delivery: None,
+        skills_mcp_off: false,
     };
     for verified in [true, false] {
         let (client, _server) = h.connect_gated(hooked(verified)).await;

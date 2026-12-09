@@ -867,6 +867,8 @@ async fn an_installed_but_unverified_hook_keeps_the_whole_surface() {
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: None,
+            skills_mcp_off: false,
         })
         .await;
     let peer = client.peer();
@@ -905,6 +907,10 @@ async fn a_session_with_no_resolved_harness_keeps_the_whole_surface() {
     let peer = client.peer();
 
     assert!(tool_names(peer).await.contains(&"skills".to_string()));
+    assert!(
+        client.peer_info().unwrap().capabilities.supports_skills(),
+        "the skills extension is declared"
+    );
     assert_eq!(
         peer.list_resources(Default::default())
             .await
@@ -920,6 +926,101 @@ async fn a_session_with_no_resolved_harness_keeps_the_whole_surface() {
             .prompts
             .len(),
         2
+    );
+}
+
+/// A verified harness that gets its skills over MCP has no skill files on
+/// disk, so it keeps the whole surface: the `skills` tool, the extension and
+/// a full `skills/list`, with the built-in resources and prompts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_on_mcp_delivery_keeps_the_skills_tool_and_the_extension() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h
+        .connect_gated(HarnessGate {
+            hook_installed: true,
+            onboarding_verified: true,
+            skill_delivery: Some(crystalline_core::SkillDelivery::Mcp),
+            ..HarnessGate::default()
+        })
+        .await;
+    let peer = client.peer();
+
+    assert!(tool_names(peer).await.contains(&"skills".to_string()));
+    assert!(client.peer_info().unwrap().capabilities.supports_skills());
+    let skills = peer.list_all_skills().await.unwrap();
+    assert!(
+        skills
+            .iter()
+            .any(|s| s.uri == "skill://builtin/crystalline-routing/SKILL.md"),
+        "{:?}",
+        skills.iter().map(|s| &s.uri).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        peer.list_resources(Default::default())
+            .await
+            .unwrap()
+            .resources
+            .len(),
+        SERVED_SKILL_NAMES.len()
+    );
+    assert_eq!(
+        peer.list_prompts(Default::default())
+            .await
+            .unwrap()
+            .prompts
+            .len(),
+        2
+    );
+}
+
+/// A verified harness that gets its skills as files keeps the extension, so
+/// its `skills/list` is still answered (and recorded as evidence), but the
+/// list is empty and the `skills` tool is not listed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_harness_on_files_keeps_the_extension_and_an_empty_list() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h
+        .connect_gated(HarnessGate {
+            hook_installed: true,
+            onboarding_verified: true,
+            skill_delivery: Some(crystalline_core::SkillDelivery::Files),
+            ..HarnessGate::default()
+        })
+        .await;
+    let peer = client.peer();
+
+    assert!(client.peer_info().unwrap().capabilities.supports_skills());
+    assert!(peer.list_all_skills().await.unwrap().is_empty());
+    assert!(!tool_names(peer).await.contains(&"skills".to_string()));
+}
+
+/// The override `skills.mcp.<harness>: off` takes the extension away: it is
+/// not declared, and rmcp answers `skills/list` for an undeclared extension
+/// with method not found, -32601.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn override_off_declares_no_extension() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h
+        .connect_gated(HarnessGate {
+            hook_installed: true,
+            onboarding_verified: true,
+            skill_delivery: Some(crystalline_core::SkillDelivery::Files),
+            skills_mcp_off: true,
+            ..HarnessGate::default()
+        })
+        .await;
+    assert!(!client.peer_info().unwrap().capabilities.supports_skills());
+    let err = client
+        .peer()
+        .list_skills(None)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("-32601")
+            || err.contains("method not found")
+            || err.contains("MethodNotFound"),
+        "{err}"
     );
 }
 

@@ -55,16 +55,17 @@ pub(crate) fn to_rmcp_skill(s: &ServedSkill) -> Skill {
     Skill::new(s.uri(), frontmatter, SkillResources::Files(resources))
 }
 
-/// Whether this server declares the skills extension. Part 1: whenever
-/// `skills.serve` is not `false`. `gate` is the spawning harness's resolved
-/// answer, which a later part reads; an onboarded harness keeps the
-/// extension today and is answered an empty `skills/list` instead.
+/// Whether this server declares the skills extension: always, except with
+/// `skills.serve` off or the spawning harness's override
+/// `skills.mcp.<harness>: off` ([`HarnessGate::skills_mcp_off`]). The
+/// delivery does not take it away: a harness that gets its skills as files
+/// keeps the extension and is answered an empty `skills/list`, which is still
+/// the evidence that it can read skills over MCP.
 ///
 /// Both inputs are fixed when the server is built, so the answer never moves
 /// under a live session (rmcp asks `get_info` on every skills request).
 pub(crate) fn skills_extension_on(skills_serve: SkillsServe, gate: &HarnessGate) -> bool {
-    let _ = gate;
-    skills_serve != SkillsServe::Never
+    skills_serve != SkillsServe::Never && !gate.skills_mcp_off
 }
 
 /// The wire form of `s` when the protocol's validator accepts it, else
@@ -249,9 +250,9 @@ pub(crate) fn skill_cache_scope(skill: &ServedSkill) -> CacheScope {
 }
 
 /// Whether a skill under `prefix` is refused because the extension is off:
-/// with `skills.serve` off no domain skill is reachable, from
-/// `resources/read` or from a direct `skills/get`, while the built-ins stay
-/// readable (the resources capability stays declared, so the read is the
+/// with `skills.serve` off or the harness's override off no domain skill is
+/// reachable, from `resources/read` or from a direct `skills/get`, while the
+/// built-ins stay readable (the resources capability stays declared, so the read is the
 /// one path rmcp does not close for us).
 pub(crate) fn refused_while_off(
     skills_serve: SkillsServe,
@@ -595,11 +596,17 @@ mod tests {
     }
 
     #[test]
-    fn the_extension_follows_skills_serve() {
+    fn the_extension_follows_skills_serve_and_the_override() {
         let gate = HarnessGate::default();
         assert!(skills_extension_on(SkillsServe::Auto, &gate));
         assert!(skills_extension_on(SkillsServe::Always, &gate));
         assert!(!skills_extension_on(SkillsServe::Never, &gate));
+        let off = HarnessGate {
+            skills_mcp_off: true,
+            ..HarnessGate::default()
+        };
+        assert!(!skills_extension_on(SkillsServe::Auto, &off));
+        assert!(!skills_extension_on(SkillsServe::Always, &off));
     }
 
     #[test]
@@ -609,6 +616,14 @@ mod tests {
         assert!(!refused_while_off(SkillsServe::Never, &gate, "builtin"));
         assert!(!refused_while_off(SkillsServe::Auto, &gate, "domain/eng"));
         assert!(!refused_while_off(SkillsServe::Always, &gate, "domain/eng"));
+        // The override off closes the extension as serve off does: the
+        // harness gets its domain skills as files instead.
+        let off = HarnessGate {
+            skills_mcp_off: true,
+            ..HarnessGate::default()
+        };
+        assert!(refused_while_off(SkillsServe::Auto, &off, "domain/eng"));
+        assert!(!refused_while_off(SkillsServe::Auto, &off, "builtin"));
     }
 
     #[test]

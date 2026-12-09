@@ -1804,15 +1804,23 @@ async fn accept_loop(listener: interprocess::local_socket::tokio::Listener, shar
 }
 
 /// The harness gate a bridge's `mcp` handshake options carry, with the
-/// `unattended` mark beside it. `skills=off` is
-/// the verified gate and wins if both tokens ever arrive; `routing=conditional`
-/// is a hook that is installed but unverified; neither (a bare `mcp` from an
-/// older bridge, or an option this binary does not know) is the default gate,
+/// `unattended` mark beside it. `skills=off` is the verified gate on files
+/// and wins if a conditional token ever arrives beside it; `routing=minimal`
+/// is the verified gate on MCP; `routing=conditional` is a hook that is
+/// installed but unverified; none of them (a bare `mcp` from an older
+/// bridge, or an option this binary does not know) is the default gate,
 /// which serves everything.
+///
+/// The delivery comes from `delivery=mcp|files`; a value this binary does
+/// not know reads as no token. Without the token `skills=off` means files
+/// (what an older bridge meant) and `routing=minimal` means MCP, so the
+/// surface stays served. `skills-mcp=off` sets the override flag.
 fn harness_gate_from_options(options: &[&str]) -> crate::instance::HarnessGate {
     use crate::instance::{
-        HarnessGate, ROUTING_CONDITIONAL_OPTION, SKILLS_OFF_OPTION, UNATTENDED_OPTION,
+        DELIVERY_OPTION, HarnessGate, ROUTING_CONDITIONAL_OPTION, ROUTING_MINIMAL_OPTION,
+        SKILLS_MCP_OFF_OPTION, SKILLS_OFF_OPTION, UNATTENDED_OPTION,
     };
+    use crystalline_core::SkillDelivery;
     let unattended = options.contains(&UNATTENDED_OPTION);
     let run_domain = options
         .iter()
@@ -1824,29 +1832,38 @@ fn harness_gate_from_options(options: &[&str]) -> crate::instance::HarnessGate {
         .iter()
         .find_map(|o| o.strip_prefix(crate::instance::RUN_LOOP_OPTION))
         .and_then(|lp| lp.parse().ok());
-    if options.contains(&SKILLS_OFF_OPTION) {
-        HarnessGate {
-            hook_installed: true,
-            onboarding_verified: true,
-            unattended,
-            run_domain,
-            run_loop,
-        }
+    let skills_off = options.contains(&SKILLS_OFF_OPTION);
+    let minimal = options.contains(&ROUTING_MINIMAL_OPTION);
+    let skill_delivery = options
+        .iter()
+        .find_map(|o| o.strip_prefix(DELIVERY_OPTION))
+        .and_then(|d| match d {
+            "mcp" => Some(SkillDelivery::Mcp),
+            "files" => Some(SkillDelivery::Files),
+            _ => None,
+        })
+        .or(if skills_off {
+            Some(SkillDelivery::Files)
+        } else if minimal {
+            Some(SkillDelivery::Mcp)
+        } else {
+            None
+        });
+    let (hook_installed, onboarding_verified) = if skills_off || minimal {
+        (true, true)
     } else if options.contains(&ROUTING_CONDITIONAL_OPTION) {
-        HarnessGate {
-            hook_installed: true,
-            onboarding_verified: false,
-            unattended,
-            run_domain,
-            run_loop,
-        }
+        (true, false)
     } else {
-        HarnessGate {
-            unattended,
-            run_domain,
-            run_loop,
-            ..HarnessGate::default()
-        }
+        (false, false)
+    };
+    HarnessGate {
+        hook_installed,
+        onboarding_verified,
+        unattended,
+        run_domain,
+        run_loop,
+        skill_delivery,
+        skills_mcp_off: options.contains(&SKILLS_MCP_OFF_OPTION),
     }
 }
 
@@ -4986,12 +5003,15 @@ mod tests {
     #[test]
     fn the_handshake_options_parse_to_the_harness_gate() {
         use crate::instance::HarnessGate;
+        use crystalline_core::SkillDelivery;
         let verified = HarnessGate {
             hook_installed: true,
             onboarding_verified: true,
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: Some(SkillDelivery::Files),
+            skills_mcp_off: false,
         };
         let conditional = HarnessGate {
             hook_installed: true,
@@ -4999,8 +5019,14 @@ mod tests {
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: None,
+            skills_mcp_off: false,
         };
-        assert_eq!(harness_gate_from_options(&["skills=off"]), verified);
+        assert_eq!(
+            harness_gate_from_options(&["skills=off"]),
+            verified,
+            "an old bridge's verified line means files"
+        );
         assert_eq!(
             harness_gate_from_options(&["routing=conditional"]),
             conditional
@@ -5032,6 +5058,51 @@ mod tests {
         assert_eq!(
             harness_gate_from_options(&["unattended", "loop=both"]).run_loop,
             None
+        );
+    }
+
+    /// The delivery and the override travel on the line. `routing=minimal`
+    /// is a verified harness on MCP, a delivery this binary does not know is
+    /// no delivery, and the override flag stands on its own.
+    #[test]
+    fn harness_gate_from_options_follows_the_delivery_tokens() {
+        use crate::instance::HarnessGate;
+        use crystalline_core::SkillDelivery;
+        let old_bridge = harness_gate_from_options(&["skills=off"]);
+        assert!(old_bridge.verified());
+        assert_eq!(old_bridge.skill_delivery, Some(SkillDelivery::Files));
+        assert!(!old_bridge.skills_mcp_off);
+
+        let on_mcp = harness_gate_from_options(&["routing=minimal", "delivery=mcp"]);
+        assert!(on_mcp.verified());
+        assert_eq!(on_mcp.skill_delivery, Some(SkillDelivery::Mcp));
+        let minimal_alone = harness_gate_from_options(&["routing=minimal"]);
+        assert!(minimal_alone.verified());
+        assert_eq!(
+            minimal_alone.skill_delivery,
+            Some(SkillDelivery::Mcp),
+            "routing=minimal never hides the surface"
+        );
+
+        assert_eq!(
+            harness_gate_from_options(&["delivery=sideways"]),
+            HarnessGate::default()
+        );
+        let conditional = harness_gate_from_options(&["routing=conditional", "delivery=files"]);
+        assert!(conditional.conditional());
+        assert_eq!(conditional.skill_delivery, Some(SkillDelivery::Files));
+        let unhooked = harness_gate_from_options(&["delivery=mcp"]);
+        assert!(!unhooked.hook_installed);
+        assert_eq!(unhooked.skill_delivery, Some(SkillDelivery::Mcp));
+
+        let off = harness_gate_from_options(&["skills-mcp=off"]);
+        assert!(off.skills_mcp_off);
+        assert_eq!(
+            off,
+            HarnessGate {
+                skills_mcp_off: true,
+                ..HarnessGate::default()
+            }
         );
     }
 

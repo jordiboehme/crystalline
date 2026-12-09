@@ -58,10 +58,11 @@ pub(crate) fn anthropic_base_url_set() -> bool {
 /// Count this session start for `kind`'s user-scope row, decide its skill
 /// delivery and carry it out.
 ///
+/// The decision is [`session_decision`], the one the MCP bridge reads too:
 /// `skills.serve` off and a row without the MCP part decide files before
 /// anything else, so a recorded `skills/list` (the bridge records it
 /// whatever the daemon answers) never moves skills to MCP where they are
-/// not served; the override `off` decides files inside [`decide`]. When
+/// not served, and the override `off` decides files inside `decide`. When
 /// `decide` finds nothing new, a recorded reason that names past evidence
 /// (a list, no list for 14 days, none yet while no list was ever recorded)
 /// stays; one that names a setting or one session's environment is
