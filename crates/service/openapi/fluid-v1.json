@@ -4833,7 +4833,7 @@
                     "missing": [],
                     "policies": [
                       {
-                        "changed_by": "owner",
+                        "changed_by": "manager",
                         "declared": null,
                         "default": "local",
                         "effective": "local",
@@ -4845,7 +4845,7 @@
                         ]
                       },
                       {
-                        "changed_by": "owner",
+                        "changed_by": "manager",
                         "declared": null,
                         "default": "proposal",
                         "effective": "proposal",
@@ -4992,7 +4992,7 @@
                     "missing": [],
                     "policies": [
                       {
-                        "changed_by": "owner",
+                        "changed_by": "manager",
                         "declared": null,
                         "default": "local",
                         "effective": "local",
@@ -5004,7 +5004,7 @@
                         ]
                       },
                       {
-                        "changed_by": "owner",
+                        "changed_by": "manager",
                         "declared": null,
                         "default": "proposal",
                         "effective": "proposal",
@@ -5198,7 +5198,7 @@
                     "missing": [],
                     "policies": [
                       {
-                        "changed_by": "owner",
+                        "changed_by": "manager",
                         "declared": null,
                         "default": "local",
                         "effective": "local",
@@ -5210,7 +5210,7 @@
                         ]
                       },
                       {
-                        "changed_by": "owner",
+                        "changed_by": "manager",
                         "declared": "direct",
                         "default": "proposal",
                         "effective": "direct",

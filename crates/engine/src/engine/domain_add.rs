@@ -894,17 +894,41 @@ impl Engine {
         scope: &crate::scope::Scope,
         refusal: EngineError,
     ) -> Result<()> {
+        self.require_domain_right_refusing(name, scope, crate::scope::DomainRight::Own, refusal)
+            .await
+    }
+
+    /// The same gate one rung lower: a manager of the domain, its owner or
+    /// an instance admin. What a MANIFEST policy key and the MANIFEST itself
+    /// need, since managing a domain is what they are about.
+    pub(super) async fn require_domain_manager_refusing(
+        &self,
+        name: &str,
+        scope: &crate::scope::Scope,
+        refusal: EngineError,
+    ) -> Result<()> {
+        self.require_domain_right_refusing(name, scope, crate::scope::DomainRight::Manage, refusal)
+            .await
+    }
+
+    /// The one ladder both gates above climb: the domain right, read
+    /// uncapped by the instance role (a private domain's manager who is an
+    /// instance viewer manages it), must reach `needed`.
+    async fn require_domain_right_refusing(
+        &self,
+        name: &str,
+        scope: &crate::scope::Scope,
+        needed: crate::scope::DomainRight,
+        refusal: EngineError,
+    ) -> Result<()> {
         self.require_domain(name, scope).await?;
         if matches!(scope, crate::scope::Scope::Anonymous) {
             return Err(refusal);
         }
-        if self.domain_right(scope, name).await? < crate::scope::DomainRight::Own {
-            // An admin or owner capped by its write list is told so, not
-            // that the step is for an admin or an owner, which it is.
-            if let Some(account) = self
-                .write_list_refusal(scope, name, Some(crate::scope::DomainRight::Own))
-                .await?
-            {
+        if self.domain_right(scope, name).await? < needed {
+            // A caller who holds the right but for its write list is told
+            // so, not that the step needs a right it holds.
+            if let Some(account) = self.write_list_refusal(scope, name, Some(needed)).await? {
                 return Err(EngineError::Forbidden(
                     super::WriteBlock::WriteList { account }.sentence(name),
                 ));

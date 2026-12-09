@@ -406,8 +406,8 @@ pub async fn tree(
                     "provisioning": null,
                     "tag_aliases": null,
                     "policies": [
-                        { "key": "generated_indexes", "declared": null, "effective": "local", "values": ["local", "shared"], "default": "local", "meaning": "Whether the generated folder listings travel with a share.", "changed_by": "owner" },
-                        { "key": "sharing", "declared": null, "effective": "proposal", "values": ["proposal", "direct"], "default": "proposal", "meaning": "Whether a share opens a proposal for review or commits straight to the branch.", "changed_by": "owner" }
+                        { "key": "generated_indexes", "declared": null, "effective": "local", "values": ["local", "shared"], "default": "local", "meaning": "Whether the generated folder listings travel with a share.", "changed_by": "manager" },
+                        { "key": "sharing", "declared": null, "effective": "proposal", "values": ["proposal", "direct"], "default": "proposal", "meaning": "Whether a share opens a proposal for review or commits straight to the branch.", "changed_by": "manager" }
                     ],
                     "starters": [
                         { "section": "When to Use", "meaning": "Agents pick this domain by these bullets. Without one, nothing routes here.", "example": "## When to Use\n\n- Route here for questions about how our deployment pipeline works" },
@@ -888,8 +888,8 @@ pub struct SaveManifestBody {
                     "provisioning": null,
                     "tag_aliases": null,
                     "policies": [
-                        { "key": "generated_indexes", "declared": null, "effective": "local", "values": ["local", "shared"], "default": "local", "meaning": "Whether the generated folder listings travel with a share.", "changed_by": "owner" },
-                        { "key": "sharing", "declared": null, "effective": "proposal", "values": ["proposal", "direct"], "default": "proposal", "meaning": "Whether a share opens a proposal for review or commits straight to the branch.", "changed_by": "owner" }
+                        { "key": "generated_indexes", "declared": null, "effective": "local", "values": ["local", "shared"], "default": "local", "meaning": "Whether the generated folder listings travel with a share.", "changed_by": "manager" },
+                        { "key": "sharing", "declared": null, "effective": "proposal", "values": ["proposal", "direct"], "default": "proposal", "meaning": "Whether a share opens a proposal for review or commits straight to the branch.", "changed_by": "manager" }
                     ],
                     "starters": [
                         { "section": "When to Use", "meaning": "Agents pick this domain by these bullets. Without one, nothing routes here.", "example": "## When to Use\n\n- Route here for questions about how our deployment pipeline works" },
@@ -1102,8 +1102,8 @@ pub struct SetPoliciesBody(pub std::collections::BTreeMap<String, String>);
                     "provisioning": null,
                     "tag_aliases": null,
                     "policies": [
-                        { "key": "generated_indexes", "declared": null, "effective": "local", "values": ["local", "shared"], "default": "local", "meaning": "Whether the generated folder listings travel with a share.", "changed_by": "owner" },
-                        { "key": "sharing", "declared": "direct", "effective": "direct", "values": ["proposal", "direct"], "default": "proposal", "meaning": "Whether a share opens a proposal for review or commits straight to the branch.", "changed_by": "owner" }
+                        { "key": "generated_indexes", "declared": null, "effective": "local", "values": ["local", "shared"], "default": "local", "meaning": "Whether the generated folder listings travel with a share.", "changed_by": "manager" },
+                        { "key": "sharing", "declared": "direct", "effective": "direct", "values": ["proposal", "direct"], "default": "proposal", "meaning": "Whether a share opens a proposal for review or commits straight to the branch.", "changed_by": "manager" }
                     ],
                     "starters": [
                         { "section": "When to Use", "meaning": "Agents pick this domain by these bullets. Without one, nothing routes here.", "example": "## When to Use\n\n- Route here for questions about how our deployment pipeline works" },

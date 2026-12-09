@@ -606,18 +606,18 @@ impl Engine {
             unchanged: true,
             room_passed: false,
         };
-        // A MANIFEST edit may switch read_only on, which is the owner's
+        // A MANIFEST edit may switch read_only on, which is a manager's
         // (decision D10, on every tier). The verdict is asked here, before any
         // lock, because `domain_is_read_only` may take the store lock and
         // `apply` cannot await. A domain that is read-only already is not a
-        // switch-on (only the owner's unlock reaches here for it).
+        // switch-on (only a manager's unlock reaches here for it).
         let may_switch_on = !is_manifest_path(&desc.path)
             || self.domain_is_read_only(&desc.domain).await
             || self
-                .require_domain_owner_refusing(
+                .require_domain_manager_refusing(
                     &desc.domain,
                     scope,
-                    Self::owner_key_refusal(&desc.domain, crystalline_core::READ_ONLY_KEY),
+                    Self::policy_key_refusal(&desc.domain, crystalline_core::READ_ONLY_KEY),
                 )
                 .await
                 .is_ok();
@@ -625,7 +625,7 @@ impl Engine {
         let mut apply = move |current: &str| -> Result<String> {
             let edited = apply(current)?;
             if !may_switch_on && crystalline_core::read_only_of_source(&edited).is_on() {
-                return Err(Engine::owner_key_refusal(
+                return Err(Engine::policy_key_refusal(
                     &manifest_domain,
                     crystalline_core::READ_ONLY_KEY,
                 ));

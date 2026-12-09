@@ -1152,12 +1152,13 @@ pub fn reflection_home_at(root: &Path) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Who may change a policy key from a surface that asks: the domain's owner
-/// (or an instance admin, who owns every domain), or an instance admin alone.
+/// Who may change a policy key from a surface that asks: a manager of the
+/// domain (its owner and an instance admin rank above one), or an instance
+/// admin alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyRole {
-    /// The domain's owner or an instance admin.
-    Owner,
+    /// A manager of the domain, its owner or an instance admin.
+    Manager,
     /// An instance admin only. Reserved: no key needs it today.
     Admin,
 }
@@ -1166,7 +1167,7 @@ impl PolicyRole {
     /// The wire spelling.
     pub fn as_str(self) -> &'static str {
         match self {
-            PolicyRole::Owner => "owner",
+            PolicyRole::Manager => "manager",
             PolicyRole::Admin => "admin",
         }
     }
@@ -1251,7 +1252,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[GENERATED_INDEXES_LOCAL, GENERATED_INDEXES_SHARED],
             default: GENERATED_INDEXES_LOCAL,
             meaning: "Whether the generated folder listings travel with a share.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
         PolicyKey {
             key: SHARING_KEY,
@@ -1259,7 +1260,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[SHARING_PROPOSAL, SHARING_DIRECT],
             default: SHARING_PROPOSAL,
             meaning: "Whether a share opens a proposal for review or commits straight to the branch.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
         PolicyKey {
             key: DOMAIN_NAME_KEY,
@@ -1267,7 +1268,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[],
             default: "",
             meaning: "The name this domain is known by everywhere; links from other domains use it.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
         PolicyKey {
             key: READ_ONLY_KEY,
@@ -1275,7 +1276,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[READ_ONLY_OFF, READ_ONLY_ON],
             default: READ_ONLY_OFF,
             meaning: "Whether every change to this domain through Crystalline is refused; pulls from the team still apply.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
         PolicyKey {
             key: REFLECTION_KEY,
@@ -1283,7 +1284,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[REFLECTION_OFF, REFLECTION_ON],
             default: REFLECTION_OFF,
             meaning: "Whether this domain keeps a Reflection: documents for people under reflections/.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
         PolicyKey {
             key: REFLECTION_HOME_KEY,
@@ -1291,7 +1292,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[],
             default: "",
             meaning: "The address of the one server this domain's Reflection lives on; filled in when Reflection is switched on.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
         PolicyKey {
             key: REFLECT_TRIGGER_KEY,
@@ -1299,7 +1300,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[TRIGGER_OFF, TRIGGER_WEBHOOK],
             default: TRIGGER_OFF,
             meaning: "Send a signed webhook when reflect work is waiting.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
         PolicyKey {
             key: EVOLVE_TRIGGER_KEY,
@@ -1307,7 +1308,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[TRIGGER_OFF, TRIGGER_WEBHOOK],
             default: TRIGGER_OFF,
             meaning: "Send a signed webhook when maintenance findings pile up.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
         PolicyKey {
             key: TEAM_KEY,
@@ -1315,7 +1316,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[],
             default: "",
             meaning: "Marks a team domain shared through GitHub; its Reflection is switched on only at the team server.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
         PolicyKey {
             key: EVOLVE_HOME_KEY,
@@ -1323,7 +1324,7 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[],
             default: "",
             meaning: "The address of the one server whose scheduled evolve runs work this team domain; filled in by its first scheduled evolve run.",
-            changed_by: PolicyRole::Owner,
+            changed_by: PolicyRole::Manager,
         },
     ]
 }

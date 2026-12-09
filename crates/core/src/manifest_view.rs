@@ -26,7 +26,7 @@ pub struct PolicyRow {
     pub default: String,
     /// One line, present tense.
     pub meaning: String,
-    /// `owner` or `admin`.
+    /// `manager` or `admin`.
     pub changed_by: String,
 }
 

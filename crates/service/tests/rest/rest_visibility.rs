@@ -966,21 +966,30 @@ async fn the_owner_re_shares_and_only_an_admin_closes_a_domain() {
     );
 }
 
-/// A private domain's owner changes its policies without administering the
-/// instance; a manager in the same domain, who may write, may not.
+/// A private domain's owner and its manager change its policies without
+/// administering the instance; an editor member, who may write, may not.
 #[tokio::test]
-async fn a_private_domains_owner_sets_its_policies_and_a_manager_does_not() {
+async fn a_private_domains_owner_and_manager_set_its_policies_and_an_editor_does_not() {
     let ctx = RestCtx::two_domains().await;
     ctx.make_private("lab", "keeper").await;
     ctx.add_member("lab", "mgr", MemberLevel::Manager).await;
-    let mgr = ctx.as_user("mgr").await;
-    let refused = mgr
+    ctx.add_member("lab", "mem", MemberLevel::Editor).await;
+    let editor = ctx.as_user("mem").await;
+    let refused = editor
         .patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
         .await;
     assert_eq!(refused.status(), 403, "{:?}", refused.text().await);
+    let mgr = ctx.as_user("mgr").await;
+    let set = mgr
+        .patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+        .await;
+    assert_eq!(set.status(), 200, "{:?}", set.text().await);
     let owner = ctx.as_user("keeper").await;
     let set = owner
-        .patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+        .patch_json(
+            "/api/v1/domains/lab/manifest",
+            json!({"sharing": "proposal"}),
+        )
         .await;
     assert_eq!(set.status(), 200, "{:?}", set.text().await);
     let stranger = ctx.as_user("out").await;
@@ -2307,7 +2316,8 @@ async fn an_unknown_domain_is_named_before_the_write_list_on_the_manifest_save_a
     }
 }
 
-const OWNER_RULE: &str = "only the owner of 'lab' or an instance admin may change `read_only`";
+const MANAGER_RULE: &str =
+    "only a manager of 'lab', its owner or an instance admin may change `read_only`";
 
 /// Switching read_only on is the owner's (decision D10), on every REST
 /// surface that can change the MANIFEST. An editor of the domain is refused
@@ -2331,7 +2341,7 @@ async fn only_the_owner_or_an_admin_switches_read_only_on_over_rest() {
         .patch_json("/api/v1/domains/lab/manifest", on.clone())
         .await;
     assert_eq!(patch.status(), 403);
-    assert!(patch.text().await.unwrap().contains(OWNER_RULE));
+    assert!(patch.text().await.unwrap().contains(MANAGER_RULE));
     let detail = editor.get("/api/v1/domains/lab/engrams/manifest").await;
     let etag = detail.headers()["etag"].to_str().unwrap().to_string();
     let save = editor
@@ -2342,7 +2352,7 @@ async fn only_the_owner_or_an_admin_switches_read_only_on_over_rest() {
         .await
         .unwrap();
     assert_eq!(save.status(), 403);
-    assert!(save.text().await.unwrap().contains(OWNER_RULE));
+    assert!(save.text().await.unwrap().contains(MANAGER_RULE));
     let read = editor.get("/api/v1/domains/lab/manifest").await;
     let manifest_etag = read.headers()["etag"].to_str().unwrap().to_string();
     let put = editor
@@ -2387,7 +2397,7 @@ async fn only_the_owner_or_an_admin_switches_read_only_on_over_rest() {
         .patch_json("/api/v1/domains/lab/manifest", on.clone())
         .await;
     assert_eq!(restate.status(), 403);
-    assert!(restate.text().await.unwrap().contains(OWNER_RULE));
+    assert!(restate.text().await.unwrap().contains(MANAGER_RULE));
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         locked,

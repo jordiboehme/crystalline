@@ -433,9 +433,12 @@ impl Engine {
     /// domain, the `MANIFEST.md` row for a virtual one. Any other token is a
     /// stale edit, and so is a second create with the empty token.
     ///
-    /// `scope` decides the read-only screen and the switch-on (decision D10):
-    /// on a read-only domain the editor is refused like every other write,
-    /// and an off-to-on MANIFEST is the owner's or an instance admin's.
+    /// `scope` must manage the domain: a manager of it, its owner or an
+    /// instance admin (the domain right Manage, read uncapped by the instance
+    /// role). A MANIFEST holds the domain's routing and its policies, and
+    /// managing the domain is what changes them. `scope` also decides the
+    /// read-only screen: on a read-only domain the editor is refused like
+    /// every other write.
     ///
     /// `keep_name` is the MANIFEST editor's "Save without renaming": when the
     /// saved text declares a `domain_name` other than the one the MANIFEST
@@ -470,6 +473,8 @@ impl Engine {
                     .into(),
             ));
         }
+        self.require_domain_manager_refusing(domain, scope, Self::manifest_refusal(domain))
+            .await?;
         // The MANIFEST editor writes the whole document, so on a read-only
         // domain it is refused like every other write; the switch-off goes
         // through the domain policies, which is what the sentence says.
@@ -686,8 +691,8 @@ impl Engine {
     /// which is how the policy reaches the team.
     ///
     /// Every key is validated before the first is written, so a body with one
-    /// bad key writes nothing. A key whose registry row says `Owner` needs
-    /// [`DomainRight::Own`] on this domain; `Admin` keys are the caller's gate
+    /// bad key writes nothing. A key whose registry row says `Manager` needs
+    /// [`DomainRight::Manage`] on this domain; `Admin` keys are the caller's gate
     /// (the REST layer's `require_admin`), since the engine cannot ask a scope
     /// whether it administers the instance. No `expected_checksum`: the edit
     /// is one keyed line, and `apply_source_edit`'s compare-and-write
@@ -705,7 +710,7 @@ impl Engine {
     /// `Engine::require_policy_writer`); REST asks for an account first, so it
     /// never reaches that branch.
     ///
-    /// [`DomainRight::Own`]: crate::scope::DomainRight::Own
+    /// [`DomainRight::Manage`]: crate::scope::DomainRight::Manage
     pub async fn set_manifest_policies(
         &self,
         domain: &str,

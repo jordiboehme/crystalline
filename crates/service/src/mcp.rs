@@ -8390,8 +8390,8 @@ mod tests {
                 kind: crystalline_core::PolicyKind::Choice,
                 values: &["proposal", "direct"],
                 default: "proposal",
-                meaning: "A stand-in owner key.",
-                changed_by: crystalline_core::PolicyRole::Owner,
+                meaning: "A stand-in manager key.",
+                changed_by: crystalline_core::PolicyRole::Manager,
             },
         ];
         let keys = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();

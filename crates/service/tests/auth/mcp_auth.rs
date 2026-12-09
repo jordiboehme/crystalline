@@ -4150,7 +4150,7 @@ async fn domain_policies_over_mcp_follow_the_owner_rule() {
     let session = McpTestSession::open(&ctx.addr, Some(&keeper)).await;
     let refused = session.call_tool("configure", set_sharing("open")).await;
     refusal_is_readable(&refused, "a domain policy refusal");
-    assert!(refused.contains("only the owner of 'open'"), "{refused}");
+    assert!(refused.contains("only a manager of 'open'"), "{refused}");
     let open = std::fs::read_to_string(ctx.tmp.path().join("open/MANIFEST.md")).unwrap();
     assert!(
         !open.contains("sharing:"),
@@ -4164,7 +4164,7 @@ async fn domain_policies_over_mcp_follow_the_owner_rule() {
         )
         .await;
     refusal_is_readable(&rule, "a rule override refusal");
-    assert!(rule.contains("only the owner of 'open'"), "{rule}");
+    assert!(rule.contains("only a manager of 'open'"), "{rule}");
     let yaml_path = ctx.tmp.path().join("open/.crystalline.yaml");
     assert!(!yaml_path.exists(), "the refused override wrote no file");
     // The gate comes before the file is read, so a caller who may not change
@@ -4178,7 +4178,7 @@ async fn domain_policies_over_mcp_follow_the_owner_rule() {
         .await;
     refusal_is_readable(&rule, "a rule override refusal over a broken file");
     assert!(
-        rule.contains("only the owner of 'open'") && !rule.contains("does not parse"),
+        rule.contains("only a manager of 'open'") && !rule.contains("does not parse"),
         "{rule}"
     );
     std::fs::remove_file(&yaml_path).unwrap();
@@ -5387,7 +5387,9 @@ async fn an_admin_off_its_write_list_cannot_configure_the_domain() {
         )
         .await;
     assert!(
-        owner_rule.contains("only the owner of 'open' or an instance admin may change `sharing`"),
+        owner_rule.contains(
+            "only a manager of 'open', its owner or an instance admin may change `sharing`"
+        ),
         "{owner_rule}"
     );
     assert!(!owner_rule.contains("write list"), "{owner_rule}");
@@ -5588,7 +5590,9 @@ async fn a_non_owner_cannot_restate_read_only_on_a_locked_domain_over_mcp() {
         )
         .await;
     assert!(
-        refused.contains("only the owner of 'lab' or an instance admin may change `read_only`"),
+        refused.contains(
+            "only a manager of 'lab', its owner or an instance admin may change `read_only`"
+        ),
         "{refused}"
     );
     assert_eq!(

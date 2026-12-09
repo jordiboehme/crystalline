@@ -6,7 +6,7 @@
     ],
     "policies": [
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "local",
         "effective": "local",
@@ -19,7 +19,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "proposal",
         "effective": "proposal",
@@ -32,7 +32,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "eng",
@@ -42,7 +42,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -55,7 +55,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -68,7 +68,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -78,7 +78,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -91,7 +91,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -104,7 +104,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -114,7 +114,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -159,7 +159,7 @@
     ],
     "policies": [
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "local",
         "effective": "local",
@@ -172,7 +172,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": "sometimes",
         "default": "proposal",
         "effective": "proposal",
@@ -185,7 +185,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "eng",
@@ -195,7 +195,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -208,7 +208,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -221,7 +221,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -231,7 +231,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -244,7 +244,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -257,7 +257,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -267,7 +267,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -370,7 +370,7 @@
     "missing": [],
     "policies": [
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": "shared",
         "default": "local",
         "effective": "shared",
@@ -383,7 +383,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": "direct",
         "default": "proposal",
         "effective": "direct",
@@ -396,7 +396,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": "engineering",
         "default": "",
         "effective": "engineering",
@@ -406,7 +406,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -419,7 +419,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -432,7 +432,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -442,7 +442,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -455,7 +455,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -468,7 +468,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -478,7 +478,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -561,7 +561,7 @@
     ],
     "policies": [
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "local",
         "effective": "local",
@@ -574,7 +574,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "proposal",
         "effective": "proposal",
@@ -587,7 +587,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "eng",
@@ -597,7 +597,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -610,7 +610,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -623,7 +623,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -633,7 +633,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -646,7 +646,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "off",
         "effective": "off",
@@ -659,7 +659,7 @@
         ]
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",
@@ -669,7 +669,7 @@
         "values": []
       },
       {
-        "changed_by": "owner",
+        "changed_by": "manager",
         "declared": null,
         "default": "",
         "effective": "",

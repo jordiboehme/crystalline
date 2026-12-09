@@ -395,7 +395,7 @@ async fn an_anonymous_caller_with_auth_mcp_on_is_refused() {
         .edit_manifest_policies("eng", &[set("sharing", "proposal")], &Scope::Anonymous)
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("only the owner of 'eng'"), "{err}");
+    assert!(err.to_string().contains("only a manager of 'eng'"), "{err}");
 }
 
 #[tokio::test]
@@ -635,7 +635,7 @@ async fn the_open_tier_cannot_switch_read_only_on() {
     assert!(matches!(err, EngineError::Forbidden(_)), "{err:?}");
     assert_eq!(
         err.to_string(),
-        "only the owner of 'eng' or an instance admin may change `read_only`"
+        "only a manager of 'eng', its owner or an instance admin may change `read_only`"
     );
     let text = crystalline_service::params::EditParams {
         identifier: "manifest".into(),
@@ -772,7 +772,7 @@ async fn the_open_tier_cannot_switch_read_only_off() {
         );
         assert_eq!(
             err.to_string(),
-            "only the owner of 'eng' or an instance admin may change `read_only`"
+            "only a manager of 'eng', its owner or an instance admin may change `read_only`"
         );
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("eng/MANIFEST.md")).unwrap(),
@@ -781,4 +781,202 @@ async fn the_open_tier_cannot_switch_read_only_off() {
         );
         assert!(engine.domain_is_read_only("eng").await);
     }
+}
+
+/// `eng` private to `keeper`, with one account per member level: `mgr` a
+/// manager who is only an instance viewer, `ed` an editor and `vi` a viewer,
+/// both instance editors, so a refusal comes from the member level and never
+/// from the instance role.
+async fn with_members(engine: &Engine, root: &Path) -> Arc<AuthStore> {
+    use crystalline_service::rest::MemberLevel;
+    let auth = Arc::new(AuthStore::open(&root.join("web-auth.db")).await.unwrap());
+    for (name, role) in [
+        ("keeper", Role::Editor),
+        ("mgr", Role::Viewer),
+        ("ed", Role::Editor),
+        ("vi", Role::Editor),
+    ] {
+        auth.add_user(name, name, None, role, "pw12345678")
+            .await
+            .unwrap();
+    }
+    auth.set_domain_visibility("eng", true, "keeper")
+        .await
+        .unwrap();
+    for (name, level) in [
+        ("mgr", MemberLevel::Manager),
+        ("ed", MemberLevel::Editor),
+        ("vi", MemberLevel::Viewer),
+    ] {
+        auth.upsert_domain_member("eng", name, level, None, "keeper")
+            .await
+            .unwrap();
+    }
+    engine.set_domain_access(Arc::new(DomainAccess::new(auth.clone())));
+    auth
+}
+
+/// The refusal a policy key earns from a caller below a manager.
+fn manager_rule(key: &str) -> String {
+    format!("only a manager of 'eng', its owner or an instance admin may change `{key}`")
+}
+
+/// A manager changes the policies of the domain they manage, even as an
+/// instance viewer: here the Reflection goes on.
+#[tokio::test]
+async fn a_manager_switches_the_reflection_on() {
+    let (tmp, engine) = settings_engine(EVERY_SECTION, |_, _| {}).await;
+    with_members(&engine, tmp.path()).await;
+    engine
+        .edit_manifest_policies("eng", &[set("reflection", "on")], &user("mgr"))
+        .await
+        .unwrap();
+    let on_disk = std::fs::read_to_string(tmp.path().join("eng/MANIFEST.md")).unwrap();
+    assert!(on_disk.contains("\nreflection: on\n"), "{on_disk}");
+    let view = engine.domain_settings("eng", &user("mgr")).await.unwrap();
+    for key in ["sharing", "reflection", "read_only"] {
+        assert_eq!(
+            row(&view["policies"], "key", key)["can_change"],
+            true,
+            "{key}"
+        );
+    }
+}
+
+/// A viewer and an editor member change no policy and no rule override, and
+/// the configure view says so on every row.
+#[tokio::test]
+async fn a_viewer_or_an_editor_member_changes_no_policy() {
+    let (tmp, engine) = settings_engine(EVERY_SECTION, |_, _| {}).await;
+    with_members(&engine, tmp.path()).await;
+    let before = std::fs::read_to_string(tmp.path().join("eng/MANIFEST.md")).unwrap();
+    for name in ["vi", "ed"] {
+        let err = engine
+            .edit_manifest_policies("eng", &[set("sharing", "proposal")], &user(name))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Forbidden(_)), "{name}: {err:?}");
+        assert_eq!(err.to_string(), manager_rule("sharing"), "{name}");
+        let rules =
+            std::collections::BTreeMap::from([("rules.E007".to_string(), "off".to_string())]);
+        let err = engine
+            .change_domain_settings("eng", &rules, &[], &user(name))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Forbidden(_)), "{name}: {err:?}");
+        let view = engine.domain_settings("eng", &user(name)).await.unwrap();
+        assert_eq!(
+            row(&view["policies"], "key", "sharing")["can_change"],
+            false,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("eng/MANIFEST.md")).unwrap(),
+        before
+    );
+}
+
+/// A manager whose write list leaves the domain out is told that, not the
+/// manager rule, as an owner in the same place is.
+#[tokio::test]
+async fn a_manager_off_their_write_list_is_told_so() {
+    let (tmp, engine) = settings_engine(EVERY_SECTION, |_, _| {}).await;
+    let auth = with_members(&engine, tmp.path()).await;
+    auth.set_write_list("mgr", &["notes".to_string()])
+        .await
+        .unwrap();
+    let err = engine
+        .edit_manifest_policies("eng", &[set("sharing", "proposal")], &user("mgr"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "'eng' is not on the write list of 'mgr'; an instance admin changes it with crystalline users writes"
+    );
+}
+
+/// `read_only` is a manager's key too, on every engine path: the policies
+/// switch it on and off, and an edit of the MANIFEST text switches it on.
+/// An editor member's text edit of the MANIFEST still lands, as before,
+/// but it does not switch the lock on.
+#[tokio::test]
+async fn a_manager_switches_read_only_on_and_off() {
+    let (tmp, engine) = settings_engine(EVERY_SECTION, |_, _| {}).await;
+    with_members(&engine, tmp.path()).await;
+    let lock = || crystalline_service::params::EditParams {
+        identifier: "manifest".into(),
+        domain: "eng".into(),
+        operation: "find_replace".into(),
+        find_text: Some("recorded_at: 2026-01-01\n".into()),
+        content: Some("recorded_at: 2026-01-01\nread_only: on\n".into()),
+        ..Default::default()
+    };
+    let err = engine
+        .edit_engram_as(&lock(), None, &user("ed"))
+        .await
+        .unwrap_err();
+    assert_eq!(err.to_string(), manager_rule("read_only"));
+    let routing = crystalline_service::params::EditParams {
+        identifier: "manifest".into(),
+        domain: "eng".into(),
+        operation: "find_replace".into(),
+        find_text: Some("- Route here for eng questions\n".into()),
+        content: Some("- Route here for eng questions\n- Route here for build questions\n".into()),
+        ..Default::default()
+    };
+    engine
+        .edit_engram_as(&routing, None, &user("ed"))
+        .await
+        .unwrap();
+
+    engine
+        .edit_manifest_policies("eng", &[set("read_only", "on")], &user("mgr"))
+        .await
+        .unwrap();
+    assert!(engine.domain_is_read_only("eng").await);
+    engine
+        .edit_manifest_policies("eng", &[set("read_only", "off")], &user("mgr"))
+        .await
+        .unwrap();
+    assert!(!engine.domain_is_read_only("eng").await);
+    // The switch-off left `read_only: off` in the frontmatter, so the text
+    // edit turns that line back on.
+    let relock = crystalline_service::params::EditParams {
+        find_text: Some("read_only: off\n".into()),
+        content: Some("read_only: on\n".into()),
+        ..lock()
+    };
+    engine
+        .edit_engram_as(&relock, None, &user("mgr"))
+        .await
+        .unwrap();
+    assert!(engine.domain_is_read_only("eng").await);
+}
+
+/// The whole MANIFEST save is a manager's: a manager saves it, an editor
+/// member does not, and nothing is written for the editor.
+#[tokio::test]
+async fn a_manager_saves_the_whole_manifest_and_an_editor_member_does_not() {
+    let (tmp, engine) = settings_engine(EVERY_SECTION, |_, _| {}).await;
+    with_members(&engine, tmp.path()).await;
+    let path = tmp.path().join("eng/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let checksum = crate::support::sha256_hex(before.as_bytes());
+    let after = before.replace("- Everything about eng", "- Everything about eng and build");
+    let err = engine
+        .save_manifest("eng", &after, &checksum, &user("ed"), false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Forbidden(_)), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "only a manager of 'eng', its owner or an instance admin may edit its MANIFEST"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    engine
+        .save_manifest("eng", &after, &checksum, &user("mgr"), false)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
 }

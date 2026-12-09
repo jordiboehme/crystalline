@@ -6547,12 +6547,20 @@ impl Engine {
         out
     }
 
-    /// The refusal an owner key earns from a caller who does not own the
+    /// The refusal a policy key earns from a caller who does not manage the
     /// domain. One spelling for the policies path and the MANIFEST text
     /// paths, so a person reads the same rule whichever way they tried.
-    pub(crate) fn owner_key_refusal(domain: &str, key: &str) -> EngineError {
+    pub(crate) fn policy_key_refusal(domain: &str, key: &str) -> EngineError {
         EngineError::Forbidden(format!(
-            "only the owner of '{domain}' or an instance admin may change `{key}`"
+            "only a manager of '{domain}', its owner or an instance admin may change `{key}`"
+        ))
+    }
+
+    /// The refusal a save of the whole MANIFEST earns from a caller who does
+    /// not manage the domain.
+    pub(crate) fn manifest_refusal(domain: &str) -> EngineError {
+        EngineError::Forbidden(format!(
+            "only a manager of '{domain}', its owner or an instance admin may edit its MANIFEST"
         ))
     }
 
@@ -6567,11 +6575,12 @@ impl Engine {
     }
 
     /// Refuse a MANIFEST write that switches `read_only` on, unless `scope`
-    /// owns the domain or administers the instance (decision D10). Every
-    /// MANIFEST text writer calls it with the text it is about to write; the
-    /// policies path meets the same rule through its owner-key gate. The
-    /// anonymous open tier is refused too: the 0.24.3 open-tier rule does not
-    /// cover this key (spec A-1).
+    /// manages the domain, owns it or administers the instance (decision
+    /// D10, widened to managers in 0.38.0). Every MANIFEST text writer calls
+    /// it with the text it is about to write; the policies path meets the
+    /// same rule through its policy-key gate. The anonymous open tier is
+    /// refused too: the 0.24.3 open-tier rule does not cover this key (spec
+    /// A-1).
     pub async fn refuse_read_only_switch_on(
         &self,
         domain: &str,
@@ -6581,10 +6590,10 @@ impl Engine {
         if !self.switches_read_only_on(domain, after).await {
             return Ok(());
         }
-        self.require_domain_owner_refusing(
+        self.require_domain_manager_refusing(
             domain,
             scope,
-            Self::owner_key_refusal(domain, crystalline_core::READ_ONLY_KEY),
+            Self::policy_key_refusal(domain, crystalline_core::READ_ONLY_KEY),
         )
         .await
     }
