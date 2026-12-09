@@ -407,9 +407,11 @@ async fn scaffolding_a_virtual_manifest_makes_its_bullets_appear() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_virtual_domain_gets_its_scope_hint_with_its_bullets() {
     let h = Harness::build(&[], &["notes"], false).await;
-    // A routing bullet too long for the budget sends the block to its
-    // compact line, which reads the Scope hint.
-    let long = "Route here for notes questions ".repeat(14);
+    // A routing bullet longer than the whole budget on its own sends the
+    // block to its compact line, which reads the Scope hint, however long
+    // the head above it is.
+    let phrase = "Route here for notes questions ";
+    let long = phrase.repeat(crystalline_core::INSTRUCTIONS_BUDGET / phrase.len() + 1);
     h.engine
         .scaffold_virtual_manifest("notes", &manifest_md("notes", &[long.trim()]))
         .await

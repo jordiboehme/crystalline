@@ -466,7 +466,8 @@ pub fn scope_hint(manifest: &Manifest) -> Option<String> {
 
 /// The first sentence of a Scope bullet, without its closing full stop:
 /// the text up to the first `. `, `! ` or `? `, where a `. ` after a common
-/// abbreviation (`e.g.`, `i.e.`, `etc.`, `vs.`) does not end the sentence.
+/// abbreviation (`e.g.`, `i.e.`, `etc.`, `vs.`) does not end the sentence,
+/// in any case and also behind an opening bracket or quote (`(e.g. x`).
 /// `None` when nothing is left.
 fn first_sentence(bullet: &str) -> Option<String> {
     const ABBREVIATIONS: [&str; 4] = ["e.g", "i.e", "etc", "vs"];
@@ -475,7 +476,8 @@ fn first_sentence(bullet: &str) -> Option<String> {
         let word = bullet[..at]
             .rsplit(char::is_whitespace)
             .next()
-            .unwrap_or("");
+            .unwrap_or("")
+            .trim_start_matches(['(', '[', '{', '"', '\'']);
         !ABBREVIATIONS.contains(&word.to_lowercase().as_str())
     };
     let end = [". ", "! ", "? "]
@@ -590,8 +592,7 @@ fn domain_label(d: &PromptDomain) -> String {
 /// write-tools line in read-only mode, so neither caller has to restate the
 /// rules. The hook block's last rule points at `list_domains
 /// include_routing=true` as the mid-session re-fetch. `budgeted` is the MCP
-/// `instructions`
-/// channel, held to [`INSTRUCTIONS_BUDGET`]: it leaves out
+/// `instructions` channel, held to [`INSTRUCTIONS_BUDGET`]: it leaves out
 /// [`TENTATIVE_BULLET`] and the re-fetch clause of the last rule (see
 /// [`REFETCH_CLAUSE`]), which would cost the domain lines their room. Every
 /// other rule is the same in both.
@@ -802,7 +803,8 @@ pub fn render_instructions(output: &PromptOutput) -> String {
 /// `room` is the bytes left for the line and its newline. Every domain keeps
 /// the same number of leading words, the largest number that fits, so words
 /// are dropped before any name is; a cut hint does not end on a filler word
-/// or on punctuation ([`cut_hint`]), and a `; ` inside a hint becomes `, `.
+/// or on punctuation ([`cut_hint`]), an uncut one not on [`HINT_CLOSERS`],
+/// and a `; ` inside a hint becomes `, `.
 /// Words are whole, so a multibyte MANIFEST is never cut inside a character.
 /// `None` when even the bare names do not fit, which leaves the count line.
 fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
@@ -834,6 +836,9 @@ fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
                     cut_hint(&w[..keep])
                 } else {
                     w.join(" ")
+                        .trim_end_matches(HINT_CLOSERS)
+                        .trim_end()
+                        .to_string()
                 };
                 if hint.is_empty() {
                     label
@@ -850,6 +855,10 @@ fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
         .find(|line| line.len() < room)
 }
 
+/// The punctuation a compact hint never ends on, cut or not: it would read as,
+/// or double, the `; ` between two domains.
+const HINT_CLOSERS: [char; 4] = [',', ';', ':', '.'];
+
 /// The first words of a hint that was cut, so that it does not end on a filler
 /// word ("Kestrel Labs engineering: the") or on a colon, comma, semicolon or
 /// full stop.
@@ -859,7 +868,7 @@ fn cut_hint(words: &[&str]) -> String {
     ];
     let mut kept: Vec<&str> = words.to_vec();
     while let Some(last) = kept.pop() {
-        let bare = last.trim_end_matches([',', ';', ':', '.']);
+        let bare = last.trim_end_matches(HINT_CLOSERS);
         if bare.is_empty() || FILLERS.contains(&bare.to_lowercase().as_str()) {
             continue;
         }
@@ -1961,6 +1970,15 @@ mod tests {
             first_sentence("Tools, e.g. deploys, i.e. rollbacks, etc. and more vs. less. Next"),
             Some("Tools, e.g. deploys, i.e. rollbacks, etc. and more vs. less".into())
         );
+        // Nor does one behind an opening bracket or quote, in any case.
+        assert_eq!(
+            first_sentence("Tools (e.g. deploys) and \"E.G. rollbacks\". Next"),
+            Some("Tools (e.g. deploys) and \"E.G. rollbacks\"".into())
+        );
+        assert_eq!(
+            first_sentence("Tools [i.e. deploys] only. Next"),
+            Some("Tools [i.e. deploys] only".into())
+        );
     }
 
     /// What the server sends for the kestrel workspace (the block plus the
@@ -2047,6 +2065,20 @@ mod tests {
             2,
             "two separators, three domains"
         );
+    }
+
+    /// A hint that is not cut keeps its words, but a closing `;`, `,` or `:`
+    /// goes, so it cannot double the separator before the next domain.
+    #[test]
+    fn an_uncut_hint_drops_its_closing_separator() {
+        let output = output_of(&[
+            ("a", &["Deploys and rollbacks;"]),
+            ("b", &["Vendors,"]),
+            ("c", &["Hiring:"]),
+        ]);
+        let line = compact_domain_line(&output, 200).unwrap();
+        assert_eq!(line, "a: Deploys and rollbacks; b: Vendors; c: Hiring");
+        assert!(!line.contains(";;"), "{line}");
     }
 
     /// Only when even the bare names do not fit does the count line stay,

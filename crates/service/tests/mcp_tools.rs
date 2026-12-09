@@ -857,6 +857,63 @@ async fn tool_descriptions_teach_salience() {
     );
 }
 
+/// The opening sentence of a tool description, up to its first `. `.
+fn opening_sentence(description: &str) -> &str {
+    description
+        .split_once(". ")
+        .map_or(description, |(first, _)| first)
+}
+
+/// A client with no session hook learns when to search from the tool list
+/// alone, and a client that cuts a long description keeps its start. So the
+/// first sentence of `search_engrams` says when to call it: before an answer
+/// from memory or a web search, also for research, compare, evaluate and
+/// recommend questions. The mechanics follow it unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_engrams_opens_with_when_to_call_it() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let tools = client.peer().list_tools(Default::default()).await.unwrap();
+    let description = |name: &str| -> String {
+        tools
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.description.as_deref())
+            .unwrap_or_else(|| panic!("{name} tool present"))
+            .to_string()
+    };
+
+    let search = description("search_engrams");
+    let opening = opening_sentence(&search);
+    for needle in [
+        "Call this first",
+        "answer from memory",
+        "web search",
+        "research, compare, evaluate and recommend",
+    ] {
+        assert!(opening.contains(needle), "{needle}: {opening}");
+    }
+    assert!(
+        search.contains(
+            ". Search across every registered domain by default (an all-domain sweep) or a chosen few"
+        ),
+        "the mechanics follow the opening sentence: {search}"
+    );
+
+    // build_context needs an anchor, so it opens with where that anchor comes
+    // from instead of competing with search_engrams for the first call.
+    let context = description("build_context");
+    let opening = opening_sentence(&context);
+    for needle in [
+        "after search_engrams",
+        "anchor",
+        "before a task or an answer",
+    ] {
+        assert!(opening.contains(needle), "{needle}: {opening}");
+    }
+}
+
 /// How often an acknowledgment stacks is a rule-by-rule fact, and `edit_engram`
 /// is where an agent learns it. The stacking clause has to name `V301` and
 /// `V302`: they are the only rules whose entries are kept per pair. Stated
