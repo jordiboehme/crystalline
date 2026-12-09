@@ -2119,7 +2119,7 @@ fn skill_engram_bytes_are_asked_for_only_when_a_copy_needs_them() {
     let wanted = vec![("harbor".to_string(), "release-checks".to_string())];
 
     let previous = set_home(home.path());
-    let first = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests);
+    let first = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests, true);
     apply_with(
         &global,
         &receipt,
@@ -2127,10 +2127,10 @@ fn skill_engram_bytes_are_asked_for_only_when_a_copy_needs_them() {
         &[],
         &known(vec![release_checks("harbor", RELEASE_MD, true)]),
     );
-    let settled = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests);
-    let over_mcp = provision::engram_skills_to_fetch(&receipt, &[Codex], &[Codex], &digests);
+    let settled = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests, true);
+    let over_mcp = provision::engram_skills_to_fetch(&receipt, &[Codex], &[Codex], &digests, true);
     let new_harness =
-        provision::engram_skills_to_fetch(&receipt, &[ClaudeCode, Codex], &[], &digests);
+        provision::engram_skills_to_fetch(&receipt, &[ClaudeCode, Codex], &[], &digests, true);
     let changed = provision::engram_skills_to_fetch(
         &receipt,
         &[Codex],
@@ -2140,9 +2140,12 @@ fn skill_engram_bytes_are_asked_for_only_when_a_copy_needs_them() {
             "---\nname: release-checks\n---\n",
             false,
         )],
+        false,
     );
     std::fs::remove_file(home.path().join(".agents/skills/release-checks/notes.txt")).unwrap();
-    let missing = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests);
+    let missing = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests, true);
+    let missing_at_start =
+        provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests, false);
     restore_home(previous);
 
     assert_eq!(first, wanted, "nothing copied yet");
@@ -2150,7 +2153,14 @@ fn skill_engram_bytes_are_asked_for_only_when_a_copy_needs_them() {
     assert!(over_mcp.is_empty(), "no writer, no bytes");
     assert_eq!(new_harness, wanted, "Claude Code has no copy yet");
     assert_eq!(changed, wanted);
-    assert_eq!(missing, wanted, "a deleted copy is written again");
+    assert_eq!(
+        missing, wanted,
+        "an explicit apply writes a deleted copy again"
+    );
+    assert!(
+        missing_at_start.is_empty(),
+        "a session start does not look at the copies: {missing_at_start:?}"
+    );
 }
 
 #[test]
@@ -2176,6 +2186,7 @@ fn a_digest_only_file_is_never_written_empty() {
         &[Codex],
         &[],
         &[release_checks("harbor", RELEASE_MD, false)],
+        false,
     );
     restore_home(previous);
 

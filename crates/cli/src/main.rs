@@ -6947,11 +6947,13 @@ fn session_engram_skills(
         else {
             return EngramSkills::Unknown;
         };
+        // A session start never looks at the copies on disk.
         let wanted = crystalline_core::provision::engram_skills_to_fetch(
             &receipt,
             &harnesses,
             &skills_over_mcp,
             &listing,
+            false,
         );
         if wanted.is_empty() {
             return EngramSkills::Known(listing);

@@ -670,8 +670,20 @@ impl Engine {
                 // `virtual_with_decision` at once, and out of the counts that
                 // are derived from them.
                 config.domains.retain(|name, _| !hidden.contains(name));
-                // Digests are enough to count drift.
-                let engram_skills = self.engram_skill_digests().await;
+                // Digests are enough to count drift. Narrowed like `config`
+                // above: a hidden domain's skill engrams are not counted.
+                let engram_skills = match self.engram_skill_digests().await {
+                    EngramSkills::Known(mut listing) => {
+                        listing.retain(|skill| match &skill.origin {
+                            crystalline_core::served_skill::SkillOrigin::Engram {
+                                domain, ..
+                            } => !hidden.contains(domain),
+                            _ => false,
+                        });
+                        EngramSkills::Known(listing)
+                    }
+                    EngramSkills::Unknown => EngramSkills::Unknown,
+                };
                 let mut report = crystalline_core::provision::status(
                     &config,
                     &receipt_path,
@@ -815,11 +827,13 @@ impl Engine {
         let EngramSkills::Known(listing) = self.engram_skill_digests().await else {
             return EngramSkills::Unknown;
         };
+        // An explicit apply writes a deleted copy again, as for folder skills.
         let wanted = crystalline_core::provision::engram_skills_to_fetch(
             receipt_path,
             harnesses,
             skills_over_mcp,
             &listing,
+            true,
         );
         if wanted.is_empty() {
             return EngramSkills::Known(listing);

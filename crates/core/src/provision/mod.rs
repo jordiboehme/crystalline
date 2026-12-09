@@ -933,15 +933,21 @@ fn settled_engram_digests(
 /// next [`apply`] needs, as `(domain, name)` pairs: a skill whose digests
 /// differ from what the receipt at `receipt_path` recorded, or that a skill
 /// folder owner among `harnesses` (without `skills_over_mcp`) does not hold
-/// at those digests, or whose copy is missing on disk (one stat per file, no
-/// file read). An unreadable receipt asks for every skill. A copy someone
-/// edited is not found here (that would mean reading it); it is kept until
-/// the skill changes.
+/// at those digests, and with `stat_copies` also one whose copy is missing
+/// on disk (one stat per file, no file read). An unreadable receipt asks for
+/// every skill. A copy someone edited is not found here (that would mean
+/// reading it); it is kept until the skill changes.
+///
+/// A session start passes `stat_copies: false`: its fast path never looks
+/// at the copies on disk (as for folder skills), so bytes for a deleted copy
+/// would be fetched at every start and never used. An explicit apply passes
+/// `true` and writes a deleted copy again.
 pub fn engram_skills_to_fetch(
     receipt_path: &Path,
     harnesses: &[HarnessKind],
     skills_over_mcp: &[HarnessKind],
     listing: &[ServedSkill],
+    stat_copies: bool,
 ) -> Vec<(String, String)> {
     let mut receipt = load(receipt_path).unwrap_or_default();
     let writers = skill_writers(harnesses, skills_over_mcp);
@@ -967,8 +973,9 @@ pub fn engram_skills_to_fetch(
                                 .is_some_and(|row| {
                                     row.domain == domain && row.sha256 == file.sha256
                                 });
-                            let on_disk = skills_folder(h)
-                                .is_some_and(|base| join_rel(&base, &file.rel).is_file());
+                            let on_disk = !stat_copies
+                                || skills_folder(h)
+                                    .is_some_and(|base| join_rel(&base, &file.rel).is_file());
                             !held || !on_disk
                         })
                 });

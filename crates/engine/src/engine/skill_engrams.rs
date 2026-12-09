@@ -629,9 +629,11 @@ impl Engine {
     /// its attachment row records. A skill over [`over_skill_limits`], or
     /// one whose files cannot be read, is left out with a warning; its
     /// files are those of its name, so another engram of that name would
-    /// fail the same way and is not read. A listing that fails serves
-    /// none, with a warning: this is a read for a skill list, never a
-    /// refusal.
+    /// fail the same way and is not read. A listing that fails (the skill
+    /// engrams or the domain's files) is an `Err` naming what failed, for
+    /// the caller to decide: a skill list serves none of the domain with a
+    /// warning, never a refusal; the listing for copies as files gives up
+    /// instead, so no copy is retired for a domain it could not read.
     ///
     /// The view decides the version: in review mode the author is served
     /// her own drafts (text and files), everybody else the team's. `bytes`
@@ -642,15 +644,12 @@ impl Engine {
         only: Option<&[String]>,
         keep: &(dyn Fn(&ServedSkill) -> bool + Sync),
         bytes: SkillFileBytes,
-    ) -> Vec<ServedSkill> {
+    ) -> std::result::Result<Vec<ServedSkill>, String> {
         let domain = view.domain().to_string();
-        let found = match self.skill_engrams_in(view).await {
-            Ok(found) => found,
-            Err(e) => {
-                tracing::warn!(domain, "reading the domain's skill engrams failed: {e}");
-                return Vec::new();
-            }
-        };
+        let found = self
+            .skill_engrams_in(view)
+            .await
+            .map_err(|e| format!("reading the domain's skill engrams failed: {e}"))?;
         let today = crystalline_core::time::today_utc();
         let mut candidates: BTreeMap<String, Vec<(EngramDescriptor, SkillEngram)>> =
             BTreeMap::new();
@@ -686,18 +685,12 @@ impl Engine {
             candidates.entry(name).or_default().push((desc, skill));
         }
         if candidates.is_empty() {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        let rows = match view.attachments().await {
-            Ok(rows) => rows,
-            Err(e) => {
-                tracing::warn!(
-                    domain,
-                    "listing the domain's files for its skill engrams failed: {e}"
-                );
-                return Vec::new();
-            }
-        };
+        let rows = view
+            .attachments()
+            .await
+            .map_err(|e| format!("listing the domain's files for its skill engrams failed: {e}"))?;
         let mut served = Vec::with_capacity(candidates.len());
         for (name, mut found) in candidates {
             found.sort_by(|a, b| a.0.path.cmp(&b.0.path));
@@ -722,7 +715,7 @@ impl Engine {
                 )),
             }
         }
-        served
+        Ok(served)
     }
 
     /// One servable skill engram as it goes over the wire, or why it is not
