@@ -3138,6 +3138,9 @@ pub async fn provision(
     let install_receipt = crystalline_core::provision::install_receipt_path()
         .map_err(|e| anyhow::anyhow!("could not resolve the install receipt path: {e}"))?;
     let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
+    // Without it a `provision` run would copy the skills back to a harness
+    // that reads them over MCP.
+    let skills_over_mcp = crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
     let receipt_path = crystalline_core::provision::receipt_path()
         .map_err(|e| anyhow::anyhow!("could not resolve the provisioning receipt path: {e}"))?;
     // Named so the pending block never nags about a domain whose decision can
@@ -3155,6 +3158,7 @@ pub async fn provision(
                 &loaded.effective,
                 &receipt_path,
                 &harnesses,
+                &skills_over_mcp,
                 &env_domains,
             )?;
             // No index is read here, so a taken skill engram must not read
@@ -3204,6 +3208,7 @@ pub async fn provision(
                 &effective,
                 &receipt_path,
                 &harnesses,
+                &skills_over_mcp,
                 &mut mcp,
                 &env_domains,
             )?;
@@ -3225,6 +3230,7 @@ pub async fn provision(
                 &loaded.effective,
                 &receipt_path,
                 &harnesses,
+                &skills_over_mcp,
                 &mut mcp,
                 &env_domains,
             )?;

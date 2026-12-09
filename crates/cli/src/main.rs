@@ -6647,10 +6647,15 @@ fn run_prompt(
         .zip(crystalline_core::provision::install_receipt_path().ok())
         .map(|(receipt, install_receipt)| {
             let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
+            // This session's delivery, as the step above left it: a harness
+            // that reads skills over MCP gets no skill files.
+            let skills_over_mcp =
+                crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
             crystalline_core::provision::session_notices(
                 &global,
                 &receipt,
                 &harnesses,
+                &skills_over_mcp,
                 &env_domains,
             )
         })

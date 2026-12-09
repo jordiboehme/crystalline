@@ -637,6 +637,10 @@ impl Engine {
         let install_receipt = crystalline_core::provision::install_receipt_path()
             .map_err(|e| EngineError::Internal(e.to_string()))?;
         let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
+        // Without it a `provision` call would copy the skills back to a
+        // harness that reads them over MCP.
+        let skills_over_mcp =
+            crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
         let receipt_path = crystalline_core::provision::receipt_path()
             .map_err(|e| EngineError::Internal(e.to_string()))?;
 
@@ -669,6 +673,7 @@ impl Engine {
                     &config,
                     &receipt_path,
                     &harnesses,
+                    &skills_over_mcp,
                     &env_domains,
                 )
                 .map_err(|e| EngineError::Internal(e.to_string()))?;
@@ -759,7 +764,8 @@ impl Engine {
                 // The decision is written, so the skills this domain serves
                 // moved, even when the reconcile below fails.
                 self.announce_skills_changed().await;
-                let mut value = self.run_provision_apply(&receipt_path, &harnesses, &hidden)?;
+                let mut value =
+                    self.run_provision_apply(&receipt_path, &harnesses, &skills_over_mcp, &hidden)?;
                 // After the hidden-domain filter: the domain passed the scope
                 // check above, so what the decision says about it is the
                 // caller's to read.
@@ -770,7 +776,7 @@ impl Engine {
                 if frozen {
                     return Err(EngineError::ReadOnly);
                 }
-                self.run_provision_apply(&receipt_path, &harnesses, &hidden)
+                self.run_provision_apply(&receipt_path, &harnesses, &skills_over_mcp, &hidden)
             }
         }
     }
@@ -782,6 +788,7 @@ impl Engine {
         &self,
         receipt_path: &Path,
         harnesses: &[HarnessKind],
+        skills_over_mcp: &[HarnessKind],
         hidden: &HashSet<String>,
     ) -> Result<Value> {
         let config = self.config.read().unwrap().clone();
@@ -795,6 +802,7 @@ impl Engine {
             &config,
             receipt_path,
             harnesses,
+            skills_over_mcp,
             &mut mcp,
             &env_domains,
         )

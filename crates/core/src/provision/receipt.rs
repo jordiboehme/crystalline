@@ -147,6 +147,11 @@ pub struct HarnessState {
     /// MCP name to installed MCP.
     #[serde(default)]
     pub mcps: BTreeMap<String, InstalledMcp>,
+    /// Whether the last apply left this harness's skills out because it reads
+    /// skills over MCP. The session prefilter compares it with this session's
+    /// delivery, so a change runs a reconcile even when no source moved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skills_over_mcp: bool,
 }
 
 /// One installed file's origin domain and content hash as written.
@@ -283,6 +288,7 @@ mod tests {
                         sha256: sha256_hex(b"lighthouse server"),
                     },
                 )]),
+                skills_over_mcp: false,
             },
         );
 
@@ -354,6 +360,7 @@ mod tests {
                     ("eng-mcp".to_string(), mcp("eng")),
                     ("ops-mcp".to_string(), mcp("ops")),
                 ]),
+                skills_over_mcp: false,
             },
         );
         receipt

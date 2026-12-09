@@ -185,6 +185,7 @@ fn apply_opts_in_domain_installs_files_and_stamps_sources() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut runner,
         &no_env(),
     );
@@ -256,6 +257,7 @@ fn apply_opt_out_removes_files_and_drops_source_stamps() {
         &allowed,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut runner,
         &no_env(),
     )
@@ -272,6 +274,7 @@ fn apply_opt_out_removes_files_and_drops_source_stamps() {
         &denied,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut runner,
         &no_env(),
     )
@@ -317,6 +320,7 @@ fn apply_rename_at_source_removes_old_target_and_installs_new() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut NoMcp,
         &no_env(),
     )
@@ -337,6 +341,7 @@ fn apply_rename_at_source_removes_old_target_and_installs_new() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut NoMcp,
         &no_env(),
     )
@@ -367,7 +372,7 @@ fn apply_with_no_installed_harnesses_writes_nothing_and_suggests_install() {
     let receipt_dir = tempfile::tempdir().unwrap();
     let receipt_path = receipt_dir.path().join("provisions.json");
 
-    let report = provision::apply(&global, &receipt_path, &[], &mut NoMcp, &no_env()).unwrap();
+    let report = provision::apply(&global, &receipt_path, &[], &[], &mut NoMcp, &no_env()).unwrap();
 
     assert!(report.harnesses.is_empty());
     assert!(
@@ -399,6 +404,7 @@ fn apply_undecided_declaring_domain_is_pending_and_not_installed() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut NoMcp,
         &no_env(),
     )
@@ -436,6 +442,7 @@ fn apply_virtual_domain_opted_in_produces_a_notice_and_nothing_else() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut NoMcp,
         &no_env(),
     )
@@ -475,6 +482,7 @@ fn apply_corrupt_receipt_is_regenerated_with_a_notice() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut NoMcp,
         &no_env(),
     );
@@ -520,6 +528,7 @@ fn status_reflects_decisions_counts_and_edits_without_writing() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut runner,
         &no_env(),
     )
@@ -542,6 +551,7 @@ fn status_reflects_decisions_counts_and_edits_without_writing() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &no_env(),
     )
     .unwrap();
@@ -604,6 +614,7 @@ fn status_reports_missing_files_and_virtual_decisions() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &mut NoMcp,
         &no_env(),
     )
@@ -616,6 +627,7 @@ fn status_reports_missing_files_and_virtual_decisions() {
         &global,
         &receipt_path,
         &[HarnessKind::ClaudeCode],
+        &[],
         &no_env(),
     )
     .unwrap();
@@ -658,8 +670,8 @@ fn codex_and_gemini_share_one_skills_folder_with_one_owner() {
     let both = [HarnessKind::Codex, HarnessKind::Gemini];
 
     let previous = set_home(home.path());
-    let report = provision::apply(&global, &receipt_path, &both, &mut NoMcp, &no_env());
-    let status = provision::status(&global, &receipt_path, &both, &no_env());
+    let report = provision::apply(&global, &receipt_path, &both, &[], &mut NoMcp, &no_env());
+    let status = provision::status(&global, &receipt_path, &both, &[], &no_env());
     restore_home(previous);
     let report = report.unwrap();
     let status = status.unwrap();
@@ -718,6 +730,7 @@ fn when_the_owner_leaves_the_next_harness_adopts_the_identical_files() {
         &global,
         &receipt_path,
         &[HarnessKind::Codex, HarnessKind::Gemini],
+        &[],
         &mut NoMcp,
         &no_env(),
     )
@@ -727,10 +740,17 @@ fn when_the_owner_leaves_the_next_harness_adopts_the_identical_files() {
         &global,
         &receipt_path,
         &[HarnessKind::Gemini],
+        &[],
         &mut NoMcp,
         &no_env(),
     );
-    let status = provision::status(&global, &receipt_path, &[HarnessKind::Gemini], &no_env());
+    let status = provision::status(
+        &global,
+        &receipt_path,
+        &[HarnessKind::Gemini],
+        &[],
+        &no_env(),
+    );
     restore_home(previous);
     let report = report.unwrap();
 
@@ -752,6 +772,7 @@ fn when_the_owner_leaves_the_next_harness_adopts_the_identical_files() {
         &global,
         &receipt_path,
         &[HarnessKind::Gemini],
+        &[],
         &mut NoMcp,
         &no_env(),
     )
@@ -772,8 +793,8 @@ fn cursor_is_covered_by_claude_code_and_apply_leaves_its_state_empty() {
     let both = [HarnessKind::ClaudeCode, HarnessKind::Cursor];
 
     let previous = set_home(home.path());
-    provision::apply(&global, &receipt_path, &both, &mut NoMcp, &no_env()).unwrap();
-    let status = provision::status(&global, &receipt_path, &both, &no_env());
+    provision::apply(&global, &receipt_path, &both, &[], &mut NoMcp, &no_env()).unwrap();
+    let status = provision::status(&global, &receipt_path, &both, &[], &no_env());
     restore_home(previous);
     let status = status.unwrap();
 
@@ -799,7 +820,7 @@ fn run_apply(
     receipt: &Path,
     harnesses: &[HarnessKind],
 ) -> provision::ApplyReport {
-    provision::apply(global, receipt, harnesses, &mut NoMcp, &no_env()).unwrap()
+    provision::apply(global, receipt, harnesses, &[], &mut NoMcp, &no_env()).unwrap()
 }
 
 fn deny(global: &mut GlobalConfig) {
@@ -896,7 +917,7 @@ fn a_returning_owner_reports_no_false_drift_and_writes_no_backup() {
     run_apply(&global, &receipt, &[Gemini]);
     write(dir.path(), "skills/tide-tables/SKILL.md", "newer tides\n");
     run_apply(&global, &receipt, &[Gemini]);
-    let status = provision::status(&global, &receipt, &both, &no_env()).unwrap();
+    let status = provision::status(&global, &receipt, &both, &[], &no_env()).unwrap();
     let report = run_apply(&global, &receipt, &both);
     let backup = skill_dir.join("SKILL.md.bak").exists();
     let content = std::fs::read_to_string(skill_dir.join("SKILL.md")).unwrap();
@@ -945,7 +966,7 @@ fn session_start_runs_the_adoption_after_the_owner_leaves() {
 
     let previous = set_home(home.path());
     run_apply(&global, &receipt, &[Codex, Gemini]);
-    provision::session_notices(&global, &receipt, &[Gemini], &no_env());
+    provision::session_notices(&global, &receipt, &[Gemini], &[], &no_env());
     restore_home(previous);
 
     let state = provision::load(&receipt).unwrap();
@@ -982,12 +1003,12 @@ fn a_departed_covers_copy_is_retired_and_a_later_deny_leaves_nothing_cursor_read
     let previous = set_home(home.path());
     run_apply(&global, &receipt, &[ClaudeCode, Cursor]);
     let covered = (cover.is_file(), own.exists());
-    let before = provision::status(&global, &receipt, &[Cursor], &no_env()).unwrap();
+    let before = provision::status(&global, &receipt, &[Cursor], &[], &no_env()).unwrap();
     // Claude Code is uninstalled: Cursor still reads ~/.claude/skills.
     let report = run_apply(&global, &receipt, &[Cursor]);
     let moved = (cover.exists(), own.is_file());
     let claude_records = records_skills(&receipt, ClaudeCode);
-    let after = provision::status(&global, &receipt, &[Cursor], &no_env()).unwrap();
+    let after = provision::status(&global, &receipt, &[Cursor], &[], &no_env()).unwrap();
     let again = run_apply(&global, &receipt, &[Cursor]);
     deny(&mut global);
     run_apply(&global, &receipt, &[Cursor]);
@@ -1055,7 +1076,7 @@ fn session_start_retires_a_departed_covers_copy() {
 
     let previous = set_home(home.path());
     run_apply(&global, &receipt, &[ClaudeCode, Cursor]);
-    provision::session_notices(&global, &receipt, &[Cursor], &no_env());
+    provision::session_notices(&global, &receipt, &[Cursor], &[], &no_env());
     let state = (cover.exists(), own.is_file());
     restore_home(previous);
 
@@ -1079,12 +1100,14 @@ fn a_departed_codex_copy_is_retired_when_the_only_writer_left_is_read_covered() 
     let previous = set_home(home.path());
     run_apply(&global, &receipt, &[ClaudeCode, Codex, Cursor]);
     let both = (cover.is_file(), shared.is_file());
-    let before = provision::status(&global, &receipt, &[ClaudeCode, Cursor], &no_env()).unwrap();
+    let before =
+        provision::status(&global, &receipt, &[ClaudeCode, Cursor], &[], &no_env()).unwrap();
     // Codex is uninstalled.
     let report = run_apply(&global, &receipt, &[ClaudeCode, Cursor]);
     let after_uninstall = (cover.is_file(), shared.exists());
     let codex_records = records_skills(&receipt, Codex);
-    let after = provision::status(&global, &receipt, &[ClaudeCode, Cursor], &no_env()).unwrap();
+    let after =
+        provision::status(&global, &receipt, &[ClaudeCode, Cursor], &[], &no_env()).unwrap();
     let again = run_apply(&global, &receipt, &[ClaudeCode, Cursor]);
     deny(&mut global);
     run_apply(&global, &receipt, &[ClaudeCode, Cursor]);
@@ -1130,13 +1153,186 @@ fn a_departed_harness_nobody_reads_keeps_its_records() {
     let previous = set_home(home.path());
     run_apply(&global, &receipt, &[ClaudeCode, Codex]);
     let report = run_apply(&global, &receipt, &[Codex]);
-    let status = provision::status(&global, &receipt, &[Codex], &no_env()).unwrap();
+    let status = provision::status(&global, &receipt, &[Codex], &[], &no_env()).unwrap();
     let left = cover.is_file();
     restore_home(previous);
 
     assert!(statuses(&report, ClaudeCode).is_empty());
     assert!(left);
     assert!(records_skills(&receipt, ClaudeCode));
+    assert!(status.stranded.is_empty());
+}
+
+// --- a harness that reads skills over MCP keeps no skill files ---------------
+
+/// A domain shipping one skill and one command, opted in.
+fn skill_and_command_domain() -> (tempfile::TempDir, GlobalConfig) {
+    let domain_dir = tempfile::tempdir().unwrap();
+    write_manifest(
+        domain_dir.path(),
+        "- skills: skills\n- commands: commands\n",
+    );
+    write(
+        domain_dir.path(),
+        "skills/tide-tables/SKILL.md",
+        "---\nname: tide-tables\n---\n\nReads the tides.\n",
+    );
+    write(
+        domain_dir.path(),
+        "commands/plot-route.md",
+        "Plot a route between two buoys.\n",
+    );
+    let mut entry = DomainEntry::file(domain_dir.path());
+    entry.provision = Some(crystalline_core::config::Provision::all());
+    (domain_dir, config_with("harbor", entry))
+}
+
+#[test]
+fn an_mcp_harness_keeps_commands_and_loses_skills() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skill_and_command_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let both = [ClaudeCode, Cursor];
+    let claude_skill = home.path().join(".claude/skills/tide-tables");
+    let command = home.path().join(".claude/commands/plot-route.md");
+    let cursor_skill = home.path().join(".agents/skills/tide-tables/SKILL.md");
+
+    let previous = set_home(home.path());
+    provision::apply(&global, &receipt, &both, &[], &mut NoMcp, &no_env()).unwrap();
+    let first = (
+        claude_skill.join("SKILL.md").is_file(),
+        command.is_file(),
+        cursor_skill.exists(),
+    );
+    std::fs::write(claude_skill.join("SKILL.md"), "my own notes\n").unwrap();
+    provision::apply(
+        &global,
+        &receipt,
+        &both,
+        &[ClaudeCode],
+        &mut NoMcp,
+        &no_env(),
+    )
+    .unwrap();
+    let skill_left = claude_skill.join("SKILL.md").exists();
+    let backup = std::fs::read_to_string(claude_skill.join("SKILL.md.bak")).ok();
+    let command_kept = command.is_file();
+    let cursor_now = cursor_skill.is_file();
+    restore_home(previous);
+
+    assert_eq!(
+        first,
+        (true, true, false),
+        "Claude Code covers Cursor first"
+    );
+    assert!(!skill_left, "the skill file is gone from ~/.claude/skills");
+    assert_eq!(backup.as_deref(), Some("my own notes\n"), "an edit is kept");
+    assert!(command_kept, "commands stay");
+    assert!(cursor_now, "Cursor writes its own copy now");
+
+    let state = provision::load(&receipt).unwrap();
+    let claude = &state.harnesses["claude-code"];
+    assert!(claude.skills_over_mcp);
+    assert!(claude.files.keys().all(|k| !k.starts_with("skills/")));
+    assert!(claude.files.keys().any(|k| k.starts_with("commands/")));
+    assert!(!state.harnesses["cursor"].skills_over_mcp);
+    assert!(records_skills(&receipt, Cursor));
+}
+
+#[test]
+fn an_mcp_owner_hands_a_shared_folder_to_the_next_writer() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skills_only_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let both = [Codex, Gemini];
+    let skill = home.path().join(".agents/skills/tide-tables/SKILL.md");
+
+    let previous = set_home(home.path());
+    provision::apply(&global, &receipt, &both, &[], &mut NoMcp, &no_env()).unwrap();
+    let before = std::fs::read(&skill).unwrap();
+    let report =
+        provision::apply(&global, &receipt, &both, &[Codex], &mut NoMcp, &no_env()).unwrap();
+    let after = std::fs::read(&skill).ok();
+    restore_home(previous);
+
+    // Gemini still writes ~/.agents/skills, so the file is neither removed
+    // by Codex nor written again by Gemini: only the records move.
+    assert_eq!(after, Some(before));
+    assert!(statuses(&report, Codex).is_empty(), "{report:?}");
+    assert!(statuses(&report, Gemini).is_empty(), "{report:?}");
+    assert!(
+        records_skills(&receipt, Gemini),
+        "Gemini owns the records now"
+    );
+    assert!(!records_skills(&receipt, Codex));
+}
+
+#[test]
+fn the_session_fast_path_notices_a_delivery_change() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skill_and_command_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let both = [ClaudeCode, Cursor];
+    let skill = home.path().join(".claude/skills/tide-tables/SKILL.md");
+    let cursor_skill = home.path().join(".agents/skills/tide-tables/SKILL.md");
+
+    let previous = set_home(home.path());
+    provision::apply(&global, &receipt, &both, &[], &mut NoMcp, &no_env()).unwrap();
+    let to_mcp = provision::session_notices(&global, &receipt, &both, &[ClaudeCode], &no_env());
+    let after_mcp = (skill.exists(), cursor_skill.is_file());
+    let steady = provision::session_notices(&global, &receipt, &both, &[ClaudeCode], &no_env());
+    let back = provision::session_notices(&global, &receipt, &both, &[], &no_env());
+    let after_back = (skill.is_file(), cursor_skill.exists());
+    restore_home(previous);
+
+    assert!(!to_mcp.is_empty(), "the change ran apply");
+    assert_eq!(after_mcp, (false, true));
+    assert!(steady.is_empty(), "no change, no work: {steady:?}");
+    assert!(!back.is_empty(), "the way back ran apply");
+    assert_eq!(
+        after_back,
+        (true, false),
+        "the skill returns, the Cursor copy goes"
+    );
+}
+
+#[test]
+fn status_reports_an_mcp_harness_without_skill_drift() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skill_and_command_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let both = [ClaudeCode, Cursor];
+
+    let previous = set_home(home.path());
+    provision::apply(
+        &global,
+        &receipt,
+        &both,
+        &[ClaudeCode],
+        &mut NoMcp,
+        &no_env(),
+    )
+    .unwrap();
+    let status = provision::status(&global, &receipt, &both, &[ClaudeCode], &no_env());
+    restore_home(previous);
+    let status = status.unwrap();
+
+    let claude = &status.harnesses[0];
+    assert!(claude.skills_over_mcp);
+    assert_eq!(claude.covered_by, None);
+    assert_eq!((claude.drift, claude.orphaned), (0, 0));
+    assert_eq!(claude.installed_files, 1, "the command only");
+    let cursor = &status.harnesses[1];
+    assert!(!cursor.skills_over_mcp);
+    assert_eq!(cursor.covered_by, None);
     assert!(status.stranded.is_empty());
 }
 
@@ -1170,7 +1366,7 @@ fn env_defined_domain_never_appears_pending_while_a_plain_undecided_domain_still
     let receipt_path = receipt_dir.path().join("provisions.json");
     let env_domains: HashSet<&str> = HashSet::from(["harbor-env"]);
 
-    let status = provision::status(&global, &receipt_path, &[], &env_domains).unwrap();
+    let status = provision::status(&global, &receipt_path, &[], &[], &env_domains).unwrap();
     assert_eq!(
         status.pending.iter().map(|p| &p.domain).collect::<Vec<_>>(),
         vec!["cove"],
@@ -1178,7 +1374,8 @@ fn env_defined_domain_never_appears_pending_while_a_plain_undecided_domain_still
         status.pending
     );
 
-    let report = provision::apply(&global, &receipt_path, &[], &mut NoMcp, &env_domains).unwrap();
+    let report =
+        provision::apply(&global, &receipt_path, &[], &[], &mut NoMcp, &env_domains).unwrap();
     assert_eq!(
         report.pending.iter().map(|p| &p.domain).collect::<Vec<_>>(),
         vec!["cove"],

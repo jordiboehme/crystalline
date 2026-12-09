@@ -10756,6 +10756,7 @@ fn harness_status_json(status: &crystalline_core::provision::HarnessStatus) -> V
         "orphaned": status.orphaned,
         "missing": status.missing,
         "covered_by": status.covered_by.map(|h| h.id()),
+        "skills_over_mcp": status.skills_over_mcp,
     })
 }
 

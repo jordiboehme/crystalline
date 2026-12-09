@@ -389,6 +389,31 @@ pub fn harnesses_with_mcp_skills(install_receipt: &Path) -> Vec<HarnessKind> {
 }
 
 // --- shared skills folders: one owner ---------------------------------------
+//
+// One rule for every function below: only the skill writers take part, and
+// `writers = harnesses minus skills_over_mcp`. A harness that reads skills
+// over MCP keeps its commands, agents and MCP servers but writes no skill
+// file, so it neither owns nor covers a skills folder: a harness it covered
+// writes its own copy, and its rows in a folder another writer owns go to
+// that writer. Only which harness is gone ([`stranded_skills`]) still asks
+// the whole installed list.
+
+/// The harnesses that write skill files: `harnesses` without those in
+/// `skills_over_mcp`, in the order given.
+fn skill_writers(harnesses: &[HarnessKind], skills_over_mcp: &[HarnessKind]) -> Vec<HarnessKind> {
+    harnesses
+        .iter()
+        .copied()
+        .filter(|h| !skills_over_mcp.contains(h))
+        .collect()
+}
+
+/// `desired` without its skills files, for a harness that reads skills over
+/// MCP. Its recorded skill rows then retire like a dropped artifact.
+fn without_skills(mut desired: DesiredSet) -> DesiredSet {
+    desired.files.retain(|k, _| !is_skills_key(k));
+    desired
+}
 
 /// The user skills folder `harness` writes provisioned skills into.
 fn skills_folder(harness: HarnessKind) -> Option<PathBuf> {
@@ -515,14 +540,19 @@ fn hand_over_skills(receipt: &mut ProvisionReceipt, installed: &[HarnessKind]) {
 }
 
 /// Whether the receipt still holds skills rows that belong to somebody else
-/// now: an installed owner's folder recorded under another row, or an
-/// installed covered harness that still records skills.
-fn skills_records_misplaced(receipt: &ProvisionReceipt, installed: &[HarnessKind]) -> bool {
-    installed.iter().any(|&h| {
-        skills_owner(h, installed).is_some()
+/// now: an owner's folder recorded under another row, a covered writer that
+/// still records skills, or stranded skills. `writers` is `installed` without
+/// the harnesses that read skills over MCP.
+fn skills_records_misplaced(
+    receipt: &ProvisionReceipt,
+    installed: &[HarnessKind],
+    writers: &[HarnessKind],
+) -> bool {
+    writers.iter().any(|&h| {
+        skills_owner(h, writers).is_some()
             && receipt.harnesses.get(h.id()).is_some_and(holds_skills)
-    }) || !handover_sources(receipt, installed).is_empty()
-        || !stranded_skills(receipt, installed).is_empty()
+    }) || !handover_sources(receipt, writers).is_empty()
+        || !stranded_skills(receipt, installed, writers).is_empty()
 }
 
 /// Provisioned skills a departed harness left in a folder that no installed
@@ -546,9 +576,15 @@ pub struct StrandedSkills {
 
 /// Every departed harness's skills records that are stranded, in
 /// [`HarnessKind::ALL`] order. Read on a receipt the hand-over already ran
-/// on: a folder an installed owner writes has its records moved to that
-/// owner instead. A folder nobody installed reads is left as it was.
-fn stranded_skills(receipt: &ProvisionReceipt, installed: &[HarnessKind]) -> Vec<StrandedSkills> {
+/// on: a folder an owner among `writers` writes has its records moved to
+/// that owner instead. A folder nobody installed reads is left as it was.
+/// A harness in `installed` is never departed, also when it reads skills
+/// over MCP and so is not in `writers`: its own reconcile retires its rows.
+fn stranded_skills(
+    receipt: &ProvisionReceipt,
+    installed: &[HarnessKind],
+    writers: &[HarnessKind],
+) -> Vec<StrandedSkills> {
     let mut out = Vec::new();
     for gone in HarnessKind::ALL {
         if installed.contains(&gone) {
@@ -567,8 +603,8 @@ fn stranded_skills(receipt: &ProvisionReceipt, installed: &[HarnessKind]) -> Vec
         // Only an installed owner takes the records over (the hand-over); a
         // writer that is itself read-covered provisions nothing of its own
         // (Cursor under Claude Code after Codex left ~/.agents/skills).
-        if installed.iter().any(|&h| {
-            skills_folder(h).as_ref() == Some(&folder) && skills_owner(h, installed).is_none()
+        if writers.iter().any(|&h| {
+            skills_folder(h).as_ref() == Some(&folder) && skills_owner(h, writers).is_none()
         }) {
             continue;
         }
@@ -1054,10 +1090,18 @@ pub struct ApplyReport {
 /// without the exclusion it would nag forever about a decision that can
 /// never be recorded. Pass an empty set from a caller with no overlay to
 /// apply.
+///
+/// `skills_over_mcp` names the harnesses that read skills over MCP
+/// ([`harnesses_with_mcp_skills`]): each keeps its commands, agents and MCP
+/// servers, but its skills leave its desired set, so a skill file it holds is
+/// retired (a clean copy removed, an edited one kept as `.bak`) and the
+/// shared-folder hand-over goes on without it. Every caller passes it, or an
+/// apply copies the skills back.
 pub fn apply(
     global: &GlobalConfig,
     receipt_path: &Path,
     harnesses: &[HarnessKind],
+    skills_over_mcp: &[HarnessKind],
     mcp: &mut dyn McpRunner,
     env_domains: &HashSet<&str>,
 ) -> anyhow::Result<ApplyReport> {
@@ -1079,7 +1123,8 @@ pub fn apply(
         }
     };
 
-    hand_over_skills(&mut receipt, harnesses);
+    let writers = skill_writers(harnesses, skills_over_mcp);
+    hand_over_skills(&mut receipt, &writers);
 
     let mut any_opted_in = false;
     // Each included domain's whole scan with its decision: the stamps, the
@@ -1152,18 +1197,30 @@ pub fn apply(
             .harnesses
             .entry(harness.id().to_string())
             .or_default();
+        let over_mcp = skills_over_mcp.contains(&harness);
+        // A harness that reads skills over MCP reconciles everything but its
+        // skills, so its skill rows retire like a dropped artifact. The
+        // delivery is recorded only once the reconcile went through, so a
+        // failed one is tried again at the next session start.
+        let desired = if over_mcp {
+            without_skills(desired)
+        } else {
+            desired
+        };
         // A harness whose skills folder another installed harness owns
         // reconciles nothing of its own. Rows in the owner's folder were
         // handed over above; what is left is a copy in a folder nobody else
         // writes (Cursor under Claude Code), retired like a dropped
         // artifact before the records go.
-        if skills_owner(harness, harnesses).is_some() {
+        if !over_mcp && skills_owner(harness, &writers).is_some() {
             let actions = retire_skills_rows(harness, state, &mut notices, &mut seen);
+            state.skills_over_mcp = false;
             harness_results.push((harness, actions));
             continue;
         }
         match reconcile_harness(harness, &desired, state, mcp) {
             Ok((actions, rec_notices)) => {
+                state.skills_over_mcp = over_mcp;
                 for notice in rec_notices {
                     push_notice(&mut notices, &mut seen, notice);
                 }
@@ -1186,7 +1243,7 @@ pub fn apply(
     // A departed harness's skills in a folder an installed one still reads
     // and nobody writes: retired like a dropped artifact, so a deny reaches
     // them, while the reader gets its own copy in its own folder above.
-    for stranded in stranded_skills(&receipt, harnesses) {
+    for stranded in stranded_skills(&receipt, harnesses, &writers) {
         let Some(state) = receipt.harnesses.get_mut(stranded.harness.id()) else {
             continue;
         };
@@ -1359,6 +1416,9 @@ pub struct HarnessStatus {
     /// nothing of its own, so every count above is zero and drift, orphans
     /// and edits are reported once, under the owner.
     pub covered_by: Option<HarnessKind>,
+    /// Whether this harness reads skills over MCP, so its skills are left
+    /// out: its counts cover commands, agents and MCP servers only.
+    pub skills_over_mcp: bool,
 }
 
 /// A read-only snapshot of every domain's provisioning decision and every
@@ -1394,17 +1454,20 @@ pub struct StatusReport {
 /// `env_domains` carries the same exclusion [`apply`]'s doc comment
 /// documents: every env-defined domain name, so none of them ever appears in
 /// `StatusReport::pending`. Pass an empty set from a caller with no overlay
-/// to apply.
+/// to apply. `skills_over_mcp` is [`apply`]'s: a harness in it is counted
+/// against its desired set without skills.
 pub fn status(
     global: &GlobalConfig,
     receipt_path: &Path,
     harnesses: &[HarnessKind],
+    skills_over_mcp: &[HarnessKind],
     env_domains: &HashSet<&str>,
 ) -> anyhow::Result<StatusReport> {
     let mut receipt = load(receipt_path).unwrap_or_default();
+    let writers = skill_writers(harnesses, skills_over_mcp);
     // Read as `apply` would leave it, without writing: the records of a
     // folder already belong to its owner.
-    hand_over_skills(&mut receipt, harnesses);
+    hand_over_skills(&mut receipt, &writers);
 
     let mut domains = Vec::new();
     let mut virtual_with_decision = Vec::new();
@@ -1473,7 +1536,8 @@ pub fn status(
 
     let mut harness_statuses = Vec::new();
     for &harness in harnesses {
-        if let Some(owner) = skills_owner(harness, harnesses) {
+        let over_mcp = skills_over_mcp.contains(&harness);
+        if let Some(owner) = skills_owner(harness, &writers).filter(|_| !over_mcp) {
             harness_statuses.push(HarnessStatus {
                 harness,
                 installed_files: 0,
@@ -1483,6 +1547,7 @@ pub fn status(
                 drift: 0,
                 orphaned: 0,
                 covered_by: Some(owner),
+                skills_over_mcp: false,
             });
             continue;
         }
@@ -1490,6 +1555,11 @@ pub fn status(
         let state = receipt.harnesses.get(harness.id()).unwrap_or(&empty);
         let (edited, missing) = count_edited_and_missing(harness, state)?;
         let (desired, _notices) = desired_set(harness, &opted_artifacts);
+        let desired = if over_mcp {
+            without_skills(desired)
+        } else {
+            desired
+        };
         let (drift, orphaned) = count_drift_and_orphaned(state, &desired);
         harness_statuses.push(HarnessStatus {
             harness,
@@ -1500,6 +1570,7 @@ pub fn status(
             drift,
             orphaned,
             covered_by: None,
+            skills_over_mcp: over_mcp,
         });
     }
 
@@ -1515,7 +1586,7 @@ pub fn status(
     Ok(StatusReport {
         domains,
         harnesses: harness_statuses,
-        stranded: stranded_skills(&receipt, harnesses),
+        stranded: stranded_skills(&receipt, harnesses, &writers),
         pending,
         virtual_with_decision,
     })
@@ -1666,10 +1737,15 @@ fn stale_and_malformed(
 /// documents: every env-defined domain name, so none of them ever nags the
 /// pending block for a decision it can never record. Pass an empty set from
 /// a caller with no overlay to apply.
+///
+/// `skills_over_mcp` is [`apply`]'s: this session's delivery. A harness whose
+/// delivery differs from the one the receipt recorded runs a reconcile even
+/// when no source moved.
 pub fn session_notices(
     global: &GlobalConfig,
     receipt_path: &Path,
     harnesses: &[HarnessKind],
+    skills_over_mcp: &[HarnessKind],
     env_domains: &HashSet<&str>,
 ) -> Vec<String> {
     // The pending block needs neither the receipt nor any hashing (read_dir
@@ -1723,7 +1799,13 @@ pub fn session_notices(
     }
 
     let work = matches!(
-        prefilter(Some(&receipt), &walked, &fingerprints, harnesses),
+        prefilter(
+            Some(&receipt),
+            &walked,
+            &fingerprints,
+            harnesses,
+            skills_over_mcp
+        ),
         SessionWork::Work
     ) || mcp_drift(&mcp_artifacts, &receipt, harnesses);
     if !work {
@@ -1736,6 +1818,7 @@ pub fn session_notices(
         global,
         receipt_path,
         harnesses,
+        skills_over_mcp,
         &mut DeferringMcpRunner,
         env_domains,
     ) {
@@ -1805,13 +1888,17 @@ enum SessionWork {
 /// still reads ([`StrandedSkills`], the cover of a read-covered harness left),
 /// or a domain whose decision fingerprint in `fingerprints` differs from the
 /// one stamped at the last apply (a hand-edited pick; a receipt without a
-/// fingerprint matches plain `true`). MCP drift is judged separately by
-/// [`mcp_drift`], since MCP configs carry no source stamp.
+/// fingerprint matches plain `true`), or a harness whose recorded
+/// [`HarnessState::skills_over_mcp`] differs from this session's
+/// `skills_over_mcp` (its skill files must go or come back). MCP drift is
+/// judged separately by [`mcp_drift`], since MCP configs carry no source
+/// stamp.
 fn prefilter(
     receipt: Option<&ProvisionReceipt>,
     walked: &BTreeMap<String, BTreeMap<String, FileStat>>,
     fingerprints: &BTreeMap<String, Option<String>>,
     harnesses: &[HarnessKind],
+    skills_over_mcp: &[HarnessKind],
 ) -> SessionWork {
     let Some(receipt) = receipt else {
         return SessionWork::Advisory;
@@ -1855,7 +1942,20 @@ fn prefilter(
         return SessionWork::Work;
     }
 
-    if skills_records_misplaced(receipt, harnesses) {
+    // A changed delivery, or a harness that reads skills over MCP and still
+    // records skill files (a reconcile that failed, a hand-edited receipt).
+    if harnesses.iter().any(|h| {
+        let over_mcp = skills_over_mcp.contains(h);
+        receipt
+            .harnesses
+            .get(h.id())
+            .is_some_and(|st| st.skills_over_mcp != over_mcp || (over_mcp && holds_skills(st)))
+    }) {
+        return SessionWork::Work;
+    }
+
+    let writers = skill_writers(harnesses, skills_over_mcp);
+    if skills_records_misplaced(receipt, harnesses, &writers) {
         return SessionWork::Work;
     }
 
@@ -2855,7 +2955,8 @@ mod tests {
                 Some(&steady_receipt()),
                 &steady_walk(),
                 &picks,
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::Work,
             "a hand-edited pick differs from the stamped plain true"
@@ -2868,7 +2969,8 @@ mod tests {
                 Some(&receipt),
                 &steady_walk(),
                 &picks,
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::NoWork,
             "the stamped pick matches"
@@ -2878,7 +2980,8 @@ mod tests {
                 Some(&receipt),
                 &steady_walk(),
                 &no_picks(),
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::Work,
             "going back to plain true is a change too"
@@ -3016,7 +3119,8 @@ mod tests {
                 Some(&steady_receipt()),
                 &steady_walk(),
                 &no_picks(),
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::NoWork
         );
@@ -3035,7 +3139,8 @@ mod tests {
                 Some(&steady_receipt()),
                 &walk,
                 &no_picks(),
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::Work
         );
@@ -3054,7 +3159,8 @@ mod tests {
                 Some(&steady_receipt()),
                 &walk,
                 &no_picks(),
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::Work
         );
@@ -3069,7 +3175,8 @@ mod tests {
                 Some(&steady_receipt()),
                 &walk,
                 &no_picks(),
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::Work
         );
@@ -3088,7 +3195,8 @@ mod tests {
                 Some(&receipt),
                 &steady_walk(),
                 &no_picks(),
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::Work
         );
@@ -3109,7 +3217,8 @@ mod tests {
                 Some(&steady_receipt()),
                 &walk,
                 &no_picks(),
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::Work
         );
@@ -3124,7 +3233,8 @@ mod tests {
                 Some(&steady_receipt()),
                 &steady_walk(),
                 &no_picks(),
-                &[HarnessKind::ClaudeCode, HarnessKind::Codex]
+                &[HarnessKind::ClaudeCode, HarnessKind::Codex],
+                &[]
             ),
             SessionWork::Work
         );
@@ -3158,7 +3268,8 @@ mod tests {
                 Some(&receipt),
                 &steady_walk(),
                 &no_picks(),
-                &[HarnessKind::Cursor]
+                &[HarnessKind::Cursor],
+                &[]
             ),
             SessionWork::Work
         );
@@ -3168,9 +3279,62 @@ mod tests {
                 Some(&receipt),
                 &steady_walk(),
                 &no_picks(),
-                &[HarnessKind::Codex]
+                &[HarnessKind::Codex],
+                &[]
             ),
             SessionWork::NoWork
+        );
+    }
+
+    #[test]
+    fn prefilter_work_when_a_harness_changed_its_skill_delivery() {
+        let claude = [HarnessKind::ClaudeCode];
+        // Recorded as files, read over MCP now: the skill files must go.
+        assert_eq!(
+            prefilter(
+                Some(&steady_receipt()),
+                &steady_walk(),
+                &no_picks(),
+                &claude,
+                &claude
+            ),
+            SessionWork::Work
+        );
+        // Recorded as MCP and still over MCP: nothing to do.
+        let mut receipt = steady_receipt();
+        receipt
+            .harnesses
+            .get_mut("claude-code")
+            .unwrap()
+            .skills_over_mcp = true;
+        assert_eq!(
+            prefilter(
+                Some(&receipt),
+                &steady_walk(),
+                &no_picks(),
+                &claude,
+                &claude
+            ),
+            SessionWork::NoWork
+        );
+        // Recorded as MCP but a skill row is left (a reconcile that failed,
+        // or a hand-edited receipt): the file must still go.
+        let mut left = receipt.clone();
+        left.harnesses.get_mut("claude-code").unwrap().files.insert(
+            "skills/tide-tables/SKILL.md".to_string(),
+            InstalledFile {
+                domain: "harbor".to_string(),
+                sha256: String::new(),
+            },
+        );
+        assert_eq!(
+            prefilter(Some(&left), &steady_walk(), &no_picks(), &claude, &claude),
+            SessionWork::Work
+        );
+        // Back to files: the skill files return.
+        assert_eq!(
+            prefilter(Some(&receipt), &steady_walk(), &no_picks(), &claude, &[]),
+            SessionWork::Work
         );
     }
 
@@ -3181,7 +3345,8 @@ mod tests {
                 None,
                 &steady_walk(),
                 &no_picks(),
-                &[HarnessKind::ClaudeCode]
+                &[HarnessKind::ClaudeCode],
+                &[]
             ),
             SessionWork::Advisory
         );
@@ -3351,6 +3516,7 @@ mod tests {
             &global,
             &receipts.path().join("receipt.json"),
             &[],
+            &[],
             &HashSet::new(),
         )
         .unwrap();
@@ -3405,6 +3571,7 @@ mod tests {
             &global,
             &dir.path().join("receipt.json"),
             &[],
+            &[],
             &mut DeferringMcpRunner,
             &HashSet::new(),
         )
@@ -3449,6 +3616,7 @@ mod tests {
             &global,
             &receipt_path,
             &[HarnessKind::ClaudeCode],
+            &[],
             &HashSet::new(),
         )
         .unwrap();
@@ -3509,6 +3677,7 @@ mod tests {
         status(
             global,
             &receipts.path().join("receipt.json"),
+            &[],
             &[],
             &HashSet::new(),
         )

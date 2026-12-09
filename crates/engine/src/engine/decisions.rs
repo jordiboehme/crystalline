@@ -557,7 +557,7 @@ impl Engine {
             DecisionHolder::Machine | DecisionHolder::Nobody => env_domains,
         };
         let mut report =
-            crystalline_core::provision::status(&config, receipt_path, &[], env_domains)
+            crystalline_core::provision::status(&config, receipt_path, &[], &[], env_domains)
                 .map_err(|e| EngineError::Internal(e.to_string()))?;
         self.keep_skill_engrams_fresh(&mut report, scope, hidden)
             .await;

@@ -1146,6 +1146,10 @@ pub struct ProvisioningHarnessDoctor {
     /// every count above is zero then, since the owner's row carries them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<String>,
+    /// Whether this harness reads skills over MCP; its counts then leave
+    /// skills out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skills_over_mcp: bool,
 }
 
 /// One domain still awaiting a provisioning decision, named with the counts
@@ -4947,14 +4951,21 @@ fn check_provisioning(
     let install_receipt_path = provision::install_receipt_path()
         .map_err(|e| anyhow!("could not resolve the install receipt path: {e}"))?;
     let harnesses = provision::installed_harnesses(&install_receipt_path);
+    let skills_over_mcp = provision::harnesses_with_mcp_skills(&install_receipt_path);
     // Named so an env-defined domain never surfaces in `pending`: its
     // decision can never be recorded, see `provision::apply`'s doc comment.
     let env_domains: HashSet<&str> = overlay
         .env_domains()
         .map(|(name, _)| name.as_str())
         .collect();
-    let mut report = provision::status(cfg, &receipt_path, &harnesses, &env_domains)
-        .map_err(|e| anyhow!("could not read provisioning status: {e}"))?;
+    let mut report = provision::status(
+        cfg,
+        &receipt_path,
+        &harnesses,
+        &skills_over_mcp,
+        &env_domains,
+    )
+    .map_err(|e| anyhow!("could not read provisioning status: {e}"))?;
     // Doctor reads no index, so a taken skill engram must not read as stale.
     provision::without_stale_skill_names(&mut report, &receipt_path);
 
@@ -4987,6 +4998,7 @@ fn check_provisioning(
             orphaned: h.orphaned,
             missing: h.missing,
             covered_by: h.covered_by.map(|o| o.id().to_string()),
+            skills_over_mcp: h.skills_over_mcp,
         })
         .collect();
 
