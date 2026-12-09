@@ -1,13 +1,13 @@
 //! The built-in skill files follow a harness's skill delivery.
 //!
-//! A harness gets the shipped skills either over MCP or as copied files in
-//! its skills folder. The session hook decides which ([`session_start`], the
-//! session half of this module); [`apply_delivery`] carries the decision out
-//! on one user-scope receipt row and on disk. Moving to MCP withdraws the files (an edited one
-//! is kept as `SKILL.md.bak`), going back to files writes them again at once,
-//! and the rebalance hands Cursor its own copies when the Claude Code folder
-//! it reads goes away. Project-scope rows are never touched: a project's
-//! skills folder may be committed and shared.
+//! A harness gets the shipped skills either over MCP or as copied files in its
+//! skills folder. The session hook decides which ([`session_start`], the
+//! session half of this module); [`apply_delivery`] carries the decision out on
+//! one user-scope receipt row and on disk. Moving to MCP withdraws the files
+//! (an edited one is kept as `SKILL.md.bak`), going back to files writes them
+//! again at once, and the rebalance hands Cursor its own copies when the Claude
+//! Code folder it reads goes away. Project-scope rows are never touched: a
+//! project's skills folder may be committed and shared.
 
 use crystalline_core::config::{GlobalConfig, SkillsServe};
 use crystalline_core::harness::skill_delivery::{
@@ -29,18 +29,20 @@ pub(crate) const WHY_NO_MCP_PART: &str = "no Crystalline MCP server is registere
 /// The harness whose session start counts and decides its skill delivery,
 /// from the hook's `--harness` flag and its payload.
 ///
-/// Only a fresh start counts: the payload's `source` is `startup`, `new`
-/// (Copilot) or absent. A `clear`, `compact` or `resume` is the same session
-/// going on. A missing or unknown flag names no harness (a hook written
-/// before the flag existed decides nothing). A Claude Code hook that runs
-/// inside Cursor (its payload has `cursor_version`) is Cursor's session, not
-/// a Claude Code one.
+/// A run whose stdin is a terminal is a person typing the command, not a hook,
+/// and counts nothing. Otherwise only a fresh start counts: the payload's
+/// `source` is `startup`, `new` (Copilot) or absent. A `clear`, `compact` or
+/// `resume` is the same session going on. A missing or unknown flag names no
+/// harness (a hook written before the flag existed decides nothing). A Claude
+/// Code hook that runs inside Cursor (its payload has `cursor_version`) is
+/// Cursor's session, not a Claude Code one.
 pub(crate) fn session_harness(
+    stdin_is_terminal: bool,
     flag: Option<&str>,
     source: Option<&str>,
     payload_has_cursor_version: bool,
 ) -> Option<HarnessKind> {
-    if !matches!(source, None | Some("startup" | "new")) {
+    if stdin_is_terminal || !matches!(source, None | Some("startup" | "new")) {
         return None;
     }
     let kind = HarnessKind::from_id(flag?)?;
@@ -64,8 +66,9 @@ pub(crate) fn anthropic_base_url_set() -> bool {
 /// whatever the daemon answers) never moves skills to MCP where they are
 /// not served; the override `off` decides files inside [`decide`]. When
 /// `decide` finds nothing new, a recorded reason that names past evidence
-/// (a list, no list for 14 days, none yet) stays; one that names a setting
-/// or one session's environment is replaced, since it no longer holds. Files are removed only while
+/// (a list, no list for 14 days, none yet while no list was ever recorded)
+/// stays; one that names a setting or one session's environment is
+/// replaced, since it no longer holds. Files are removed only while
 /// `ANTHROPIC_BASE_URL` is not set. No user row means nothing to do.
 ///
 /// Returns the notice lines without the `[crystalline] ` prefix; there is a
@@ -114,7 +117,12 @@ pub(crate) fn decide_and_apply(
     let kept_why = row.skills_delivery_why.clone().filter(|old| {
         why == WHY_UNCHANGED
             && row.skills_delivery == Some(decided)
-            && [WHY_LISTED, WHY_NO_LIST_FOR_14_DAYS, WHY_NO_EVIDENCE].contains(&old.as_str())
+            && match old.as_str() {
+                WHY_LISTED | WHY_NO_LIST_FOR_14_DAYS => true,
+                // "Seen yet" holds only while no list was ever recorded.
+                WHY_NO_EVIDENCE => row.skills_list_seen_at.is_none(),
+                _ => false,
+            }
     });
     let why = kept_why.as_deref().unwrap_or(why);
     apply_delivery(book, kind, decided, why, !base_url_set, folders)
@@ -124,12 +132,12 @@ pub(crate) fn decide_and_apply(
 /// for `kind` on this user's install receipt, its folders and this
 /// session's environment, under the receipt lock.
 ///
-/// Best-effort and quiet, as `install::auto_reconcile` is: no receipt, a
-/// busy lock (200 ms), a lock the write fence refuses (inside an app
-/// package) and a receipt that is broken or in an unknown format give no
-/// line, only a debug log. A failure after the decision ran (the write of
-/// the receipt) is one notice line. The lines carry the `[crystalline] `
-/// prefix and go to stderr.
+/// Best-effort and quiet, as `install::auto_reconcile` is: no receipt, a busy
+/// lock (200 ms), a lock the write fence refuses (inside an app package) and a
+/// receipt that is broken or in an unknown format give no line, only a debug
+/// log. A failure after the decision ran (the write of the receipt) is one
+/// notice line, after the lines about files that moved. The lines carry the
+/// `[crystalline] ` prefix and go to stderr.
 pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<String> {
     let Ok(path) = receipt::receipt_path() else {
         return Vec::new();
@@ -147,20 +155,21 @@ pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<Str
         notices = decide_and_apply(book, kind, global, base_url_set, time::now(), &folders);
         book.find(kind.id(), "user", None).is_some()
     });
+    let mut lines: Vec<String> = notices
+        .into_iter()
+        .map(|n| format!("[crystalline] {n}"))
+        .collect();
     match saved {
-        Ok(_) => notices
-            .into_iter()
-            .map(|n| format!("[crystalline] {n}"))
-            .collect(),
-        Err(e) if !ran => {
-            tracing::debug!("skill delivery skipped at session start: {e}");
-            Vec::new()
-        }
-        Err(e) => vec![format!(
+        Ok(_) => {}
+        Err(e) if !ran => tracing::debug!("skill delivery skipped at session start: {e}"),
+        // The files may have moved already: their lines stay, the failure
+        // follows them, and the next start brings the receipt in line.
+        Err(e) => lines.push(format!(
             "[crystalline] Could not record how {} gets its skills: {e}",
             kind.display_name()
-        )],
+        )),
     }
+    lines
 }
 
 /// Carry out `decided` for `kind`'s user-scope row in `book` and on disk.
@@ -984,31 +993,46 @@ mod tests {
         use HarnessKind::{ClaudeCode, Cursor};
         for source in ["clear", "compact", "resume", ""] {
             assert_eq!(
-                session_harness(Some("claude-code"), Some(source), false),
+                session_harness(false, Some("claude-code"), Some(source), false),
                 None,
                 "{source}"
             );
         }
         for source in [Some("startup"), Some("new"), None] {
             assert_eq!(
-                session_harness(Some("claude-code"), source, false),
+                session_harness(false, Some("claude-code"), source, false),
                 Some(ClaudeCode),
                 "{source:?}"
             );
         }
         assert_eq!(
-            session_harness(Some("claude-code"), Some("startup"), true),
+            session_harness(false, Some("claude-code"), Some("startup"), true),
             None,
             "a Claude Code hook inside Cursor"
         );
         assert_eq!(
-            session_harness(Some("cursor"), Some("startup"), true),
+            session_harness(false, Some("cursor"), Some("startup"), true),
             Some(Cursor)
         );
-        assert_eq!(session_harness(None, Some("startup"), false), None);
+        assert_eq!(session_harness(false, None, Some("startup"), false), None);
         assert_eq!(
-            session_harness(Some("a-future-harness"), Some("startup"), false),
+            session_harness(false, Some("a-future-harness"), Some("startup"), false),
             None
+        );
+    }
+
+    /// A person typing `prompt system --harness ...` at a terminal is no
+    /// session start: there is no hook payload, stdin is the terminal.
+    #[test]
+    fn a_run_from_a_terminal_counts_nothing() {
+        assert_eq!(
+            session_harness(true, Some("claude-code"), None, false),
+            None
+        );
+        assert_eq!(
+            session_harness(false, Some("claude-code"), None, false),
+            Some(HarnessKind::ClaudeCode),
+            "piped stdin without a source is a hook"
         );
     }
 
@@ -1253,6 +1277,32 @@ mod tests {
             assert_eq!(r.skills_delivery, Some(delivery), "{old}");
             assert_eq!(r.skills_delivery_why.as_deref(), Some(expected), "{old}");
         }
+    }
+
+    /// "No skill list request seen yet" goes once a list was recorded, even
+    /// one that is stale by now.
+    #[test]
+    fn no_evidence_stays_only_while_no_list_was_recorded() {
+        let h = Home::new();
+        let mut start = user_row("claude-code", Vec::new());
+        start.parts.skills = false;
+        start.skills_delivery = Some(SkillDelivery::Files);
+        start.skills_delivery_why = Some(why::WHY_NO_EVIDENCE.to_string());
+        start.skills_list_seen_at = Some(days_ago(20));
+        start.last_session_start = Some(days_ago(1));
+        let mut b = book(vec![start]);
+        decide_and_apply(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            &GlobalConfig::default(),
+            false,
+            now(),
+            &h.folders(),
+        );
+        assert_eq!(
+            row(&b, "claude-code").skills_delivery_why.as_deref(),
+            Some(why::WHY_UNCHANGED)
+        );
     }
 
     /// The Task 4 review: the way back names an edited copy it moved aside.

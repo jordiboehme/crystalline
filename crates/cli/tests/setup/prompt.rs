@@ -1598,3 +1598,36 @@ fn a_fenced_session_start_says_nothing_and_moves_nothing() {
     assert_eq!(claude_row(home.path()), before, "the receipt is untouched");
     assert_eq!(skill_files(home.path()), 6);
 }
+
+/// A receipt write that fails after the files moved still names the move,
+/// then the error.
+#[cfg(unix)]
+#[test]
+fn a_failed_receipt_write_still_names_the_move() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = claude_code_home();
+    record_skills_list(home.path());
+    // The lock file must exist before the folder turns read-only, so only
+    // the receipt's own write fails.
+    counted_start(home.path(), None, "clear", None);
+    let state = isolated_state_dir(home.path());
+    std::fs::write(state.join("installs.json.lock"), b"").unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (_, err) = counted_start(home.path(), None, "startup", None);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("[crystalline]"))
+        .collect();
+    let moved = lines
+        .iter()
+        .position(|l| l.contains("gets its skills over MCP"));
+    let failed = lines
+        .iter()
+        .position(|l| l.contains("Could not record how Claude Code gets its skills"));
+    assert!(
+        matches!((moved, failed), (Some(m), Some(f)) if m < f),
+        "{err}"
+    );
+    assert_eq!(skill_files(home.path()), 0, "the files did move");
+}

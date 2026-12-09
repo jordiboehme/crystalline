@@ -6616,11 +6616,13 @@ fn run_prompt(
     global.domains.retain(|name, _| {
         !shadowed.contains(name) && !mounted_rows.iter().any(|m| &m.name == name)
     });
-    // Session-start skill delivery: a fresh start of a known harness counts
-    // the session and decides whether its skills come over MCP or as files,
-    // moving the built-in skill files to match. Before provisioning, so it
-    // sees this session's delivery. Best-effort, notice lines only.
+    // Session-start skill delivery: a hook's fresh start of a known harness
+    // (never a person at a terminal) counts the session and decides whether
+    // its skills come over MCP or as files, moving the built-in skill files
+    // to match. Before provisioning, so it sees this session's delivery.
+    // Best-effort, notice lines only.
     if let Some(kind) = skill_delivery::session_harness(
+        std::io::stdin().is_terminal(),
         harness.as_deref(),
         session_start.as_ref().and_then(SessionStartPayload::source),
         session_start
