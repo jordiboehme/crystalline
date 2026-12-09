@@ -1099,9 +1099,9 @@ pub struct SkillsConfig {
 pub enum SkillsServe {
     /// Decide per connection: a local (stdio) client that this machine's
     /// install receipt knows as an onboarded harness with session hooks wired
-    /// already carries the skills as files and gets the routing block from its
-    /// own hook, so the served surface and the full instructions block would
-    /// duplicate what it has. Every other client (an HTTP session, an
+    /// gets the routing block from its own hook, and one that also gets the
+    /// skills as files has them already, so the served surface and the full
+    /// instructions block would duplicate what it has. Every other client (an HTTP session, an
     /// unrecognized client, a harness installed with hooks skipped, a machine
     /// with no receipt) gets the full surface.
     Auto,

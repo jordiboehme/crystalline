@@ -6083,7 +6083,8 @@ impl McpServer {
     /// shares: `skills/get`, `resources/read` of a `skill://` file and
     /// `resources/directory/read`. In order: the agent gate (a built-in
     /// skips it, being static public copy), the refusal while the extension
-    /// is off (`skills.serve` off or the harness's override off), the caller's read limit around [`Engine::served_skill`]
+    /// is off (`skills.serve` off or the harness's override off), the
+    /// caller's read limit around [`Engine::served_skill`]
     /// (visibility and the domain's decision), `canonical` (the spelling the
     /// caller sent is the one the list announced) and [`servable`] (a skill
     /// `skills/list` leaves out is unknown here too). Every refusal is the

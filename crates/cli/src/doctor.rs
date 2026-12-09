@@ -67,11 +67,16 @@ use std::path::Path;
 
 use anyhow::{Result, anyhow};
 use crystalline_core::config::{self, DatabaseBackend, DomainEntry, GlobalConfig, OriginConfig};
+use crystalline_core::harness::skill_delivery as why;
 use crystalline_core::provision;
+use crystalline_core::skill_count;
 use crystalline_core::text::plural;
 use crystalline_core::time;
 use crystalline_core::verify::{self, VerifyOptions};
-use crystalline_core::{DomainLayout, HarnessKind, PathClass, harness_paths, slash_rel};
+use crystalline_core::{
+    DomainLayout, HarnessKind, PathClass, SkillDelivery, SkillDeliveryOverride, harness_paths,
+    slash_rel,
+};
 use crystalline_index::{
     FileStamp, LocalModel, SnapshotChoice, Store, TagCluster, cached_model_dirs, choose_snapshot,
     configured_model_id, local_model, tag_clusters_with_aliases,
@@ -727,6 +732,80 @@ pub struct HarnessDoctor {
     /// next session start installs them. Not a removal by the person.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub skills_pending: Vec<String>,
+    /// How this harness gets the shipped skills, `"mcp"` or `"files"`, as
+    /// its user-scope install receipt row records it (a row without the
+    /// field reads `"files"`). `None` without a row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills_delivery: Option<String>,
+    /// Why, as the last session start recorded it; for a row with no
+    /// recorded reason, that no skill list request came yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills_delivery_why: Option<String>,
+    /// When the harness last asked for the skill list over MCP, as
+    /// `2026-01-05 10:17 UTC`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skills_list_seen_at: Option<String>,
+    /// The `skills.mcp.<harness>` override in config.yaml: `on`, `off` or
+    /// `auto`.
+    pub skills_override: String,
+    /// The override no longer matches the recorded reason, so the next
+    /// session start records a new one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub skills_override_pending: bool,
+    /// Skill files still on disk for a harness on MCP: the managed
+    /// `SKILL.md` files in the folder it writes and the provisioned
+    /// `skills/` files its provisioning record still holds. 0 when another
+    /// harness on files still writes that folder. The next session start
+    /// removes them.
+    pub skills_left_over: usize,
+}
+
+/// The skills served over MCP and what doctor sees about them: the count,
+/// skill names served twice, copies of skill engrams no server checked and
+/// `ANTHROPIC_BASE_URL` in this shell. Warnings and notes only: nothing here
+/// feeds [`DoctorReport::remaining_problems`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SkillsDoctor {
+    /// Whether skills are served over MCP at all (`skills.serve` is not
+    /// `false`). Without it there is no count.
+    pub served: bool,
+    /// The built-in skills.
+    pub built_in: usize,
+    /// Each domain that serves skills, in config order.
+    pub domains: Vec<SkillCountDoctor>,
+    /// Every skill counted.
+    pub total: usize,
+    /// Whether skill engrams are in the count: a running server listed
+    /// them.
+    pub engrams_counted: bool,
+    /// The total is above the 100 skills a harness may read from one
+    /// server.
+    pub over_limit: bool,
+    /// Skill names served by more than one source.
+    pub clashes: Vec<SkillClashDoctor>,
+    /// Doctor asked for a running server and found none, while a harness on
+    /// files holds copies of skill engrams: they were not checked.
+    pub engram_copies_unchecked: bool,
+    /// `ANTHROPIC_BASE_URL` is set in the shell doctor runs in.
+    pub anthropic_base_url_set: bool,
+}
+
+/// One domain's served skills.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SkillCountDoctor {
+    /// The domain.
+    pub name: String,
+    /// How many skills it serves.
+    pub count: usize,
+}
+
+/// One skill name served by more than one source.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SkillClashDoctor {
+    /// The skill name.
+    pub name: String,
+    /// `builtin` first, then the domains in config order.
+    pub sources: Vec<String>,
 }
 
 /// One domain's provisioning diagnostics, straight off
@@ -1920,6 +1999,10 @@ pub struct DoctorReport {
     /// any trace on disk at all: no settings/hooks file and no managed
     /// skill installed.
     pub harnesses: Option<Vec<HarnessDoctor>>,
+    /// The skills served over MCP. Absent when doctor did not get that far
+    /// (a configuration that does not load).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<SkillsDoctor>,
     /// What the Claude Desktop record says is wrong. Absent when there is
     /// no record. Warnings only: never counted, never fixed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2759,23 +2842,30 @@ pub async fn run(
 
     let model_locks = check_model_locks(fix, cfg.read_only());
 
-    let harnesses = check_harnesses();
+    let harnesses = check_harnesses(cfg);
     let claude_desktop = check_claude_desktop();
 
     // Skill engram digests from a daemon that is already running (no
-    // takeover, no spawn), so their copies count; without one every copy
-    // counts as current. An override names another store than the daemon's.
-    let engram_skills = if bypassed || !provision::any_domain_declares(cfg) {
-        provision::EngramSkills::Unknown
+    // takeover, no spawn), so their copies count and the skill count holds
+    // them; without one every copy counts as current. An override names
+    // another store than the daemon's, so it is not asked: `None` there,
+    // `Some(None)` when it was asked and none answered.
+    let listing = if bypassed {
+        None
     } else {
-        crystalline_service::served_skills(&[], SERVED_SKILLS_WAIT)
-            .await
-            .map_or(
-                provision::EngramSkills::Unknown,
-                provision::EngramSkills::Known,
-            )
+        Some(crystalline_service::served_skills(&[], SERVED_SKILLS_WAIT).await)
+    };
+    let engram_skills = match &listing {
+        Some(Some(skills)) => provision::EngramSkills::Known(skills.clone()),
+        _ => provision::EngramSkills::Unknown,
     };
     let provisioning = check_provisioning(cfg, &loaded.overlay, &targets, &engram_skills)?;
+    let skills = Some(check_skills(
+        cfg,
+        &engram_skills,
+        matches!(listing, Some(None)),
+        crate::skill_delivery::anthropic_base_url_set(),
+    ));
 
     let tags = check_tags(store_ref, cfg).await?;
 
@@ -2837,6 +2927,7 @@ pub async fn run(
         model_locks,
         embedding_device,
         harnesses,
+        skills,
         claude_desktop,
         provisioning,
         orphaned_rows,
@@ -4605,14 +4696,29 @@ fn render_origin(origin: &OriginConfig) -> String {
 /// the same file: a missing or corrupt receipt reads as the empty one
 /// (nothing recorded), exactly like `install` itself treats it as disposable
 /// derived state.
-fn check_harnesses() -> Option<Vec<HarnessDoctor>> {
+fn check_harnesses(cfg: &GlobalConfig) -> Option<Vec<HarnessDoctor>> {
     let book = receipt::receipt_path()
         .ok()
         .and_then(|p| receipt::load(&p).ok())
         .unwrap_or_default();
+    // The provisioned skill files each harness still holds, for the files
+    // a harness on MCP has left on disk.
+    let provisioned = provision::receipt_path()
+        .ok()
+        .and_then(|p| provision::load(&p).ok())
+        .unwrap_or_default();
+    let (home, copilot_home) = skills_placement::real_roots();
+    let folders = skills_placement::Folders {
+        home: &home,
+        copilot_home: &copilot_home,
+    };
     let mut harnesses: Vec<HarnessDoctor> = HarnessKind::ALL
         .into_iter()
-        .map(|kind| check_one_harness(kind, &book))
+        .map(|kind| {
+            let mut doctor = check_one_harness(kind, &book);
+            add_skill_delivery(&mut doctor, kind, &book, cfg, &provisioned, &folders);
+            doctor
+        })
         .collect();
     // Cursor also runs Claude Code's hooks, and the routing hook stays
     // silent there. Doctor cannot read Cursor's import setting (it lives in
@@ -4637,6 +4743,80 @@ fn check_harnesses() -> Option<Vec<HarnessDoctor>> {
             || harness_has_trace(h)
     });
     any_trace.then_some(harnesses)
+}
+
+/// Fill in how `kind` gets its skills from its user-scope row in `book`:
+/// the delivery and its recorded reason, the last skill list request, the
+/// override in `cfg` and the skill files a harness on MCP has left on disk.
+/// A harness without a row gets only the override.
+fn add_skill_delivery(
+    doctor: &mut HarnessDoctor,
+    kind: HarnessKind,
+    book: &receipt::Receipt,
+    cfg: &GlobalConfig,
+    provisioned: &provision::ProvisionReceipt,
+    folders: &skills_placement::Folders<'_>,
+) {
+    let ovr = cfg.skill_delivery_override(kind);
+    doctor.skills_override = ovr.as_str().to_string();
+    let Some(row) = book.find(kind.id(), "user", None) else {
+        return;
+    };
+    let delivery = row.skills_delivery.unwrap_or(SkillDelivery::Files);
+    doctor.skills_delivery = Some(delivery.as_str().to_string());
+    doctor.skills_delivery_why = Some(
+        row.skills_delivery_why
+            .clone()
+            .unwrap_or_else(|| why::WHY_NO_EVIDENCE.to_string()),
+    );
+    doctor.skills_list_seen_at = row.skills_list_seen_at.map(|at| at.ymd_hm_utc());
+    // A guard decides before the override (`session_decision`), so while
+    // one holds the override changes nothing.
+    let guarded = cfg.skills_serve() == config::SkillsServe::Never || !row.parts.mcp;
+    let recorded = row.skills_delivery_why.as_deref();
+    doctor.skills_override_pending = !guarded
+        && match ovr {
+            SkillDeliveryOverride::Off => recorded != Some(why::WHY_OVERRIDE_OFF),
+            SkillDeliveryOverride::On => recorded != Some(why::WHY_OVERRIDE_ON),
+            SkillDeliveryOverride::Auto => {
+                matches!(recorded, Some(why::WHY_OVERRIDE_OFF | why::WHY_OVERRIDE_ON))
+            }
+        };
+    if delivery == SkillDelivery::Mcp {
+        // The managed set is withdrawn, so nothing is "not installed yet".
+        doctor.skills_pending.clear();
+        doctor.skills_left_over = skills_left_over(kind, book, provisioned, folders);
+    }
+}
+
+/// The skill files a harness on MCP still has on disk: the managed
+/// `SKILL.md` files in the folder it writes, plus the provisioned `skills/`
+/// files its provisioning record still holds. None when another harness on
+/// files still writes that folder, since the files are that harness's too.
+/// The session start that withdraws them is the same hook, so doctor uses
+/// the hook's folder logic.
+fn skills_left_over(
+    kind: HarnessKind,
+    book: &receipt::Receipt,
+    provisioned: &provision::ProvisionReceipt,
+    folders: &skills_placement::Folders<'_>,
+) -> usize {
+    let dir = skills_placement::write_folder(kind, folders);
+    if !skills_placement::other_writers(&dir, book, kind, folders).is_empty() {
+        return 0;
+    }
+    let managed = install::managed_skills()
+        .iter()
+        .filter(|(name, _)| dir.join(name).join("SKILL.md").is_file())
+        .count();
+    let from_domains = provisioned.harnesses.get(kind.id()).map_or(0, |state| {
+        state
+            .files
+            .keys()
+            .filter(|key| key.starts_with("skills/"))
+            .count()
+    });
+    managed + from_domains
 }
 
 /// Whether a harness leaves any trace of ours: for the legacy three a
@@ -4938,6 +5118,206 @@ fn check_one_harness(harness: HarnessKind, book: &receipt::Receipt) -> HarnessDo
             .map(|by| by.profile().skills_write.resolve().display().to_string()),
         note: None,
         skills_pending,
+        skills_delivery: None,
+        skills_delivery_why: None,
+        skills_list_seen_at: None,
+        skills_override: SkillDeliveryOverride::Auto.as_str().to_string(),
+        skills_override_pending: false,
+        skills_left_over: 0,
+    }
+}
+
+/// The skills served over MCP ([`SkillsDoctor`]): the count and the names
+/// served twice from [`skill_count::served_skill_counts`] (none while
+/// `skills.serve` is off), whether copies of skill engrams went unchecked
+/// and whether `ANTHROPIC_BASE_URL` is set here. `asked_none` says a running
+/// server was asked for its skill engrams and none answered; only then do
+/// the copies count as unchecked, since with `--config` or `--db` doctor
+/// does not ask.
+fn check_skills(
+    cfg: &GlobalConfig,
+    engram_skills: &provision::EngramSkills,
+    asked_none: bool,
+    anthropic_base_url_set: bool,
+) -> SkillsDoctor {
+    let mut doctor = SkillsDoctor {
+        anthropic_base_url_set,
+        engram_copies_unchecked: asked_none && engram_copies_on_files(),
+        ..SkillsDoctor::default()
+    };
+    if cfg.skills_serve() == config::SkillsServe::Never {
+        return doctor;
+    }
+    let counts = skill_count::served_skill_counts(cfg, engram_skills);
+    doctor.served = true;
+    doctor.built_in = counts.built_in;
+    doctor.total = counts.total();
+    doctor.over_limit = counts.over_limit();
+    doctor.engrams_counted = !counts.engrams_unknown;
+    doctor.domains = counts
+        .domains
+        .into_iter()
+        .map(|(name, count)| SkillCountDoctor { name, count })
+        .collect();
+    doctor.clashes = counts
+        .clashes
+        .into_iter()
+        .map(|(name, sources)| SkillClashDoctor { name, sources })
+        .collect();
+    doctor
+}
+
+/// Whether the provisioning record holds copies of skill engrams and some
+/// installed harness gets its skills as files, so those copies matter.
+fn engram_copies_on_files() -> bool {
+    let Ok(record) = provision::receipt_path().and_then(|p| provision::load(&p)) else {
+        return false;
+    };
+    if record.engram_copies.values().all(|keys| keys.is_empty()) {
+        return false;
+    }
+    let Ok(installs) = provision::install_receipt_path() else {
+        return false;
+    };
+    let over_mcp = provision::harnesses_with_mcp_skills(&installs);
+    provision::installed_harnesses(&installs)
+        .iter()
+        .any(|h| !over_mcp.contains(h))
+}
+
+/// The skill delivery lines of one harness, for a harness with a receipt
+/// row.
+fn render_skill_delivery(out: &mut String, h: &HarnessDoctor) {
+    use std::fmt::Write as _;
+    let Some(delivery) = &h.skills_delivery else {
+        return;
+    };
+    let how = if delivery == SkillDelivery::Mcp.as_str() {
+        "over MCP"
+    } else {
+        "as files"
+    };
+    let reason = h
+        .skills_delivery_why
+        .as_deref()
+        .unwrap_or(why::WHY_NO_EVIDENCE);
+    let _ = writeln!(out, "    Skills: {how} - {reason}");
+    if let Some(at) = &h.skills_list_seen_at {
+        let _ = writeln!(out, "    Last skill list request: {at}");
+    }
+    if h.skills_override != SkillDeliveryOverride::Auto.as_str() {
+        let _ = writeln!(
+            out,
+            "    Override: {} (skills.mcp.{} in config.yaml)",
+            h.skills_override, h.name
+        );
+    }
+    if h.skills_override_pending {
+        let _ = writeln!(out, "    This changes at the next session start.");
+    }
+    match h.skills_left_over {
+        0 => {}
+        1 => {
+            let _ = writeln!(
+                out,
+                "    1 skill file is still on disk. It goes at the next session start."
+            );
+        }
+        n => {
+            let _ = writeln!(
+                out,
+                "    {n} skill files are still on disk. They go at the next session start."
+            );
+        }
+    }
+}
+
+/// The `skills:` section: the served count, its warnings and the notes.
+fn render_skills(out: &mut String, s: &SkillsDoctor) {
+    use std::fmt::Write as _;
+    let mut lines = Vec::new();
+    if s.served {
+        let mut parts = vec![format!("{} built-in", s.built_in)];
+        parts.extend(
+            s.domains
+                .iter()
+                .map(|d| format!("{} from {}", d.count, d.name)),
+        );
+        let mut line = format!(
+            "Crystalline serves {} over MCP: {}.",
+            plural(s.total, "skill", "skills"),
+            join_names(&parts)
+        );
+        if !s.engrams_counted {
+            line.push_str(" Skill engrams not counted.");
+        }
+        lines.push(line);
+        if s.over_limit {
+            let mut ranked: Vec<&SkillCountDoctor> = s.domains.iter().collect();
+            ranked.sort_by(|a, b| b.count.cmp(&a.count).then(a.name.cmp(&b.name)));
+            let most: Vec<String> = ranked
+                .iter()
+                .take(2)
+                .map(|d| format!("{} ({})", d.name, d.count))
+                .collect();
+            let mut line = format!(
+                "[warning] Crystalline serves {} skills over MCP. A harness may read only the first {} of one server.",
+                s.total,
+                skill_count::MCP_SKILLS_PER_SERVER
+            );
+            if !most.is_empty() {
+                line.push_str(&format!(" Most come from {}.", join_names(&most)));
+            }
+            lines.push(line);
+        }
+        for clash in &s.clashes {
+            let domains: Vec<String> = clash
+                .sources
+                .iter()
+                .filter(|source| *source != skill_count::BUILT_IN_SOURCE)
+                .cloned()
+                .collect();
+            let by = if domains.len() < clash.sources.len() {
+                format!(
+                    "is built into Crystalline and also served by {}",
+                    join_names(&domains)
+                )
+            } else {
+                format!("is served by {}", join_names(&domains))
+            };
+            lines.push(format!(
+                "[warning] The skill {} {by}. Agents see it twice.",
+                clash.name
+            ));
+        }
+    }
+    if s.engram_copies_unchecked {
+        lines.push(
+            "No Crystalline server is running. Copied skill engrams were not checked and may be out of date."
+                .to_string(),
+        );
+    }
+    if s.anthropic_base_url_set {
+        lines.push(
+            "ANTHROPIC_BASE_URL is set in this shell. Sessions started with it keep their skill files."
+                .to_string(),
+        );
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "skills:");
+    for line in lines {
+        let _ = writeln!(out, "  {line}");
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn join_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -6887,6 +7267,7 @@ pub fn render_human(report: &DoctorReport) -> String {
                     h.skills_pending.join(", ")
                 );
             }
+            render_skill_delivery(&mut out, h);
             if let Some(note) = &h.note {
                 let _ = writeln!(out, "    {note}");
             }
@@ -7000,6 +7381,10 @@ pub fn render_human(report: &DoctorReport) -> String {
                 );
             }
         }
+    }
+
+    if let Some(skills) = &report.skills {
+        render_skills(&mut out, skills);
     }
 
     render_names(

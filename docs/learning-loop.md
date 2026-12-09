@@ -30,7 +30,7 @@ The generic harness recipe: run `crystalline prompt system` at session start and
       {
         "matcher": "startup|clear|compact",
         "hooks": [
-          { "type": "command", "command": "crystalline prompt system" }
+          { "type": "command", "command": "crystalline prompt system --harness claude-code" }
         ]
       }
     ]
@@ -141,13 +141,41 @@ cp -r skills/crystalline-routing skills/crystalline-capture skills/crystalline-s
 
 Installed skills stay current on their own: each install is recorded in a local receipt and when a new crystalline version first runs it refreshes the installed skills at session start - updating changed ones (an edited copy is kept beside the new one as `SKILL.md.bak`) and removing ones the new version no longer ships.
 
+### Skills as files or over MCP
+
+Each harness gets its skills one of two ways: as copied files in its skills folder, or over MCP. Crystalline always offers its skills over MCP. When a harness asks for them there (a `skills/list` request from its own MCP session), the next session start removes the copied files for that harness. A harness that never asks keeps its files. When a harness on MCP has not asked for 14 days, its files come back. One session after a long break does not count, so a holiday does not move files around. An edited copy is never deleted: it stays as `SKILL.md.bak`. Cursor reads the Claude Code skills folder, so when Claude Code moves to MCP, Cursor gets its own copies.
+
+Skill engrams follow the same choice. For a harness on files they are copied as files too, from file domains and from virtual domains alike. The copies come from a running Crystalline server. Without one they stay as they are until the next session start with a server.
+
+Some cases always keep the files:
+
+- A project install (`crystalline install <harness> --project`) keeps its files. A project's skills folder may be committed and shared.
+- A session started with `ANTHROPIC_BASE_URL` set keeps its files. Such a session reads no skills over MCP.
+
+To choose by hand, set the override in `config.yaml`. It is `auto` by default; `on` always uses MCP and `off` always uses files:
+
+```yaml
+skills:
+  mcp:
+    claude-code: off
+```
+
+The key is `skills.mcp.<harness>`, with the same harness names `crystalline install` takes. It applies at the next session start. `crystalline doctor` shows for each harness how it gets its skills, why, when it last asked for the skill list and any override. It also counts the skills served over MCP and warns above 100, since a harness may read only the first 100 skills of one server, and it names every skill name that two sources serve.
+
+Some known costs:
+
+- A harness that goes to MCP and back to files gets the full built-in set again, even a skill you removed.
+- An edited copy of a skill engram is kept, even through an explicit `crystalline provision apply`, while the engram itself is unchanged.
+- A run of `crystalline prompt system` typed at a terminal neither counts as a session nor moves files.
+- After a downgrade below 0.38.0, run `crystalline install <harness>` to get the files back.
+
 Installing from a release instead of a clone: download `crystalline-agent-skills-v<version>.zip` from the [latest release](https://github.com/jordiboehme/crystalline/releases/latest) and unpack it into `~/.claude/skills/`. Zip installs are not tracked by the receipt, so re-unpack the zip after upgrading crystalline (or run `crystalline install` once to switch to managed skills). The Claude Desktop upload is on [its setup page](setup/claude-desktop.md).
 
 Other harnesses that support a similar skill or instruction-file convention can point at the same folders directly; the content only assumes the MCP tools documented in [Teach and learn](#teach-and-learn), never a specific harness.
 
 ### Skills over MCP
 
-Installing the folders is not the only way in: every server also serves the skills to remote clients that never run the CLI at all. Six built-in skills are served at `skill://builtin/<name>/SKILL.md`; the old `skill://<name>/SKILL.md` still answers in 0.38 for all seven. A host that reads the Skills extension gets them with `skills/list`, together with the skills folders and skill engrams of the domains the person may read and that are allowed with `provision`. The decision that counts is the caller's own: the machine owner, an instance admin and the agents they made go by this machine's `config.yaml`, and a member of a shared server goes by the decision kept on their account there. A domain with no decision yet serves no domain skills, the machine owner included. The answers of `skills/list` and `skills/get` depend on who asks, so a modern client is told to cache them privately (`cacheScope: private`), even when they hold only the built-ins. Domain skills are at `skill://domain/<domain>/<name>/...`. A skills folder must lie inside its domain to be served to others: when the MANIFEST points `skills` at a folder outside the domain (for example `../tools/skills`), only the machine owner (the CLI and a local stdio session) gets those skills. A chat surface calls the `skills` tool instead - with no arguments it lists all of them, by name it returns one skill's full `SKILL.md`, and `name` and `file` read any file of a skill. And a harness that shows the model MCP prompts can insert the `onboarding` or `connector` prompt directly, the same text described in [Remote clients](setup/remote-clients.md). All four (the skill resources, `skills/list`, the `skills` tool and the prompts) are governed by the one `skills.serve` setting. Its default, `auto`, serves them to every client except a session spawned by a harness this machine has already onboarded: `crystalline install` registers the MCP server as `crystalline mcp --harness <name>`, and a session started that way asks the local install receipt whether that harness has its session hooks wired. If it has, it gets its routing block from its own hook, so its instructions shrink to a short pointer instead of a second copy of the onboarding block. Only a harness that a live check also confirmed to load that block and the six skills as files (Claude Code, Codex and Copilot today) is served no skill surface; for Cursor, Kiro, Gemini CLI and Qwen Code the skills stay available over MCP. Everything else is served in full, including a registration made before that flag existed, a harness the receipt does not know and every HTTP client - a remote client never ran the CLI here, so nothing on this machine says what it has.
+Installing the folders is not the only way in: every server also serves the skills to remote clients that never run the CLI at all. Six built-in skills are served at `skill://builtin/<name>/SKILL.md`; the old `skill://<name>/SKILL.md` still answers in 0.38 for all seven. A host that reads the Skills extension gets them with `skills/list`, together with the skills folders and skill engrams of the domains the person may read and that are allowed with `provision`. The decision that counts is the caller's own: the machine owner, an instance admin and the agents they made go by this machine's `config.yaml`, and a member of a shared server goes by the decision kept on their account there. A domain with no decision yet serves no domain skills, the machine owner included. The answers of `skills/list` and `skills/get` depend on who asks, so a modern client is told to cache them privately (`cacheScope: private`), even when they hold only the built-ins. Domain skills are at `skill://domain/<domain>/<name>/...`. A skills folder must lie inside its domain to be served to others: when the MANIFEST points `skills` at a folder outside the domain (for example `../tools/skills`), only the machine owner (the CLI and a local stdio session) gets those skills. A chat surface calls the `skills` tool instead - with no arguments it lists all of them, by name it returns one skill's full `SKILL.md`, and `name` and `file` read any file of a skill. And a harness that shows the model MCP prompts can insert the `onboarding` or `connector` prompt directly, the same text described in [Remote clients](setup/remote-clients.md). All four (the skill resources, `skills/list`, the `skills` tool and the prompts) are governed by the one `skills.serve` setting. Its default, `auto`, serves them to every client except a session spawned by a harness this machine has already onboarded: `crystalline install` registers the MCP server as `crystalline mcp --harness <name>`, and a session started that way asks the local install receipt whether that harness has its session hooks wired. If it has, it gets its routing block from its own hook, so its instructions shrink to a short pointer instead of a second copy of the onboarding block. A harness that gets the skills as files is served no skill surface, but only when a live check confirmed that it loads that block and the skills as files (Claude Code, Codex and Copilot today); for Cursor, Kiro, Gemini CLI and Qwen Code the skills stay available over MCP. A harness on MCP keeps the `skills` tool, so a run such as `claude -p` still reaches every skill. The Skills extension (`skills/list`) is declared in both cases, unless `skills.serve` is `false` or the harness's override is `off`; for a harness on files it lists no skill. Everything else is served in full, including a registration made before that flag existed, a harness the receipt does not know and every HTTP client - a remote client never ran the CLI here, so nothing on this machine says what it has.
 
 `claude mcp get crystalline` (and the Codex and Copilot equivalents) shows whether a registration carries the flag, which is how to tell which answer a stdio session will get. Set `skills.serve` to `true` to serve everything to everyone regardless, or to `false` to serve the skills to nobody, for an operator who would rather ship them only as zips; either explicit value overrides the resolved answer and makes every client identical, on both transports. The value is read once when the daemon starts, so changing it with `configure` applies from the next start.
 

@@ -38,7 +38,7 @@ pub const WHY_BASE_URL_KEEPS_MCP: &str = "ANTHROPIC_BASE_URL is set, so the skil
 /// An MCP harness that stopped asking goes back to files.
 pub const WHY_NO_LIST_FOR_14_DAYS: &str = "no skill list request for 14 days";
 /// No evidence and no earlier choice.
-pub const WHY_NO_EVIDENCE: &str = "no skill list request seen yet";
+pub const WHY_NO_EVIDENCE: &str = "no skill list request yet";
 /// Nothing new, so nothing changes.
 pub const WHY_UNCHANGED: &str = "no new evidence, so nothing changes";
 /// `skills.serve` is off, so the harness keeps its files.
