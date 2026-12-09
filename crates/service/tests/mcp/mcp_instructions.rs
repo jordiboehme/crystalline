@@ -407,8 +407,11 @@ async fn scaffolding_a_virtual_manifest_makes_its_bullets_appear() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_virtual_domain_gets_its_scope_hint_with_its_bullets() {
     let h = Harness::build(&[], &["notes"], false).await;
+    // A routing bullet too long for the budget sends the block to its
+    // compact line, which reads the Scope hint.
+    let long = "Route here for notes questions ".repeat(14);
     h.engine
-        .scaffold_virtual_manifest("notes", &manifest_md("notes", &["Route here"]))
+        .scaffold_virtual_manifest("notes", &manifest_md("notes", &[long.trim()]))
         .await
         .unwrap();
     let output = h
@@ -422,6 +425,11 @@ async fn a_virtual_domain_gets_its_scope_hint_with_its_bullets() {
         .find(|d| d.name == "notes")
         .expect("the virtual notes row");
     assert_eq!(notes.hint.as_deref(), Some("Everything about notes"));
+    let text = h.engine.routing_text();
+    assert!(
+        text.contains("Domains:\nnotes: Everything about notes\n"),
+        "the compact line reads the hint:\n{text}"
+    );
 }
 
 /// A virtual domain registered after startup gets its bullets too. The CLI's

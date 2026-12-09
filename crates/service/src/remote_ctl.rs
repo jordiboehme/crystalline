@@ -374,6 +374,9 @@ async fn remote_status(
 /// instance's. Each row of a Reflection this account curates carries its open
 /// reflect items; a row with nothing open carries no `reflect_open`, so the
 /// answer, and its etag, is 0.25.0's until something is open.
+/// Since 0.38.0 a row carries the optional `hint`, the first sentence of the
+/// domain's first Scope bullet, when it has one; an older client ignores it.
+/// It changes the answer, and so its etag, once for every domain with a Scope.
 async fn routing_model(
     engine: &Arc<Engine>,
     identity: &McpIdentity,

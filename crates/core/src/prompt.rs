@@ -465,12 +465,27 @@ pub fn scope_hint(manifest: &Manifest) -> Option<String> {
 }
 
 /// The first sentence of a Scope bullet, without its closing full stop:
-/// the text up to the first `. `, `! ` or `? `. `None` when nothing is left.
+/// the text up to the first `. `, `! ` or `? `, where a `. ` after a common
+/// abbreviation (`e.g.`, `i.e.`, `etc.`, `vs.`) does not end the sentence.
+/// `None` when nothing is left.
 fn first_sentence(bullet: &str) -> Option<String> {
+    const ABBREVIATIONS: [&str; 4] = ["e.g", "i.e", "etc", "vs"];
     let bullet = bullet.trim();
+    let ends_sentence = |at: usize| {
+        let word = bullet[..at]
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or("");
+        !ABBREVIATIONS.contains(&word.to_lowercase().as_str())
+    };
     let end = [". ", "! ", "? "]
         .iter()
-        .filter_map(|stop| bullet.find(stop))
+        .filter_map(|stop| {
+            bullet
+                .match_indices(stop)
+                .map(|(at, _)| at)
+                .find(|&at| !stop.starts_with('.') || ends_sentence(at))
+        })
         .min()
         .unwrap_or(bullet.len());
     let sentence = bullet[..end].trim_end_matches(['.', '!', '?']).trim();
@@ -572,9 +587,10 @@ fn domain_label(d: &PromptDomain) -> String {
 }
 
 /// The fixed `Behavior:` block, shared by both renderers: it drops the
-/// write-tools line in read-only mode and always points at
-/// `list_domains include_routing=true` as the mid-session re-fetch, so neither
-/// caller has to restate either rule. `budgeted` is the MCP `instructions`
+/// write-tools line in read-only mode, so neither caller has to restate the
+/// rules. The hook block's last rule points at `list_domains
+/// include_routing=true` as the mid-session re-fetch. `budgeted` is the MCP
+/// `instructions`
 /// channel, held to [`INSTRUCTIONS_BUDGET`]: it leaves out
 /// [`TENTATIVE_BULLET`] and the re-fetch clause of the last rule (see
 /// [`REFETCH_CLAUSE`]), which would cost the domain lines their room. Every
@@ -604,8 +620,9 @@ const REFETCH_CLAUSE: &str =
 /// The behavior rule on tentative knowledge, in short. It is in the hook
 /// block ([`render_text`]) and in the `list_domains` behavior list, never in
 /// the MCP `instructions` ([`render_instructions`]): there its bytes would
-/// cost the domain lines their room even for a registry of two domains. The full rule, with observations and what to write when building
-/// on it, is in the routing and intelligence skills.
+/// cost the domain lines their room even for a registry of two domains. The
+/// full rule, with observations and what to write when building on it, is in
+/// the routing and intelligence skills.
 pub const TENTATIVE_BULLET: &str = "Status draft, proposed, idea, poc or open is tentative: name it so and let your person choose.";
 
 /// The behavior rules an agent follows when working with this server's tools,
@@ -721,7 +738,8 @@ pub const TOON_INSTRUCTIONS_NOTE: &str = "\n\nList results are TOON: indentation
 /// whole index and its behavior rules at any time. The read-write intro adds
 /// the write and refine language and the search-before-you-write rule; the
 /// read-only intro states the knowledge is curated and drops both. The Behavior
-/// block then handles read-only tool dropping and repeats the re-fetch rule.
+/// block then handles read-only tool dropping; it leaves the re-fetch rule to
+/// the intro.
 ///
 /// Order and degradation both serve [`INSTRUCTIONS_BUDGET`]. Header, intro and
 /// Behavior block are fixed-size and universally applicable, so they come
@@ -731,8 +749,8 @@ pub const TOON_INSTRUCTIONS_NOTE: &str = "\n\nList results are TOON: indentation
 /// loses re-fetchable content. When the full render would still exceed the
 /// budget the domain lines degrade in three deterministic steps: first every
 /// routing line drops to one bullet, then the list becomes one compact line of
-/// every name with the first words of its routing line, cut to fit (words go
-/// before names), and only when even the bare
+/// every name with the first words of its Scope hint (else of its routing
+/// line), cut to fit (words go before names), and only when even the bare
 /// names do not fit does it collapse to a single count line pointing at the
 /// same re-fetch call. The names matter more than their room suggests: a model
 /// that sees only a count cannot tell that a question belongs in a domain, so
@@ -757,8 +775,8 @@ pub fn render_instructions(output: &PromptOutput) -> String {
         return lean;
     }
 
-    // Tier 3: one compact line of names, each with its first routing words,
-    // cut to fit.
+    // Tier 3: one compact line of names, each with the first words of its
+    // Scope hint (else of its routing line), cut to fit.
     let room = budget.saturating_sub(head.len());
     if let Some(line) = compact_domain_line(output, room) {
         let mut compact = head;
@@ -783,20 +801,26 @@ pub fn render_instructions(output: &PromptOutput) -> String {
 ///
 /// `room` is the bytes left for the line and its newline. Every domain keeps
 /// the same number of leading words, the largest number that fits, so words
-/// are dropped before any name is; a cut word loses its trailing punctuation.
+/// are dropped before any name is; a cut hint does not end on a filler word
+/// or on punctuation ([`cut_hint`]), and a `; ` inside a hint becomes `, `.
 /// Words are whole, so a multibyte MANIFEST is never cut inside a character.
 /// `None` when even the bare names do not fit, which leaves the count line.
 fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
-    let words: Vec<Vec<&str>> = output
+    // A `; ` inside a hint would read as the separator between two domains.
+    let texts: Vec<String> = output
         .domains
         .iter()
         .map(|d| {
             d.hint
                 .as_ref()
                 .or(d.bullets.first())
-                .map(|b| b.split_whitespace().collect())
+                .map(|b| b.replace("; ", ", "))
                 .unwrap_or_default()
         })
+        .collect();
+    let words: Vec<Vec<&str>> = texts
+        .iter()
+        .map(|t| t.split_whitespace().collect())
         .collect();
     let longest = words.iter().map(Vec::len).max().unwrap_or(0);
     let render = |keep: usize| -> String {
@@ -806,11 +830,10 @@ fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
             .zip(&words)
             .map(|(d, w)| {
                 let label = domain_label(d);
-                let hint = w[..keep.min(w.len())].join(" ");
                 let hint = if keep < w.len() {
-                    hint.trim_end_matches([',', ';', ':', '.']).to_string()
+                    cut_hint(&w[..keep])
                 } else {
-                    hint
+                    w.join(" ")
                 };
                 if hint.is_empty() {
                     label
@@ -825,6 +848,25 @@ fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
         .rev()
         .map(render)
         .find(|line| line.len() < room)
+}
+
+/// The first words of a hint that was cut, so that it does not end on a filler
+/// word ("Kestrel Labs engineering: the") or on a colon, comma, semicolon or
+/// full stop.
+fn cut_hint(words: &[&str]) -> String {
+    const FILLERS: [&str; 14] = [
+        "the", "a", "an", "of", "on", "in", "to", "for", "and", "or", "i", "my", "with", "from",
+    ];
+    let mut kept: Vec<&str> = words.to_vec();
+    while let Some(last) = kept.pop() {
+        let bare = last.trim_end_matches([',', ';', ':', '.']);
+        if bare.is_empty() || FILLERS.contains(&bare.to_lowercase().as_str()) {
+            continue;
+        }
+        kept.push(bare);
+        break;
+    }
+    kept.join(" ")
 }
 
 /// The fixed half of [`render_instructions`]: header, intro, the Behavior
@@ -1772,14 +1814,15 @@ mod tests {
                     1,
                     "{at}: one compact line:\n{text}"
                 );
-                // Every name, in the order the full list uses.
-                let mut last = 0;
-                for name in names {
-                    let pos = section[last..]
-                        .find(name)
-                        .unwrap_or_else(|| panic!("{at}: {name} missing or out of order:\n{text}"));
-                    last += pos + name.len();
-                }
+                // Every name, in the order the full list uses: the label of
+                // each `; `-separated entry, without its marker.
+                let labels: Vec<&str> = section
+                    .trim_end()
+                    .split("; ")
+                    .map(|entry| entry.split(':').next().unwrap())
+                    .map(|label| label.trim_end_matches(" (read-only)"))
+                    .collect();
+                assert_eq!(labels, names, "{at}: every name, in order:\n{text}");
                 // Words come from the routing line, after the name, and the
                 // read-only marker stays with its domain.
                 assert!(
@@ -1897,6 +1940,12 @@ mod tests {
             !section.contains("Questions about"),
             "no hint from When to Use:\n{text}"
         );
+        // A cut hint never ends on a filler word or a colon.
+        assert!(
+            section.contains("kestrel: Kestrel Labs engineering;")
+                && section.contains("reading: Notes on books\n"),
+            "fillers trimmed:\n{text}"
+        );
 
         assert_eq!(
             first_sentence("Notes on books. More later."),
@@ -1907,6 +1956,11 @@ mod tests {
             Some("Version 1.2 notes".into())
         );
         assert_eq!(first_sentence("  .  "), None);
+        // A common abbreviation does not end the sentence.
+        assert_eq!(
+            first_sentence("Tools, e.g. deploys, i.e. rollbacks, etc. and more vs. less. Next"),
+            Some("Tools, e.g. deploys, i.e. rollbacks, etc. and more vs. less".into())
+        );
     }
 
     /// What the server sends for the kestrel workspace (the block plus the
@@ -1966,6 +2020,33 @@ mod tests {
                 served.len()
             );
         }
+    }
+
+    /// A cut hint never ends on a filler word or on a colon or comma, and a
+    /// `; ` inside a hint becomes `, ` so it cannot read as the separator
+    /// between two domains.
+    #[test]
+    fn the_compact_line_trims_fillers_and_keeps_its_separator() {
+        let output = output_of(&[
+            ("a", &["Notes on books I read and the rest"]),
+            ("b", &["Kestrel Labs engineering: the vendors"]),
+            ("c", &["Deploys; rollbacks"]),
+        ]);
+        // Room for four words each: "Notes on books I" and "Kestrel Labs
+        // engineering: the" are cut on a filler.
+        let line = compact_domain_line(&output, 200).unwrap();
+        assert_eq!(
+            line,
+            "a: Notes on books I read and the rest; b: Kestrel Labs engineering: the vendors; c: Deploys, rollbacks"
+        );
+        let four = "a: Notes on books; b: Kestrel Labs engineering; c: Deploys, rollbacks";
+        let line = compact_domain_line(&output, four.len() + 1).unwrap();
+        assert_eq!(line, four);
+        assert_eq!(
+            line.matches("; ").count(),
+            2,
+            "two separators, three domains"
+        );
     }
 
     /// Only when even the bare names do not fit does the count line stay,
