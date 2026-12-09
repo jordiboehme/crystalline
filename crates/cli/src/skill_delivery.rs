@@ -10,7 +10,9 @@
 //! skills folder may be committed and shared.
 
 use crystalline_core::config::{GlobalConfig, SkillsServe};
-use crystalline_core::harness::skill_delivery::{WHY_UNCHANGED, decide, session_counted};
+use crystalline_core::harness::skill_delivery::{
+    WHY_LISTED, WHY_NO_EVIDENCE, WHY_NO_LIST_FOR_14_DAYS, WHY_UNCHANGED, decide, session_counted,
+};
 use crystalline_core::time::{self, Stamp};
 use crystalline_core::{DeliveryEvidence, HarnessKind, SkillDelivery};
 
@@ -60,9 +62,10 @@ pub(crate) fn anthropic_base_url_set() -> bool {
 /// `skills.serve` off and a row without the MCP part decide files before
 /// anything else, so a recorded `skills/list` (the bridge records it
 /// whatever the daemon answers) never moves skills to MCP where they are
-/// not served; the override `off` decides files inside [`decide`]. A new
-/// reason is recorded only when it says more than "nothing changes", so the
-/// reason for the last real decision stays. Files are removed only while
+/// not served; the override `off` decides files inside [`decide`]. When
+/// `decide` finds nothing new, a recorded reason that names past evidence
+/// (a list, no list for 14 days, none yet) stays; one that names a setting
+/// or one session's environment is replaced, since it no longer holds. Files are removed only while
 /// `ANTHROPIC_BASE_URL` is not set. No user row means nothing to do.
 ///
 /// Returns the notice lines without the `[crystalline] ` prefix; there is a
@@ -104,10 +107,15 @@ pub(crate) fn decide_and_apply(
         book.upsert(row.clone());
         decision
     };
-    let kept_why = row
-        .skills_delivery_why
-        .clone()
-        .filter(|_| why == WHY_UNCHANGED && row.skills_delivery == Some(decided));
+    // "Nothing changes" keeps a reason that names past evidence, so the
+    // last real decision stays readable. A reason that names a setting or
+    // one session's environment no longer holds once `decide` gets this far
+    // with nothing new, so it gives way.
+    let kept_why = row.skills_delivery_why.clone().filter(|old| {
+        why == WHY_UNCHANGED
+            && row.skills_delivery == Some(decided)
+            && [WHY_LISTED, WHY_NO_LIST_FOR_14_DAYS, WHY_NO_EVIDENCE].contains(&old.as_str())
+    });
     let why = kept_why.as_deref().unwrap_or(why);
     apply_delivery(book, kind, decided, why, !base_url_set, folders)
 }
@@ -1178,6 +1186,64 @@ mod tests {
         let r = row(&b, "codex");
         assert_eq!(r.skills_delivery, None);
         assert_eq!(r.last_session_start, None);
+    }
+
+    /// A reason that names a setting or one session's environment goes once
+    /// that no longer holds; a reason that names evidence stays while
+    /// nothing changes.
+    #[test]
+    fn a_reason_about_a_setting_goes_when_the_setting_does() {
+        let cases = [
+            (
+                SkillDelivery::Files,
+                why::WHY_OVERRIDE_OFF,
+                why::WHY_UNCHANGED,
+            ),
+            (SkillDelivery::Files, WHY_SERVE_OFF, why::WHY_UNCHANGED),
+            (SkillDelivery::Files, WHY_NO_MCP_PART, why::WHY_UNCHANGED),
+            (
+                SkillDelivery::Files,
+                why::WHY_BASE_URL_KEEPS_FILES,
+                why::WHY_UNCHANGED,
+            ),
+            (SkillDelivery::Mcp, why::WHY_OVERRIDE_ON, why::WHY_UNCHANGED),
+            (
+                SkillDelivery::Mcp,
+                why::WHY_BASE_URL_KEEPS_MCP,
+                why::WHY_UNCHANGED,
+            ),
+            (
+                SkillDelivery::Files,
+                why::WHY_NO_EVIDENCE,
+                why::WHY_NO_EVIDENCE,
+            ),
+            (
+                SkillDelivery::Files,
+                why::WHY_NO_LIST_FOR_14_DAYS,
+                why::WHY_NO_LIST_FOR_14_DAYS,
+            ),
+            (SkillDelivery::Mcp, why::WHY_LISTED, why::WHY_LISTED),
+        ];
+        for (delivery, old, expected) in cases {
+            let h = Home::new();
+            let mut start = user_row("claude-code", Vec::new());
+            start.parts.skills = false;
+            start.skills_delivery = Some(delivery);
+            start.skills_delivery_why = Some(old.to_string());
+            start.last_session_start = Some(days_ago(1));
+            let mut b = book(vec![start]);
+            decide_and_apply(
+                &mut b,
+                HarnessKind::ClaudeCode,
+                &GlobalConfig::default(),
+                false,
+                now(),
+                &h.folders(),
+            );
+            let r = row(&b, "claude-code");
+            assert_eq!(r.skills_delivery, Some(delivery), "{old}");
+            assert_eq!(r.skills_delivery_why.as_deref(), Some(expected), "{old}");
+        }
     }
 
     /// The Task 4 review: the way back names an edited copy it moved aside.
