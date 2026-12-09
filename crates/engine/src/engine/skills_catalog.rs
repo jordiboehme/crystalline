@@ -148,7 +148,7 @@ impl Engine {
     /// Outside the read limit on purpose: the caller reconciles the whole
     /// machine, and a narrower list would retire other domains' copies. For
     /// the same reason a domain whose skill engrams cannot be listed fails
-    /// the whole call ([`Reading::Strict`]) instead of reading as a domain
+    /// the whole call (a strict reading) instead of reading as a domain
     /// with none: the caller then keeps every copy. A single skill left out
     /// (over the limits, a file that cannot be opened) is left out here as
     /// serving leaves it out.
