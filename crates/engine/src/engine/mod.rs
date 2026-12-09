@@ -6616,6 +6616,28 @@ impl Engine {
         Ok(())
     }
 
+    /// Refuse a delete of `domain`'s MANIFEST that would set a policy key
+    /// back to its default, unless `scope` may change that key: the check
+    /// [`Engine::refuse_policy_changes`] makes against the empty text, which
+    /// reads as every key at its default. The refusal says the delete is why.
+    pub(crate) async fn refuse_manifest_reset(
+        &self,
+        domain: &str,
+        scope: &crate::scope::Scope,
+    ) -> Result<()> {
+        for key in self.manifest_policy_changes(domain, "").await? {
+            if let Err(err) = self.require_policy_writer(domain, key, scope).await {
+                return Err(match err {
+                    EngineError::Forbidden(sentence) => EngineError::Forbidden(format!(
+                        "{sentence}; deleting the MANIFEST would set it back to its default"
+                    )),
+                    other => other,
+                });
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `identifier` names `domain`'s MANIFEST, resolved the way a
     /// write resolves it. For the MCP handlers, which refuse every edit of a
     /// read-only domain's MANIFEST in their own words (spec A-1).
@@ -12668,8 +12690,6 @@ pub fn archived_sentence(domain: &str, repo: &str) -> String {
     )
 }
 
-/// Whether `rel` is the MANIFEST's path exactly, the file routing reads on a
-/// case-sensitive file system.
 /// Whether a text write of the MANIFEST that changes `key` must pass the
 /// policy gate: every key a manager changes, except the three the engine
 /// fills in itself under the caller's scope (`reflection_home` at a
@@ -12687,6 +12707,8 @@ pub(crate) fn text_gated_policy(key: &str) -> bool {
         .any(|spec| spec.key == key && spec.changed_by == crystalline_core::PolicyRole::Manager)
 }
 
+/// Whether `rel` is the MANIFEST's path exactly, the file routing reads on a
+/// case-sensitive file system.
 pub(crate) fn is_manifest_path(rel: &str) -> bool {
     rel == "MANIFEST.md"
 }

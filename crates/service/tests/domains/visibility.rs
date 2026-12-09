@@ -1362,6 +1362,79 @@ async fn a_capture_over_a_virtual_manifest_that_leaves_the_flag_alone_lands() {
     assert!(!engine.domain_is_read_only("scratch").await);
 }
 
+/// A virtual MANIFEST written as `boss` (an instance admin), declaring
+/// `policy` beside the routing.
+async fn write_virtual_manifest(engine: &Engine, domain: &str, policy: Option<(&str, &str)>) {
+    let p = crystalline_service::params::WriteParams {
+        path: None,
+        base64: None,
+        domain: domain.into(),
+        title: "MANIFEST".into(),
+        content: Some("## Scope\n\n- x\n\n## When to Use\n\n- y\n".into()),
+        folder: None,
+        engram_type: Some("manifest".into()),
+        tags: vec!["manifest".into()],
+        status: None,
+        metadata: policy.map(|(key, value)| serde_json::json!({ key: value })),
+        overwrite: true,
+        model: None,
+        share_link: None,
+        expected_checksum: None,
+    };
+    engine
+        .write_engram_as(&p, None, &admin("boss"))
+        .await
+        .expect("the admin writes the MANIFEST");
+}
+
+fn delete_manifest(domain: &str) -> crystalline_service::params::DeleteParams {
+    crystalline_service::params::DeleteParams {
+        identifier: "manifest".into(),
+        domain: domain.into(),
+        expected_checksum: None,
+    }
+}
+
+/// Deleting a virtual domain's MANIFEST sets every policy key back to its
+/// default, so where one is not at its default the delete is a manager's:
+/// an instance editor who may write the shared domain is refused and the
+/// row stays, an instance admin deletes it. Where every key is at its
+/// default the delete changes no policy, and the editor deletes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_virtual_manifest_that_holds_a_policy_is_a_managers() {
+    let (_tmp, engine) = fixture().await;
+    engine.domain_add_virtual("scratch").await.unwrap();
+    write_virtual_manifest(&engine, "scratch", Some(("sharing", "direct"))).await;
+    let refused = engine
+        .delete_engram_as(&delete_manifest("scratch"), None, &user("out"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, crystalline_service::EngineError::Forbidden(_)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "only a manager of 'scratch', its owner or an instance admin may change `sharing`; \
+         deleting the MANIFEST would set it back to its default"
+    );
+    assert!(
+        engine.manifest_markdown("scratch").await.is_ok(),
+        "the MANIFEST row stays"
+    );
+    engine
+        .delete_engram_as(&delete_manifest("scratch"), None, &admin("boss"))
+        .await
+        .expect("an instance admin deletes it");
+
+    engine.domain_add_virtual("plain").await.unwrap();
+    write_virtual_manifest(&engine, "plain", None).await;
+    engine
+        .delete_engram_as(&delete_manifest("plain"), None, &user("out"))
+        .await
+        .expect("a MANIFEST with every key at its default is the editor's to delete");
+}
+
 /// A member who does not manage a domain that is already locked is still
 /// refused when they set `read_only: on` again: the key is a manager's
 /// whatever its current value, so a member below a manager cannot even

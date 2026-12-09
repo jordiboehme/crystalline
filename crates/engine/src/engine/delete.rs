@@ -93,6 +93,12 @@ impl Engine {
         // A file domain's MANIFEST is never deleted, in a draft either: the
         // domain needs it.
         refuse_manifest_removal(&source, &desc.path)?;
+        // A virtual domain's MANIFEST row may go, but that sets every policy
+        // key back to its default, so a key that is not at its default makes
+        // the delete a manager's, as changing that key would be.
+        if matches!(source, ContentSource::Virtual) && names_the_manifest(&desc.path) {
+            self.refuse_manifest_reset(&p.domain, scope).await?;
+        }
         // **The open document outranks both substrates, and the probe is above
         // the lock.** A caller's `expected_checksum` came from a read, and a
         // read of a page somebody has open answers the live text and its
