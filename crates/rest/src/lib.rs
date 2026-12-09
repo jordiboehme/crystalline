@@ -977,9 +977,10 @@ fn routes(state: RestState) -> Router {
         // here. Registered before the domain sub-paths for readability only;
         // axum's router is order-independent.
         .route("/domains/{domain}", delete(domains_admin::remove))
-        // The domain's write gate, then the engine's own owner-or-admin
-        // rule: see [`domains_admin::rename`]. Refused on a read-only
-        // instance like every other mutation here.
+        // An account and the domain's 404, then the engine's own rule (a
+        // manager of the domain, its owner or an instance admin): see
+        // [`domains_admin::rename`]. Refused on a read-only instance like
+        // every other mutation here.
         .route("/domains/{domain}/rename", post(domains_admin::rename))
         // A rename the MANIFEST made, finished or kept: the same gates as
         // the rename itself.
@@ -1160,7 +1161,8 @@ fn routes(state: RestState) -> Router {
             get(files::read).put(files::write).delete(files::remove),
         )
         .route("/domains/{domain}/tree", get(domains::tree))
-        // The PATCH is the owner's: see `set_domain_policies`.
+        // The PUT and the PATCH are a manager's: see `save_manifest` and
+        // `set_domain_policies`.
         .route(
             "/domains/{domain}/manifest",
             get(domains::manifest)
@@ -1640,8 +1642,8 @@ pub(crate) async fn require_domain_read(
 /// The cap itself is in the rights resolver, so every gate that reads
 /// `right` or `write_right` already refuses; this is the sentence for those
 /// gates, and the whole gate for the admin-only routes that read neither
-/// (the MANIFEST save, privatizing, the archive import). A resolver that
-/// cannot answer refuses, never a fallback.
+/// (privatizing, the archive import). A resolver that cannot answer
+/// refuses, never a fallback.
 pub(crate) async fn refuse_off_write_list(
     state: &RestState,
     identity: &Identity,
@@ -1699,11 +1701,15 @@ pub(crate) const LINK_GITHUB_TO_WRITE: &str = "You have not linked your GitHub a
 /// `crate::scope`), so a caller past step 2 holds `Write` or better by
 /// construction.
 ///
-/// Saving a domain's MANIFEST, privatizing a domain and the archive import are
-/// `require_admin` and carry no membership gate, since an admin resolves to
-/// [`DomainRight::Own`] everywhere; the write list narrows that, so each of
-/// them calls `refuse_off_write_list`. The origin pull is a pull and is not
-/// affected.
+/// Privatizing a domain and the archive import are `require_admin` and carry
+/// no membership gate, since an admin resolves to [`DomainRight::Own`]
+/// everywhere; the write list narrows that, so each of them calls
+/// `refuse_off_write_list`. The origin pull is a pull and is not affected.
+///
+/// Saving a domain's MANIFEST, setting its policies and renaming it are not
+/// gated here either: they need the domain right Manage, read uncapped by
+/// the instance role, which is the engine's gate. So an instance viewer who
+/// manages a private domain does those, and this gate would refuse them.
 ///
 /// `DELETE /domains/{domain}` used to be the third. It is not admin-only any
 /// more: it runs `Identity::require_account` and hands the decision to

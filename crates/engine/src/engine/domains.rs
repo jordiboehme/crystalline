@@ -414,6 +414,21 @@ impl Engine {
         }
     }
 
+    /// Refuse a caller who may not save `domain`'s whole MANIFEST: one who
+    /// does not manage it (a manager of it, its owner or an instance admin,
+    /// the domain right Manage read uncapped by the instance role). A caller
+    /// off their write list gets the write list's sentence. The gate
+    /// [`Engine::save_manifest`] opens with, public so a surface can ask it
+    /// before it reads a precondition the save would answer first.
+    pub async fn require_manifest_saver(
+        &self,
+        domain: &str,
+        scope: &crate::scope::Scope,
+    ) -> Result<()> {
+        self.require_domain_manager_refusing(domain, scope, Self::manifest_refusal(domain))
+            .await
+    }
+
     /// Save a domain's MANIFEST markdown verbatim, guarded by the checksum of
     /// the version the caller read - the manifest counterpart of
     /// [`Engine::save_engram`], through the same `expected_checksum` seam and
@@ -457,8 +472,7 @@ impl Engine {
         }
         // Before the document is read, so a caller who may not save it
         // learns nothing about what it sent.
-        self.require_domain_manager_refusing(domain, scope, Self::manifest_refusal(domain))
-            .await?;
+        self.require_manifest_saver(domain, scope).await?;
         // Saved as LF, the one line ending anything is stored with.
         let markdown = crystalline_core::to_lf(markdown);
         let markdown: &str = &markdown;

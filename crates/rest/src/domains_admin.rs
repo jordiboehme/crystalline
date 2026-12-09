@@ -3679,12 +3679,12 @@ pub struct RenameBody {
 /// the `origins/` and `overlays/` state, the provision receipt and the
 /// configuration - and touches neither the MANIFEST nor any engram.
 ///
-/// The gate here is [`require_domain_write`], which answers the 404 a
-/// hidden or unregistered domain gets and the 403 a viewer or a stranger to
-/// a private domain gets; [`Engine::rename_domain`] then applies its own,
-/// stricter rule - an instance admin, or a private domain's owner - and a
-/// caller who clears the write gate but not that one is refused with the
-/// same 403, worded by the engine. The engine takes its own lock for the
+/// The gates here are an account and [`require_domain_read`], which answers
+/// the 404 a hidden or unregistered domain gets; [`Engine::rename_domain`]
+/// then applies its own rule - a manager of the domain, its owner or an
+/// instance admin, read uncapped by the instance role - and refuses
+/// everybody else with a 403 it words itself. So an instance viewer who
+/// manages a private domain renames it. The engine takes its own lock for the
 /// whole rename; this handler holds none, since a second one here would
 /// deadlock against it.
 ///
@@ -3699,9 +3699,9 @@ pub struct RenameBody {
     tag = "domains",
     operation_id = "rename_domain",
     summary = "Rename a domain, everywhere or on this machine only.",
-    description = "The caller's write gate on the domain, then the \
-                   engine's own rule for who may rename it - an instance \
-                   admin, or a private domain's owner. `local_only: true` \
+    description = "An account, then the engine's own rule for who may \
+                   rename the domain: a manager of it, its owner or an \
+                   instance admin, whatever their instance role. `local_only: true` \
                    touches only this machine's own records; a full rename \
                    also writes the MANIFEST and respells links in every \
                    domain the caller can write, leaving one they can only \
@@ -3734,10 +3734,10 @@ pub struct RenameBody {
         ),
         (
             status = 403,
-            description = "The caller may not write the domain, may write it \
-                           but is neither its owner nor an instance admin, \
-                           the request did not echo its CSRF token, this \
-                           instance is read-only, or the trusted-header \
+            description = "The caller is not a manager of the domain, its \
+                           owner or an instance admin, is off their write \
+                           list, the request did not echo its CSRF token, \
+                           this instance is read-only, or the trusted-header \
                            identity names a disabled account.",
             body = ProblemDetail,
             content_type = "application/problem+json",
@@ -3775,7 +3775,9 @@ pub async fn rename(
     ApiJson(body): ApiJson<RenameBody>,
 ) -> Result<Json<Value>, ApiError> {
     refuse_read_only(&state)?;
-    require_domain_write(&state, &identity, &domain).await?;
+    identity.require_account()?;
+    // The 404 a hidden domain gets; who may rename it is the engine's rule.
+    require_domain_read(&state, &identity, &domain).await?;
     let scope = identity.scope();
     match state
         .engine
@@ -3802,8 +3804,8 @@ pub async fn rename(
 /// name the MANIFEST declares now, in the domains the caller can write, and
 /// answer the rename question. The domain keeps its name on this machine.
 ///
-/// The same gates as [`rename`]: the caller's write gate on the domain, then
-/// the engine's own rule for who may rename it.
+/// The same gates as [`rename`]: an account and the domain's 404, then the
+/// engine's own rule for who may rename it.
 #[utoipa::path(
     post,
     path = "/api/v1/domains/{domain}/rename/finish",
@@ -3814,8 +3816,8 @@ pub async fn rename(
                    name its MANIFEST declared before, in each domain the \
                    caller can write, Reflection pages included, and answers \
                    the rename question. Team domains take the rewrites as \
-                   local changes. Gated as a rename: an instance admin, or \
-                   a private domain's owner.",
+                   local changes. Gated as a rename: a manager of the \
+                   domain, its owner or an instance admin.",
     params(("domain" = String, Path, description = "The domain's current name.")),
     responses(
         (
@@ -3866,7 +3868,8 @@ pub async fn finish_manifest_rename(
     ApiPath(domain): ApiPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     refuse_read_only(&state)?;
-    require_domain_write(&state, &identity, &domain).await?;
+    identity.require_account()?;
+    require_domain_read(&state, &identity, &domain).await?;
     match state
         .engine
         .finish_manifest_rename(&domain, &identity.scope())
@@ -3891,8 +3894,8 @@ pub async fn finish_manifest_rename(
     summary = "Keep the links of a rename the domain's MANIFEST made.",
     description = "Closes the rename question and changes nothing else: \
                    links keep the old name, which stays an alias here. \
-                   Gated as a rename: an instance admin, or a private \
-                   domain's owner.",
+                   Gated as a rename: a manager of the domain, its owner or \
+                   an instance admin.",
     params(("domain" = String, Path, description = "The domain's current name.")),
     responses(
         (
@@ -3940,7 +3943,8 @@ pub async fn keep_manifest_rename(
     ApiPath(domain): ApiPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     refuse_read_only(&state)?;
-    require_domain_write(&state, &identity, &domain).await?;
+    identity.require_account()?;
+    require_domain_read(&state, &identity, &domain).await?;
     match state
         .engine
         .keep_manifest_rename(&domain, &identity.scope())

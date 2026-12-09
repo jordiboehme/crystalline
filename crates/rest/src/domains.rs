@@ -672,8 +672,9 @@ pub struct PolicyView {
     pub default: String,
     /// One line, present tense.
     pub meaning: String,
-    /// Who may change it: `owner` (the domain's owner or an instance admin) or `admin`.
-    #[schema(example = "owner")]
+    /// Who may change it: `manager` (a manager of the domain, its owner or
+    /// an instance admin) or `admin` (an instance admin).
+    #[schema(example = "manager")]
     pub changed_by: String,
 }
 
@@ -826,11 +827,14 @@ pub struct SaveManifestBody {
 /// `PUT /domains/{domain}/manifest` - save a domain's MANIFEST markdown
 /// verbatim, guarded by the `If-Match` token of the version being replaced.
 ///
-/// Admin, not editor: the spec's domain-management section (slice 3, section
-/// 5) places MANIFEST editing among the admin-only domain screens, alongside
-/// creating and unregistering a domain - a MANIFEST is what routes an agent
-/// into a domain rather than a document inside it, and the Fluid UI gates its
-/// own Edit affordance on `canAdminister` to match.
+/// A manager's, not an editor's: a manager of the domain, its owner or an
+/// instance admin, the domain right Manage read uncapped by the instance
+/// role (`Engine::require_manifest_saver`). A MANIFEST holds the domain's
+/// routing and its policies, and managing the domain is what changes them,
+/// so an instance viewer who manages a private domain saves it. A save that
+/// changes a policy key the registry marks `admin` still needs an instance
+/// admin, as on the policies PATCH. An editor still edits the routing and
+/// the sections through the engram routes.
 ///
 /// The same three answers `engrams::save` is held to, because the guard is
 /// the same contract: 428 with no `If-Match`, 412 with a stale one (carrying
@@ -918,11 +922,13 @@ pub struct SaveManifestBody {
         ),
         (
             status = 403,
-            description = "The caller is not an admin, the request did not \
-                           echo its CSRF token, this instance is read-only, or \
-                           the trusted-header identity names a disabled \
-                           account. A read-only instance answers this ahead of \
-                           the precondition check, so it is never 428.",
+            description = "The caller is not a manager of the domain, its \
+                           owner or an instance admin, is off their write \
+                           list, changes a policy key only an admin changes, \
+                           did not echo its CSRF token, this instance is \
+                           read-only, or the trusted-header identity names a \
+                           disabled account. All of these are answered ahead \
+                           of the precondition check, so they are never 428.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -976,14 +982,11 @@ pub async fn save_manifest(
     ApiPath(domain): ApiPath<String>,
     ApiJson(body): ApiJson<SaveManifestBody>,
 ) -> Result<Response, ApiError> {
-    // Admin, not editor: see this function's doc comment for why domain
-    // management, MANIFEST editing included, is held to the stronger role.
-    identity.require_admin()?;
-    state
-        .engine
-        .require_domain(&domain, &identity.scope())
-        .await?;
-    crate::refuse_off_write_list(&state, &identity, &domain, None).await?;
+    // An account first: the anonymous viewer is told to log in (401), as
+    // on every other write here.
+    identity.require_account()?;
+    let scope = identity.scope();
+    state.engine.require_domain(&domain, &scope).await?;
     // Before the If-Match parse, not after: the same reasoning as
     // `engrams::save`'s own read-only check, repeated here rather than
     // shared, since the handlers are not yet worth abstracting over.
@@ -991,6 +994,20 @@ pub async fn save_manifest(
         return Err(ApiError::forbidden(
             "this instance is read-only; content mutations are disabled",
         ));
+    }
+    // The engine's own gate for this save, asked before the If-Match parse
+    // so a caller who may not save gets the 403 and never the 428: a manager
+    // of the domain, its owner or an instance admin, read uncapped by the
+    // instance role, and the write list's sentence for a manager off it.
+    state.engine.require_manifest_saver(&domain, &scope).await?;
+    // A key the registry marks `admin` needs an instance admin, here as on
+    // the policies PATCH: the engine cannot ask a scope whether it
+    // administers the instance. Compared with the MANIFEST as it is now, so
+    // a save that only restates such a key needs no admin.
+    let base = state.engine.manifest_source(&domain).await?.markdown;
+    let changed = crystalline_core::changed_policy_keys(&domain, &base, &body.markdown);
+    if names_an_admin_key(policy_registry(), changed.iter().copied()) {
+        identity.require_admin()?;
     }
     let token = if_match(&headers)?;
     let keep_name = match body.rename.as_deref() {
@@ -1054,10 +1071,11 @@ pub struct SetPoliciesBody(pub std::collections::BTreeMap<String, String>);
 /// through the engine's edit path, so disk, index, an unshared local change
 /// on a team domain and a draft in a reviewing domain all follow.
 ///
-/// Gates, in order: read-only, an account, domain write, then per key the
-/// owner right (the engine's `require_domain_owner`, the rule
-/// `set_review_mode` applies) or the admin role for a key the registry marks
-/// `admin`. No `If-Match`: the write is one keyed line and the engine's
+/// Gates, in order: read-only, an account, the domain (a hidden one is the
+/// 404), the admin role for a key the registry marks `admin`, then per key
+/// the domain right Manage (the engine's `require_policy_writer`, read
+/// uncapped by the instance role, so an instance viewer who manages a
+/// private domain changes its policies). No `If-Match`: the write is one keyed line and the engine's
 /// compare-and-write serializes it against a concurrent editor save, whose
 /// later whole-document `PUT` still gets its 412.
 #[utoipa::path(
@@ -1066,7 +1084,7 @@ pub struct SetPoliciesBody(pub std::collections::BTreeMap<String, String>);
     tag = "domains",
     operation_id = "set_domain_policies",
     summary = "Set one or more MANIFEST policy keys.",
-    description = "The domain's owner (or an instance admin) changes the MANIFEST's \
+    description = "A manager of the domain, its owner or an instance admin changes the MANIFEST's \
                    configuration keys - `generated_indexes`, `sharing` - without \
                    editing the document: each key becomes one frontmatter line, \
                    every other line stands, and the `generated` block is stamped \
@@ -1124,10 +1142,10 @@ pub struct SetPoliciesBody(pub std::collections::BTreeMap<String, String>);
         (
             status = 403,
             description = "This instance is read-only (answered ahead of \
-                           validation), the caller may write the domain but \
-                           is neither its owner nor an admin, the key needs \
-                           an admin, or the request did not echo its CSRF \
-                           token.",
+                           validation), the caller is not a manager of the \
+                           domain, its owner or an instance admin, is off \
+                           their write list, the key needs an admin, or the \
+                           request did not echo its CSRF token.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -1162,16 +1180,15 @@ pub async fn set_domain_policies(
 ) -> Result<Response, ApiError> {
     super::refuse_read_only(&state)?;
     identity.require_account()?;
-    super::require_domain_write(&state, &identity, &domain).await?;
+    // The domain first, so a hidden one is the 404 an unregistered one is.
+    // The right is the engine's: each key needs the domain right Manage,
+    // read uncapped by the instance role, so an instance viewer who manages
+    // a private domain changes its policies.
+    super::require_domain_read(&state, &identity, &domain).await?;
     // The admin gate is this layer's: the engine cannot ask a scope whether
     // it administers the instance. No key needs it today.
-    for key in body.0.keys() {
-        if policy_registry()
-            .iter()
-            .any(|spec| spec.key == key && spec.changed_by == crystalline_core::PolicyRole::Admin)
-        {
-            identity.require_admin()?;
-        }
+    if names_an_admin_key(policy_registry(), body.0.keys().map(String::as_str)) {
+        identity.require_admin()?;
     }
     let changes: Vec<(String, String)> = body.0.into_iter().collect();
     let written = state
@@ -1198,6 +1215,24 @@ pub async fn set_domain_policies(
         extra,
         state.engine.provision_listing(&domain),
     )
+}
+
+/// Whether any of `keys` is one `registry` marks [`PolicyRole::Admin`]: a
+/// key only an instance admin changes. One rule for the policies PATCH,
+/// which asks it of the keys it was sent, and the MANIFEST save, which asks
+/// it of the keys the save changes. The registry is a parameter so a test
+/// can hand it a key marked `admin`; today none is.
+///
+/// [`PolicyRole::Admin`]: crystalline_core::PolicyRole::Admin
+fn names_an_admin_key<'a>(
+    registry: &[crystalline_core::PolicyKey],
+    mut keys: impl Iterator<Item = &'a str>,
+) -> bool {
+    keys.any(|key| {
+        registry
+            .iter()
+            .any(|spec| spec.key == key && spec.changed_by == crystalline_core::PolicyRole::Admin)
+    })
 }
 
 /// The prefix every refused compare-and-swap opens with, wherever the
@@ -1307,6 +1342,44 @@ fn manifest_checksum(markdown: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The admin gate the policies PATCH and the MANIFEST save share. No
+    /// registry key is `admin` today, so a stand-in registry holds one.
+    #[test]
+    fn an_admin_key_among_the_keys_needs_an_admin() {
+        let registry = [
+            crystalline_core::PolicyKey {
+                key: "guarded",
+                kind: crystalline_core::PolicyKind::Choice,
+                values: &["on", "off"],
+                default: "off",
+                meaning: "A stand-in key only an admin changes.",
+                changed_by: crystalline_core::PolicyRole::Admin,
+            },
+            crystalline_core::PolicyKey {
+                key: "sharing",
+                kind: crystalline_core::PolicyKind::Choice,
+                values: &["proposal", "direct"],
+                default: "proposal",
+                meaning: "A stand-in manager key.",
+                changed_by: crystalline_core::PolicyRole::Manager,
+            },
+        ];
+        assert!(names_an_admin_key(&registry, ["guarded"].into_iter()));
+        assert!(names_an_admin_key(
+            &registry,
+            ["sharing", "guarded"].into_iter()
+        ));
+        assert!(!names_an_admin_key(&registry, ["sharing"].into_iter()));
+        assert!(!names_an_admin_key(&registry, std::iter::empty()));
+        assert!(!names_an_admin_key(&registry, ["unknown"].into_iter()));
+        // The real registry marks no key `admin`, so neither route asks for
+        // an admin today.
+        assert!(!names_an_admin_key(
+            policy_registry(),
+            policy_registry().iter().map(|spec| spec.key)
+        ));
+    }
 
     /// A MANIFEST that declares every policy key and every section, with one
     /// bad bullet in each of the two sections that keep problems.

@@ -5074,7 +5074,7 @@
             }
           },
           "403": {
-            "description": "The caller is not an admin, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account. A read-only instance answers this ahead of the precondition check, so it is never 428.",
+            "description": "The caller is not a manager of the domain, its owner or an instance admin, is off their write list, changes a policy key only an admin changes, did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account. All of these are answered ahead of the precondition check, so they are never 428.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5150,7 +5150,7 @@
           "domains"
         ],
         "summary": "Set one or more MANIFEST policy keys.",
-        "description": "The domain's owner (or an instance admin) changes the MANIFEST's configuration keys - `generated_indexes`, `sharing` - without editing the document: each key becomes one frontmatter line, every other line stands, and the `generated` block is stamped as on any edit. On a team domain the MANIFEST becomes an unshared local change the next share carries; in a domain that reviews changes the write lands in the caller's own draft of the MANIFEST and the response says `draft: true`, the domain's policy changing only when that draft lands. An unknown key, a value the key does not take, or an empty object is 422 and writes nothing, even beside a good key.",
+        "description": "A manager of the domain, its owner or an instance admin changes the MANIFEST's configuration keys - `generated_indexes`, `sharing` - without editing the document: each key becomes one frontmatter line, every other line stands, and the `generated` block is stamped as on any edit. On a team domain the MANIFEST becomes an unshared local change the next share carries; in a domain that reviews changes the write lands in the caller's own draft of the MANIFEST and the response says `draft: true`, the domain's policy changing only when that draft lands. An unknown key, a value the key does not take, or an empty object is 422 and writes nothing, even beside a good key.",
         "operationId": "set_domain_policies",
         "parameters": [
           {
@@ -5270,7 +5270,7 @@
             }
           },
           "403": {
-            "description": "This instance is read-only (answered ahead of validation), the caller may write the domain but is neither its owner nor an admin, the key needs an admin, or the request did not echo its CSRF token.",
+            "description": "This instance is read-only (answered ahead of validation), the caller is not a manager of the domain, its owner or an instance admin, is off their write list, the key needs an admin, or the request did not echo its CSRF token.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8333,7 +8333,7 @@
           "domains"
         ],
         "summary": "Rename a domain, everywhere or on this machine only.",
-        "description": "The caller's write gate on the domain, then the engine's own rule for who may rename it - an instance admin, or a private domain's owner. `local_only: true` touches only this machine's own records; a full rename also writes the MANIFEST and respells links in every domain the caller can write, leaving one they can only read as it is and listing it under `left_behind`.",
+        "description": "An account, then the engine's own rule for who may rename the domain: a manager of it, its owner or an instance admin, whatever their instance role. `local_only: true` touches only this machine's own records; a full rename also writes the MANIFEST and respells links in every domain the caller can write, leaving one they can only read as it is and listing it under `left_behind`.",
         "operationId": "rename_domain",
         "parameters": [
           {
@@ -8396,7 +8396,7 @@
             }
           },
           "403": {
-            "description": "The caller may not write the domain, may write it but is neither its owner nor an instance admin, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.",
+            "description": "The caller is not a manager of the domain, its owner or an instance admin, is off their write list, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8444,7 +8444,7 @@
           "domains"
         ],
         "summary": "Finish a rename the domain's MANIFEST made.",
-        "description": "Respells every link to the domain that still uses the name its MANIFEST declared before, in each domain the caller can write, Reflection pages included, and answers the rename question. Team domains take the rewrites as local changes. Gated as a rename: an instance admin, or a private domain's owner.",
+        "description": "Respells every link to the domain that still uses the name its MANIFEST declared before, in each domain the caller can write, Reflection pages included, and answers the rename question. Team domains take the rewrites as local changes. Gated as a rename: a manager of the domain, its owner or an instance admin.",
         "operationId": "finish_manifest_rename",
         "parameters": [
           {
@@ -8530,7 +8530,7 @@
           "domains"
         ],
         "summary": "Keep the links of a rename the domain's MANIFEST made.",
-        "description": "Closes the rename question and changes nothing else: links keep the old name, which stays an alias here. Gated as a rename: an instance admin, or a private domain's owner.",
+        "description": "Closes the rename question and changes nothing else: links keep the old name, which stays an alias here. Gated as a rename: a manager of the domain, its owner or an instance admin.",
         "operationId": "keep_manifest_rename",
         "parameters": [
           {
@@ -18619,8 +18619,8 @@
         "properties": {
           "changed_by": {
             "type": "string",
-            "description": "Who may change it: `owner` (the domain's owner or an instance admin) or `admin`.",
-            "example": "owner"
+            "description": "Who may change it: `manager` (a manager of the domain, its owner or\nan instance admin) or `admin` (an instance admin).",
+            "example": "manager"
           },
           "declared": {
             "type": [
