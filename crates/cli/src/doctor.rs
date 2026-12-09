@@ -5225,7 +5225,7 @@ fn render_skill_delivery(out: &mut String, h: &HarnessDoctor, base_url_set: bool
         let _ = writeln!(out, "    This changes at the next session start.");
     }
     // While this shell has the variable set, a session started from it
-    // keeps the files, so the sentence names the start that removes them.
+    // removes no files, so the sentence names the start that removes them.
     let start = if base_url_set {
         "the next session start without ANTHROPIC_BASE_URL"
     } else {
@@ -5318,7 +5318,7 @@ fn render_skills(out: &mut String, s: &SkillsDoctor) {
     }
     if s.anthropic_base_url_set {
         lines.push(
-            "ANTHROPIC_BASE_URL is set in this shell. Sessions started with it keep their skill files."
+            "ANTHROPIC_BASE_URL is set in this shell. Sessions started with it remove no skill files."
                 .to_string(),
         );
     }

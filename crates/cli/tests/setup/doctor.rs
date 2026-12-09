@@ -4392,7 +4392,7 @@ fn doctor_shows_the_override_and_the_endpoint() {
     );
     assert!(
         human.contains(
-            "ANTHROPIC_BASE_URL is set in this shell. Sessions started with it keep their skill files."
+            "ANTHROPIC_BASE_URL is set in this shell. Sessions started with it remove no skill files."
         ),
         "{human}"
     );

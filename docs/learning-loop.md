@@ -143,14 +143,14 @@ Installed skills stay current on their own: each install is recorded in a local 
 
 ### Skills as files or over MCP
 
-Each harness gets its skills one of two ways: as copied files in its skills folder, or over MCP. Crystalline always offers its skills over MCP. When a harness asks for them there (a `skills/list` request from its own MCP session), the next session start removes the copied files for that harness. A harness that never asks keeps its files. When a harness on MCP has not asked for 14 days, its files come back. One session after a long break does not count, so a holiday does not move files around. An edited copy is never deleted: it stays as `SKILL.md.bak`. Cursor reads the Claude Code skills folder, so when Claude Code moves to MCP, Cursor gets its own copies.
+Each harness gets its skills one of two ways: as copied files in its skills folder, or over MCP. Crystalline always offers its skills over MCP. When a harness asks for them there (a `skills/list` request from its own MCP session), the next session start removes the copied files for that harness. When that request is less than 2 minutes old at the start, the files go one start later, since that session's MCP connection may not show the skills yet. The copies of domain skills and skill engrams go in the same start as the built-in files. A harness that never asks keeps its files. When a harness on MCP has not asked for 14 days, its files come back. One session after a long break does not count, so a holiday does not move files around. An edited copy is never deleted: it stays as `SKILL.md.bak`. Only the newest `SKILL.md.bak` of a skill is kept: a new one replaces the old one. Cursor reads the Claude Code skills folder, so when Claude Code moves to MCP, Cursor gets its own copies.
 
 Skill engrams follow the same choice. For a harness on files they are copied as files too, from file domains and from virtual domains alike. The copies come from a running Crystalline server. Without one they stay as they are until the next session start with a server.
 
-Some cases always keep the files:
+Some cases remove no files:
 
 - A project install (`crystalline install <harness> --project`) keeps its files. A project's skills folder may be committed and shared.
-- A session started with `ANTHROPIC_BASE_URL` set keeps its files. Such a session reads no skills over MCP.
+- A session started with `ANTHROPIC_BASE_URL` set removes no files, since such a session reads no skills over MCP. A harness on files keeps its files. A harness that already gets its skills over MCP stays on MCP and keeps the `skills` tool, but its files do not come back.
 
 To choose by hand, set the override in `config.yaml`. It is `auto` by default; `on` uses MCP and `off` uses files. With `skills.serve: false`, or for an install without the MCP part, the harness keeps its files even with `on`:
 
@@ -160,13 +160,14 @@ skills:
     claude-code: off
 ```
 
-The key is `skills.mcp.<harness>`, with the same harness names `crystalline install` takes. It applies at the next session start. `crystalline doctor` shows for each harness how it gets its skills, why, when it last asked for the skill list and any override. It also counts the skills served over MCP and warns above 100, since a harness may read only the first 100 skills of one server, and it names every skill name that two sources serve.
+The key is `skills.mcp.<harness>`, with the same harness names `crystalline install` takes. It applies at the next session start. For a harness on MCP each session start moves an edited built-in skill file to `SKILL.md.bak` again. To keep an edited built-in skill as a file, set `skills.mcp.<harness>: off`. `crystalline doctor` shows for each harness how it gets its skills, why, when it last asked for the skill list and any override. It also counts the skills served over MCP and warns above 100, since a harness may read only the first 100 skills of one server, and it names every skill name that two sources serve.
 
 Some known costs:
 
 - A harness that goes to MCP and back to files gets the full built-in set again, even a skill you removed.
 - An edited copy of a skill engram is kept, even through an explicit `crystalline provision apply`, while the engram itself is unchanged.
 - A run of `crystalline prompt system` typed at a terminal neither counts as a session nor moves files.
+- A harness on MCP that reads a folder another harness on files still writes sees each skill twice, as a file and over MCP. Codex, Cursor and Gemini CLI all use `~/.agents/skills`, so this happens when one of them is on MCP and another is on files. To avoid it, set `skills.mcp.<harness>: off` for one of them, or give both the same delivery.
 - After a downgrade below 0.38.0, run `crystalline install <harness>` to get the files back.
 
 Installing from a release instead of a clone: download `crystalline-agent-skills-v<version>.zip` from the [latest release](https://github.com/jordiboehme/crystalline/releases/latest) and unpack it into `~/.claude/skills/`. Zip installs are not tracked by the receipt, so re-unpack the zip after upgrading crystalline (or run `crystalline install` once to switch to managed skills). For a harness on MCP the next session start removes copied built-in skill files again: a clean copy goes, a changed one stays as `SKILL.md.bak`. That harness reads its skills over MCP, so nothing is lost. The Claude Desktop upload is on [its setup page](setup/claude-desktop.md).
