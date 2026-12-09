@@ -6642,6 +6642,10 @@ fn run_prompt(
     // and best-effort - session_notices never errors and its lines only ever
     // trail the routing body, so the prompt stays byte-deterministic. State
     // that cannot be resolved (a stateless environment) simply adds nothing.
+    let known_harness = harness
+        .as_deref()
+        .and_then(crystalline_core::harness::HarnessKind::from_id)
+        .is_some();
     let session_notices = crystalline_core::provision::receipt_path()
         .ok()
         .zip(crystalline_core::provision::install_receipt_path().ok())
@@ -6651,11 +6655,20 @@ fn run_prompt(
             // that reads skills over MCP gets no skill files.
             let skills_over_mcp =
                 crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
+            // Skill engrams come from a daemon that is already running, under
+            // the same conditions as the new-skill notice below; otherwise
+            // every copy already there stays as it is.
+            let engram_skills = if known_harness && config_path.is_none() && db.is_none() {
+                session_engram_skills(&receipt, &harnesses, &skills_over_mcp)
+            } else {
+                crystalline_core::provision::EngramSkills::Unknown
+            };
             crystalline_core::provision::session_notices(
                 &global,
                 &receipt,
                 &harnesses,
                 &skills_over_mcp,
+                &engram_skills,
                 &env_domains,
             )
         })
@@ -6906,6 +6919,50 @@ const SESSION_ROUTING_WAIT: std::time::Duration = std::time::Duration::from_mill
 /// How long session start waits for a running daemon's skill sightings
 /// before it says no new-skill notice this time.
 const SKILL_SIGHTINGS_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// How long session start waits for each of a running daemon's skill engram
+/// listings before it keeps every skill engram copy as it is.
+const SERVED_SKILLS_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// The skill engrams this session start copies as files, from a daemon that
+/// is already running (no takeover, no spawn, no index opened here): first
+/// every file's digest, then, only when a copy needs them
+/// ([`crystalline_core::provision::engram_skills_to_fetch`]), the bytes of
+/// those skills in a second round trip. Most starts change nothing and move
+/// digests only. No daemon, a timeout or any error gives
+/// [`crystalline_core::provision::EngramSkills::Unknown`], which keeps every
+/// copy. When only the second round trip fails, the digests are used: a file
+/// whose bytes are missing is not written, and the next start asks again.
+fn session_engram_skills(
+    receipt: &std::path::Path,
+    harnesses: &[crystalline_core::harness::HarnessKind],
+    skills_over_mcp: &[crystalline_core::harness::HarnessKind],
+) -> crystalline_core::provision::EngramSkills {
+    use crystalline_core::provision::EngramSkills;
+    let receipt = receipt.to_path_buf();
+    let harnesses = harnesses.to_vec();
+    let skills_over_mcp = skills_over_mcp.to_vec();
+    on_runtime_value_current_thread(move || async move {
+        let Some(listing) = crystalline_service::served_skills(&[], SERVED_SKILLS_WAIT).await
+        else {
+            return EngramSkills::Unknown;
+        };
+        let wanted = crystalline_core::provision::engram_skills_to_fetch(
+            &receipt,
+            &harnesses,
+            &skills_over_mcp,
+            &listing,
+        );
+        if wanted.is_empty() {
+            return EngramSkills::Known(listing);
+        }
+        match crystalline_service::served_skills(&wanted, SERVED_SKILLS_WAIT).await {
+            Some(read) => EngramSkills::Known(read),
+            None => EngramSkills::Known(listing),
+        }
+    })
+    .unwrap_or(EngramSkills::Unknown)
+}
 
 /// How long the daemon may wait for its sources inside
 /// [`SESSION_ROUTING_WAIT`], so its answer, stale lines and all, arrives

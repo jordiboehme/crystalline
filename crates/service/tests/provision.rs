@@ -3210,3 +3210,175 @@ async fn a_skill_engram_with_a_file_that_cannot_be_opened_is_sighted_as_not_serv
     assert_eq!(served(sightings_of(&engine, "harbor").await), Some(true));
     sandbox.finish();
 }
+
+// --- skill engrams as files -------------------------------------------------
+
+const SPLICE_SH: &str = "#!/bin/sh\necho splicing\n";
+
+/// harbor (a file domain) with the skill engram `rope-splicing` and its
+/// script, and its folder skills; notes (a virtual domain) with the skill
+/// engram `knot-tying`. Both allowed in config.yaml.
+async fn harbor_and_notes_with_skill_engrams(sandbox: &Sandbox) -> Engine {
+    write_skill_engram_file(&sandbox.harbor_dir, "rope-splicing", false);
+    write(
+        &sandbox.harbor_dir,
+        "assets/skills/rope-splicing/scripts/splice.sh",
+        SPLICE_SH,
+    );
+    write(
+        &sandbox.harbor_dir,
+        "skills/tide-tables/SKILL.md",
+        "---\nname: tide-tables\ndescription: Reads the harbor's tide tables.\n---\n\nReads the tides.\n",
+    );
+    let mut cfg = config_with_harbor(&sandbox.harbor_dir);
+    cfg.domains.get_mut("harbor").unwrap().provision = Some(Provision::all());
+    cfg.domains.insert(
+        "notes".to_string(),
+        DomainEntry {
+            provision: Some(Provision::all()),
+            ..DomainEntry::virtual_domain()
+        },
+    );
+    let engine = engine_at(&sandbox.config_path, cfg, false).await;
+    engine.sync(None).await.unwrap();
+    engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: "notes".to_string(),
+            title: "Knot tying".to_string(),
+            content: Some("## Steps\n\nTie the knot.".to_string()),
+            folder: Some("agent-skills".to_string()),
+            engram_type: Some("skill".to_string()),
+            tags: vec!["notes".to_string()],
+            status: None,
+            metadata: Some(serde_json::json!({
+                "name": "knot-tying",
+                "description": "Ties knots.",
+                "version": "1.0.0",
+            })),
+            overwrite: false,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    engine
+}
+
+fn qualified(skills: &[crystalline_core::served_skill::ServedSkill]) -> Vec<String> {
+    let mut names: Vec<String> = skills.iter().map(|s| s.qualified_name()).collect();
+    names.sort();
+    names
+}
+
+/// The skill engrams the daemon hands out to be copied are its file and
+/// virtual domains' skill engrams, no folder skill: by digest alone first,
+/// then with the very bytes a single skill read (what `skills/get` and
+/// `resources/read` answer) serves, each with its digest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn served_skill_files_are_the_bytes_mcp_serves() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = harbor_and_notes_with_skill_engrams(&sandbox).await;
+
+    let listed = engine.served_skill_files(&[]).await.unwrap();
+    assert_eq!(
+        qualified(&listed),
+        ["harbor/rope-splicing", "notes/knot-tying"],
+        "no folder skill: {listed:?}"
+    );
+    for file in listed.iter().flat_map(|s| &s.files) {
+        assert!(file.bytes.is_empty(), "{}: digests only", file.path);
+        assert!(
+            file.sha256
+                .as_deref()
+                .is_some_and(|d| d.starts_with("sha256:")),
+            "{}",
+            file.path
+        );
+    }
+
+    let pairs = vec![
+        ("harbor".to_string(), "rope-splicing".to_string()),
+        ("notes".to_string(), "knot-tying".to_string()),
+    ];
+    let read = engine.served_skill_files(&pairs).await.unwrap();
+    assert_eq!(qualified(&read), qualified(&listed));
+    for skill in &read {
+        let served = engine
+            .served_skill(&Scope::Unrestricted, &skill.prefix, &skill.name)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            skill.files.iter().map(|f| &f.path).collect::<Vec<_>>(),
+            served.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+        );
+        let digests = listed
+            .iter()
+            .find(|s| s.qualified_name() == skill.qualified_name())
+            .unwrap();
+        for file in &skill.files {
+            assert_eq!(
+                file.bytes,
+                served.file(&file.path).unwrap().bytes,
+                "{}",
+                file.path
+            );
+            let digest = format!(
+                "sha256:{}",
+                crystalline_core::provision::sha256_hex(&file.bytes)
+            );
+            assert_eq!(
+                file.sha256.as_deref(),
+                Some(digest.as_str()),
+                "{}",
+                file.path
+            );
+            assert_eq!(digests.file(&file.path).unwrap().sha256, file.sha256);
+        }
+    }
+    let splice = read
+        .iter()
+        .find(|s| s.name == "rope-splicing")
+        .and_then(|s| s.file("scripts/splice.sh"))
+        .unwrap();
+    assert_eq!(splice.bytes, SPLICE_SH.as_bytes());
+
+    // Only the named skill carries its bytes.
+    let one = engine.served_skill_files(&pairs[1..]).await.unwrap();
+    for skill in &one {
+        let has_bytes = skill.files.iter().any(|f| !f.bytes.is_empty());
+        assert_eq!(has_bytes, skill.name == "knot-tying", "{}", skill.name);
+    }
+    sandbox.finish();
+}
+
+/// The `served_skills` control command answers what the engine lists, bytes
+/// in base64, and the client side reads it back unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_served_skills_command_carries_digests_and_bytes() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = Arc::new(harbor_and_notes_with_skill_engrams(&sandbox).await);
+    let answer = crystalline_service::control::answer_for_test(
+        engine.clone(),
+        &serde_json::json!({ "v": 1, "cmd": "served_skills", "with_bytes": [["harbor", "rope-splicing"]] }),
+    )
+    .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    let skills: Vec<_> = answer["data"]["skills"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| crystalline_service::control::served_skill_from_json(v).unwrap())
+        .collect();
+    let direct = engine
+        .served_skill_files(&[("harbor".to_string(), "rope-splicing".to_string())])
+        .await
+        .unwrap();
+    assert_eq!(skills, direct);
+    sandbox.finish();
+}

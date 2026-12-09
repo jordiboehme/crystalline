@@ -38,6 +38,15 @@ pub struct ProvisionReceipt {
     /// produces) to its installed state.
     #[serde(default)]
     pub harnesses: BTreeMap<String, HarnessState>,
+    /// The skill engrams the last apply that could ask a running daemon
+    /// copied: domain name to each file's key (`skills/<name>/<path>`) and
+    /// its lowercase hex sha256 as served. A harness row whose key is listed
+    /// under its own domain here is a skill engram's copy, which an apply
+    /// without a daemon keeps as it is. The session prefilter compares a
+    /// fresh listing with it. Not in `sources`: a skill engram has no file
+    /// to stamp, and a virtual domain has no folder to walk.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engram_skills: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 impl Default for ProvisionReceipt {
@@ -46,6 +55,7 @@ impl Default for ProvisionReceipt {
             format: FORMAT,
             sources: BTreeMap::new(),
             harnesses: BTreeMap::new(),
+            engram_skills: BTreeMap::new(),
         }
     }
 }
@@ -83,6 +93,13 @@ impl ProvisionReceipt {
             target.optional.extend(sources.optional);
             target.optional.sort();
             target.optional.dedup();
+            moved = true;
+        }
+        if let Some(engrams) = self.engram_skills.remove(old) {
+            let target = self.engram_skills.entry(new.to_string()).or_default();
+            for (key, sha) in engrams {
+                target.entry(key).or_insert(sha);
+            }
             moved = true;
         }
         for harness in self.harnesses.values_mut() {
@@ -449,6 +466,25 @@ mod tests {
         assert_eq!(
             receipt.sources["ops"].optional,
             vec!["skills/eng-extra", "skills/ops-extra"]
+        );
+    }
+
+    /// A skill engram copy is told apart by its domain, so the record of the
+    /// copied skill engrams moves with a rename too. Otherwise an apply
+    /// without a daemon would no longer know the renamed domain's copies
+    /// and retire them.
+    #[test]
+    fn renaming_moves_the_copied_skill_engrams() {
+        let mut receipt = ProvisionReceipt::default();
+        receipt.engram_skills.insert(
+            "eng".to_string(),
+            BTreeMap::from([("skills/checks/SKILL.md".to_string(), "aa".to_string())]),
+        );
+        assert!(receipt.rename_domain("eng", "platform"));
+        assert!(!receipt.engram_skills.contains_key("eng"));
+        assert_eq!(
+            receipt.engram_skills["platform"]["skills/checks/SKILL.md"],
+            "aa"
         );
     }
 

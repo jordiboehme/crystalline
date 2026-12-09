@@ -1,5 +1,6 @@
 use super::*;
 use crate::scope::DecisionHolder;
+use crystalline_core::provision::EngramSkills;
 
 impl Engine {
     // --- configure -------------------------------------------------------------
@@ -669,11 +670,14 @@ impl Engine {
                 // `virtual_with_decision` at once, and out of the counts that
                 // are derived from them.
                 config.domains.retain(|name, _| !hidden.contains(name));
+                // Digests are enough to count drift.
+                let engram_skills = self.engram_skill_digests().await;
                 let mut report = crystalline_core::provision::status(
                     &config,
                     &receipt_path,
                     &harnesses,
                     &skills_over_mcp,
+                    &engram_skills,
                     &env_domains,
                 )
                 .map_err(|e| EngineError::Internal(e.to_string()))?;
@@ -764,8 +768,9 @@ impl Engine {
                 // The decision is written, so the skills this domain serves
                 // moved, even when the reconcile below fails.
                 self.announce_skills_changed().await;
-                let mut value =
-                    self.run_provision_apply(&receipt_path, &harnesses, &skills_over_mcp, &hidden)?;
+                let mut value = self
+                    .run_provision_apply(&receipt_path, &harnesses, &skills_over_mcp, &hidden)
+                    .await?;
                 // After the hidden-domain filter: the domain passed the scope
                 // check above, so what the decision says about it is the
                 // caller's to read.
@@ -777,20 +782,71 @@ impl Engine {
                     return Err(EngineError::ReadOnly);
                 }
                 self.run_provision_apply(&receipt_path, &harnesses, &skills_over_mcp, &hidden)
+                    .await
             }
         }
     }
 
-    /// Reconcile every opted-in domain's declared artifacts into `harnesses`
-    /// through the real system MCP runner - the shared tail of
-    /// `provision`'s decision arms and its `Apply` arm.
-    fn run_provision_apply(
+    /// This machine's skill engrams by their digests alone, for a count;
+    /// [`EngramSkills::Unknown`] when they cannot be read (logged).
+    async fn engram_skill_digests(&self) -> EngramSkills {
+        match self.served_skill_files(&[]).await {
+            Ok(listing) => EngramSkills::Known(listing),
+            Err(e) => {
+                tracing::warn!("listing the skill engrams to copy failed: {e}");
+                EngramSkills::Unknown
+            }
+        }
+    }
+
+    /// This machine's skill engrams for an apply: the digests, with the bytes
+    /// of every skill a copy needs ([`engram_skills_to_fetch`]). A copy
+    /// someone edited while the skill stayed the same is kept as it is.
+    /// [`EngramSkills::Unknown`] when they cannot be read (logged), which
+    /// keeps every copy.
+    ///
+    /// [`engram_skills_to_fetch`]: crystalline_core::provision::engram_skills_to_fetch
+    async fn engram_skills_for_apply(
+        &self,
+        receipt_path: &Path,
+        harnesses: &[HarnessKind],
+        skills_over_mcp: &[HarnessKind],
+    ) -> EngramSkills {
+        let EngramSkills::Known(listing) = self.engram_skill_digests().await else {
+            return EngramSkills::Unknown;
+        };
+        let wanted = crystalline_core::provision::engram_skills_to_fetch(
+            receipt_path,
+            harnesses,
+            skills_over_mcp,
+            &listing,
+        );
+        if wanted.is_empty() {
+            return EngramSkills::Known(listing);
+        }
+        match self.served_skill_files(&wanted).await {
+            Ok(listing) => EngramSkills::Known(listing),
+            Err(e) => {
+                tracing::warn!("reading the skill engrams to copy failed: {e}");
+                EngramSkills::Unknown
+            }
+        }
+    }
+
+    /// Reconcile every opted-in domain's declared artifacts, and this
+    /// machine's skill engrams, into `harnesses` through the real system MCP
+    /// runner - the shared tail of `provision`'s decision arms and its
+    /// `Apply` arm.
+    async fn run_provision_apply(
         &self,
         receipt_path: &Path,
         harnesses: &[HarnessKind],
         skills_over_mcp: &[HarnessKind],
         hidden: &HashSet<String>,
     ) -> Result<Value> {
+        let engram_skills = self
+            .engram_skills_for_apply(receipt_path, harnesses, skills_over_mcp)
+            .await;
         let config = self.config.read().unwrap().clone();
         let mut mcp = crate::harness_cli::SystemMcpRunner;
         let env_domains: HashSet<&str> = self
@@ -803,6 +859,7 @@ impl Engine {
             receipt_path,
             harnesses,
             skills_over_mcp,
+            &engram_skills,
             &mut mcp,
             &env_domains,
         )

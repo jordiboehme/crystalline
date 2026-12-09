@@ -472,6 +472,8 @@ fn artifact(kind: ArtifactType, rel: &str) -> ArtifactFile {
         source: PathBuf::from(rel),
         sha256: String::new(),
         optional: false,
+        generated: None,
+        executable: false,
     }
 }
 

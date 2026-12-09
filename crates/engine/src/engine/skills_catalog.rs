@@ -132,6 +132,56 @@ impl Engine {
         self.served_skills_as(scope, SkillFileBytes::Read).await
     }
 
+    /// The machine's skill engrams, to be copied as files for a harness that
+    /// reads skills from disk: [`Engine::served_skills`] for
+    /// [`Scope::Unrestricted`] (this machine's own decisions in config.yaml)
+    /// outside any read limit, kept to [`SkillOrigin::Engram`], so a file
+    /// domain's and a virtual domain's skill engrams alike, and no folder
+    /// skill (those are copied from their folders). Every file carries its
+    /// digest (`sha256:<hex>`). Its bytes are filled only for the skills
+    /// `with_bytes` names as `(domain, name)` and are empty otherwise, so a
+    /// session start with nothing changed moves only digests. A named skill
+    /// is read again on its own, and its digests are those of the bytes
+    /// read; one that is gone by then is left out.
+    ///
+    /// Outside the read limit on purpose: the caller reconciles the whole
+    /// machine, and a narrower list would retire other domains' copies.
+    pub async fn served_skill_files(
+        &self,
+        with_bytes: &[(String, String)],
+    ) -> Result<Vec<ServedSkill>> {
+        crate::read_limit::lifted(async {
+            let scope = Scope::Unrestricted;
+            let listed = self
+                .served_skills_as(&scope, SkillFileBytes::DigestsOnly)
+                .await?;
+            let mut out = Vec::new();
+            for skill in listed {
+                let SkillOrigin::Engram { domain, .. } = &skill.origin else {
+                    continue;
+                };
+                let wanted = with_bytes
+                    .iter()
+                    .any(|(d, n)| d == domain && *n == skill.name);
+                if !wanted {
+                    out.push(with_digests(skill, false));
+                    continue;
+                }
+                match self
+                    .served_skill(&scope, &skill.prefix, &skill.name)
+                    .await?
+                {
+                    Some(read) if matches!(read.origin, SkillOrigin::Engram { .. }) => {
+                        out.push(with_digests(read, true));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(out)
+        })
+        .await
+    }
+
     /// [`Engine::served_skills`], with the skill engrams' files read or only
     /// their digests taken ([`SkillFileBytes`]).
     async fn served_skills_as(
@@ -738,6 +788,24 @@ impl Engine {
             .collect();
         Ok((hidden, domains))
     }
+}
+
+/// `skill` with every file's digest set (`sha256:<hex>`, computed from the
+/// bytes where the store gave none, as for the generated `SKILL.md`), and
+/// its bytes kept only when `keep_bytes`.
+fn with_digests(mut skill: ServedSkill, keep_bytes: bool) -> ServedSkill {
+    for file in &mut skill.files {
+        if file.sha256.is_none() {
+            file.sha256 = Some(format!(
+                "sha256:{}",
+                crystalline_core::provision::sha256_hex(&file.bytes)
+            ));
+        }
+        if !keep_bytes {
+            file.bytes = Vec::new();
+        }
+    }
+    skill
 }
 
 /// How long the skill watch waits with no new change before it looks at what

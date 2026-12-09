@@ -255,13 +255,17 @@ fn apply_desired_file(
     actions: &mut Vec<ArtifactAction>,
     notices: &mut Vec<String>,
 ) {
+    if want.payload == DesiredPayload::Unfetched {
+        keep_unfetched(key, target, want, state, actions);
+        return;
+    }
     let owned = state.files.get(key).cloned();
     match std::fs::read(target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Absent locally, recorded or not: an explicit reconcile writes it.
             // A file missing on disk is not read as a deletion here; that
             // session-start nuance arrives in a later milestone.
-            match write_payload(target, &want.payload) {
+            match write_payload(target, want) {
                 Ok(sha) => {
                     record_file(state, key, want, sha);
                     actions.push(file_action(target, ActionStatus::Installed));
@@ -279,7 +283,7 @@ fn apply_desired_file(
                     if local_sha == want.sha256 {
                         record_file(state, key, want, want.sha256.clone());
                     } else {
-                        match write_payload(target, &want.payload) {
+                        match write_payload(target, want) {
                             Ok(sha) => {
                                 record_file(state, key, want, sha);
                                 actions.push(file_action(target, ActionStatus::Updated));
@@ -294,7 +298,7 @@ fn apply_desired_file(
                         notices.push(msg);
                         return;
                     }
-                    match write_payload(target, &want.payload) {
+                    match write_payload(target, want) {
                         Ok(sha) => {
                             record_file(state, key, want, sha);
                             actions.push(file_action(target, ActionStatus::UpdatedBackup));
@@ -314,6 +318,31 @@ fn apply_desired_file(
                 }
             }
         }
+    }
+}
+
+/// A desired file whose bytes this run does not have
+/// ([`DesiredPayload::Unfetched`]): nothing is written. A copy on disk that
+/// already holds the desired digest is recorded (adopted when it was not
+/// recorded yet); a missing or different copy, and its row, are left as they
+/// are for a run that has the bytes.
+fn keep_unfetched(
+    key: &str,
+    target: &Path,
+    want: &DesiredFile,
+    state: &mut HarnessState,
+    actions: &mut Vec<ArtifactAction>,
+) {
+    let Ok(local) = std::fs::read(target) else {
+        return;
+    };
+    if sha256_hex(&local) != want.sha256 {
+        return;
+    }
+    let owned = state.files.contains_key(key);
+    record_file(state, key, want, want.sha256.clone());
+    if !owned {
+        actions.push(file_action(target, ActionStatus::Adopted));
     }
 }
 
@@ -574,20 +603,46 @@ fn payload_bytes(target: &Path, payload: &DesiredPayload) -> Result<Vec<u8>, Str
             )
         }),
         DesiredPayload::Rendered(bytes) => Ok(bytes.clone()),
+        // `apply_desired_file` never writes one; kept as a notice, not a
+        // panic, should a caller ever get here.
+        DesiredPayload::Unfetched => Err(format!(
+            "the bytes for `{}` were not fetched - leaving it as it is.",
+            target.display()
+        )),
     }
 }
 
-/// Write a desired file's bytes to `target` atomically (creating parent dirs)
-/// and return their hash, or a notice string on any read or write error.
-fn write_payload(target: &Path, payload: &DesiredPayload) -> Result<String, String> {
-    let bytes = payload_bytes(target, payload)?;
-    config::save_bytes(target, &bytes).map_err(|e| {
+/// Write a desired file's bytes to `target` atomically (creating parent dirs),
+/// make it executable when it asks to be (unix only), and return the bytes'
+/// hash, or a notice string on any read or write error.
+fn write_payload(target: &Path, want: &DesiredFile) -> Result<String, String> {
+    let bytes = payload_bytes(target, &want.payload)?;
+    let failed = |e: &dyn std::fmt::Display| {
         format!(
             "could not write `{}` ({e}) - leaving it as it is.",
             target.display()
         )
-    })?;
+    };
+    config::save_bytes(target, &bytes).map_err(|e| failed(&e))?;
+    if want.executable {
+        make_executable(target).map_err(|e| failed(&e))?;
+    }
     Ok(sha256_hex(&bytes))
+}
+
+/// Set `target` to mode 0755. Off unix the flag means nothing and this does
+/// nothing.
+fn make_executable(target: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        Ok(())
+    }
 }
 
 /// Copy `local` bytes to `target`'s `.bak` sibling, overwriting any existing
@@ -822,6 +877,7 @@ mod tests {
             domain: "harbor".to_string(),
             payload: DesiredPayload::File(src),
             sha256: sha256_hex(content.as_bytes()),
+            executable: false,
         }
     }
 
@@ -833,6 +889,7 @@ mod tests {
             domain: "harbor".to_string(),
             payload: DesiredPayload::Rendered(content.as_bytes().to_vec()),
             sha256: sha256_hex(content.as_bytes()),
+            executable: false,
         }
     }
 

@@ -850,6 +850,10 @@ fn assess_desktop(
 /// How long doctor waits for the pinned binary's `--version`.
 const VERSION_PROBE_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long doctor waits for a running daemon's skill engram listing before
+/// it counts every skill engram copy as current.
+const SERVED_SKILLS_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
+
 /// Ask a binary for its version, giving up after `limit`. `None` when it
 /// does not answer in the form `<name> <version>`. Its output is read while
 /// it runs, so a child that prints a lot cannot block on a full pipe.
@@ -2758,7 +2762,20 @@ pub async fn run(
     let harnesses = check_harnesses();
     let claude_desktop = check_claude_desktop();
 
-    let provisioning = check_provisioning(cfg, &loaded.overlay, &targets)?;
+    // Skill engram digests from a daemon that is already running (no
+    // takeover, no spawn), so their copies count; without one every copy
+    // counts as current. An override names another store than the daemon's.
+    let engram_skills = if bypassed || !provision::any_domain_declares(cfg) {
+        provision::EngramSkills::Unknown
+    } else {
+        crystalline_service::served_skills(&[], SERVED_SKILLS_WAIT)
+            .await
+            .map_or(
+                provision::EngramSkills::Unknown,
+                provision::EngramSkills::Known,
+            )
+    };
+    let provisioning = check_provisioning(cfg, &loaded.overlay, &targets, &engram_skills)?;
 
     let tags = check_tags(store_ref, cfg).await?;
 
@@ -4941,6 +4958,7 @@ fn check_provisioning(
     cfg: &GlobalConfig,
     overlay: &EnvOverlay,
     targets: &[(String, DomainEntry)],
+    engram_skills: &provision::EngramSkills,
 ) -> Result<Option<ProvisioningDoctor>> {
     if !provision::any_domain_declares(cfg) {
         return Ok(None);
@@ -4963,6 +4981,7 @@ fn check_provisioning(
         &receipt_path,
         &harnesses,
         &skills_over_mcp,
+        engram_skills,
         &env_domains,
     )
     .map_err(|e| anyhow!("could not read provisioning status: {e}"))?;

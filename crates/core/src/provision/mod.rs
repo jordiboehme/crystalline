@@ -30,7 +30,7 @@ pub use model::{
     ArtifactFile, ArtifactListing, ArtifactListingReport, DesiredFile, DesiredMcp, DesiredPayload,
     DesiredSet, DomainArtifacts, McpArtifact, artifact_key, desired_set, harness_supports,
     is_plain_component, list_artifacts, mcp_key, parse_artifact_key, resolve_source_roots,
-    scan_domain, skill_folders,
+    scan_domain, skill_engram_files, skill_folders,
 };
 pub use receipt::{
     DomainSources, HarnessState, InstalledFile, InstalledMcp, ProvisionReceipt, SourceStamp, load,
@@ -61,6 +61,7 @@ use crate::config::{self, DomainEntry, GlobalConfig, Provision};
 use crate::harness::{DeliveryEvidence, HarnessKind, SkillDelivery, artifact_base};
 use crate::manifest::{ArtifactType, Manifest};
 use crate::parse::parse_engram;
+use crate::served_skill::{ServedSkill, SkillOrigin};
 use crate::time::Stamp;
 
 // --- installed-harness gate -----------------------------------------------
@@ -664,6 +665,321 @@ fn retire_skills_rows(
     actions
 }
 
+// --- skill engrams as files ------------------------------------------------
+//
+// A skill engram lives in the index, so only a running daemon can hand its
+// bytes out. The daemon serves the machine's skill engrams (file and virtual
+// domains alike) as [`ServedSkill`]s, and they are copied for a harness that
+// reads skills from disk next to the folder skills. With no daemon the run
+// knows nothing about them ([`EngramSkills::Unknown`]) and keeps every copy
+// already there exactly as it is.
+
+/// The skill engrams a run copies as files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngramSkills {
+    /// The daemon's listing: every skill engram this machine's decisions
+    /// serve ([`SkillOrigin::Engram`]), with each file's digest and, for the
+    /// skills this run asked for, its bytes. A skill missing here is retired
+    /// like any dropped artifact.
+    Known(Vec<ServedSkill>),
+    /// No daemon answered: no skill engram copy is written, rewritten or
+    /// retired.
+    Unknown,
+}
+
+/// The notice an apply raises when it kept skill engram copies because no
+/// daemon answered.
+pub const ENGRAM_SKILLS_UNKNOWN_NOTICE: &str =
+    "Skill engrams were not updated. No Crystalline server was running.";
+
+/// The domain a skill engram belongs to, `None` for any other skill.
+fn engram_domain(skill: &ServedSkill) -> Option<&str> {
+    match &skill.origin {
+        SkillOrigin::Engram { domain, .. } => Some(domain),
+        _ => None,
+    }
+}
+
+/// One domain's skill engrams: the domain, then each skill's name with its
+/// files.
+type DomainEngramFiles = (String, Vec<(String, Vec<ArtifactFile>)>);
+
+/// The skill engrams of `listing` with their files, grouped by domain in the
+/// order the domains first appear.
+fn engram_files_by_domain(listing: &[ServedSkill]) -> Vec<DomainEngramFiles> {
+    let mut out: Vec<DomainEngramFiles> = Vec::new();
+    for skill in listing {
+        let Some(domain) = engram_domain(skill) else {
+            continue;
+        };
+        let files = skill_engram_files(skill);
+        if files.is_empty() {
+            continue;
+        }
+        let at = match out.iter().position(|(d, _)| d == domain) {
+            Some(at) => at,
+            None => {
+                out.push((domain.to_string(), Vec::new()));
+                out.len() - 1
+            }
+        };
+        out[at].1.push((skill.name.clone(), files));
+    }
+    out
+}
+
+/// The receipt's form of a listing ([`ProvisionReceipt::engram_skills`]):
+/// domain to each file's key and digest.
+fn engram_digests(listing: &[ServedSkill]) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (domain, skills) in engram_files_by_domain(listing) {
+        let files = out.entry(domain).or_default();
+        for (_, skill_files) in skills {
+            for file in skill_files {
+                files.insert(stamp_key(&file), file.sha256);
+            }
+        }
+    }
+    out
+}
+
+/// Whether the receipt row `key` of `row` is a skill engram's copy: its key
+/// is listed under its own domain in [`ProvisionReceipt::engram_skills`].
+fn is_engram_row(
+    engram_skills: &BTreeMap<String, BTreeMap<String, String>>,
+    key: &str,
+    row: &InstalledFile,
+) -> bool {
+    engram_skills
+        .get(&row.domain)
+        .is_some_and(|files| files.contains_key(key))
+}
+
+/// Join each domain's selected folder artifacts with its skill engrams, in
+/// `global`'s declaration order (the collision order [`desired_set`] keeps),
+/// then the domains `global` does not name, in listing order. A virtual
+/// domain gets an entry of its own. A skill engram wins a name it shares
+/// with a folder skill of its own domain, with one notice naming the folder
+/// skill (the rule the daemon serves by).
+fn with_engram_files(
+    global: &GlobalConfig,
+    selected: Vec<DomainArtifacts>,
+    listing: &[ServedSkill],
+    notices: &mut Vec<String>,
+    seen: &mut HashSet<String>,
+) -> Vec<DomainArtifacts> {
+    let mut engrams = engram_files_by_domain(listing);
+    let mut folders = selected;
+    let mut out = Vec::new();
+    let mut join = |domain: &str,
+                    folder: Option<DomainArtifacts>,
+                    skills: Vec<(String, Vec<ArtifactFile>)>| {
+        let mut artifacts = folder.unwrap_or_else(|| DomainArtifacts {
+            domain: domain.to_string(),
+            files: Vec::new(),
+            mcps: Vec::new(),
+        });
+        for (name, files) in skills {
+            let key = skill_key(&name);
+            let before = artifacts.files.len();
+            artifacts.files.retain(|f| artifact_key(f) != key);
+            if artifacts.files.len() != before {
+                push_notice(
+                    notices,
+                    seen,
+                    format!(
+                        "the `{domain}` domain has a skill engram and a folder skill both named `{name}`, so the skill engram is copied and the folder skill is not."
+                    ),
+                );
+            }
+            artifacts.files.extend(files);
+        }
+        out.push(artifacts);
+    };
+    for name in global.domains.keys() {
+        let folder = folders
+            .iter()
+            .position(|a| &a.domain == name)
+            .map(|at| folders.remove(at));
+        let skills = engrams
+            .iter()
+            .position(|(d, _)| d == name)
+            .map(|at| engrams.remove(at).1);
+        if folder.is_none() && skills.is_none() {
+            continue;
+        }
+        join(name, folder, skills.unwrap_or_default());
+    }
+    for folder in folders {
+        let domain = folder.domain.clone();
+        join(&domain, Some(folder), Vec::new());
+    }
+    for (domain, skills) in engrams {
+        join(&domain, None, skills);
+    }
+    out
+}
+
+/// The harnesses that write their own skills folder: in `writers` and not
+/// covered by another writer ([`skills_owner`]).
+fn skill_folder_owners(writers: &[HarnessKind]) -> Vec<HarnessKind> {
+    writers
+        .iter()
+        .copied()
+        .filter(|&h| skills_owner(h, writers).is_none())
+        .collect()
+}
+
+/// Take every skill engram row out of the receipt, for an apply that knows
+/// no listing: harness id to its rows. A harness in `skills_over_mcp` keeps
+/// its rows in place, so they retire like its other skill files (a retire
+/// needs no bytes).
+fn take_engram_rows(
+    receipt: &mut ProvisionReceipt,
+    skills_over_mcp: &[HarnessKind],
+) -> BTreeMap<String, BTreeMap<String, InstalledFile>> {
+    let mut taken = BTreeMap::new();
+    for (id, state) in receipt.harnesses.iter_mut() {
+        if HarnessKind::from_id(id).is_some_and(|h| skills_over_mcp.contains(&h)) {
+            continue;
+        }
+        let keys: Vec<String> = state
+            .files
+            .iter()
+            .filter(|(k, row)| is_engram_row(&receipt.engram_skills, k, row))
+            .map(|(k, _)| k.clone())
+            .collect();
+        if keys.is_empty() {
+            continue;
+        }
+        let rows: BTreeMap<String, InstalledFile> = keys
+            .into_iter()
+            .filter_map(|k| state.files.remove(&k).map(|row| (k, row)))
+            .collect();
+        taken.insert(id.clone(), rows);
+    }
+    taken
+}
+
+/// The artifact key of the skill `name`: `skills/<name>`.
+fn skill_key(name: &str) -> String {
+    [ArtifactType::Skills.id(), "/", name].concat()
+}
+
+/// The receipt key prefix of every file of the skill `name`:
+/// `skills/<name>/`.
+fn skill_dir_prefix(name: &str) -> String {
+    [ArtifactType::Skills.id(), "/", name, "/"].concat()
+}
+
+/// The skill folders (`skills/<name>/`) `rows` hold.
+fn skill_dirs(rows: &BTreeMap<String, InstalledFile>) -> BTreeSet<String> {
+    rows.keys()
+        .filter_map(|k| {
+            let rest = k.strip_prefix("skills/")?;
+            let (name, _) = rest.split_once('/')?;
+            Some(skill_dir_prefix(name))
+        })
+        .collect()
+}
+
+/// `desired` without the files of the skill folders `kept` holds, so a kept
+/// skill engram copy is not overwritten by a folder skill of the same name.
+fn without_skill_dirs(mut desired: DesiredSet, kept: &BTreeSet<String>) -> DesiredSet {
+    if !kept.is_empty() {
+        desired
+            .files
+            .retain(|k, _| !kept.iter().any(|dir| k.starts_with(dir.as_str())));
+    }
+    desired
+}
+
+/// The digest of every skill engram file whose owner already holds it: for
+/// each skill of `listing`, record its files when each one was fetched, or
+/// when every skill folder owner in `owners` has a row for it with that
+/// digest from that domain. A skill with a file left unwritten for want of
+/// its bytes is left out, so the next session start sees a change and asks
+/// for the bytes.
+fn settled_engram_digests(
+    listing: &[ServedSkill],
+    receipt: &ProvisionReceipt,
+    owners: &[HarnessKind],
+) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    for (domain, skills) in engram_files_by_domain(listing) {
+        for (_, files) in skills {
+            let settled = files.iter().all(|file| {
+                file.generated.is_some()
+                    || owners.iter().all(|h| {
+                        receipt
+                            .harnesses
+                            .get(h.id())
+                            .and_then(|st| st.files.get(&stamp_key(file)))
+                            .is_some_and(|row| row.domain == domain && row.sha256 == file.sha256)
+                    })
+            });
+            if settled {
+                let entry = out.entry(domain.clone()).or_default();
+                for file in files {
+                    entry.insert(stamp_key(&file), file.sha256);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The skill engrams of `listing` (a digest-only listing) whose bytes the
+/// next [`apply`] needs, as `(domain, name)` pairs: a skill whose digests
+/// differ from what the receipt at `receipt_path` recorded, or that a skill
+/// folder owner among `harnesses` (without `skills_over_mcp`) does not hold
+/// at those digests, or whose copy is missing on disk (one stat per file, no
+/// file read). An unreadable receipt asks for every skill. A copy someone
+/// edited is not found here (that would mean reading it); it is kept until
+/// the skill changes.
+pub fn engram_skills_to_fetch(
+    receipt_path: &Path,
+    harnesses: &[HarnessKind],
+    skills_over_mcp: &[HarnessKind],
+    listing: &[ServedSkill],
+) -> Vec<(String, String)> {
+    let mut receipt = load(receipt_path).unwrap_or_default();
+    let writers = skill_writers(harnesses, skills_over_mcp);
+    hand_over_skills(&mut receipt, &writers);
+    let owners = skill_folder_owners(&writers);
+    let mut out = Vec::new();
+    for (domain, skills) in engram_files_by_domain(listing) {
+        let recorded = receipt.engram_skills.get(&domain);
+        for (name, files) in skills {
+            let prefix = skill_dir_prefix(&name);
+            let recorded_count = recorded.map_or(0, |r| {
+                r.keys().filter(|k| k.starts_with(prefix.as_str())).count()
+            });
+            let wanted = recorded_count != files.len()
+                || files.iter().any(|file| {
+                    let key = stamp_key(file);
+                    recorded.and_then(|r| r.get(&key)) != Some(&file.sha256)
+                        || owners.iter().any(|&h| {
+                            let held = receipt
+                                .harnesses
+                                .get(h.id())
+                                .and_then(|st| st.files.get(&key))
+                                .is_some_and(|row| {
+                                    row.domain == domain && row.sha256 == file.sha256
+                                });
+                            let on_disk = skills_folder(h)
+                                .is_some_and(|base| join_rel(&base, &file.rel).is_file());
+                            !held || !on_disk
+                        })
+                });
+            if wanted {
+                out.push((domain.clone(), name));
+            }
+        }
+    }
+    out
+}
+
 // --- shared manifest and artifact helpers ---------------------------------
 
 /// Parse `entry`'s `MANIFEST.md` into a [`Manifest`], or `None` when the
@@ -1060,8 +1376,9 @@ pub struct ApplyReport {
 /// is retired like a denied domain's: deleted when clean, kept as a `.bak`
 /// when edited, an MCP deregistered. An artifact the author made optional
 /// since the last apply raises one notice when that takes it out (see
-/// [`DomainSources::optional`]). A virtual domain can never ship artifacts (its MANIFEST lives
-/// in the database, unreadable from here), so an opted-in virtual domain
+/// [`DomainSources::optional`]). A virtual domain ships no folder artifacts
+/// (its MANIFEST lives in the database, unreadable from here), only skill
+/// engrams (`engram_skills` below), so an opted-in virtual domain with none
 /// produces one notice and contributes nothing to any harness. When
 /// `harnesses` is empty and at least one domain is opted in, `apply` stops
 /// after that notice (plus a suggestion to install a harness first) and
@@ -1101,11 +1418,22 @@ pub struct ApplyReport {
 /// start tries again; a harness it covered (Cursor under Claude Code) is a
 /// writer already and writes its own copy in the same run, so it sees each
 /// skill twice until the retry succeeds.
+///
+/// `engram_skills` are the skill engrams to copy next to the folder skills.
+/// [`EngramSkills::Known`] joins each one to its domain's artifacts (a
+/// virtual domain included) and reconciles them like any skill: a skill that
+/// left the listing is retired, a skill engram wins a name it shares with a
+/// folder skill of its domain. A file listed by its digest alone is never
+/// written ([`DesiredPayload::Unfetched`]). With [`EngramSkills::Unknown`]
+/// every recorded skill engram copy of a harness that reads skills from disk
+/// stays exactly as it is, rows included, and when there is one the report
+/// says so ([`ENGRAM_SKILLS_UNKNOWN_NOTICE`]).
 pub fn apply(
     global: &GlobalConfig,
     receipt_path: &Path,
     harnesses: &[HarnessKind],
     skills_over_mcp: &[HarnessKind],
+    engram_skills: &EngramSkills,
     mcp: &mut dyn McpRunner,
     env_domains: &HashSet<&str>,
 ) -> anyhow::Result<ApplyReport> {
@@ -1129,6 +1457,10 @@ pub fn apply(
 
     let writers = skill_writers(harnesses, skills_over_mcp);
     hand_over_skills(&mut receipt, &writers);
+    let listing: &[ServedSkill] = match engram_skills {
+        EngramSkills::Known(listing) => listing,
+        EngramSkills::Unknown => &[],
+    };
 
     let mut any_opted_in = false;
     // Each included domain's whole scan with its decision: the stamps, the
@@ -1141,6 +1473,16 @@ pub fn apply(
         };
         any_opted_in = true;
         if entry.is_virtual() {
+            // Its skill engrams are all it can provision.
+            let ships_engrams = match engram_skills {
+                EngramSkills::Known(listing) => listing
+                    .iter()
+                    .any(|s| engram_domain(s) == Some(name.as_str())),
+                EngramSkills::Unknown => receipt.engram_skills.contains_key(name),
+            };
+            if ships_engrams {
+                continue;
+            }
             push_notice(
                 &mut notices,
                 &mut seen,
@@ -1161,6 +1503,7 @@ pub fn apply(
         .iter()
         .map(|(artifacts, decision)| filter_artifacts(artifacts, decision))
         .collect();
+    let selected = with_engram_files(global, selected, listing, &mut notices, &mut seen);
 
     // Display order only: the reconcile above and below keeps the config's
     // declaration order for its collision precedence.
@@ -1190,9 +1533,27 @@ pub fn apply(
         }
     }
 
+    // Without a listing, every skill engram copy stays as it is: its rows
+    // leave the receipt for the reconcile and come back after it.
+    let kept = match engram_skills {
+        EngramSkills::Known(_) => BTreeMap::new(),
+        EngramSkills::Unknown => take_engram_rows(&mut receipt, skills_over_mcp),
+    };
+    if !kept.is_empty() {
+        push_notice(
+            &mut notices,
+            &mut seen,
+            ENGRAM_SKILLS_UNKNOWN_NOTICE.to_string(),
+        );
+    }
+
     let mut harness_results = Vec::new();
     for &harness in harnesses {
         let (desired, ds_notices) = desired_set(harness, &selected);
+        let desired = match kept.get(harness.id()) {
+            Some(rows) => without_skill_dirs(desired, &skill_dirs(rows)),
+            None => desired,
+        };
         for notice in ds_notices {
             push_notice(&mut notices, &mut seen, notice);
         }
@@ -1256,6 +1617,14 @@ pub fn apply(
             receipt.harnesses.remove(stranded.harness.id());
         }
         harness_results.push((stranded.harness, actions));
+    }
+
+    for (id, rows) in kept {
+        receipt.harnesses.entry(id).or_default().files.extend(rows);
+    }
+    if let EngramSkills::Known(listing) = engram_skills {
+        receipt.engram_skills =
+            settled_engram_digests(listing, &receipt, &skill_folder_owners(&writers));
     }
 
     // Every scanned file is stamped, also those the decision leaves out: the
@@ -1443,9 +1812,10 @@ pub struct StatusReport {
     /// Undecided domains that declare a `Provisioning` section and ship at
     /// least one artifact, awaiting a decision.
     pub pending: Vec<PendingDomain>,
-    /// Virtual domains that carry a decision (`provision` is not absent) - a
-    /// decision a virtual domain can never act on, since it has nothing to
-    /// provision.
+    /// Virtual domains that carry a decision (`provision` is not absent). A
+    /// virtual domain has no folder to provision, so only its skill engrams
+    /// follow the decision (served over MCP, copied by [`apply`] through a
+    /// running daemon).
     pub virtual_with_decision: Vec<String>,
 }
 
@@ -1459,12 +1829,15 @@ pub struct StatusReport {
 /// documents: every env-defined domain name, so none of them ever appears in
 /// `StatusReport::pending`. Pass an empty set from a caller with no overlay
 /// to apply. `skills_over_mcp` is [`apply`]'s: a harness in it is counted
-/// against its desired set without skills.
+/// against its desired set without skills. `engram_skills` is [`apply`]'s
+/// too: a known listing joins the desired sets, and without one every
+/// recorded skill engram copy counts as current (an apply would keep it).
 pub fn status(
     global: &GlobalConfig,
     receipt_path: &Path,
     harnesses: &[HarnessKind],
     skills_over_mcp: &[HarnessKind],
+    engram_skills: &EngramSkills,
     env_domains: &HashSet<&str>,
 ) -> anyhow::Result<StatusReport> {
     let mut receipt = load(receipt_path).unwrap_or_default();
@@ -1538,6 +1911,17 @@ pub fn status(
         }
     }
 
+    let opted_artifacts = match engram_skills {
+        EngramSkills::Known(listing) => with_engram_files(
+            global,
+            opted_artifacts,
+            listing,
+            &mut Vec::new(),
+            &mut HashSet::new(),
+        ),
+        EngramSkills::Unknown => opted_artifacts,
+    };
+
     let mut harness_statuses = Vec::new();
     for &harness in harnesses {
         let over_mcp = skills_over_mcp.contains(&harness);
@@ -1559,11 +1943,32 @@ pub fn status(
         let state = receipt.harnesses.get(harness.id()).unwrap_or(&empty);
         let (edited, missing) = count_edited_and_missing(harness, state)?;
         let (desired, _notices) = desired_set(harness, &opted_artifacts);
-        let desired = if over_mcp {
+        let mut desired = if over_mcp {
             without_skills(desired)
         } else {
             desired
         };
+        // What an apply without a listing does: keep each skill engram copy.
+        if *engram_skills == EngramSkills::Unknown && !over_mcp {
+            let kept: BTreeMap<String, InstalledFile> = state
+                .files
+                .iter()
+                .filter(|(k, row)| is_engram_row(&receipt.engram_skills, k, row))
+                .map(|(k, row)| (k.clone(), row.clone()))
+                .collect();
+            desired = without_skill_dirs(desired, &skill_dirs(&kept));
+            for (key, row) in kept {
+                desired.files.insert(
+                    key,
+                    DesiredFile {
+                        domain: row.domain,
+                        payload: DesiredPayload::Unfetched,
+                        sha256: row.sha256,
+                        executable: false,
+                    },
+                );
+            }
+        }
         let (drift, orphaned) = count_drift_and_orphaned(state, &desired);
         harness_statuses.push(HarnessStatus {
             harness,
@@ -1745,19 +2150,26 @@ fn stale_and_malformed(
 /// `skills_over_mcp` is [`apply`]'s: this session's delivery. A harness whose
 /// delivery differs from the one the receipt recorded runs a reconcile even
 /// when no source moved.
+///
+/// `engram_skills` is [`apply`]'s as well. A known listing whose digests
+/// differ from the ones the receipt recorded runs a reconcile; an unknown one
+/// never starts one on its own, and an apply that runs for another reason
+/// keeps every skill engram copy as it is.
 pub fn session_notices(
     global: &GlobalConfig,
     receipt_path: &Path,
     harnesses: &[HarnessKind],
     skills_over_mcp: &[HarnessKind],
+    engram_skills: &EngramSkills,
     env_domains: &HashSet<&str>,
 ) -> Vec<String> {
     // The pending block needs neither the receipt nor any hashing (read_dir
     // counts only), so it is built first and always appended last.
     let pending_lines = render_pending(&session_pending(global, env_domains));
 
-    // Opted-in file domains, in config order. A virtual domain can never ship
-    // artifacts, so it is never part of the reconcile set - apply skips it too.
+    // Opted-in file domains, in config order. A virtual domain ships no
+    // folder artifacts, so it is never walked here; its skill engrams come
+    // with `engram_skills`.
     let opted: Vec<(&String, &DomainEntry, &Provision)> = global
         .domains
         .iter()
@@ -1767,7 +2179,14 @@ pub fn session_notices(
             Some((name, e, decision))
         })
         .collect();
-    if opted.is_empty() {
+    // Skill engrams can be copied with no file domain opted in (a virtual
+    // domain's), and the last of them can leave the listing.
+    let engrams_in_play = || match engram_skills {
+        EngramSkills::Known(listing) if !listing.is_empty() => true,
+        EngramSkills::Known(_) => load(receipt_path).is_ok_and(|r| !r.engram_skills.is_empty()),
+        EngramSkills::Unknown => false,
+    };
+    if opted.is_empty() && !engrams_in_play() {
         return pending_lines; // nothing opted in: only the pending block, if any
     }
 
@@ -1802,13 +2221,18 @@ pub fn session_notices(
         mcp_artifacts.push(filter_artifacts(&arts, decision));
     }
 
+    let digests = match engram_skills {
+        EngramSkills::Known(listing) => Some(engram_digests(listing)),
+        EngramSkills::Unknown => None,
+    };
     let work = matches!(
         prefilter(
             Some(&receipt),
             &walked,
             &fingerprints,
             harnesses,
-            skills_over_mcp
+            skills_over_mcp,
+            digests.as_ref(),
         ),
         SessionWork::Work
     ) || mcp_drift(&mcp_artifacts, &receipt, harnesses);
@@ -1823,6 +2247,7 @@ pub fn session_notices(
         receipt_path,
         harnesses,
         skills_over_mcp,
+        engram_skills,
         &mut DeferringMcpRunner,
         env_domains,
     ) {
@@ -1894,7 +2319,9 @@ enum SessionWork {
 /// one stamped at the last apply (a hand-edited pick; a receipt without a
 /// fingerprint matches plain `true`), or a harness whose recorded
 /// [`HarnessState::skills_over_mcp`] differs from this session's
-/// `skills_over_mcp` (its skill files must go or come back). MCP drift is
+/// `skills_over_mcp` (its skill files must go or come back), or a skill
+/// engram listing (`engram_digests`, `None` when no daemon answered) whose
+/// digests differ from [`ProvisionReceipt::engram_skills`]. MCP drift is
 /// judged separately by [`mcp_drift`], since MCP configs carry no source
 /// stamp.
 fn prefilter(
@@ -1903,10 +2330,15 @@ fn prefilter(
     fingerprints: &BTreeMap<String, Option<String>>,
     harnesses: &[HarnessKind],
     skills_over_mcp: &[HarnessKind],
+    engram_digests: Option<&BTreeMap<String, BTreeMap<String, String>>>,
 ) -> SessionWork {
     let Some(receipt) = receipt else {
         return SessionWork::Advisory;
     };
+
+    if engram_digests.is_some_and(|digests| *digests != receipt.engram_skills) {
+        return SessionWork::Work;
+    }
 
     // The decision set (opted-in file domains = the keys of `walked`) must be
     // exactly the domains the receipt last stamped, both ways.
@@ -2960,7 +3392,8 @@ mod tests {
                 &steady_walk(),
                 &picks,
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Work,
             "a hand-edited pick differs from the stamped plain true"
@@ -2974,7 +3407,8 @@ mod tests {
                 &steady_walk(),
                 &picks,
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::NoWork,
             "the stamped pick matches"
@@ -2985,7 +3419,8 @@ mod tests {
                 &steady_walk(),
                 &no_picks(),
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Work,
             "going back to plain true is a change too"
@@ -3001,6 +3436,8 @@ mod tests {
             source: PathBuf::from(rel),
             sha256: String::new(),
             optional,
+            generated: None,
+            executable: false,
         }
     }
 
@@ -3124,7 +3561,8 @@ mod tests {
                 &steady_walk(),
                 &no_picks(),
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::NoWork
         );
@@ -3144,7 +3582,8 @@ mod tests {
                 &walk,
                 &no_picks(),
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Work
         );
@@ -3164,7 +3603,8 @@ mod tests {
                 &walk,
                 &no_picks(),
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Work
         );
@@ -3180,7 +3620,8 @@ mod tests {
                 &walk,
                 &no_picks(),
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Work
         );
@@ -3200,7 +3641,8 @@ mod tests {
                 &steady_walk(),
                 &no_picks(),
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Work
         );
@@ -3222,7 +3664,8 @@ mod tests {
                 &walk,
                 &no_picks(),
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Work
         );
@@ -3238,7 +3681,8 @@ mod tests {
                 &steady_walk(),
                 &no_picks(),
                 &[HarnessKind::ClaudeCode, HarnessKind::Codex],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Work
         );
@@ -3273,7 +3717,8 @@ mod tests {
                 &steady_walk(),
                 &no_picks(),
                 &[HarnessKind::Cursor],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Work
         );
@@ -3284,7 +3729,8 @@ mod tests {
                 &steady_walk(),
                 &no_picks(),
                 &[HarnessKind::Codex],
-                &[]
+                &[],
+                None
             ),
             SessionWork::NoWork
         );
@@ -3300,7 +3746,8 @@ mod tests {
                 &steady_walk(),
                 &no_picks(),
                 &claude,
-                &claude
+                &claude,
+                None
             ),
             SessionWork::Work
         );
@@ -3317,7 +3764,8 @@ mod tests {
                 &steady_walk(),
                 &no_picks(),
                 &claude,
-                &claude
+                &claude,
+                None
             ),
             SessionWork::NoWork
         );
@@ -3332,12 +3780,26 @@ mod tests {
             },
         );
         assert_eq!(
-            prefilter(Some(&left), &steady_walk(), &no_picks(), &claude, &claude),
+            prefilter(
+                Some(&left),
+                &steady_walk(),
+                &no_picks(),
+                &claude,
+                &claude,
+                None
+            ),
             SessionWork::Work
         );
         // Back to files: the skill files return.
         assert_eq!(
-            prefilter(Some(&receipt), &steady_walk(), &no_picks(), &claude, &[]),
+            prefilter(
+                Some(&receipt),
+                &steady_walk(),
+                &no_picks(),
+                &claude,
+                &[],
+                None
+            ),
             SessionWork::Work
         );
     }
@@ -3350,7 +3812,8 @@ mod tests {
                 &steady_walk(),
                 &no_picks(),
                 &[HarnessKind::ClaudeCode],
-                &[]
+                &[],
+                None
             ),
             SessionWork::Advisory
         );
@@ -3521,6 +3984,7 @@ mod tests {
             &receipts.path().join("receipt.json"),
             &[],
             &[],
+            &EngramSkills::Unknown,
             &HashSet::new(),
         )
         .unwrap();
@@ -3576,6 +4040,7 @@ mod tests {
             &dir.path().join("receipt.json"),
             &[],
             &[],
+            &EngramSkills::Unknown,
             &mut DeferringMcpRunner,
             &HashSet::new(),
         )
@@ -3621,6 +4086,7 @@ mod tests {
             &receipt_path,
             &[HarnessKind::ClaudeCode],
             &[],
+            &EngramSkills::Unknown,
             &HashSet::new(),
         )
         .unwrap();
@@ -3683,6 +4149,7 @@ mod tests {
             &receipts.path().join("receipt.json"),
             &[],
             &[],
+            &EngramSkills::Unknown,
             &HashSet::new(),
         )
         .unwrap()

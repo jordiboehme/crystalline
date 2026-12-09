@@ -3143,6 +3143,9 @@ pub async fn provision(
     let skills_over_mcp = crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
     let receipt_path = crystalline_core::provision::receipt_path()
         .map_err(|e| anyhow::anyhow!("could not resolve the provisioning receipt path: {e}"))?;
+    // No daemon answers here (or `--config` named another file), and skill
+    // engrams live in the index, which this path does not open: every skill
+    // engram copy stays as it is (`EngramSkills::Unknown`).
     // Named so the pending block never nags about a domain whose decision can
     // never be recorded - see `crystalline_core::provision::apply`'s doc
     // comment.
@@ -3159,6 +3162,7 @@ pub async fn provision(
                 &receipt_path,
                 &harnesses,
                 &skills_over_mcp,
+                &crystalline_core::provision::EngramSkills::Unknown,
                 &env_domains,
             )?;
             // No index is read here, so a taken skill engram must not read
@@ -3209,6 +3213,7 @@ pub async fn provision(
                 &receipt_path,
                 &harnesses,
                 &skills_over_mcp,
+                &crystalline_core::provision::EngramSkills::Unknown,
                 &mut mcp,
                 &env_domains,
             )?;
@@ -3231,6 +3236,7 @@ pub async fn provision(
                 &receipt_path,
                 &harnesses,
                 &skills_over_mcp,
+                &crystalline_core::provision::EngramSkills::Unknown,
                 &mut mcp,
                 &env_domains,
             )?;
@@ -3622,6 +3628,31 @@ pub async fn skill_sightings(
     let asked = ctl_if_running_passive(serde_json::json!({ "v": 1, "cmd": "skill_sightings" }));
     let data = tokio::time::timeout(wait, asked).await.ok()?.ok()??;
     serde_json::from_value(data.get("sightings")?.clone()).ok()
+}
+
+/// The machine's skill engrams from a daemon that is already running
+/// ([`ctl_if_running_passive`]: no takeover, no spawn), for copying them as
+/// files: every file's digest, and its bytes only for the `(domain, name)`
+/// pairs `with_bytes` names. Waits at most `wait`. `None` when no daemon
+/// runs, the wait runs out or anything goes wrong; the caller then keeps
+/// every copy already there ([`crystalline_core::provision::EngramSkills::Unknown`]).
+pub async fn served_skills(
+    with_bytes: &[(String, String)],
+    wait: std::time::Duration,
+) -> Option<Vec<crystalline_core::served_skill::ServedSkill>> {
+    let pairs: Vec<[&str; 2]> = with_bytes
+        .iter()
+        .map(|(domain, name)| [domain.as_str(), name.as_str()])
+        .collect();
+    let asked = ctl_if_running_passive(
+        serde_json::json!({ "v": 1, "cmd": "served_skills", "with_bytes": pairs }),
+    );
+    let data = tokio::time::timeout(wait, asked).await.ok()?.ok()??;
+    data.get("skills")?
+        .as_array()?
+        .iter()
+        .map(crate::control::served_skill_from_json)
+        .collect()
 }
 
 /// Send a ctl command the way this process may: outside an app package this
