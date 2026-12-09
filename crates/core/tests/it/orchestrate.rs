@@ -1958,7 +1958,8 @@ fn without_a_daemon_existing_copies_stay() {
     assert!(
         notices
             .iter()
-            .any(|n| n == "Skill engrams were not updated. No Crystalline server was running."),
+            .any(|n| n
+                == "Skill engrams were not updated. They could not be read from a running Crystalline server."),
         "{notices:?}"
     );
     let state = provision::load(&receipt).unwrap();
@@ -2197,4 +2198,213 @@ fn a_digest_only_file_is_never_written_empty() {
         state.engram_skills.is_empty(),
         "an unwritten skill is not recorded as copied, so the fast path wakes again"
     );
+}
+
+/// A listing that carried a new digest without its bytes leaves the copy as
+/// it was, and the copy is still known as a skill engram's: an apply without
+/// a daemon keeps it, and the next start with a daemon asks for the bytes.
+#[test]
+fn a_copy_whose_new_bytes_did_not_arrive_stays_without_a_daemon() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let mut entry = DomainEntry::virtual_domain();
+    entry.provision = Some(crystalline_core::config::Provision::all());
+    let global = config_with("ledger", entry);
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let md_copy = home.path().join(".agents/skills/release-checks/SKILL.md");
+    let changed = RELEASE_MD.replace("Run the checks.", "Run every check.");
+    let v2 = || vec![release_checks("ledger", &changed, false)];
+
+    let previous = set_home(home.path());
+    apply_with(
+        &global,
+        &receipt,
+        &[Codex],
+        &[],
+        &known(vec![release_checks("ledger", RELEASE_MD, true)]),
+    );
+    apply_with(&global, &receipt, &[Codex], &[], &known(v2()));
+    let after_v2 = std::fs::read_to_string(&md_copy).ok();
+    let wanted = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &v2(), false);
+    let report = apply_with(
+        &global,
+        &receipt,
+        &[Codex],
+        &[],
+        &provision::EngramSkills::Unknown,
+    );
+    let after_unknown = std::fs::read_to_string(&md_copy).ok();
+    restore_home(previous);
+
+    assert_eq!(after_v2.as_deref(), Some(RELEASE_MD), "no bytes, no write");
+    assert_eq!(
+        wanted,
+        [("ledger".to_string(), "release-checks".to_string())],
+        "the next start asks for the bytes"
+    );
+    assert_eq!(after_unknown.as_deref(), Some(RELEASE_MD), "the copy stays");
+    assert!(
+        !report
+            .harnesses
+            .iter()
+            .flat_map(|(_, a)| a)
+            .any(|a| a.status == ActionStatus::Removed),
+        "{:?}",
+        report.harnesses
+    );
+    let state = provision::load(&receipt).unwrap();
+    assert!(
+        state.harnesses["codex"]
+            .files
+            .contains_key("skills/release-checks/SKILL.md")
+    );
+}
+
+/// Cursor holds skill engram copies and Claude Code arrives, which covers
+/// Cursor. Without a daemon Cursor keeps its copies, and that alone does not
+/// wake the fast path at every start.
+#[test]
+fn a_covered_harness_keeps_its_skill_engram_copies_quietly_without_a_daemon() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skills_only_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+
+    let previous = set_home(home.path());
+    apply_with(
+        &global,
+        &receipt,
+        &[Cursor],
+        &[],
+        &known(vec![release_checks("harbor", RELEASE_MD, true)]),
+    );
+    let session = || {
+        provision::session_notices(
+            &global,
+            &receipt,
+            &[ClaudeCode, Cursor],
+            &[],
+            &provision::EngramSkills::Unknown,
+            &no_env(),
+        )
+    };
+    let first = session();
+    let second = session();
+    restore_home(previous);
+
+    assert!(!first.is_empty(), "Claude Code is new: {first:?}");
+    assert!(second.is_empty(), "nothing else to do: {second:?}");
+    let state = provision::load(&receipt).unwrap();
+    assert!(
+        state.harnesses["cursor"]
+            .files
+            .contains_key("skills/release-checks/SKILL.md"),
+        "Cursor keeps its copy"
+    );
+}
+
+/// A person's own file where a copy would go keeps the copy out. The next
+/// session start asks for no bytes: an explicit apply settles it and says so.
+#[test]
+fn a_foreign_file_in_the_way_asks_for_no_bytes_at_the_next_start() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skills_only_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let own = home.path().join(".agents/skills/release-checks/SKILL.md");
+    std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+    std::fs::write(&own, "my own\n").unwrap();
+    let digests = || vec![release_checks("harbor", RELEASE_MD, false)];
+
+    let previous = set_home(home.path());
+    apply_with(
+        &global,
+        &receipt,
+        &[Codex],
+        &[],
+        &known(vec![release_checks("harbor", RELEASE_MD, true)]),
+    );
+    let at_start = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests(), false);
+    let notices = provision::session_notices(
+        &global,
+        &receipt,
+        &[Codex],
+        &[],
+        &known(digests()),
+        &no_env(),
+    );
+    let explicit = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests(), true);
+    let mine = std::fs::read_to_string(&own).unwrap();
+    restore_home(previous);
+
+    assert!(at_start.is_empty(), "no bytes round trip: {at_start:?}");
+    assert!(notices.is_empty(), "no work: {notices:?}");
+    assert_eq!(explicit.len(), 1, "an explicit apply looks again");
+    assert_eq!(mine, "my own\n");
+}
+
+/// A copy that already holds the right bytes but lost its executable bit
+/// gets it back without a rewrite.
+#[test]
+fn an_unchanged_copy_gets_its_executable_bit() {
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skills_only_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let script = home
+        .path()
+        .join(".agents/skills/release-checks/scripts/check.sh");
+
+    let previous = set_home(home.path());
+    let listing = || known(vec![release_checks("harbor", RELEASE_MD, true)]);
+    apply_with(&global, &receipt, &[Codex], &[], &listing());
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+    apply_with(&global, &receipt, &[Codex], &[], &listing());
+    let after = mode(&script);
+    restore_home(previous);
+
+    assert_eq!(after, 0o755);
+}
+
+/// A session start asks the daemon for skill engrams only when a harness
+/// writes skill files and a domain decided to provision, or copies are
+/// recorded that a listing may have to retire.
+#[test]
+fn skill_engrams_are_asked_for_only_when_a_copy_could_change() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skills_only_domain();
+    let mut undecided = global.clone();
+    for entry in undecided.domains.values_mut() {
+        entry.provision = None;
+    }
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+
+    let previous = set_home(home.path());
+    let wants = |g: &GlobalConfig, h: &[HarnessKind], mcp: &[HarnessKind]| {
+        provision::wants_engram_skills(g, &receipt, h, mcp)
+    };
+    let over_mcp_only = wants(&global, &[ClaudeCode], &[ClaudeCode]);
+    let no_decision = wants(&undecided, &[Codex], &[]);
+    let decided = wants(&global, &[Codex], &[]);
+    apply_with(
+        &global,
+        &receipt,
+        &[Codex],
+        &[],
+        &known(vec![release_checks("harbor", RELEASE_MD, true)]),
+    );
+    let copies_recorded = wants(&undecided, &[Codex], &[]);
+    restore_home(previous);
+
+    assert!(!over_mcp_only, "no harness writes skill files");
+    assert!(!no_decision, "nothing decided, nothing copied");
+    assert!(decided);
+    assert!(copies_recorded, "recorded copies may have to retire");
 }

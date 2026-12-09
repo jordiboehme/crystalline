@@ -6656,9 +6656,18 @@ fn run_prompt(
             let skills_over_mcp =
                 crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
             // Skill engrams come from a daemon that is already running, under
-            // the same conditions as the new-skill notice below; otherwise
-            // every copy already there stays as it is.
-            let engram_skills = if known_harness && config_path.is_none() && db.is_none() {
+            // the same conditions as the new-skill notice below, and only when
+            // the answer could change a copy; otherwise every copy already
+            // there stays as it is.
+            let engram_skills = if known_harness
+                && config_path.is_none()
+                && db.is_none()
+                && crystalline_core::provision::wants_engram_skills(
+                    &global,
+                    &receipt,
+                    &harnesses,
+                    &skills_over_mcp,
+                ) {
                 session_engram_skills(&receipt, &harnesses, &skills_over_mcp)
             } else {
                 crystalline_core::provision::EngramSkills::Unknown

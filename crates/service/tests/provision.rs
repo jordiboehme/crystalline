@@ -3382,3 +3382,44 @@ async fn the_served_skills_command_carries_digests_and_bytes() {
     assert_eq!(skills, direct);
     sandbox.finish();
 }
+
+/// An apply through the MCP tool reconciles every domain's skill engrams,
+/// a hidden one's too, but the report names no file of a domain the caller
+/// may not see. `harbor`'s folder skill is the control.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_apply_report_lists_no_action_of_a_hidden_domain() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = harbor_and_notes_with_skill_engrams(&sandbox).await;
+    let auth = Arc::new(
+        AuthStore::open(&sandbox.work.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("keeper", "keeper", None, Role::Admin, "pw12345678")
+        .await
+        .unwrap();
+    auth.set_domain_visibility("notes", true, "keeper")
+        .await
+        .unwrap();
+    engine.set_domain_access(Arc::new(DomainAccess::new(auth)));
+    assert_eq!(
+        engine.hidden_domains(&Scope::Anonymous).await.unwrap(),
+        Some(std::collections::HashSet::from(["notes".to_string()])),
+    );
+
+    let theirs = engine
+        .provision(&ProvisionAction::Apply, &Scope::Anonymous)
+        .await
+        .unwrap();
+    let copied = sandbox.installed("skills/knot-tying/SKILL.md");
+    sandbox.finish();
+
+    assert!(copied, "the hidden domain's skill engram was copied");
+    let text = theirs.to_string();
+    assert!(text.contains("tide-tables"), "a real report: {text}");
+    assert!(
+        !text.contains("knot-tying"),
+        "no action of the hidden domain: {text}"
+    );
+}

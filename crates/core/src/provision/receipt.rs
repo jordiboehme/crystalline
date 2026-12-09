@@ -11,7 +11,7 @@
 //! reconcile run regenerates from empty, a read-only inspection skips
 //! quietly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -38,15 +38,23 @@ pub struct ProvisionReceipt {
     /// produces) to its installed state.
     #[serde(default)]
     pub harnesses: BTreeMap<String, HarnessState>,
-    /// The skill engrams the last apply that could ask a running daemon
-    /// copied: domain name to each file's key (`skills/<name>/<path>`) and
-    /// its lowercase hex sha256 as served. A harness row whose key is listed
-    /// under its own domain here is a skill engram's copy, which an apply
-    /// without a daemon keeps as it is. The session prefilter compares a
-    /// fresh listing with it. Not in `sources`: a skill engram has no file
-    /// to stamp, and a virtual domain has no folder to walk.
+    /// The skill engrams the last apply with a listing settled: domain name
+    /// to each file's key (`skills/<name>/<path>`) and its lowercase hex
+    /// sha256 as served. A skill is settled when its bytes came or every
+    /// copy already holds them; one whose new bytes did not come is left
+    /// out, so the session prefilter, which compares a fresh listing with
+    /// this, wakes and asks for them. Not in `sources`: a skill engram has
+    /// no file to stamp, and a virtual domain has no folder to walk.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub engram_skills: BTreeMap<String, BTreeMap<String, String>>,
+    /// Which keys are skill engram copies: domain name to the keys of every
+    /// skill engram file the last listing named, settled or not. A harness
+    /// row whose key is listed under its own domain here is a skill
+    /// engram's copy, which an apply without a daemon keeps as it is. Only
+    /// an apply with a listing changes it, so a copy stays marked until a
+    /// listing without it retires it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engram_copies: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Default for ProvisionReceipt {
@@ -56,6 +64,7 @@ impl Default for ProvisionReceipt {
             sources: BTreeMap::new(),
             harnesses: BTreeMap::new(),
             engram_skills: BTreeMap::new(),
+            engram_copies: BTreeMap::new(),
         }
     }
 }
@@ -100,6 +109,13 @@ impl ProvisionReceipt {
             for (key, sha) in engrams {
                 target.entry(key).or_insert(sha);
             }
+            moved = true;
+        }
+        if let Some(keys) = self.engram_copies.remove(old) {
+            self.engram_copies
+                .entry(new.to_string())
+                .or_default()
+                .extend(keys);
             moved = true;
         }
         for harness in self.harnesses.values_mut() {
@@ -480,7 +496,13 @@ mod tests {
             "eng".to_string(),
             BTreeMap::from([("skills/checks/SKILL.md".to_string(), "aa".to_string())]),
         );
+        receipt.engram_copies.insert(
+            "eng".to_string(),
+            BTreeSet::from(["skills/checks/SKILL.md".to_string()]),
+        );
         assert!(receipt.rename_domain("eng", "platform"));
+        assert!(!receipt.engram_copies.contains_key("eng"));
+        assert!(receipt.engram_copies["platform"].contains("skills/checks/SKILL.md"));
         assert!(!receipt.engram_skills.contains_key("eng"));
         assert_eq!(
             receipt.engram_skills["platform"]["skills/checks/SKILL.md"],

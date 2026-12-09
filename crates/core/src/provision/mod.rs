@@ -687,10 +687,11 @@ pub enum EngramSkills {
     Unknown,
 }
 
-/// The notice an apply raises when it kept skill engram copies because no
-/// daemon answered.
+/// The notice an apply raises when it kept skill engram copies because it
+/// had no listing: no daemon answered in time, the daemon was skipped on
+/// purpose, or its listing failed.
 pub const ENGRAM_SKILLS_UNKNOWN_NOTICE: &str =
-    "Skill engrams were not updated. No Crystalline server was running.";
+    "Skill engrams were not updated. They could not be read from a running Crystalline server.";
 
 /// The domain a skill engram belongs to, `None` for any other skill.
 fn engram_domain(skill: &ServedSkill) -> Option<&str> {
@@ -744,15 +745,24 @@ fn engram_digests(listing: &[ServedSkill]) -> BTreeMap<String, BTreeMap<String, 
 }
 
 /// Whether the receipt row `key` of `row` is a skill engram's copy: its key
-/// is listed under its own domain in [`ProvisionReceipt::engram_skills`].
+/// is listed under its own domain in [`ProvisionReceipt::engram_copies`].
 fn is_engram_row(
-    engram_skills: &BTreeMap<String, BTreeMap<String, String>>,
+    engram_copies: &BTreeMap<String, BTreeSet<String>>,
     key: &str,
     row: &InstalledFile,
 ) -> bool {
-    engram_skills
+    engram_copies
         .get(&row.domain)
-        .is_some_and(|files| files.contains_key(key))
+        .is_some_and(|keys| keys.contains(key))
+}
+
+/// The keys of every skill engram file `listing` names, by domain
+/// ([`ProvisionReceipt::engram_copies`]).
+fn engram_copy_keys(listing: &[ServedSkill]) -> BTreeMap<String, BTreeSet<String>> {
+    engram_digests(listing)
+        .into_iter()
+        .map(|(domain, files)| (domain, files.into_keys().collect()))
+        .collect()
 }
 
 /// Join each domain's selected folder artifacts with its skill engrams, in
@@ -832,8 +842,9 @@ fn skill_folder_owners(writers: &[HarnessKind]) -> Vec<HarnessKind> {
 
 /// Take every skill engram row out of the receipt, for an apply that knows
 /// no listing: harness id to its rows. A harness in `skills_over_mcp` keeps
-/// its rows in place, so they retire like its other skill files (a retire
-/// needs no bytes).
+/// its rows in place, so they retire like its other skill files even
+/// without a listing: a retire needs no bytes, and a harness that reads
+/// skills over MCP keeps no skill files.
 fn take_engram_rows(
     receipt: &mut ProvisionReceipt,
     skills_over_mcp: &[HarnessKind],
@@ -846,7 +857,7 @@ fn take_engram_rows(
         let keys: Vec<String> = state
             .files
             .iter()
-            .filter(|(k, row)| is_engram_row(&receipt.engram_skills, k, row))
+            .filter(|(k, row)| is_engram_row(&receipt.engram_copies, k, row))
             .map(|(k, _)| k.clone())
             .collect();
         if keys.is_empty() {
@@ -931,17 +942,19 @@ fn settled_engram_digests(
 
 /// The skill engrams of `listing` (a digest-only listing) whose bytes the
 /// next [`apply`] needs, as `(domain, name)` pairs: a skill whose digests
-/// differ from what the receipt at `receipt_path` recorded, or that a skill
-/// folder owner among `harnesses` (without `skills_over_mcp`) does not hold
-/// at those digests, and with `stat_copies` also one whose copy is missing
-/// on disk (one stat per file, no file read). An unreadable receipt asks for
-/// every skill. A copy someone edited is not found here (that would mean
-/// reading it); it is kept until the skill changes.
+/// differ from what the receipt at `receipt_path` recorded as settled, and
+/// with `stat_copies` also one that a skill folder owner among `harnesses`
+/// (without `skills_over_mcp`) does not hold at those digests or whose copy
+/// is missing on disk (one stat per file, no file read). An unreadable
+/// receipt asks for every skill. A copy someone edited is not found here
+/// (that would mean reading it); it is kept until the skill changes.
 ///
-/// A session start passes `stat_copies: false`: its fast path never looks
-/// at the copies on disk (as for folder skills), so bytes for a deleted copy
-/// would be fetched at every start and never used. An explicit apply passes
-/// `true` and writes a deleted copy again.
+/// A session start passes `stat_copies: false` and asks only for what its
+/// prefilter also sees, a digest difference: a copy a person's own file
+/// keeps out, one whose write failed, or one that was deleted would
+/// otherwise fetch bytes at every start that no apply uses. An explicit
+/// apply passes `true`, writes a deleted copy again and names a kept-out
+/// one in its notices.
 pub fn engram_skills_to_fetch(
     receipt_path: &Path,
     harnesses: &[HarnessKind],
@@ -965,19 +978,19 @@ pub fn engram_skills_to_fetch(
                 || files.iter().any(|file| {
                     let key = stamp_key(file);
                     recorded.and_then(|r| r.get(&key)) != Some(&file.sha256)
-                        || owners.iter().any(|&h| {
-                            let held = receipt
-                                .harnesses
-                                .get(h.id())
-                                .and_then(|st| st.files.get(&key))
-                                .is_some_and(|row| {
-                                    row.domain == domain && row.sha256 == file.sha256
-                                });
-                            let on_disk = !stat_copies
-                                || skills_folder(h)
+                        || stat_copies
+                            && owners.iter().any(|&h| {
+                                let held = receipt
+                                    .harnesses
+                                    .get(h.id())
+                                    .and_then(|st| st.files.get(&key))
+                                    .is_some_and(|row| {
+                                        row.domain == domain && row.sha256 == file.sha256
+                                    });
+                                let on_disk = skills_folder(h)
                                     .is_some_and(|base| join_rel(&base, &file.rel).is_file());
-                            !held || !on_disk
-                        })
+                                !held || !on_disk
+                            })
                 });
             if wanted {
                 out.push((domain.clone(), name));
@@ -985,6 +998,27 @@ pub fn engram_skills_to_fetch(
         }
     }
     out
+}
+
+/// Whether a session start should ask a running daemon for its skill
+/// engrams: some harness among `harnesses` writes skill files (is not in
+/// `skills_over_mcp`), and some domain decided to provision something or
+/// the receipt at `receipt_path` records skill engram copies, which a
+/// listing may have to retire. Otherwise the answer could change nothing.
+pub fn wants_engram_skills(
+    global: &GlobalConfig,
+    receipt_path: &Path,
+    harnesses: &[HarnessKind],
+    skills_over_mcp: &[HarnessKind],
+) -> bool {
+    if skill_writers(harnesses, skills_over_mcp).is_empty() {
+        return false;
+    }
+    let decided = global
+        .domains
+        .values()
+        .any(|e| e.provision.as_ref().is_some_and(|p| p.includes_any()));
+    decided || load(receipt_path).is_ok_and(|r| !r.engram_copies.is_empty())
 }
 
 // --- shared manifest and artifact helpers ---------------------------------
@@ -1485,7 +1519,7 @@ pub fn apply(
                 EngramSkills::Known(listing) => listing
                     .iter()
                     .any(|s| engram_domain(s) == Some(name.as_str())),
-                EngramSkills::Unknown => receipt.engram_skills.contains_key(name),
+                EngramSkills::Unknown => receipt.engram_copies.contains_key(name),
             };
             if ships_engrams {
                 continue;
@@ -1632,6 +1666,7 @@ pub fn apply(
     if let EngramSkills::Known(listing) = engram_skills {
         receipt.engram_skills =
             settled_engram_digests(listing, &receipt, &skill_folder_owners(&writers));
+        receipt.engram_copies = engram_copy_keys(listing);
     }
 
     // Every scanned file is stamped, also those the decision leaves out: the
@@ -1960,7 +1995,7 @@ pub fn status(
             let kept: BTreeMap<String, InstalledFile> = state
                 .files
                 .iter()
-                .filter(|(k, row)| is_engram_row(&receipt.engram_skills, k, row))
+                .filter(|(k, row)| is_engram_row(&receipt.engram_copies, k, row))
                 .map(|(k, row)| (k.clone(), row.clone()))
                 .collect();
             desired = without_skill_dirs(desired, &skill_dirs(&kept));
@@ -2190,7 +2225,8 @@ pub fn session_notices(
     // domain's), and the last of them can leave the listing.
     let engrams_in_play = || match engram_skills {
         EngramSkills::Known(listing) if !listing.is_empty() => true,
-        EngramSkills::Known(_) => load(receipt_path).is_ok_and(|r| !r.engram_skills.is_empty()),
+        EngramSkills::Known(_) => load(receipt_path)
+            .is_ok_and(|r| !r.engram_skills.is_empty() || !r.engram_copies.is_empty()),
         EngramSkills::Unknown => false,
     };
     if opted.is_empty() && !engrams_in_play() {
@@ -2397,8 +2433,19 @@ fn prefilter(
         return SessionWork::Work;
     }
 
+    // Without a listing, an apply keeps every skill engram copy where it is
+    // (`take_engram_rows`), so those rows are no misplacement it could
+    // settle: judged without them, or a covered harness holding copies would
+    // run an apply at every start until a daemon answers.
     let writers = skill_writers(harnesses, skills_over_mcp);
-    if skills_records_misplaced(receipt, harnesses, &writers) {
+    let misplaced = if engram_digests.is_none() {
+        let mut without_kept = receipt.clone();
+        take_engram_rows(&mut without_kept, skills_over_mcp);
+        skills_records_misplaced(&without_kept, harnesses, &writers)
+    } else {
+        skills_records_misplaced(receipt, harnesses, &writers)
+    };
+    if misplaced {
         return SessionWork::Work;
     }
 

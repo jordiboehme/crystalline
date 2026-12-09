@@ -143,7 +143,8 @@ impl Engine {
     /// `with_bytes` names as `(domain, name)` and are empty otherwise, so a
     /// session start with nothing changed moves only digests. A named skill
     /// is read again on its own, and its digests are those of the bytes
-    /// read; one that is gone by then is left out.
+    /// read; one that cannot be read by then keeps its digests without
+    /// bytes, so its copies are kept, not retired.
     ///
     /// Outside the read limit on purpose: the caller reconciles the whole
     /// machine, and a narrower list would retire other domains' copies. For
@@ -151,7 +152,7 @@ impl Engine {
     /// the whole call (a strict reading) instead of reading as a domain
     /// with none: the caller then keeps every copy. A single skill left out
     /// (over the limits, a file that cannot be opened) is left out here as
-    /// serving leaves it out.
+    /// serving leaves it out. No folder skill is read.
     pub async fn served_skill_files(
         &self,
         with_bytes: &[(String, String)],
@@ -180,7 +181,9 @@ impl Engine {
                     Some(read) if matches!(read.origin, SkillOrigin::Engram { .. }) => {
                         out.push(with_digests(read, true));
                     }
-                    _ => {}
+                    // Listed a moment ago but not read now: kept by its
+                    // digests, so its copies stay as they are.
+                    _ => out.push(with_digests(skill, false)),
                 }
             }
             Ok(out)
@@ -213,9 +216,16 @@ impl Engine {
                 Reach::Everything => None,
             };
             let skills = self
-                .domain_skills(&domain, &entry, scope, &hidden, only, bytes, |skill| {
-                    selected_by(decision, skill)
-                })
+                .domain_skills(
+                    &domain,
+                    &entry,
+                    scope,
+                    &hidden,
+                    only,
+                    bytes,
+                    reading.reads_folders(),
+                    |skill| selected_by(decision, skill),
+                )
                 .await;
             served.extend(reading.take(&domain, skills)?);
         }
@@ -270,6 +280,7 @@ impl Engine {
                 &hidden,
                 Some(vec![name.to_string()]),
                 SkillFileBytes::Read,
+                true,
                 |s| selected_by(decision.as_ref(), s),
             )
             .await;
@@ -297,6 +308,7 @@ impl Engine {
                     &hidden,
                     None,
                     SkillFileBytes::Read,
+                    true,
                     |_| true,
                 )
                 .await;
@@ -680,7 +692,8 @@ impl Engine {
     /// wins, logged once). So an optional engram the decision leaves out
     /// never hides a skill it serves. A virtual domain has skill
     /// engrams but no folder. `bytes` decides whether a skill engram's files
-    /// are read ([`SkillFileBytes`]). A domain whose skill engrams cannot be
+    /// are read ([`SkillFileBytes`]); without `with_folders` no folder skill
+    /// is read. A domain whose skill engrams cannot be
     /// listed is an `Err` naming why, for [`Reading::take`].
     #[allow(clippy::too_many_arguments)]
     async fn domain_skills(
@@ -691,13 +704,16 @@ impl Engine {
         hidden: &HashSet<String>,
         only: Option<Vec<String>>,
         bytes: SkillFileBytes,
+        with_folders: bool,
         keep: impl Fn(&ServedSkill) -> bool + Sync,
     ) -> std::result::Result<Vec<ServedSkill>, String> {
         let view = DomainView::for_read(self, domain, hidden, scope)
             .map_err(|e| format!("reading the domain's skill engrams failed: {e}"))?;
         let mut skills: Vec<ServedSkill> =
             boxed(|| self.engram_skills(&view, only.as_deref(), &keep, bytes)).await?;
-        if entry.is_virtual() {
+        // A folder skill never decides which skill engram is served, so a
+        // caller that wants skill engrams alone skips the folder read.
+        if entry.is_virtual() || !with_folders {
             return Ok(skills);
         }
         for folder in self.folder_skills(domain, entry, scope, only).await {
@@ -881,6 +897,13 @@ enum Reading {
 }
 
 impl Reading {
+    /// Whether this read wants folder skills too: the listing for copies
+    /// wants skill engrams alone (folder skills are copied from their
+    /// folders).
+    fn reads_folders(self) -> bool {
+        self == Reading::Lenient
+    }
+
     /// The domain's skills, or what this reading does with its failure.
     fn take(
         self,

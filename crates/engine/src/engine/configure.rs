@@ -878,12 +878,16 @@ impl Engine {
             &env_domains,
         )
         .map_err(|e| EngineError::Internal(e.to_string()))?;
-        let mut value = apply_report_json(&report);
         // The reconcile ran over the whole machine, as it must; the report goes
         // back to one caller, so it names only the domains that caller may see.
-        // Two of the three arrays carry a domain name and both are narrowed
-        // here. `harnesses[].actions[].target` is the third and carries none -
-        // its keys are `{kind}/{rel}` built from the artifact's own filename.
+        // An action carries its domain, so an action of a hidden domain (a
+        // skill engram copied from it, a folder skill of it) leaves the
+        // report here; `pending` and `notices` are narrowed below.
+        let mut report = report;
+        for (_, actions) in &mut report.harnesses {
+            actions.retain(|action| !hidden.contains(&action.domain));
+        }
+        let mut value = apply_report_json(&report);
         if let Some(pending) = value["pending"].as_array_mut() {
             pending.retain(|entry| {
                 entry["domain"]
