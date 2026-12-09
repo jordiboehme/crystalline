@@ -1397,11 +1397,9 @@ async fn a_read_only_instance_refuses_the_manager() {
     ctx.add_account("vmgr", Role::Viewer).await;
     ctx.add_member("lab", "vmgr", MemberLevel::Manager).await;
     let mgr = ctx.as_user("vmgr").await;
-    // Two spellings, both kept: the settings routes name the CLI, the
-    // content routes (the MANIFEST save among them) the engine's error.
+    // One sentence on every route of this surface.
     let sentence = "this instance is read-only; changes are disabled here - use the \
                     `crystalline` CLI on the server that holds the data";
-    let content = "this instance is read-only; content mutations are disabled";
     refused_with(
         mgr.patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
             .await,
@@ -1417,7 +1415,7 @@ async fn a_read_only_instance_refuses_the_manager() {
             )
         })
         .await,
-        content,
+        sentence,
     )
     .await;
     refused_with(

@@ -988,13 +988,8 @@ pub async fn save_manifest(
     let scope = identity.scope();
     state.engine.require_domain(&domain, &scope).await?;
     // Before the If-Match parse, not after: the same reasoning as
-    // `engrams::save`'s own read-only check, repeated here rather than
-    // shared, since the handlers are not yet worth abstracting over.
-    if state.engine.read_only() {
-        return Err(ApiError::forbidden(
-            "this instance is read-only; content mutations are disabled",
-        ));
-    }
+    // `engrams::save`'s own read-only check.
+    crate::refuse_read_only(&state)?;
     // The engine's own gate for this save, asked before the If-Match parse
     // so a caller who may not save gets the 403 and never the 428: a manager
     // of the domain, its owner or an instance admin, read uncapped by the

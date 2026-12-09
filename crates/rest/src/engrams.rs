@@ -1174,11 +1174,7 @@ pub async fn save(
     // refuses them whatever headers arrive, so this answers 403 rather than
     // sending a client off to fetch a token for a write that can never land.
     // The engine refuses too, but only once `if_match` has already answered.
-    if state.engine.read_only() {
-        return Err(ApiError::forbidden(
-            "this instance is read-only; content mutations are disabled",
-        ));
-    }
+    crate::refuse_read_only(&state)?;
     // The reserved OKF names are generated or reserved rather than authored, so
     // they are refused here as well as inside the engine: this catches the URL
     // shape without a database round trip, and the engine catches whatever
@@ -1798,11 +1794,7 @@ pub async fn validate(
     // the same reason `save` and `remove` answer it before their own
     // preconditions: an instance that refuses writes refuses them whatever
     // the request otherwise looks like.
-    if state.engine.read_only() {
-        return Err(ApiError::forbidden(
-            "this instance is read-only; content mutations are disabled",
-        ));
-    }
+    crate::refuse_read_only(&state)?;
     let rel = body.path.as_deref().unwrap_or("draft.md");
     // The named domain's own overrides, the same ones `crystalline verify`
     // and `validate_engrams` apply. A domain nobody registered, or one this
@@ -1981,13 +1973,8 @@ pub async fn remove(
     let target = crate::engine::ManifestTarget::Engram(&permalink);
     let caller = require_domain_write_at(&state, &identity, &domain, target).await?;
     // Before the If-Match parse, not after: the same reasoning as `save`'s
-    // own read-only check, repeated here rather than shared, since the two
-    // handlers are not yet worth abstracting over.
-    if state.engine.read_only() {
-        return Err(ApiError::forbidden(
-            "this instance is read-only; content mutations are disabled",
-        ));
-    }
+    // own read-only check.
+    crate::refuse_read_only(&state)?;
     let token = if_match(&headers)?;
     match state
         .engine

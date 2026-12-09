@@ -1596,13 +1596,16 @@ pub(crate) fn readers_changed(state: &RestState) {
 
 pub(crate) fn refuse_read_only(state: &RestState) -> Result<(), ApiError> {
     if state.engine.read_only() {
-        return Err(ApiError::forbidden(
-            "this instance is read-only; changes are disabled here - use the \
-             `crystalline` CLI on the server that holds the data",
-        ));
+        return Err(ApiError::forbidden(READ_ONLY_INSTANCE));
     }
     Ok(())
 }
+
+/// The one sentence a read-only instance refuses a write with on this
+/// surface: from [`refuse_read_only`] on every route that asks it, and from
+/// the engine's own read-only error, which the problem mapping rewords.
+pub(crate) const READ_ONLY_INSTANCE: &str = "this instance is read-only; changes are disabled here - \
+                                             use the `crystalline` CLI on the server that holds the data";
 
 /// Refuse a request that names a domain this caller may not see, in the words
 /// a domain nobody registered is refused with.
