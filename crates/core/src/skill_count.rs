@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 
 use crate::config::GlobalConfig;
 use crate::provision::EngramSkills;
-use crate::served_skill::{SkillOrigin, built_in_skills, folder_skill_heads_in, skills_roots};
+use crate::served_skill::{
+    SkillOrigin, built_in_skills, folder_skill_heads_skipping, skills_roots,
+};
 
 /// The most skills a harness may read from one MCP server.
 pub const MCP_SKILLS_PER_SERVER: usize = 100;
@@ -34,6 +36,10 @@ pub struct SkillCounts {
     /// A skill engram that shares a name with a folder skill of its own
     /// domain wins that name and is no clash.
     pub clashes: Vec<(String, Vec<String>)>,
+    /// Domains with folder skills that could not be read and were not
+    /// counted (a `SKILL.md` or a skills root that cannot be read), in config
+    /// order. Serving skips those skills too.
+    pub unreadable: Vec<String>,
 }
 
 impl SkillCounts {
@@ -61,7 +67,8 @@ impl SkillCounts {
 ///
 /// Built-ins are the served built-ins. A file domain counts its folder
 /// skills that its decision in `global` selects (undecided or denied serves
-/// none); a folder that cannot be read counts none, as serving skips it.
+/// none); a skill whose `SKILL.md` cannot be read is skipped, as serving
+/// skips it, and its domain is named in `unreadable`.
 /// Each domain then adds its skill engrams from a [`EngramSkills::Known`]
 /// listing, which a server already filtered by the same decision, file and
 /// virtual domains alike. With [`EngramSkills::Unknown`] only folder skills
@@ -70,12 +77,17 @@ pub fn served_skill_counts(global: &GlobalConfig, engram_skills: &EngramSkills) 
     let built_ins: Vec<String> = built_in_skills().into_iter().map(|s| s.name).collect();
     // Domain name to the names it serves, in config order.
     let mut served: Vec<(String, Vec<String>)> = Vec::new();
+    let mut unreadable = Vec::new();
     for (domain, entry) in &global.domains {
         let mut names = Vec::new();
         if let Some(decision) = &entry.provision
             && !entry.is_virtual()
-            && let Ok(heads) = folder_skill_heads_in(domain, &skills_roots(domain, entry))
         {
+            let (heads, skipped) =
+                folder_skill_heads_skipping(domain, &skills_roots(domain, entry));
+            if !skipped.is_empty() {
+                unreadable.push(domain.clone());
+            }
             names.extend(
                 heads
                     .into_iter()
@@ -136,6 +148,7 @@ pub fn served_skill_counts(global: &GlobalConfig, engram_skills: &EngramSkills) 
             .collect(),
         engrams_unknown: matches!(engram_skills, EngramSkills::Unknown),
         clashes,
+        unreadable,
     }
 }
 
@@ -270,6 +283,29 @@ mod tests {
             counts.domains,
             vec![("one".to_string(), 2), ("two".to_string(), 2)]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_skill_is_skipped_and_its_domain_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let one = tmp.path().join("one");
+        file_domain(&one, "one", &["a", "b"]);
+        let locked = one.join("skills/b/SKILL.md");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Running as root reads it anyway: nothing to check then.
+        if std::fs::read(&locked).is_ok() {
+            return;
+        }
+        let global = config(&format!(
+            "domains:\n  one:\n    path: {}\n    provision: true\n",
+            one.display()
+        ));
+        let counts = served_skill_counts(&global, &EngramSkills::Unknown);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(counts.domains, vec![("one".to_string(), 1)]);
+        assert_eq!(counts.unreadable, vec!["one".to_string()]);
     }
 
     #[test]

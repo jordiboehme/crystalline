@@ -408,7 +408,7 @@ pub fn folder_skills_in(
     roots: &[PathBuf],
     only: Option<&[String]>,
 ) -> (Vec<ServedSkill>, Vec<String>) {
-    match folder_skills_in_as(domain, roots, only, FolderBytes::All) {
+    match folder_skills_in_as(domain, roots, only, FolderBytes::All, &mut Vec::new()) {
         Ok(read) => read,
         // A read of every file never refuses on a read error: an unreadable
         // file is left out of its skill.
@@ -449,7 +449,13 @@ pub fn folder_skill_heads_in(
     domain: &str,
     roots: &[PathBuf],
 ) -> Result<Vec<FolderSkillHead>, String> {
-    let (skills, _) = folder_skills_in_as(domain, roots, None, FolderBytes::SkillMdOnly)?;
+    let (skills, _) = folder_skills_in_as(
+        domain,
+        roots,
+        None,
+        FolderBytes::SkillMdOnly,
+        &mut Vec::new(),
+    )?;
     Ok(skills
         .iter()
         .map(|skill| FolderSkillHead {
@@ -459,19 +465,57 @@ pub fn folder_skill_heads_in(
         .collect())
 }
 
+/// [`folder_skill_heads_in`] for a count that skips what it cannot read, as
+/// serving skips it: a skill whose `SKILL.md` cannot be read, or a skills
+/// root that cannot be listed, is left out and named in the second list
+/// (the skill name, or the root's path) instead of failing the listing.
+pub fn folder_skill_heads_skipping(
+    domain: &str,
+    roots: &[PathBuf],
+) -> (Vec<FolderSkillHead>, Vec<String>) {
+    let mut unreadable = Vec::new();
+    let skills = folder_skills_in_as(
+        domain,
+        roots,
+        None,
+        FolderBytes::SkillMdSkipping,
+        &mut unreadable,
+    )
+    .map(|(skills, _)| skills)
+    .unwrap_or_default();
+    let heads = skills
+        .iter()
+        .map(|skill| FolderSkillHead {
+            name: skill.name.clone(),
+            optional: skill.is_optional(),
+        })
+        .collect();
+    (heads, unreadable)
+}
+
 /// [`folder_skills_in`] reading `bytes`. With [`FolderBytes::SkillMdOnly`]
 /// a root that exists but cannot be listed, a skill folder that cannot be
 /// listed, or a `SKILL.md` that cannot be read, is an error; with
-/// [`FolderBytes::All`] nothing is.
+/// [`FolderBytes::All`] nothing is. With [`FolderBytes::SkillMdSkipping`] a
+/// root that cannot be listed and a skill whose `SKILL.md` cannot be read
+/// are pushed to `unreadable` (the root's path, the skill name) and skipped.
 fn folder_skills_in_as(
     domain: &str,
     roots: &[PathBuf],
     only: Option<&[String]>,
     bytes: FolderBytes,
+    unreadable: &mut Vec<String>,
 ) -> Result<(Vec<ServedSkill>, Vec<String>), String> {
     let mut skills: BTreeMap<String, ServedSkill> = BTreeMap::new();
     let mut notices = Vec::new();
     for root in roots {
+        if bytes == FolderBytes::SkillMdSkipping
+            && let Err(e) = std::fs::read_dir(root)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            unreadable.push(root.display().to_string());
+            continue;
+        }
         if bytes == FolderBytes::SkillMdOnly
             && let Err(e) = std::fs::read_dir(root)
             && e.kind() != std::io::ErrorKind::NotFound
@@ -498,6 +542,9 @@ fn folder_skills_in_as(
                 Err(FolderRefusal::Invalid(reason)) => notices.push(format!(
                     "domain `{domain}`: skill folder `{folder}` {reason} - not serving it"
                 )),
+                Err(FolderRefusal::Unreadable(_)) if bytes == FolderBytes::SkillMdSkipping => {
+                    unreadable.push(folder);
+                }
                 Err(FolderRefusal::Unreadable(reason)) => {
                     return Err(format!(
                         "domain `{domain}`: skill folder `{folder}` {reason}"
@@ -562,13 +609,27 @@ enum FolderBytes {
     All,
     /// Only `SKILL.md`, enough for the name, the description and the mark.
     SkillMdOnly,
+    /// Only `SKILL.md`, but a skill whose `SKILL.md` cannot be read is
+    /// skipped and named instead of failing the listing, as serving skips
+    /// it.
+    SkillMdSkipping,
+}
+
+impl FolderBytes {
+    /// Whether only `SKILL.md` is read.
+    fn skill_md_only(self) -> bool {
+        matches!(
+            self,
+            FolderBytes::SkillMdOnly | FolderBytes::SkillMdSkipping
+        )
+    }
 }
 
 /// Why [`read_folder_skill`] gives no skill.
 enum FolderRefusal {
     /// The rules leave the skill out (the reason, for a notice).
     Invalid(String),
-    /// [`FolderBytes::SkillMdOnly`] could not read the `SKILL.md`.
+    /// A `SKILL.md`-only read could not read the `SKILL.md`.
     Unreadable(String),
 }
 
@@ -631,13 +692,13 @@ fn read_folder_skill(
     let mut served = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
     for (path, source) in files {
-        if bytes_read == FolderBytes::SkillMdOnly && path != SKILL_MD {
+        if bytes_read.skill_md_only() && path != SKILL_MD {
             continue;
         }
         let bytes = match std::fs::read(source) {
             Ok(bytes) => bytes,
             // The head is read for a listing that must be whole.
-            Err(e) if bytes_read == FolderBytes::SkillMdOnly => {
+            Err(e) if bytes_read.skill_md_only() => {
                 return Err(FolderRefusal::Unreadable(format!(
                     "has a `SKILL.md` that cannot be read ({e})"
                 )));

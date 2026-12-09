@@ -1101,9 +1101,9 @@ pub enum SkillsServe {
     /// install receipt knows as an onboarded harness with session hooks wired
     /// gets the routing block from its own hook, and one that also gets the
     /// skills as files has them already, so the served surface and the full
-    /// instructions block would duplicate what it has. Every other client (an HTTP session, an
-    /// unrecognized client, a harness installed with hooks skipped, a machine
-    /// with no receipt) gets the full surface.
+    /// instructions block would duplicate what it has. Every other client
+    /// (an HTTP session, an unrecognized client, a harness installed with
+    /// hooks skipped, a machine with no receipt) gets the full surface.
     Auto,
     /// Always serve the full surface, whoever connects.
     Always,

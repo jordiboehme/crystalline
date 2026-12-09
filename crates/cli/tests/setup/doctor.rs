@@ -4245,6 +4245,29 @@ fn doctor_names_each_harness_delivery_and_why() {
             .content,
     );
 
+    // Two provisioned skill files on record: one still on disk, one a
+    // person already deleted, which does not count.
+    let state = crate::common::isolated_state_dir(home.path());
+    std::fs::write(
+        state.join("provisions.json"),
+        serde_json::to_string_pretty(&json!({
+            "format": 1,
+            "sources": {},
+            "harnesses": {
+                "claude-code": {
+                    "files": {
+                        "skills/tide/SKILL.md": { "domain": "harbor", "sha256": sha256_hex(b"tide") },
+                        "skills/gone/SKILL.md": { "domain": "harbor", "sha256": sha256_hex(b"gone") }
+                    },
+                    "mcps": {}
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    write(home.path(), ".claude/skills/tide/SKILL.md", "tide");
+
     let (human, report) = doctor_isolated(home.path(), &config, &[]);
     assert!(
         human.contains("Skills: over MCP - the harness asked for the skill list over MCP"),
@@ -4255,7 +4278,7 @@ fn doctor_names_each_harness_delivery_and_why() {
         "{human}"
     );
     assert!(
-        human.contains("1 skill file is still on disk. It goes at the next session start."),
+        human.contains("2 skill files are still on disk. They go at the next session start."),
         "{human}"
     );
     assert!(
@@ -4264,13 +4287,65 @@ fn doctor_names_each_harness_delivery_and_why() {
     );
     let claude = harness_entry(&report, "claude-code");
     assert_eq!(claude["skills_delivery"], json!("mcp"), "{claude}");
-    assert_eq!(claude["skills_left_over"], json!(1), "{claude}");
+    assert_eq!(claude["skills_left_over"], json!(2), "{claude}");
+    assert_eq!(
+        claude["skills_list_seen_at"],
+        json!("2026-12-01T10:00:00Z"),
+        "{claude}"
+    );
     assert_eq!(claude["skills_override"], json!("auto"), "{claude}");
     // Skills that are gone for MCP are not "not installed yet".
     assert_eq!(claude.get("skills_pending"), None, "{claude}");
     let codex = harness_entry(&report, "codex");
     assert_eq!(codex["skills_delivery"], json!("files"), "{codex}");
     assert_eq!(codex["skills_left_over"], json!(0), "{codex}");
+
+    // A session started from a shell with the variable set keeps them.
+    let (human, _) = doctor_isolated(
+        home.path(),
+        &config,
+        &[("ANTHROPIC_BASE_URL", "https://proxy.example")],
+    );
+    assert!(
+        human.contains(
+            "2 skill files are still on disk. They go at the next session start without ANTHROPIC_BASE_URL."
+        ),
+        "{human}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn doctor_names_a_domain_whose_skills_could_not_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let one = home.path().join("kb-one");
+    skills_domain(&one, "one", &["a".to_string(), "b".to_string()]);
+    let locked = one.join("skills/b/SKILL.md");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked).is_ok() {
+        return; // root reads it anyway
+    }
+    let config = home.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  one:\n    path: {}\n    provision: true\n",
+            one.display()
+        ),
+    )
+    .unwrap();
+    let (human, report) = doctor_isolated(home.path(), &config, &[]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        human.contains("Some skills of one could not be read and were not counted."),
+        "{human}"
+    );
+    assert_eq!(
+        report["skills"]["domains"],
+        json!([{ "name": "one", "count": 1 }]),
+        "{report}"
+    );
 }
 
 #[test]

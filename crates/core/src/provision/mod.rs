@@ -1349,6 +1349,22 @@ fn resolve_key(key: &str) -> Option<(ArtifactType, &str)> {
     Some((kind, rel))
 }
 
+/// How many of `state`'s recorded `skills/` files are on disk in
+/// `harness`'s skills folder. A row that does not resolve to a safe path is
+/// not counted. For doctor, which tells a person how many provisioned skill
+/// files a harness on MCP still has.
+pub fn recorded_skill_files_on_disk(harness: HarnessKind, state: &HarnessState) -> usize {
+    let Some(base) = skills_folder(harness) else {
+        return 0;
+    };
+    state
+        .files
+        .keys()
+        .filter_map(|key| resolve_key(key))
+        .filter(|(kind, rel)| *kind == ArtifactType::Skills && join_rel(&base, rel).is_file())
+        .count()
+}
+
 /// Join a gated, `/`-separated `rel` onto `base` one plain component at a
 /// time, the same shape [`reconcile`]'s own join uses.
 fn join_rel(base: &Path, rel: &str) -> PathBuf {

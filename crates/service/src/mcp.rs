@@ -6084,12 +6084,12 @@ impl McpServer {
     /// `resources/directory/read`. In order: the agent gate (a built-in
     /// skips it, being static public copy), the refusal while the extension
     /// is off (`skills.serve` off or the harness's override off), the
-    /// caller's read limit around [`Engine::served_skill`]
-    /// (visibility and the domain's decision), `canonical` (the spelling the
-    /// caller sent is the one the list announced) and [`servable`] (a skill
-    /// `skills/list` leaves out is unknown here too). Every refusal is the
-    /// one unknown-skill error for `uri`, so a hidden domain reads like a
-    /// missing one. Returns the skill and its wire form.
+    /// caller's read limit around [`Engine::served_skill`] (visibility and
+    /// the domain's decision), `canonical` (the spelling the caller sent is
+    /// the one the list announced) and [`servable`] (a skill `skills/list`
+    /// leaves out is unknown here too). Every refusal is the one
+    /// unknown-skill error for `uri`, so a hidden domain reads like a missing
+    /// one. Returns the skill and its wire form.
     async fn served_skill_for(
         &self,
         context: &RequestContext<RoleServer>,

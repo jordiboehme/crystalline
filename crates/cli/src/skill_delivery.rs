@@ -245,6 +245,45 @@ fn lists_files(row: &InstallRecord) -> bool {
         .any(|s| install::is_plain_skill_name(&s.name))
 }
 
+/// The skill files a row on MCP still has in the folder it writes: every
+/// managed skill and every plain name its list records, whose `SKILL.md` is
+/// on disk, in the order [`install::withdraw_skills`] visits them. These are
+/// what the next session start that may remove files withdraws (a clean
+/// copy removed, an edited one kept as `SKILL.md.bak`). Empty for a row not
+/// on MCP, without the skills part or covered by another harness, and while
+/// another harness on files still writes that folder: the files are its
+/// too. Doctor counts the same files.
+pub(crate) fn withdrawable_skills(
+    kind: HarnessKind,
+    row: &InstallRecord,
+    book: &Receipt,
+    folders: &Folders<'_>,
+) -> Vec<String> {
+    if row.skills_delivery != Some(SkillDelivery::Mcp)
+        || !row.parts.skills
+        || skills_placement::is_covered(row)
+    {
+        return Vec::new();
+    }
+    let dir = skills_placement::write_folder(kind, folders);
+    if skills_placement::folder_written_by_others(&dir, book, kind, folders) {
+        return Vec::new();
+    }
+    let managed = install::managed_skills();
+    let mut names: Vec<String> = Vec::new();
+    let candidates = managed
+        .iter()
+        .map(|&(name, _)| name)
+        .chain(row.skills.iter().map(|r| r.name.as_str()))
+        .filter(|name| install::is_plain_skill_name(name));
+    for name in candidates {
+        if !names.iter().any(|n| n == name) && dir.join(name).join("SKILL.md").is_file() {
+            names.push(name.to_string());
+        }
+    }
+    names
+}
+
 fn to_mcp(
     book: &mut Receipt,
     kind: HarnessKind,
@@ -262,7 +301,11 @@ fn to_mcp(
     if skills_placement::is_covered(&row) {
         // A covered row wrote no files of its own: only its marker goes.
         row.skills.clear();
-    } else if row.parts.skills && (!was_mcp || lists_files(&row)) {
+    } else if row.parts.skills
+        && (!was_mcp
+            || lists_files(&row)
+            || !withdrawable_skills(kind, &row, book, folders).is_empty())
+    {
         if withdraw != Withdraw::Now {
             if !was_mcp {
                 details.push(match withdraw {
@@ -1295,6 +1338,97 @@ mod tests {
         }
     }
 
+    /// A built-in skill file found in the folder of a row already on MCP
+    /// whose list is empty (a hand copy, a restored backup) goes at the next
+    /// counted start, under the withdraw rules: a clean copy is removed and
+    /// an edited one is kept as `SKILL.md.bak`. Doctor counts the same files.
+    #[test]
+    fn a_stray_built_in_file_of_an_mcp_row_goes_at_the_next_start() {
+        let h = Home::new();
+        let (clean, edited) = (managed()[0], managed()[1]);
+        write(&h.claude(), clean.0, clean.1);
+        write(&h.claude(), edited.0, "my own words");
+        let mut start = user_row("claude-code", Vec::new());
+        start.skills_delivery = Some(SkillDelivery::Mcp);
+        start.skills_delivery_why = Some(why::WHY_LISTED.to_string());
+        start.skills_list_seen_at = Some(days_ago(1));
+        start.last_session_start = Some(days_ago(1));
+        let mut b = book(vec![start]);
+        assert_eq!(
+            withdrawable_skills(
+                HarnessKind::ClaudeCode,
+                row(&b, "claude-code"),
+                &b,
+                &h.folders()
+            ),
+            vec![clean.0.to_string(), edited.0.to_string()]
+        );
+
+        let notices = decide_and_apply(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            &GlobalConfig::default(),
+            false,
+            now(),
+            &h.folders(),
+        );
+        assert!(!skill(&h.claude(), clean.0).exists(), "{notices:?}");
+        assert!(!skill(&h.claude(), edited.0).exists(), "{notices:?}");
+        assert!(
+            h.claude().join(edited.0).join("SKILL.md.bak").is_file(),
+            "{notices:?}"
+        );
+        assert!(row(&b, "claude-code").skills.is_empty());
+        assert!(
+            withdrawable_skills(
+                HarnessKind::ClaudeCode,
+                row(&b, "claude-code"),
+                &b,
+                &h.folders()
+            )
+            .is_empty()
+        );
+    }
+
+    /// The same file stays while another harness on files writes the folder,
+    /// and while `ANTHROPIC_BASE_URL` is set.
+    #[test]
+    fn a_stray_built_in_file_stays_for_another_writer_and_the_endpoint() {
+        let h = Home::new();
+        let clean = managed()[0];
+        write(&h.agents(), clean.0, clean.1);
+        let mut codex = user_row("codex", Vec::new());
+        codex.skills_delivery = Some(SkillDelivery::Mcp);
+        codex.skills_delivery_why = Some(why::WHY_LISTED.to_string());
+        codex.skills_list_seen_at = Some(days_ago(1));
+        codex.last_session_start = Some(days_ago(1));
+        let mut b = book(vec![codex.clone(), user_row("gemini", records())]);
+        assert!(
+            withdrawable_skills(HarnessKind::Codex, row(&b, "codex"), &b, &h.folders()).is_empty()
+        );
+        let notices = decide_and_apply(
+            &mut b,
+            HarnessKind::Codex,
+            &GlobalConfig::default(),
+            false,
+            now(),
+            &h.folders(),
+        );
+        assert!(skill(&h.agents(), clean.0).is_file(), "{notices:?}");
+        assert!(notices.is_empty(), "{notices:?}");
+
+        let mut b = book(vec![codex]);
+        decide_and_apply(
+            &mut b,
+            HarnessKind::Codex,
+            &GlobalConfig::default(),
+            true,
+            now(),
+            &h.folders(),
+        );
+        assert!(skill(&h.agents(), clean.0).is_file());
+    }
+
     /// A list stamped a little in the future (clock skew) is as recent as
     /// one seconds old; one older than the window moves at once.
     #[test]
@@ -1428,7 +1562,7 @@ mod tests {
         }
     }
 
-    /// "No skill list request seen yet" goes once a list was recorded, even
+    /// "No skill list request yet" goes once a list was recorded, even
     /// one that is stale by now.
     #[test]
     fn no_evidence_stays_only_while_no_list_was_recorded() {

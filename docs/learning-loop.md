@@ -133,7 +133,7 @@ The `skills/` folder ships six harness-agnostic agent skills plus one consolidat
 - **`crystalline-presentation`** - writing Reflection pages for people: the PACT's `## Presentation` first, plain language, the shape of the content shown (a status chip in one colour scheme, a table, a diagram, a chart or a callout at a risky step), never decoration, and the syntax of each element. Engrams stay the agent's own knowledge, in whatever form serves the model.
 - **`crystalline-intelligence`** - a single consolidated skill for Claude Desktop and other harnesses that install one skill at a time: recall, capture, read-only stand-down and team sharing essentials in one file.
 
-`crystalline install claude-code` (or `codex` or `copilot`) copies these same six skills into place automatically - `~/.claude/skills` for Claude Code, `~/.agents/skills` for Codex, `~/.copilot/skills` for the Copilot CLI - and leaves `crystalline-intelligence` alone, since it is Claude Desktop's own consolidated skill. `crystalline install` also fills `~/.kiro/skills` for Kiro and `~/.qwen/skills` for Qwen Code. Gemini CLI, Cursor and Codex share `~/.agents/skills`: it holds one copy of each skill, and the folder is emptied only when no installed harness still writes it. Cursor also reads `~/.claude/skills`, so with Claude Code installed it writes no skills of its own. Each is a plain folder with a `SKILL.md`; to do it by hand instead, copy the folder into wherever your harness looks for skills. For Claude Code, that is `.claude/skills/` in a project or `~/.claude/skills/` globally:
+`crystalline install claude-code` (or `codex` or `copilot`) copies these same six skills into place automatically - `~/.claude/skills` for Claude Code, `~/.agents/skills` for Codex, `~/.copilot/skills` for the Copilot CLI - and leaves `crystalline-intelligence` alone, since it is Claude Desktop's own consolidated skill. `crystalline install` also fills `~/.kiro/skills` for Kiro and `~/.qwen/skills` for Qwen Code. Gemini CLI, Cursor and Codex share `~/.agents/skills`: it holds one copy of each skill, and the folder is emptied only when no installed harness still writes it. Cursor also reads `~/.claude/skills`, so with Claude Code installed it writes no skills of its own. A harness that gets its skills over MCP gets no files from the install, see [Skills as files or over MCP](#skills-as-files-or-over-mcp). Each is a plain folder with a `SKILL.md`; to do it by hand instead, copy the folder into wherever your harness looks for skills. For Claude Code, that is `.claude/skills/` in a project or `~/.claude/skills/` globally:
 
 ```sh
 cp -r skills/crystalline-routing skills/crystalline-capture skills/crystalline-schema skills/crystalline-collaboration skills/crystalline-provisioning skills/crystalline-presentation ~/.claude/skills/
@@ -152,7 +152,7 @@ Some cases always keep the files:
 - A project install (`crystalline install <harness> --project`) keeps its files. A project's skills folder may be committed and shared.
 - A session started with `ANTHROPIC_BASE_URL` set keeps its files. Such a session reads no skills over MCP.
 
-To choose by hand, set the override in `config.yaml`. It is `auto` by default; `on` always uses MCP and `off` always uses files:
+To choose by hand, set the override in `config.yaml`. It is `auto` by default; `on` uses MCP and `off` uses files. With `skills.serve: false`, or for an install without the MCP part, the harness keeps its files even with `on`:
 
 ```yaml
 skills:
