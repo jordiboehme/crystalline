@@ -8110,6 +8110,12 @@ fn another_actors_view_is_reached_only_by_the_owner_gated_surfaces() {
         // to pin that a room's save into a domain a connected server hides
         // is refused. It answers no reader.
         ("engine.rs", "a_room_save_into_a_hidden_domain_is_refused"),
+        // The same kind of unit test, standing in for a room's draft save
+        // to pin that a MANIFEST never becomes a skill. It answers no reader.
+        (
+            "engine.rs",
+            "a_room_draft_save_never_makes_the_manifest_a_skill",
+        ),
         // A share resolved through `ShareActor`.
         ("engine.rs", "stage_overlay_share"),
         // A write made INSIDE somebody else's draft: the one write-side
