@@ -5727,6 +5727,196 @@ async fn a_write_the_manager_fallback_admitted_resolves_to_the_manifest_or_nothi
     );
 }
 
+/// The MCP `edit_engram` and `delete_engram` handlers run the verb under
+/// the manager fallback's flag. An instance viewer who manages `lab` names
+/// `manifest`; between the handler's gate and the verb the machine owner
+/// gives that permalink to `lab-note`, so the verb resolves `lab-note.md`.
+/// Only the flag refuses it there, so a handler that passed `false` would
+/// write the note and go red here. The `write_engram` capture is the third
+/// handler with the flag, held the same way in
+/// `the_mcp_capture_holds_a_manager_to_the_manifest_it_lands_on`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mcp_edit_and_delete_hold_a_manager_to_the_manifest_the_verb_resolves() {
+    use crystalline_service::rest::MemberLevel;
+    let ctx = mcp_ctx(true).await;
+    ctx.add_member("lab", "looker", MemberLevel::Manager).await;
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let note_path = ctx.path("lab", "lab-note.md");
+    let refusal = "as a manager of 'lab' without editor access you may change only its \
+                   MANIFEST, and 'lab-note.md' is not it";
+    let calls = [
+        (
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "manifest",
+                "operation": "append",
+                "content": "\n- one more line\n",
+            }),
+        ),
+        (
+            "delete_engram",
+            serde_json::json!({ "domain": "lab", "identifier": "manifest" }),
+        ),
+    ];
+    for (round, (tool, args)) in calls.into_iter().enumerate() {
+        // Each round starts with the MANIFEST holding `manifest` again.
+        if round > 0 {
+            give_the_lab_manifest_permalink_back(&ctx).await;
+        }
+        let (entered, release) = ctx.engine.hold_next_manager_admission_until();
+        let call = manager.call_tool(tool, args);
+        let swap = async {
+            entered.notified().await;
+            give_the_lab_manifest_permalink_to_the_note(&ctx).await;
+            release.notify_one();
+        };
+        let before = async {
+            swap.await;
+            std::fs::read_to_string(&note_path).unwrap()
+        };
+        let (answer, before) = tokio::join!(call, before);
+        assert!(before.contains("permalink: manifest"), "{tool}: {before}");
+        // A Forbidden from the verb is a JSON-RPC error carrying the sentence.
+        assert!(answer.contains(refusal), "{tool}: {answer}");
+        assert_eq!(
+            std::fs::read_to_string(&note_path).unwrap(),
+            before,
+            "{tool} left the note as it was"
+        );
+    }
+}
+
+/// The MCP `write_engram` capture runs the verb under the manager
+/// fallback's flag. An instance viewer who manages the virtual `scratch`
+/// captures "MANIFEST" with `overwrite`; between the handler's gate and the
+/// verb the machine owner gives the permalink `manifest` to a note, so the
+/// capture would land on the note. Only the flag refuses it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mcp_capture_holds_a_manager_to_the_manifest_it_lands_on() {
+    use crystalline_service::params::{EditParams, ReadParams};
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let mut note = scratch_manifest("- unused");
+    note.title = "Hidden Page".into();
+    note.content = Some("- kept as it is".into());
+    note.engram_type = None;
+    note.tags = vec![];
+    note.metadata = None;
+    ctx.engine
+        .write_engram_as(&note, None, &owner)
+        .await
+        .expect("the machine owner writes a note");
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let (entered, release) = ctx.engine.hold_next_manager_admission_until();
+    let call = manager.call_tool(
+        "write_engram",
+        serde_json::json!({
+            "domain": "scratch",
+            "title": "MANIFEST",
+            "content": "- replaced",
+            "overwrite": true,
+        }),
+    );
+    let swap = async {
+        entered.notified().await;
+        for (identifier, from, to) in [
+            ("manifest", "permalink: manifest", "permalink: elsewhere"),
+            (
+                "hidden-page",
+                "permalink: hidden-page",
+                "permalink: manifest",
+            ),
+        ] {
+            ctx.engine
+                .edit_engram_as(
+                    &EditParams {
+                        identifier: identifier.into(),
+                        domain: "scratch".into(),
+                        operation: "find_replace".into(),
+                        find_text: Some(from.into()),
+                        content: Some(to.into()),
+                        ..Default::default()
+                    },
+                    None,
+                    &owner,
+                )
+                .await
+                .expect("the machine owner moves the permalink");
+        }
+        release.notify_one();
+    };
+    let (answer, ()) = tokio::join!(call, swap);
+    assert!(
+        answer.contains(
+            "as a manager of 'scratch' without editor access you may change only its \
+             MANIFEST, and this capture would land on another engram"
+        ),
+        "{answer}"
+    );
+    let read = ctx
+        .engine
+        .read_engram(
+            &ReadParams {
+                identifier: "manifest".into(),
+                domain: Some("scratch".into()),
+                ..Default::default()
+            },
+            &owner,
+        )
+        .await
+        .unwrap()
+        .to_string();
+    assert!(read.contains("kept as it is"), "{read}");
+    assert!(!read.contains("replaced"), "{read}");
+}
+
+/// Give the permalink `manifest` in `lab` to `lab-note`, as the machine
+/// owner: the MANIFEST answers to `elsewhere` then.
+async fn give_the_lab_manifest_permalink_to_the_note(ctx: &VisibilityCtx) {
+    swap_lab_permalinks(
+        ctx,
+        [
+            ("manifest", "permalink: manifest", "permalink: elsewhere"),
+            ("lab-note", "permalink: lab-note", "permalink: manifest"),
+        ],
+    )
+    .await;
+}
+
+/// Undo [`give_the_lab_manifest_permalink_to_the_note`].
+async fn give_the_lab_manifest_permalink_back(ctx: &VisibilityCtx) {
+    swap_lab_permalinks(
+        ctx,
+        [
+            ("manifest", "permalink: manifest", "permalink: lab-note"),
+            ("elsewhere", "permalink: elsewhere", "permalink: manifest"),
+        ],
+    )
+    .await;
+}
+
+async fn swap_lab_permalinks(ctx: &VisibilityCtx, steps: [(&str, &str, &str); 2]) {
+    for (identifier, from, into) in steps {
+        ctx.engine
+            .edit_engram_as(
+                &crystalline_service::params::EditParams {
+                    identifier: identifier.into(),
+                    domain: "lab".into(),
+                    operation: "find_replace".into(),
+                    find_text: Some(from.into()),
+                    content: Some(into.into()),
+                    ..Default::default()
+                },
+                None,
+                &crystalline_service::Scope::Unrestricted,
+            )
+            .await
+            .expect("the machine owner moves the permalink");
+    }
+}
+
 /// The capture fallback asks what holds the permalink `manifest`, as the
 /// capture's landing does: once the MANIFEST answers to another permalink
 /// (its title still "MANIFEST"), a capture titled MANIFEST would land on a
