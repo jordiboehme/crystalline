@@ -103,7 +103,8 @@ impl Engine {
     /// finished by [`Engine::recover_rename_journal`] before the next serve.
     ///
     /// Refused, before any step: on a read-only instance; for a caller who
-    /// does not own the domain; for a domain an environment variable defines;
+    /// does not manage the domain (a manager of it, its owner or an instance
+    /// admin); for a domain an environment variable defines;
     /// for an invalid name or one another domain registers here; while
     /// another rename is running; while another live instance serves the same
     /// index; and when state a removed domain left under the new name is in

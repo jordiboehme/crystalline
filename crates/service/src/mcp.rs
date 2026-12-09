@@ -2294,6 +2294,33 @@ impl McpServer {
         }
     }
 
+    /// [`McpServer::refuse_unwritable`] for an edit of `identifier`: the
+    /// MANIFEST is also its manager's. A caller the capped right refuses
+    /// still edits `domain`'s MANIFEST when they may save it whole
+    /// ([`Engine::require_manifest_saver`]: a manager of the domain, its owner
+    /// or an instance admin, read uncapped), as the JSON API's MANIFEST save
+    /// lets them. The write list still refuses: that gate asks it too, so the
+    /// first refusal stands. Every other engram keeps the capped gate.
+    async fn refuse_unwritable_edit(
+        &self,
+        domain: &str,
+        identifier: &str,
+        scope: &Scope,
+    ) -> Result<Option<String>, ErrorData> {
+        let refusal = self.refuse_unwritable(domain, scope).await?;
+        if refusal.is_some()
+            && self.engine.names_manifest(domain, identifier).await
+            && self
+                .engine
+                .require_manifest_saver(domain, scope)
+                .await
+                .is_ok()
+        {
+            return Ok(None);
+        }
+        Ok(refusal)
+    }
+
     /// Who a reflection tool call is: an agent under this connection's scope,
     /// named the way a write's actor is, and the open tier (`auth.mcp` off,
     /// no account) curating what it can see, as `refuse_unwritable` lets it
@@ -2991,7 +3018,10 @@ impl McpServer {
                 return Ok(Verdict::Refused(mcp_unlock_refusal(&p.domain)));
             }
         }
-        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+        if let Some(refusal) = self
+            .refuse_unwritable_edit(&p.domain, &p.identifier, scope)
+            .await?
+        {
             return Ok(Verdict::Refused(refusal));
         }
         // Which draft this edit is inside, if any: the link presented on this
@@ -3918,7 +3948,7 @@ impl McpServer {
     #[tool(
         name = "list_domains",
         title = "List domains",
-        description = "List the registered domains with their engram counts to see what the agent has been taught. If no CRYSTALLINE KNOWLEDGE ROUTING block reached you this session, call this at session start with include_routing=true: it returns each domain's When to Use routing bullets plus the behavior rules for this server's tools; follow them and route searches through those domains before answering from memory. The same call re-fetches the index mid-session. Every domain in the answer says whether it is private - visible only to its owner, the accounts invited into it and instance admins - so which domains are private is answered from this one call rather than domain by domain. A domain row carries read_only: true when you cannot write in that domain: it is locked by its owner, your role only reads, or it is not on your account's write list. For a caller who is not signed in, a domain that reviews changes before they land is marked too. Do not plan writes there; write where no row says so. This is a domain row's read_only, not the instance-wide read_only some answers carry.",
+        description = "List the registered domains with their engram counts to see what the agent has been taught. If no CRYSTALLINE KNOWLEDGE ROUTING block reached you this session, call this at session start with include_routing=true: it returns each domain's When to Use routing bullets plus the behavior rules for this server's tools; follow them and route searches through those domains before answering from memory. The same call re-fetches the index mid-session. Every domain in the answer says whether it is private - visible only to its owner, the accounts invited into it and instance admins - so which domains are private is answered from this one call rather than domain by domain. A domain row carries read_only: true when you cannot write in that domain: it is locked by a manager of it, its owner or an instance admin, your role only reads, or it is not on your account's write list. For a caller who is not signed in, a domain that reviews changes before they land is marked too. Do not plan writes there; write where no row says so. This is a domain row's read_only, not the instance-wide read_only some answers carry.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_domains(
@@ -5646,9 +5676,9 @@ impl McpServer {
         let answer = if p.set.is_empty() && p.unset.is_empty() {
             self.engine.domain_settings(&domain, &scope).await
         } else {
-            // A key only an instance admin may change is this layer's check,
-            // as it is REST's: the engine checks the owner rule only. A hidden
-            // domain is the not-found first.
+            // A key only an instance admin may change is asked here first,
+            // as REST asks it, and the engine asks it again. A hidden domain
+            // is the not-found first.
             if let Err(e) = self.engine.require_domain(&domain, &scope).await {
                 return Err(to_error(e));
             }
@@ -7389,7 +7419,7 @@ fn admin_policy_refusal<'a>(
                 spec.key == key.as_str() && spec.changed_by == crystalline_core::PolicyRole::Admin
             })
         })
-        .map(|key| format!("only an instance admin may change `{key}`"))
+        .map(|key| crystalline_engine::engine::admin_policy_sentence(key))
 }
 
 /// What an authenticated non-admin agent is told when it tries to change what

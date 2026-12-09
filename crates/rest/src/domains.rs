@@ -1001,9 +1001,9 @@ pub async fn save_manifest(
     // instance role, and the write list's sentence for a manager off it.
     state.engine.require_manifest_saver(&domain, &scope).await?;
     // A key the registry marks `admin` needs an instance admin, here as on
-    // the policies PATCH: the engine cannot ask a scope whether it
-    // administers the instance. Compared with the MANIFEST as it is now, so
-    // a save that only restates such a key needs no admin.
+    // the policies PATCH, ahead of the If-Match parse; the engine's save asks
+    // it again. Compared with the MANIFEST as it is now, so a save that only
+    // restates such a key needs no admin.
     let base = state.engine.manifest_source(&domain).await?.markdown;
     let changed = crystalline_core::changed_policy_keys(&domain, &base, &body.markdown);
     if names_an_admin_key(policy_registry(), changed.iter().copied()) {
@@ -1075,9 +1075,10 @@ pub struct SetPoliciesBody(pub std::collections::BTreeMap<String, String>);
 /// 404), the admin role for a key the registry marks `admin`, then per key
 /// the domain right Manage (the engine's `require_policy_writer`, read
 /// uncapped by the instance role, so an instance viewer who manages a
-/// private domain changes its policies). No `If-Match`: the write is one keyed line and the engine's
-/// compare-and-write serializes it against a concurrent editor save, whose
-/// later whole-document `PUT` still gets its 412.
+/// private domain changes its policies). No `If-Match`: the write is one
+/// keyed line and the engine's compare-and-write serializes it against a
+/// concurrent editor save, whose later whole-document `PUT` still gets its
+/// 412.
 #[utoipa::path(
     patch,
     path = "/api/v1/domains/{domain}/manifest",
@@ -1185,8 +1186,8 @@ pub async fn set_domain_policies(
     // read uncapped by the instance role, so an instance viewer who manages
     // a private domain changes its policies.
     super::require_domain_read(&state, &identity, &domain).await?;
-    // The admin gate is this layer's: the engine cannot ask a scope whether
-    // it administers the instance. No key needs it today.
+    // The admin gate is asked here first, and the engine asks it again
+    // with the write list. No key needs it today.
     if names_an_admin_key(policy_registry(), body.0.keys().map(String::as_str)) {
         identity.require_admin()?;
     }

@@ -5421,6 +5421,155 @@ async fn an_admin_off_its_write_list_cannot_configure_the_domain() {
     assert!(!set.contains("write list"), "{set}");
 }
 
+/// A manager of a private domain manages it whatever their instance role:
+/// an instance viewer who manages `lab` switches its Reflection on over MCP
+/// `configure`, as REST lets them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_viewer_who_manages_a_domain_configures_it_over_mcp() {
+    let ctx = mcp_ctx(true).await;
+    ctx.add_member(
+        "lab",
+        "looker",
+        crystalline_service::rest::MemberLevel::Manager,
+    )
+    .await;
+    let token = ctx.token_for("looker").await;
+    let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
+    let set = session
+        .call_tool(
+            "configure",
+            serde_json::json!({ "domain": "lab", "set": { "reflection": "on" } }),
+        )
+        .await;
+    assert!(!set.contains("\"isError\":true"), "{set}");
+    assert!(
+        std::fs::read_to_string(ctx.path("lab", "MANIFEST.md"))
+            .unwrap()
+            .contains("reflection: on\n"),
+        "{set}"
+    );
+}
+
+/// The same manager edits the MANIFEST over MCP, its routing and a policy
+/// key, through `edit_engram`. An instance viewer
+/// who is only an editor member of `lab` is still refused with the viewer
+/// sentence, and neither touches any other engram of the domain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_viewer_who_manages_a_domain_edits_its_manifest_over_mcp() {
+    use crystalline_service::rest::MemberLevel;
+    let ctx = mcp_ctx(true).await;
+    ctx.store
+        .add_user("vmem", "vmem", None, Role::Viewer, "pw12345678")
+        .await
+        .unwrap();
+    ctx.add_member("lab", "looker", MemberLevel::Manager).await;
+    ctx.add_member("lab", "vmem", MemberLevel::Editor).await;
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let edited = manager
+        .call_tool(
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "manifest",
+                "operation": "append",
+                "content": "\n- Route here for bench notes too\n",
+            }),
+        )
+        .await;
+    assert!(!edited.contains("\"isError\":true"), "{edited}");
+    let path = ctx.path("lab", "MANIFEST.md");
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    assert!(manifest.contains("bench notes too"), "{edited}");
+    let rewritten = manager
+        .call_tool(
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "manifest",
+                "operation": "find_replace",
+                "find_text": "status: stable\n",
+                "content": "status: stable\nsharing: direct\n",
+            }),
+        )
+        .await;
+    assert!(!rewritten.contains("\"isError\":true"), "{rewritten}");
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    assert!(manifest.contains("sharing: direct\n"), "{rewritten}");
+    // A manager of `lab` is no editor of anything else in it over MCP
+    // beyond what it was: the MANIFEST is the manager's file.
+    let note = manager
+        .call_tool(
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "lab-note",
+                "operation": "append",
+                "content": "x",
+            }),
+        )
+        .await;
+    assert!(
+        note.contains("your access to 'lab' is viewer, and editor access is required to change it"),
+        "{note}"
+    );
+
+    let member = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("vmem").await)).await;
+    let refused = member
+        .call_tool(
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "manifest",
+                "operation": "append",
+                "content": "\n- An editor member's line\n",
+            }),
+        )
+        .await;
+    assert!(
+        refused
+            .contains("your access to 'lab' is viewer, and editor access is required to change it"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), manifest);
+}
+
+/// Below Manage nobody changes a policy over MCP `configure`: an editor
+/// member and a viewer member of `lab`, whatever their instance role, are
+/// refused with the manager rule as the whole answer, and the MANIFEST stays
+/// as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_editor_member_and_a_viewer_member_cannot_configure_a_domain_over_mcp() {
+    use crystalline_service::rest::MemberLevel;
+    let ctx = mcp_ctx(true).await;
+    ctx.store
+        .add_user("vmem", "vmem", None, Role::Viewer, "pw12345678")
+        .await
+        .unwrap();
+    ctx.add_member("lab", "mem", MemberLevel::Editor).await;
+    ctx.add_member("lab", "vmem", MemberLevel::Editor).await;
+    ctx.add_member("lab", "looker", MemberLevel::Viewer).await;
+    let before = std::fs::read_to_string(ctx.path("lab", "MANIFEST.md")).unwrap();
+    let rule =
+        "\"only a manager of 'lab', its owner or an instance admin may change `reflection`\"";
+    for who in ["mem", "vmem", "looker"] {
+        let token = ctx.token_for(who).await;
+        let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
+        let refused = session
+            .call_tool(
+                "configure",
+                serde_json::json!({ "domain": "lab", "set": { "reflection": "on" } }),
+            )
+            .await;
+        assert!(refused.contains("\"isError\":true"), "{who}: {refused}");
+        assert!(refused.contains(rule), "{who}: {refused}");
+        assert_eq!(
+            std::fs::read_to_string(ctx.path("lab", "MANIFEST.md")).unwrap(),
+            before,
+            "{who}: nothing was written"
+        );
+    }
+}
+
 /// The collaboration verbs that write a domain read the same gate as their
 /// REST twins, so an off-list account is refused before any network call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

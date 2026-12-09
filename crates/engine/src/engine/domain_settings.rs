@@ -142,7 +142,10 @@ impl Engine {
     /// (`refuse_unwritable` in the MCP server). A reviewing domain still
     /// refuses the open tier further in, in `DomainView::for_write`, as it
     /// refuses its edits. Except `read_only`, which only a manager, the owner
-    /// or an instance admin switches, on every tier.
+    /// or an instance admin switches, on every tier. A key only an instance
+    /// admin changes ([`crystalline_core::PolicyRole::Admin`]) needs one on
+    /// every tier, and then still the domain right, so the admin's write list
+    /// is read for it as for every other key.
     ///
     /// Its own gate rather than a looser `require_domain_manager_refusing`:
     /// ending a domain and reading who drafts in it refuse an anonymous
@@ -154,6 +157,13 @@ impl Engine {
         key: &str,
         scope: &crate::scope::Scope,
     ) -> Result<()> {
+        // An admin key is an instance admin's before it is anybody's domain
+        // right: after the not-found, so a stranger learns nothing, and
+        // before the open tier's carve-out, which is no admin.
+        if let Some(refusal) = super::admin_key_refusal(key, scope) {
+            self.require_domain(domain, scope).await?;
+            return Err(refusal);
+        }
         // `read_only` is a manager's on every tier (spec A-1): the open tier
         // keeps the other keys where edit_engram writes, never this one.
         // Not on a domain GitHub governs, where the open tier is decided as
@@ -185,12 +195,12 @@ impl Engine {
                     .to_string(),
             ));
         }
+        // Every key, an admin key included: the gate asks the instance role
+        // for that one and the domain right with its write list for all.
         for edit in edits {
-            let spec = checked_policy(domain, edit)?;
-            if spec.changed_by == crystalline_core::PolicyRole::Manager {
-                self.require_policy_writer(domain, edit.key(), scope)
-                    .await?;
-            }
+            checked_policy(domain, edit)?;
+            self.require_policy_writer(domain, edit.key(), scope)
+                .await?;
         }
         // A read-only domain takes one change: its manager switching the flag
         // off, alone (`read_only: off`, or removing the key). Anything else is
@@ -452,8 +462,8 @@ impl Engine {
     /// become unshared local changes.
     ///
     /// A key only an instance admin may change ([`crystalline_core::PolicyRole::Admin`])
-    /// is not checked here, since a scope cannot say whether it administers
-    /// the instance on every surface: the surface checks it, as REST and MCP do.
+    /// needs one here too (`Engine::require_policy_writer`), read from the
+    /// scope the surface resolved; REST and MCP also ask it before they call.
     pub async fn change_domain_settings(
         &self,
         domain: &str,

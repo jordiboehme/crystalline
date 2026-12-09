@@ -6547,13 +6547,13 @@ impl Engine {
         out
     }
 
-    /// The refusal a policy key earns from a caller who does not manage the
-    /// domain. One spelling for the policies path and the MANIFEST text
-    /// paths, so a person reads the same rule whichever way they tried.
+    /// The refusal a policy key earns from a caller who may not change it:
+    /// the manager rule, or for a key only an instance admin changes
+    /// ([`crystalline_core::PolicyRole::Admin`]) the admin rule. One spelling
+    /// for the policies path and the MANIFEST text paths, so a person reads
+    /// the same rule whichever way they tried.
     pub(crate) fn policy_key_refusal(domain: &str, key: &str) -> EngineError {
-        EngineError::Forbidden(format!(
-            "only a manager of '{domain}', its owner or an instance admin may change `{key}`"
-        ))
+        policy_key_refusal_in(crystalline_core::policy_registry(), domain, key)
     }
 
     /// The refusal a save of the whole MANIFEST earns from a caller who does
@@ -12698,14 +12698,173 @@ pub fn archived_sentence(domain: &str, repo: &str) -> String {
 /// `team` at a share). A person never sets those by hand: the policies
 /// refuse them.
 pub(crate) fn text_gated_policy(key: &str) -> bool {
+    text_gated_policy_in(crystalline_core::policy_registry(), key)
+}
+
+/// [`text_gated_policy`] against `registry`, so a test can hand it a key
+/// marked `admin`; today none is.
+fn text_gated_policy_in(registry: &[crystalline_core::PolicyKey], key: &str) -> bool {
     !matches!(
         key,
         crystalline_core::REFLECTION_HOME_KEY
             | crystalline_core::EVOLVE_HOME_KEY
             | crystalline_core::TEAM_KEY
-    ) && crystalline_core::policy_registry()
+    ) && policy_role_in(registry, key).is_some()
+}
+
+/// Who changes `key` by `registry`, or `None` for a key it does not know.
+fn policy_role_in(
+    registry: &[crystalline_core::PolicyKey],
+    key: &str,
+) -> Option<crystalline_core::PolicyRole> {
+    registry
         .iter()
-        .any(|spec| spec.key == key && spec.changed_by == crystalline_core::PolicyRole::Manager)
+        .find(|spec| spec.key == key)
+        .map(|spec| spec.changed_by)
+}
+
+/// The sentence a policy key only an instance admin changes
+/// ([`crystalline_core::PolicyRole::Admin`]) refuses everybody else with.
+/// One spelling for the engine, REST and MCP.
+pub fn admin_policy_sentence(key: &str) -> String {
+    format!("only an instance admin may change `{key}`")
+}
+
+/// Whether `scope` holds the instance admin role: the machine owner, or an
+/// account its surface resolved as an admin. The open tier never does, as
+/// MCP `configure` and the JSON API read it.
+pub(crate) fn is_instance_admin(scope: &crate::scope::Scope) -> bool {
+    matches!(
+        scope,
+        crate::scope::Scope::Unrestricted | crate::scope::Scope::User { admin: true, .. }
+    )
+}
+
+/// [`Engine::policy_key_refusal`] against `registry`.
+fn policy_key_refusal_in(
+    registry: &[crystalline_core::PolicyKey],
+    domain: &str,
+    key: &str,
+) -> EngineError {
+    EngineError::Forbidden(match policy_role_in(registry, key) {
+        Some(crystalline_core::PolicyRole::Admin) => admin_policy_sentence(key),
+        _ => format!(
+            "only a manager of '{domain}', its owner or an instance admin may change `{key}`"
+        ),
+    })
+}
+
+/// [`admin_key_refusal_in`] against the registry.
+pub(crate) fn admin_key_refusal(key: &str, scope: &crate::scope::Scope) -> Option<EngineError> {
+    admin_key_refusal_in(crystalline_core::policy_registry(), key, scope)
+}
+
+/// The refusal `scope` earns for `key` before any domain right is asked,
+/// when `registry` marks the key [`crystalline_core::PolicyRole::Admin`] and
+/// `scope` is no instance admin. `None` for every other key and caller.
+fn admin_key_refusal_in(
+    registry: &[crystalline_core::PolicyKey],
+    key: &str,
+    scope: &crate::scope::Scope,
+) -> Option<EngineError> {
+    (policy_role_in(registry, key) == Some(crystalline_core::PolicyRole::Admin)
+        && !is_instance_admin(scope))
+    .then(|| EngineError::Forbidden(admin_policy_sentence(key)))
+}
+
+#[cfg(test)]
+mod policy_gate_tests {
+    use super::*;
+    use crate::scope::Scope;
+    use crystalline_core::{PolicyKey, PolicyRole};
+
+    /// A registry with one key a manager changes and one only an instance
+    /// admin changes, as the real one will have once a key is `admin`.
+    fn stand_in() -> [PolicyKey; 2] {
+        [
+            PolicyKey {
+                key: "guarded",
+                kind: crystalline_core::PolicyKind::Choice,
+                values: &["on", "off"],
+                default: "off",
+                meaning: "A stand-in key only an admin changes.",
+                changed_by: PolicyRole::Admin,
+            },
+            PolicyKey {
+                key: "sharing",
+                kind: crystalline_core::PolicyKind::Choice,
+                values: &["proposal", "direct"],
+                default: "proposal",
+                meaning: "A stand-in manager key.",
+                changed_by: PolicyRole::Manager,
+            },
+        ]
+    }
+
+    fn user(admin: bool) -> Scope {
+        Scope::User {
+            account: "ada".into(),
+            admin,
+        }
+    }
+
+    /// A text write of the MANIFEST gates an admin key as it gates a
+    /// manager's key; the keys the engine fills in and unknown keys stay
+    /// out.
+    #[test]
+    fn a_text_write_gates_an_admin_key_too() {
+        let registry = stand_in();
+        assert!(text_gated_policy_in(&registry, "sharing"));
+        assert!(text_gated_policy_in(&registry, "guarded"));
+        assert!(!text_gated_policy_in(&registry, "nonsense"));
+        assert!(!text_gated_policy(crystalline_core::TEAM_KEY));
+        assert!(!text_gated_policy(crystalline_core::REFLECTION_HOME_KEY));
+        assert!(!text_gated_policy(crystalline_core::EVOLVE_HOME_KEY));
+    }
+
+    /// An admin key needs an instance admin whatever the domain right: a
+    /// manager who is not one, the open tier and an agent are refused with
+    /// the admin sentence; the machine owner and an admin account pass to
+    /// the domain gate. A manager's key is never this gate's.
+    #[test]
+    fn an_admin_key_needs_an_instance_admin() {
+        let registry = stand_in();
+        let sentence = |scope: &Scope| {
+            admin_key_refusal_in(&registry, "guarded", scope).map(|e| match e {
+                EngineError::Forbidden(text) => text,
+                other => panic!("not a refusal: {other:?}"),
+            })
+        };
+        let wanted = Some("only an instance admin may change `guarded`".to_string());
+        assert_eq!(sentence(&user(false)), wanted);
+        assert_eq!(sentence(&Scope::Anonymous), wanted);
+        assert_eq!(
+            sentence(&Scope::OpenTierIdentity {
+                account: "ada".into()
+            }),
+            wanted
+        );
+        assert_eq!(sentence(&user(true)), None);
+        assert_eq!(sentence(&Scope::Unrestricted), None);
+        assert!(admin_key_refusal_in(&registry, "sharing", &user(false)).is_none());
+        assert!(admin_key_refusal_in(&registry, "nonsense", &user(false)).is_none());
+    }
+
+    /// The refusal names the rule the key has: the manager rule for a
+    /// manager's key, the admin rule for an admin key.
+    #[test]
+    fn the_refusal_names_the_rule_of_the_key() {
+        let registry = stand_in();
+        let text = |key: &str| policy_key_refusal_in(&registry, "lab", key).to_string();
+        assert_eq!(
+            text("sharing"),
+            "only a manager of 'lab', its owner or an instance admin may change `sharing`"
+        );
+        assert_eq!(
+            text("guarded"),
+            "only an instance admin may change `guarded`"
+        );
+    }
 }
 
 /// Whether `rel` is the MANIFEST's path exactly, the file routing reads on a
