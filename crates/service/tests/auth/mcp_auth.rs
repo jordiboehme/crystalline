@@ -5621,6 +5621,208 @@ fn tool_refusal(raw: &str) -> String {
     result["content"][0]["text"].as_str().unwrap().to_string()
 }
 
+/// The verbs hold a write the manager fallback admitted to the MANIFEST
+/// they resolve themselves, whatever the gate saw: an edit, a save, a
+/// delete and an overwriting capture that resolve to `lab-note` are refused
+/// inside `manager_write::admitted`, and the note stays as it was. The same
+/// edit of the MANIFEST passes. This is the check a title changed between
+/// the gate and the verb meets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_the_manager_fallback_admitted_resolves_to_the_manifest_or_nothing() {
+    use crystalline_engine::manager_write::admitted;
+    use crystalline_service::params::{DeleteParams, EditParams, SaveParams};
+    let ctx = mcp_ctx(true).await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let note_path = ctx.path("lab", "lab-note.md");
+    let note = std::fs::read_to_string(&note_path).unwrap();
+    let refusal = "as a manager of 'lab' without editor access you may change only its \
+                   MANIFEST, and 'lab-note.md' is not it";
+    let append = |identifier: &str| EditParams {
+        identifier: identifier.into(),
+        domain: "lab".into(),
+        operation: "append".into(),
+        content: Some("\n- one more line\n".into()),
+        ..Default::default()
+    };
+    let edited = admitted(
+        true,
+        ctx.engine.edit_engram_as(&append("lab-note"), None, &owner),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(edited.to_string(), refusal);
+    let saved = admitted(
+        true,
+        ctx.engine.save_engram_joined(
+            &SaveParams {
+                domain: "lab".into(),
+                identifier: "lab-note".into(),
+                content: format!("{note}\n- saved\n"),
+                expected_checksum: "any".into(),
+            },
+            &owner,
+            None,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(saved.to_string(), refusal);
+    let deleted = admitted(
+        true,
+        ctx.engine.delete_engram_as(
+            &DeleteParams {
+                identifier: "lab-note".into(),
+                domain: "lab".into(),
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(deleted.to_string(), refusal);
+    let captured = admitted(
+        true,
+        ctx.engine.write_engram_as(
+            &crystalline_service::params::WriteParams {
+                path: None,
+                base64: None,
+                domain: "lab".into(),
+                title: "Lab Note".into(),
+                content: Some("replaced".into()),
+                folder: None,
+                engram_type: None,
+                tags: vec![],
+                status: None,
+                metadata: None,
+                overwrite: true,
+                model: None,
+                share_link: None,
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(captured.to_string(), refusal);
+    assert_eq!(std::fs::read_to_string(&note_path).unwrap(), note);
+
+    admitted(
+        true,
+        ctx.engine.edit_engram_as(&append("manifest"), None, &owner),
+    )
+    .await
+    .expect("the MANIFEST itself passes");
+    assert!(
+        std::fs::read_to_string(ctx.path("lab", "MANIFEST.md"))
+            .unwrap()
+            .contains("one more line")
+    );
+}
+
+/// The capture fallback asks what holds the permalink `manifest`, as the
+/// capture's landing does: once the MANIFEST answers to another permalink
+/// (its title still "MANIFEST"), a capture titled MANIFEST would land on a
+/// new engram, so the manager is refused and nothing is created.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capture_after_the_manifest_moved_its_permalink_is_refused() {
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let text = ctx.scratch_manifest_text().await;
+    assert!(text.contains("title: MANIFEST"), "{text}");
+    ctx.engine
+        .edit_engram_as(
+            &crystalline_service::params::EditParams {
+                identifier: "manifest".into(),
+                domain: "scratch".into(),
+                operation: "find_replace".into(),
+                find_text: Some("permalink: manifest".into()),
+                content: Some("permalink: elsewhere".into()),
+                ..Default::default()
+            },
+            None,
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .expect("the machine owner moves the permalink");
+    assert!(
+        ctx.scratch_manifest_text()
+            .await
+            .contains("permalink: elsewhere")
+    );
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let refused = manager
+        .call_tool(
+            "write_engram",
+            serde_json::json!({
+                "domain": "scratch",
+                "title": "MANIFEST",
+                "content": "- a new engram",
+                "overwrite": true,
+            }),
+        )
+        .await;
+    assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER);
+    assert!(
+        ctx.engine
+            .read_engram(
+                &crystalline_service::params::ReadParams {
+                    identifier: "manifest".into(),
+                    domain: Some("scratch".into()),
+                    ..Default::default()
+                },
+                &crystalline_service::Scope::Unrestricted
+            )
+            .await
+            .map(|v| !v.to_string().contains("a new engram"))
+            .unwrap_or(true),
+        "no new engram"
+    );
+}
+
+/// A move into or out of another domain is never the manager fallback's:
+/// an instance viewer who manages `scratch` and `lab` is refused moving the
+/// MANIFEST or a note across, over MCP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manager_moves_nothing_across_domains_over_mcp() {
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    ctx.add_member(
+        "lab",
+        "looker",
+        crystalline_service::rest::MemberLevel::Manager,
+    )
+    .await;
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    for (from, identifier, to) in [
+        ("scratch", "manifest", "lab"),
+        ("lab", "lab-note", "scratch"),
+        ("lab", "manifest", "scratch"),
+    ] {
+        let refused = manager
+            .call_tool(
+                "move_engram",
+                serde_json::json!({
+                    "domain": from,
+                    "identifier": identifier,
+                    "destination": "moved",
+                    "destination_domain": to,
+                }),
+            )
+            .await;
+        assert_eq!(
+            tool_refusal(&refused),
+            format!(
+                "your access to '{from}' is viewer, and editor access is required to change it"
+            ),
+            "{from}:{identifier} -> {to}"
+        );
+    }
+}
+
 /// A capture over a virtual domain's MANIFEST is its manager's whatever
 /// their instance role: an instance viewer who manages `scratch` replaces
 /// its MANIFEST with `write_engram`. Only the MANIFEST at the root counts:

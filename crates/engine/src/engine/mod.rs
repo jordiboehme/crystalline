@@ -6663,24 +6663,33 @@ impl Engine {
     /// gate the write meets stays: the policy and admin key checks, the reset
     /// rule of a delete, the lock.
     ///
-    /// The identifier is resolved through the view the write resolves it
-    /// through (`DomainView::for_write`, so a reviewing domain answers
-    /// with this caller's own draft), and only the exact path `MANIFEST.md`
-    /// counts: no other spelling of the file, no `MANIFEST.md` in a folder.
-    /// The write resolves it again under its own lock; an engram moved onto
-    /// that path in between is moved there by somebody who may.
+    /// The identifier is resolved through `DomainView::for_write` (a
+    /// reviewing domain answers with this caller's own draft), and only the
+    /// exact path `MANIFEST.md` counts: no other spelling of the file, no
+    /// `MANIFEST.md` in a folder. That is the gate's answer only: the
+    /// surface then runs the verb inside [`crate::manager_write::admitted`],
+    /// and the verb refuses unless what it resolves through its own view (a
+    /// joined draft included) is that `MANIFEST.md`, so a title or permalink
+    /// changed in between, or a draft that answers the name otherwise, never
+    /// writes another engram.
     pub async fn writes_manifest_as_manager(
         &self,
         domain: &str,
         target: ManifestTarget<'_>,
         scope: &crate::scope::Scope,
     ) -> bool {
-        let identifier = match target {
-            ManifestTarget::Engram(identifier) => identifier,
+        let Ok(view) = DomainView::for_write(self, domain, scope).await else {
+            return false;
+        };
+        let own = match target {
+            ManifestTarget::Engram(identifier) => matches!(
+                view.resolve(identifier).await,
+                Ok((desc, _)) if is_manifest_path(&desc.path)
+            ),
             // A capture over the MANIFEST: at the root, titled after it, and
-            // an overwrite, which lands on whatever answers to its permalink.
-            // That must be the MANIFEST itself, not an engram that took the
-            // permalink over.
+            // an overwrite. An overwrite lands on what holds its permalink
+            // (`permalink_holder`, the landing's own question), so that must
+            // be the MANIFEST itself.
             ManifestTarget::Capture {
                 folder,
                 title,
@@ -6689,19 +6698,20 @@ impl Engine {
                 let at_root = folder.is_none_or(str::is_empty);
                 let named = Self::engram_destination(folder, title)
                     .is_ok_and(|(_, permalink)| permalink == MANIFEST_PERMALINK);
-                if !(at_root && named && overwrite) {
-                    return false;
-                }
-                MANIFEST_PERMALINK
+                let holder = match (
+                    at_root && named && overwrite,
+                    self.domain_source(domain).await,
+                ) {
+                    (true, Ok((domain_id, _))) => view
+                        .permalink_holder(domain_id, MANIFEST_PERMALINK)
+                        .await
+                        .ok()
+                        .flatten(),
+                    _ => None,
+                };
+                holder.is_some_and(|path| is_manifest_path(&path))
             }
         };
-        let Ok(view) = DomainView::for_write(self, domain, scope).await else {
-            return false;
-        };
-        let own = matches!(
-            view.resolve(identifier).await,
-            Ok((desc, _)) if is_manifest_path(&desc.path)
-        );
         drop(view);
         own && self.require_manifest_saver(domain, scope).await.is_ok()
     }

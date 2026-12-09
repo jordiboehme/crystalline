@@ -55,6 +55,7 @@ impl Engine {
             // (`Engine::attachment_delete_joined`), ahead of the delete: a
             // path a share-link shows as somebody else's draft is refused in
             // the save's words rather than deleted under this caller's name.
+            crate::manager_write::refuse_unless_manifest(&p.domain, &path)?;
             self.screen_granted_path(&p.domain, &path, scope, None)
                 .await?;
             // Through the view this verb already built, so an attachment
@@ -90,6 +91,9 @@ impl Engine {
         // since the last sync still has its engram row until the next one.
         self.refuse_reflection_identifier(&p.domain, &desc.path)
             .await?;
+        // A delete the manager fallback admitted removes the MANIFEST this
+        // view resolved, or nothing.
+        crate::manager_write::refuse_unless_manifest(&desc.domain, &desc.path)?;
         // A file domain's MANIFEST is never deleted, in a draft either: the
         // domain needs it.
         refuse_manifest_removal(&source, &desc.path)?;

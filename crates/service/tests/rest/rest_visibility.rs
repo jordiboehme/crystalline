@@ -1363,6 +1363,45 @@ async fn an_instance_viewer_who_manages_a_domain_writes_nothing_else_over_rest()
     }
 }
 
+/// A move into or out of another domain is never the manager fallback's:
+/// an instance viewer who manages both `lab` and `open` is refused moving
+/// `lab`'s MANIFEST into `open` and `open`'s note into `lab`, over REST.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_two_domains_moves_nothing_across_over_rest() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    ctx.make_private("open", "keeper").await;
+    ctx.add_member("open", "vmgr", MemberLevel::Manager).await;
+    let role = "this account's knowledge level is viewer, and editor access is required";
+    let mgr = ctx.as_user("vmgr").await;
+    for (from, body) in [
+        (
+            "lab",
+            json!({ "permalink": "manifest", "destination": "moved", "destination_domain": "open" }),
+        ),
+        (
+            "open",
+            json!({ "permalink": "alpha", "destination": "moved", "destination_domain": "lab" }),
+        ),
+    ] {
+        refused_with(
+            mgr.post_json(&format!("/api/v1/domains/{from}/move"), body)
+                .await,
+            role,
+        )
+        .await;
+    }
+    assert_eq!(
+        mgr.get("/api/v1/domains/lab/engrams/manifest")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        mgr.get("/api/v1/domains/open/engrams/alpha").await.status(),
+        200
+    );
+}
+
 /// A virtual domain's MANIFEST is removed over REST by its manager whatever
 /// their instance role; an editor member who is an instance viewer and a
 /// viewer member are refused, and the MANIFEST stays until the manager

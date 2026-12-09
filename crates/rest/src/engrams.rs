@@ -1167,7 +1167,7 @@ pub async fn save(
     ApiJson(body): ApiJson<SaveEngramBody>,
 ) -> Result<Response, ApiError> {
     let target = crate::engine::ManifestTarget::Engram(&permalink);
-    require_domain_write_at(&state, &identity, &domain, target).await?;
+    let (_, admitted) = require_domain_write_at(&state, &identity, &domain, target).await?;
     // Before the If-Match parse, not after: an instance that refuses writes
     // refuses them whatever headers arrive, so this answers 403 rather than
     // sending a client off to fetch a token for a write that can never land.
@@ -1200,10 +1200,15 @@ pub async fn save(
     // every ordinary save, which is nearly all of them; see
     // `super::draft_links::join_of` and `crate::join`.
     let join = super::draft_links::join_of(&state, &identity, &headers)?;
-    match state
-        .engine
-        .save_engram_joined(&params, &scope, join.as_ref())
-        .await
+    // A save the manager fallback admitted is held to the MANIFEST the
+    // engine resolves (`crate::engine::Engine::writes_manifest_as_manager`).
+    match crystalline_engine::manager_write::admitted(
+        admitted,
+        state
+            .engine
+            .save_engram_joined(&params, &scope, join.as_ref()),
+    )
+    .await
     {
         // Read back from the receipt rather than reusing the URL's permalink:
         // the text landed verbatim, so an author who edited the `permalink`
@@ -1955,14 +1960,17 @@ pub async fn remove(
     ApiPath((domain, permalink)): ApiPath<(String, String)>,
 ) -> Result<Response, ApiError> {
     let target = crate::engine::ManifestTarget::Engram(&permalink);
-    let caller = require_domain_write_at(&state, &identity, &domain, target).await?;
+    let (caller, admitted) = require_domain_write_at(&state, &identity, &domain, target).await?;
     // Before the If-Match parse, not after: the same reasoning as `save`'s
     // own read-only check.
     crate::refuse_read_only(&state)?;
     let token = if_match(&headers)?;
-    match state
-        .engine
-        .delete_engram_as(
+    let actor = format!("human:{}", caller.name());
+    // A delete the manager fallback admitted is held to the MANIFEST the
+    // engine resolves.
+    match crystalline_engine::manager_write::admitted(
+        admitted,
+        state.engine.delete_engram_as(
             &DeleteParams {
                 identifier: permalink.clone(),
                 domain: domain.clone(),
@@ -1971,10 +1979,11 @@ pub async fn remove(
             // The same `human:` provenance the create and the retire stamp,
             // for the same reason: whose removal this is, in the spelling
             // those two write into `generated.by`.
-            Some(&format!("human:{}", caller.name())),
+            Some(&actor),
             &identity.scope(),
-        )
-        .await
+        ),
+    )
+    .await
     {
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
         // The same stale-edit translation `save` makes, repeated rather than

@@ -141,6 +141,9 @@ impl Engine {
         // since the last sync still has its engram row until the next one.
         self.refuse_reflection_identifier(&p.domain, &desc.path)
             .await?;
+        // An edit the manager fallback admitted writes the MANIFEST this
+        // view resolved, or nothing.
+        crate::manager_write::refuse_unless_manifest(&desc.domain, &desc.path)?;
         self.screen_granted_path(&desc.domain, &desc.path, scope, join)
             .await?;
         // An `evolve_ack` assignment is the one set_frontmatter key whose value
@@ -177,6 +180,11 @@ impl Engine {
                 let holders = self
                     .folder_pair_holders(&view, &desc, &pairs, scope)
                     .await?;
+                // Taking the pair back on other engrams is a write to them,
+                // which the manager fallback never covers.
+                if !holders.is_empty() {
+                    crate::manager_write::refuse_other_engrams(&desc.domain)?;
+                }
                 Some((here, holders))
             }
             _ => None,

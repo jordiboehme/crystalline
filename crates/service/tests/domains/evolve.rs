@@ -3586,6 +3586,59 @@ async fn remove_v112_takes_the_pair_back_on_every_engram_of_both_folders() {
     assert_eq!(queue[0]["permalink"], "meeting/agenda");
 }
 
+/// A MANIFEST edit the manager fallback admitted never takes a V112 pair
+/// back on other engrams: that rewrites them, and the fallback covers the
+/// MANIFEST alone. The edit is refused in a plain sentence and the holder
+/// keeps its entry. The same edit outside the fallback takes it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manager_fallback_edit_of_the_manifest_takes_no_pair_back_elsewhere() {
+    let (tmp, engine) = folder_fixture(&[
+        "meeting/kickoff.md",
+        "meetings/a.md",
+        "meetings/b.md",
+        "meetings/c.md",
+    ])
+    .await;
+    acknowledge(&engine, "meeting/kickoff", "V112 not the same topic").await;
+    let kickoff_path = tmp.path().join("eng/meeting/kickoff.md");
+    let kickoff = std::fs::read_to_string(&kickoff_path).unwrap();
+    // The pair's entry, as the kickoff holds it, copied into the MANIFEST.
+    let start = kickoff.find("evolve_ack:").expect("an entry");
+    let block = &kickoff[start..kickoff[start..].find("\n---").unwrap() + start];
+    let manifest_path = tmp.path().join("eng/MANIFEST.md");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+    let closing = manifest[4..].find("\n---").unwrap() + 4;
+    std::fs::write(
+        &manifest_path,
+        format!("{}\n{block}{}", &manifest[..closing], &manifest[closing..]),
+    )
+    .unwrap();
+    engine.sync(None).await.unwrap();
+    let before = std::fs::read_to_string(&manifest_path).unwrap();
+
+    let refused = crystalline_engine::manager_write::admitted(
+        true,
+        ack_edit(&engine, "manifest", "remove V112"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        "this change also rewrites other engrams of 'eng', and that needs editor access to them"
+    );
+    assert_eq!(std::fs::read_to_string(&kickoff_path).unwrap(), kickoff);
+    assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), before);
+
+    let receipt = acknowledge(&engine, "manifest", "remove V112").await;
+    assert_eq!(receipt["evolve_ack_removed"], "V112", "{receipt}");
+    assert!(
+        !std::fs::read_to_string(&kickoff_path)
+            .unwrap()
+            .contains("evolve_ack"),
+        "outside the fallback the pair is taken back"
+    );
+}
+
 /// The anchor itself may hold no entry at all once it moved: `remove V112` on
 /// it still takes back the pair it anchors, from the engram that holds it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

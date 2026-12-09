@@ -438,6 +438,12 @@ impl Engine {
                 join,
             )
             .await;
+        // A capture the manager fallback admitted lands on the MANIFEST, or
+        // nowhere: its landing is what this write replaces.
+        crate::manager_write::refuse_unless_manifest(
+            &p.domain,
+            landing.as_deref().unwrap_or(&rel),
+        )?;
         // A join is into ONE draft: screened on where the capture would land,
         // or on the slug path when no landing could be worked out, and ahead of
         // every refusal that names something inside the owner's draft. The
@@ -1296,6 +1302,9 @@ impl Engine {
         // since the last sync still has its engram row until the next one.
         self.refuse_reflection_identifier(&p.domain, &desc.path)
             .await?;
+        // A save the manager fallback admitted writes the MANIFEST this view
+        // resolved, or nothing.
+        crate::manager_write::refuse_unless_manifest(&desc.domain, &desc.path)?;
         if is_manifest_path(&desc.path) {
             self.refuse_policy_changes(&p.domain, &p.content, scope)
                 .await?;

@@ -1729,7 +1729,9 @@ pub(crate) async fn require_domain_write(
     identity: &Identity,
     domain: &str,
 ) -> Result<Caller, ApiError> {
-    require_domain_write_for(state, identity, domain, None).await
+    require_domain_write_for(state, identity, domain, None)
+        .await
+        .map(|(caller, _)| caller)
 }
 
 /// [`require_domain_write`] for a write of `target`: the MANIFEST is also
@@ -1741,12 +1743,16 @@ pub(crate) async fn require_domain_write(
 /// comes here. The other refusals stand: the not-found, the sign-in, the
 /// write list and the GitHub link of a governed domain. The engine still
 /// asks the policy keys, the admin keys and the reset rule.
+///
+/// The `bool` says the fallback let the caller through; the route then runs
+/// the verb inside `crystalline_engine::manager_write::admitted`, so the
+/// verb holds it to the MANIFEST it resolves itself.
 pub(crate) async fn require_domain_write_at(
     state: &RestState,
     identity: &Identity,
     domain: &str,
     target: crate::engine::ManifestTarget<'_>,
-) -> Result<Caller, ApiError> {
+) -> Result<(Caller, bool), ApiError> {
     require_domain_write_for(state, identity, domain, Some(target)).await
 }
 
@@ -1757,7 +1763,7 @@ async fn require_domain_write_for(
     identity: &Identity,
     domain: &str,
     manifest: Option<crate::engine::ManifestTarget<'_>>,
-) -> Result<Caller, ApiError> {
+) -> Result<(Caller, bool), ApiError> {
     let scope = identity.scope();
     state.engine.require_domain(domain, &scope).await?;
     // Whether this caller writes `manifest` as the domain's manager, asked
@@ -1784,7 +1790,7 @@ async fn require_domain_write_for(
             // domain passes for its MANIFEST.
             Err(refused) if refused.status == axum::http::StatusCode::FORBIDDEN => {
                 return match identity.require_account() {
-                    Ok(user) if manager().await => Ok(Caller::Account(user)),
+                    Ok(user) if manager().await => Ok((Caller::Account(user), true)),
                     _ => Err(refused),
                 };
             }
@@ -1821,14 +1827,14 @@ async fn require_domain_write_for(
         }
         // The membership's refusal, which a manager passes for its MANIFEST.
         if manager().await {
-            return Ok(caller);
+            return Ok((caller, true));
         }
         return Err(ApiError::forbidden(format!(
             "your membership on this domain is {}, and editor access is required",
             member_level_word(right)
         )));
     }
-    Ok(caller)
+    Ok((caller, false))
 }
 
 pub(crate) use crate::scope::member_level_word;
