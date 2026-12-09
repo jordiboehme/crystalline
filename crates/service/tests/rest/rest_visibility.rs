@@ -1069,12 +1069,13 @@ impl SessionClient {
     }
 }
 
-/// The answer's status and body, with the status asserted.
+/// A 403 whose problem detail is `sentence`, exactly.
 async fn refused_with(resp: reqwest::Response, sentence: &str) {
     let status = resp.status();
     let body = resp.text().await.unwrap();
     assert_eq!(status, 403, "{body}");
-    assert!(body.contains(sentence), "wanted {sentence:?} in {body}");
+    let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(problem["detail"], sentence, "{body}");
 }
 
 /// A manager of a private domain manages it whatever their instance role:
@@ -1174,6 +1175,18 @@ async fn an_instance_viewer_who_is_an_editor_member_manages_nothing() {
         LAB_MANIFEST_RULE,
     )
     .await;
+    // Without If-Match too: the rule answers before the precondition, so a
+    // caller who may not save is told why and never asked for a 428 first.
+    refused_with(
+        editor
+            .request(reqwest::Method::PUT, "/api/v1/domains/lab/manifest")
+            .json(&json!({ "markdown": before.clone() }))
+            .send()
+            .await
+            .unwrap(),
+        LAB_MANIFEST_RULE,
+    )
+    .await;
     refused_with(
         editor
             .post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
@@ -1181,6 +1194,63 @@ async fn an_instance_viewer_who_is_an_editor_member_manages_nothing() {
         LAB_RENAME_RULE,
     )
     .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// A private domain is unregistered to an account that is no member of it,
+/// on every route a manager uses: the MANIFEST save, with or without
+/// If-Match, and the rename with its two answers are a 404, never a 403
+/// that would say the domain is there.
+#[tokio::test]
+async fn a_stranger_finds_no_manager_route_of_a_private_domain() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let stranger = ctx.as_user("out").await;
+    let answers = [
+        (
+            "PUT manifest with If-Match",
+            stranger
+                .request(reqwest::Method::PUT, "/api/v1/domains/lab/manifest")
+                .header("if-match", "\"sha256:0\"")
+                .json(&json!({ "markdown": before.clone() }))
+                .send()
+                .await
+                .unwrap(),
+        ),
+        (
+            "PUT manifest",
+            stranger
+                .request(reqwest::Method::PUT, "/api/v1/domains/lab/manifest")
+                .json(&json!({ "markdown": before.clone() }))
+                .send()
+                .await
+                .unwrap(),
+        ),
+        (
+            "rename",
+            stranger
+                .post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
+                .await,
+        ),
+        (
+            "rename finish",
+            stranger
+                .post_json("/api/v1/domains/lab/rename/finish", json!({}))
+                .await,
+        ),
+        (
+            "rename keep",
+            stranger
+                .post_json("/api/v1/domains/lab/rename/keep", json!({}))
+                .await,
+        ),
+    ];
+    for (route, answer) in answers {
+        let status = answer.status();
+        let body = answer.text().await.unwrap();
+        assert_eq!(status, 404, "{route}: {body}");
+    }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
@@ -1273,7 +1343,11 @@ async fn a_read_only_instance_refuses_the_manager() {
     ctx.add_account("vmgr", Role::Viewer).await;
     ctx.add_member("lab", "vmgr", MemberLevel::Manager).await;
     let mgr = ctx.as_user("vmgr").await;
-    let sentence = "this instance is read-only";
+    // Two spellings, both kept: the settings routes name the CLI, the
+    // content routes (the MANIFEST save among them) the engine's error.
+    let sentence = "this instance is read-only; changes are disabled here - use the \
+                    `crystalline` CLI on the server that holds the data";
+    let content = "this instance is read-only; content mutations are disabled";
     refused_with(
         mgr.patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
             .await,
@@ -1289,7 +1363,7 @@ async fn a_read_only_instance_refuses_the_manager() {
             )
         })
         .await,
-        sentence,
+        content,
     )
     .await;
     refused_with(
