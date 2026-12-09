@@ -98,7 +98,7 @@ github:
 
 A domain manager, the domain's owner or an instance admin may switch it on. A manager is a member at level manager (an instance viewer included) or, on a domain that follows GitHub, a GitHub admin or maintainer of the repository. The same people change every other policy key, save the whole MANIFEST and rename the domain. Unregistering, visibility and transfer stay with the owner or an instance admin. That holds on every path: the domain policies card, `PATCH /domains/{domain}/manifest`, the MANIFEST editor, `configure` and an edit of the MANIFEST through Crystalline. Anyone else gets "only a manager of '<domain>', its owner or an instance admin may change `read_only`". This includes an agent on an instance that lets agents in without a token. On a local install the agent is the machine owner, so it may switch the flag on when you ask it to. A co-editing room never switches it on; use the policies card.
 
-A manager whose write list leaves the domain out still sees the edit controls in Fluid. The save is refused with the write-list sentence.
+A manager whose write list leaves the domain out still sees the edit controls in Fluid. The save is refused with "'<domain>' is not on the write list of '<account>'; an instance admin changes it with crystalline users writes".
 
 A MANIFEST can never be a skill engram, for any caller. A write that sets `type: skill` on it is refused with "a MANIFEST cannot be a skill engram: keep `type: manifest` and write the skill as an engram of its own".
 
