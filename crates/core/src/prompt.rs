@@ -477,13 +477,7 @@ fn render_domain_lines(
         return;
     }
     for d in &output.domains {
-        let mut label = d.name.clone();
-        if d.preferred {
-            label.push_str(" (preferred)");
-        }
-        if d.read_only {
-            label.push_str(" (read-only)");
-        }
+        let label = domain_label(d);
         let bullets = d
             .bullets
             .iter()
@@ -498,6 +492,19 @@ fn render_domain_lines(
         };
         let _ = writeln!(out, "- {label}: {bullets}{reflection}");
     }
+}
+
+/// A domain's name with its `(preferred)` and `(read-only)` markers, as every
+/// rendering of a domain line starts.
+fn domain_label(d: &PromptDomain) -> String {
+    let mut label = d.name.clone();
+    if d.preferred {
+        label.push_str(" (preferred)");
+    }
+    if d.read_only {
+        label.push_str(" (read-only)");
+    }
+    label
 }
 
 /// The fixed `Behavior:` block, shared by both renderers: it drops the
@@ -520,8 +527,7 @@ fn render_behavior_block(output: &PromptOutput, budgeted: bool, out: &mut String
 /// The behavior rule on tentative knowledge, in short. It is in the hook
 /// block ([`render_text`]) and in the `list_domains` behavior list, never in
 /// the MCP `instructions` ([`render_instructions`]): there its bytes would
-/// push the domain lines down to the count line for a registry of two
-/// domains. The full rule, with observations and what to write when building
+/// cost the domain lines their room even for a registry of two domains. The full rule, with observations and what to write when building
 /// on it, is in the routing and intelligence skills.
 pub const TENTATIVE_BULLET: &str = "Status draft, proposed, idea, poc or open is tentative: name it so and let your person choose.";
 
@@ -535,7 +541,12 @@ pub const TENTATIVE_BULLET: &str = "Status draft, proposed, idea, poc or open is
 /// The first two rules say *when* to search and everything under them says
 /// *how*, which is why they open the block in both variants: a block that only
 /// routed a search left the agent to decide on its own whether a question was
-/// worth one, and the answer in practice was too rarely. They are the two
+/// worth one, and the answer in practice was too rarely. The first rule names
+/// research, compare, evaluate and recommend questions and any answer from
+/// memory or a web search: scoped to "this project's past decisions, its
+/// people, its systems", it let an agent in a client without a session hook
+/// answer those from memory or the web, although Crystalline held an earlier
+/// answer or the person's own preference. They are the two
 /// lines that must survive a truncating client, so they come first and are
 /// never trimmed; the rules below them absorbed the budget instead, which is
 /// why the narrow and broad routing rule is one line rather than two.
@@ -548,7 +559,7 @@ pub const TENTATIVE_BULLET: &str = "Status draft, proposed, idea, poc or open is
 /// the budgeted MCP `instructions` leave out [`TENTATIVE_BULLET`].
 pub fn behavior_bullets(read_only: bool) -> Vec<String> {
     let mut bullets = vec![
-        "Search before you answer: a question about this project's past decisions, its people, its systems or a name you do not recognise is answered from search_engrams first, never from memory or a guess."
+        "Search before you answer: run search_engrams before any answer from memory or a web search, also for research, compare, evaluate and recommend questions; Crystalline may already hold an earlier answer, a decision or your person's own preference."
             .to_string(),
         "Search before you start: a task begins with search_engrams on its subject, so what an earlier session learned shapes the work instead of being rediscovered after the fact."
             .to_string(),
@@ -627,11 +638,16 @@ pub const INSTRUCTIONS_BUDGET: usize = 1900;
 /// every one of them is re-fetchable with a single `list_domains
 /// include_routing=true` call, so a client that truncates the tail only ever
 /// loses re-fetchable content. When the full render would still exceed the
-/// budget the domain lines degrade in two deterministic steps: first every
-/// routing line drops to one bullet, then the whole list collapses to a single
-/// count line pointing at the same re-fetch call. Degradation is a pure
-/// function of the rendered sizes, so the determinism contract holds and the
-/// cost is at most three renders of the same small strings.
+/// budget the domain lines degrade in three deterministic steps: first every
+/// routing line drops to one bullet, then the list becomes one compact line of
+/// every name with the first words of its routing line, cut to fit (words go
+/// before names), and only when even the bare
+/// names do not fit does it collapse to a single count line pointing at the
+/// same re-fetch call. The names matter more than their room suggests: a model
+/// that sees only a count cannot tell that a question belongs in a domain, so
+/// it answers from memory or goes to the web instead of searching. Degradation
+/// is a pure function of the rendered sizes, so the determinism contract holds
+/// and the cost is a few renders of the same small strings.
 pub fn render_instructions(output: &PromptOutput) -> String {
     let head = instructions_head(output);
 
@@ -649,10 +665,72 @@ pub fn render_instructions(output: &PromptOutput) -> String {
         return lean;
     }
 
-    // Tier 3: a single count line; the index itself is one tool call away.
+    // Tier 3: one compact line of names, each with its first routing words,
+    // cut to fit.
+    let room = INSTRUCTIONS_BUDGET.saturating_sub(head.len());
+    if let Some(line) = compact_domain_line(output, room) {
+        let mut compact = head;
+        compact.push_str(&line);
+        compact.push('\n');
+        return compact;
+    }
+
+    // Tier 4: a single count line; the index itself is one tool call away.
     let mut counted = head;
     push_count_line(output, &mut counted);
     counted
+}
+
+/// The one compact line that stands in for the domain lines when not even one
+/// bullet per domain fits: every domain name, in the order the full list uses,
+/// each with the first words of its first routing bullet, joined with `; `
+/// (`kestrel: Questions about Kestrel; hiring: Questions about hiring`). The
+/// `(preferred)` and `(read-only)` markers stay with their name; the
+/// Reflection count does not.
+///
+/// `room` is the bytes left for the line and its newline. Every domain keeps
+/// the same number of leading words, the largest number that fits, so words
+/// are dropped before any name is; a cut word loses its trailing punctuation.
+/// Words are whole, so a multibyte MANIFEST is never cut inside a character.
+/// `None` when even the bare names do not fit, which leaves the count line.
+fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
+    let words: Vec<Vec<&str>> = output
+        .domains
+        .iter()
+        .map(|d| {
+            d.bullets
+                .first()
+                .map(|b| b.split_whitespace().collect())
+                .unwrap_or_default()
+        })
+        .collect();
+    let longest = words.iter().map(Vec::len).max().unwrap_or(0);
+    let render = |keep: usize| -> String {
+        let parts: Vec<String> = output
+            .domains
+            .iter()
+            .zip(&words)
+            .map(|(d, w)| {
+                let label = domain_label(d);
+                let hint = w[..keep.min(w.len())].join(" ");
+                let hint = if keep < w.len() {
+                    hint.trim_end_matches([',', ';', ':', '.']).to_string()
+                } else {
+                    hint
+                };
+                if hint.is_empty() {
+                    label
+                } else {
+                    format!("{label}: {hint}")
+                }
+            })
+            .collect();
+        parts.join("; ")
+    };
+    (0..=longest)
+        .rev()
+        .map(render)
+        .find(|line| line.len() < room)
 }
 
 /// The fixed half of [`render_instructions`]: header, intro, the Behavior
@@ -1229,7 +1307,7 @@ mod tests {
     /// they come before the routing rules that say how.
     #[test]
     fn the_search_first_rules_open_the_behavior_block_in_every_rendering() {
-        const ANSWER: &str = "Search before you answer: a question about this project's past decisions, its people, its systems or a name you do not recognise is answered from search_engrams first, never from memory or a guess.";
+        const ANSWER: &str = "Search before you answer: run search_engrams before any answer from memory or a web search, also for research, compare, evaluate and recommend questions; Crystalline may already hold an earlier answer, a decision or your person's own preference.";
         const START: &str = "Search before you start: a task begins with search_engrams on its subject, so what an earlier session learned shapes the work instead of being rediscovered after the fact.";
 
         let (_tmp, global) = fixture();
@@ -1370,11 +1448,12 @@ mod tests {
         }
     }
 
-    /// Degradation happens in two deterministic steps: full routing lines, then
-    /// one bullet per line, then a single count line. Each tier is reached by
+    /// Degradation happens in three deterministic steps: full routing lines,
+    /// then one bullet per line, then one compact line of names with their
+    /// first routing words, then a single count line. Each tier is reached by
     /// growing the registry and every tier renders identically twice.
     #[test]
-    fn render_instructions_degrades_deterministically_in_three_tiers() {
+    fn render_instructions_degrades_deterministically_in_four_tiers() {
         // Tier 1: a small registry keeps three bullets per routing line.
         let (_t1, small) = many_domains(1, 5);
         let tier1 = render_instructions(&generate_prompt_unscoped(&small, &BTreeMap::new()));
@@ -1388,7 +1467,8 @@ mod tests {
         // count tracks the size of the fixed head: every byte the Behavior
         // block gains is a byte the domain lines lose, so a head that grows
         // pulls this number down and a head that shrinks lets it rise.
-        // The skills sentence (`SKILLS_HINT`) took it from five to three.
+        // The skills sentence (`SKILLS_HINT`) took it from five to three,
+        // and the wider search-first rule in 0.38.0 left it at three.
         let (_t2, mid) = many_domains(3, 5);
         let tier2 = render_instructions(&generate_prompt_unscoped(&mid, &BTreeMap::new()));
         assert!(
@@ -1404,20 +1484,48 @@ mod tests {
             "not yet the count line:\n{tier2}"
         );
 
-        // Tier 3: a registry too large for even one bullet per line collapses to
-        // the count line, which points back at the same re-fetch call.
-        let (_t3, big) = many_domains(200, 5);
-        let tier3 = render_instructions(&generate_prompt_unscoped(&big, &BTreeMap::new()));
+        // Tier 3: too many domains for one bullet per line, few enough for
+        // their names: one compact line names every domain with its first
+        // routing words.
+        let (_t3, many) = many_domains(4, 5);
+        let tier3 = render_instructions(&generate_prompt_unscoped(&many, &BTreeMap::new()));
+        let section = &tier3[tier3.find("Domains:\n").unwrap()..];
         assert!(
-            tier3.contains(
+            section.starts_with("Domains:\ndomain00: When a"),
+            "compact line:\n{tier3}"
+        );
+        assert!(
+            section.contains("; domain03: When a"),
+            "every name:\n{tier3}"
+        );
+        assert!(
+            !section.contains("- domain00:"),
+            "no routing lines:\n{tier3}"
+        );
+        assert!(
+            !section.contains("domains registered;"),
+            "not yet the count line:\n{tier3}"
+        );
+
+        // Tier 4: a registry too large for even the bare names collapses to
+        // the count line, which points back at the same re-fetch call.
+        let (_t4, big) = many_domains(200, 5);
+        let tier4 = render_instructions(&generate_prompt_unscoped(&big, &BTreeMap::new()));
+        assert!(
+            tier4.contains(
                 "200 domains registered; list_domains with include_routing=true returns the full index and its behavior rules."
             ),
-            "count line:\n{tier3}"
+            "count line:\n{tier4}"
         );
-        assert!(!tier3.contains("- domain00:"), "no routing lines:\n{tier3}");
+        assert!(!tier4.contains("domain00"), "no domain named:\n{tier4}");
 
         // Every tier is a pure function of its input.
-        for (global, rendered) in [(&small, &tier1), (&mid, &tier2), (&big, &tier3)] {
+        for (global, rendered) in [
+            (&small, &tier1),
+            (&mid, &tier2),
+            (&many, &tier3),
+            (&big, &tier4),
+        ] {
             let again = render_instructions(&generate_prompt_unscoped(global, &BTreeMap::new()));
             assert_eq!(again.as_bytes(), rendered.as_bytes());
         }
@@ -1428,14 +1536,166 @@ mod tests {
     fn the_count_line_is_singular_for_one_domain() {
         let (_tmp, global) = many_domains(1, 5);
         let mut output = generate_prompt_unscoped(&global, &BTreeMap::new());
-        // Force the tier-3 shape by giving the one domain a bullet no budget
-        // could hold.
-        output.domains[0].bullets = vec!["x".repeat(INSTRUCTIONS_BUDGET)];
+        // Force the count line by giving the one domain a name no budget
+        // could hold: a long routing line alone only shortens its hint.
+        output.domains[0].name = "x".repeat(INSTRUCTIONS_BUDGET);
         let text = render_instructions(&output);
         assert!(
             text.contains("1 domain registered; list_domains with include_routing=true"),
             "singular count line:\n{text}"
         );
+    }
+
+    /// A [`PromptOutput`] over `domains` (name, routing bullets) in the given
+    /// order, built by hand so a test can shape the routing lines freely.
+    fn output_of(domains: &[(&str, &[&str])]) -> PromptOutput {
+        PromptOutput {
+            workspace: PathBuf::new(),
+            domains: domains
+                .iter()
+                .map(|(name, bullets)| PromptDomain {
+                    name: name.to_string(),
+                    bullets: bullets.iter().map(|b| b.to_string()).collect(),
+                    preferred: false,
+                    read_only: false,
+                    reflect_open: 0,
+                })
+                .collect(),
+            warnings: Vec::new(),
+            read_only: false,
+            skills_tool: true,
+        }
+    }
+
+    /// The text under `Domains:` in a rendered `instructions` block.
+    fn domains_section(text: &str) -> &str {
+        let at = text.find("Domains:\n").expect("a domains section");
+        &text[at + "Domains:\n".len()..]
+    }
+
+    /// Five domains whose routing lines are far too long for one line each
+    /// still name every domain, in the order the full list uses, on one
+    /// compact line with the first words of each routing line. This is the
+    /// registry a person with a handful of real domains has; it used to
+    /// collapse to the count line and leave the model unable to tell what
+    /// any domain holds.
+    #[test]
+    fn five_domains_with_long_routing_lines_still_name_every_domain() {
+        const LONG: &str = "with every vendor, tool and service we use or tried, the architecture decisions behind them, who owns which system and what we learned when a rollout went wrong";
+        let bullets: Vec<String> = [
+            "Engineering",
+            "Hiring",
+            "Production",
+            "Preferences",
+            "Books",
+        ]
+        .iter()
+        .map(|topic| format!("{topic} questions, {LONG}"))
+        .collect();
+        let names = ["kestrel", "hiring", "infra", "personal", "reading"];
+        let mut output = output_of(&[]);
+        // Three long bullets each, as a real MANIFEST tends to have.
+        output.domains = names
+            .iter()
+            .zip(&bullets)
+            .map(|(name, bullet)| PromptDomain {
+                name: name.to_string(),
+                bullets: vec![bullet.clone(), bullet.clone(), bullet.clone()],
+                preferred: false,
+                read_only: *name == "infra",
+                reflect_open: 0,
+            })
+            .collect();
+
+        for read_only in [false, true] {
+            for skills_tool in [true, false] {
+                output.read_only = read_only;
+                output.skills_tool = skills_tool;
+                let text = render_instructions(&output);
+                let at = format!("read_only={read_only} skills_tool={skills_tool}");
+                assert!(
+                    text.len() <= INSTRUCTIONS_BUDGET,
+                    "{at}: {} bytes exceeds the budget:\n{text}",
+                    text.len()
+                );
+                let section = domains_section(&text);
+                assert!(
+                    !section.contains("registered; list_domains"),
+                    "{at}: the names fit, so no count line:\n{text}"
+                );
+                assert_eq!(
+                    section.lines().count(),
+                    1,
+                    "{at}: one compact line:\n{text}"
+                );
+                // Every name, in the order the full list uses.
+                let mut last = 0;
+                for name in names {
+                    let pos = section[last..]
+                        .find(name)
+                        .unwrap_or_else(|| panic!("{at}: {name} missing or out of order:\n{text}"));
+                    last += pos + name.len();
+                }
+                // Words come from the routing line, after the name, and the
+                // read-only marker stays with its domain.
+                assert!(
+                    section.starts_with("kestrel: Engineering questions"),
+                    "{at}: the first routing words follow the name:\n{text}"
+                );
+                assert!(
+                    section.contains("infra (read-only): Production"),
+                    "{at}: the read-only marker stays:\n{text}"
+                );
+                // Words are cut whole, and never past the routing line.
+                assert!(
+                    !section.contains("went wrong"),
+                    "{at}: the hints are cut to fit:\n{text}"
+                );
+            }
+        }
+    }
+
+    /// The compact line drops words before it drops a name: with room for the
+    /// names and only a little more, each domain keeps the same number of
+    /// leading words, a cut word loses its trailing punctuation, and a domain
+    /// is never left out.
+    #[test]
+    fn the_compact_line_drops_words_before_names() {
+        const BULLET: &str = "Alpha, beta: gamma delta epsilon zeta eta theta";
+        let names: Vec<String> = (0..5).map(|i| format!("area{i}")).collect();
+        let bullets = [BULLET];
+        let domains: Vec<(&str, &[&str])> =
+            names.iter().map(|n| (n.as_str(), &bullets[..])).collect();
+        let output = output_of(&domains);
+        // `room` counts the line and its newline, as the block spends them.
+        let two_words = "area0: Alpha, beta; area1: Alpha, beta; area2: Alpha, beta; area3: Alpha, beta; area4: Alpha, beta\n";
+        let one_word = "area0: Alpha; area1: Alpha; area2: Alpha; area3: Alpha; area4: Alpha\n";
+        let bare = "area0; area1; area2; area3; area4\n";
+        let line = compact_domain_line(&output, two_words.len());
+        assert_eq!(line.as_deref(), Some(two_words.trim_end_matches('\n')));
+        let line = compact_domain_line(&output, two_words.len() - 1);
+        assert_eq!(line.as_deref(), Some(one_word.trim_end_matches('\n')));
+        let line = compact_domain_line(&output, bare.len());
+        assert_eq!(line.as_deref(), Some(bare.trim_end_matches('\n')));
+        assert_eq!(compact_domain_line(&output, bare.len() - 1), None);
+    }
+
+    /// Only when even the bare names do not fit does the count line stay,
+    /// and then it names no domain at all.
+    #[test]
+    fn only_the_count_line_stays_when_even_the_bare_names_do_not_fit() {
+        let (_tmp, global) = many_domains(200, 1);
+        for read_only in [false, true] {
+            let mut output = generate_prompt_unscoped(&global, &BTreeMap::new());
+            output.read_only = read_only;
+            let text = render_instructions(&output);
+            assert!(text.len() <= INSTRUCTIONS_BUDGET, "{} bytes", text.len());
+            assert_eq!(
+                domains_section(&text),
+                "200 domains registered; list_domains with include_routing=true returns the full index and its behavior rules.\n",
+                "read_only={read_only}:\n{text}"
+            );
+        }
     }
 
     #[test]

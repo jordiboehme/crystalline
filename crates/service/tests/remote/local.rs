@@ -186,8 +186,9 @@ impl LocalMachine {
     /// down to the domains named in `offered`, so only those are mounted.
     ///
     /// For a test that reads the owner's routing block: that block is held
-    /// to `INSTRUCTIONS_BUDGET`, and a registry too big for it collapses to
-    /// one count line that names no domain (the designed degradation). The
+    /// to `INSTRUCTIONS_BUDGET`, and a registry too big for it degrades to one
+    /// compact line of names and then to a count line (the designed
+    /// degradation), and neither carries the full routing bullets. The
     /// fixture server offers four domains; a test that pins two of them
     /// mounts only those, so it does not sit at the edge of the budget.
     pub fn mount_only(&self, offered: &[&str]) -> Arc<SourceSet> {
@@ -220,12 +221,17 @@ impl LocalMachine {
 }
 
 /// Panic unless `text`, an owner's routing block, still carries its domain
-/// lines: a block too big for its budget names no domain at all, and the
-/// assertions after this one would then fail without saying why.
+/// lines: a block too big for its budget shortens them to one compact line
+/// or a count line, and the assertions after this one would then fail
+/// without saying why.
 pub fn assert_domain_lines_shown(text: &str) {
+    // The hook block (`render_text`) has no `Domains:` label and no budget.
+    let Some(at) = text.find("Domains:\n") else {
+        return;
+    };
     assert!(
-        !text.contains("registered; list_domains with include_routing=true"),
-        "the routing block collapsed to its count line, so it names no domain; mount fewer domains (`mount_only`) or shorten the fixture:\n{text}"
+        text[at + "Domains:\n".len()..].starts_with("- "),
+        "the routing block degraded to its compact line or its count line, so it carries no full routing line; mount fewer domains (`mount_only`) or shorten the fixture:\n{text}"
     );
 }
 
