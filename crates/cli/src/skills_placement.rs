@@ -281,7 +281,8 @@ pub(crate) fn rebalance_plan(book: &Receipt, folders: &Folders<'_>) -> Vec<Rebal
 /// row itself ([`SEED_PREFIX`] entries); else the cover's own row when it is
 /// still in the receipt with its skills part removed. `None` when none is
 /// known (an older binary removed the cover's row, or the cover moved to MCP
-/// and its emptied list says nothing about what it had).
+/// and its emptied list says nothing about what it had; a cover on MCP that
+/// still lists files, kept while a custom endpoint was set, still counts).
 fn cover_list(
     row: &InstallRecord,
     book: &Receipt,
@@ -305,7 +306,7 @@ fn cover_list(
         return Some(kept);
     }
     book.find(by.id(), "user", None)
-        .filter(|r| !over_mcp(r))
+        .filter(|r| !over_mcp(r) || writes_files(r))
         .map(|r| r.skills.clone())
 }
 

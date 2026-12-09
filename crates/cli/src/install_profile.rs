@@ -855,7 +855,13 @@ pub(crate) fn run_uninstall(
 /// 6), the pointer and the skills in `Auto` mode. Never the MCP entry, as
 /// for the legacy harnesses.
 pub(crate) fn reconcile(harness: HarnessKind, entry: &mut InstallRecord) -> anyhow::Result<()> {
-    let mut run = Run::new(harness);
+    reconcile_in(Run::new(harness), entry)
+}
+
+/// [`reconcile`] under the roots `run` carries, so a test can point it at
+/// a temporary home.
+fn reconcile_in(mut run: Run, entry: &mut InstallRecord) -> anyhow::Result<()> {
+    let harness = run.harness;
     if entry.parts.hooks {
         let (program, _) = program_for(&run, true);
         if let Some(error) = install_hook(&mut run, &program).error {
@@ -897,6 +903,35 @@ mod tests {
             backups: Vec::new(),
             notices: Vec::new(),
         }
+    }
+
+    /// A row on MCP has no skill files: the session-start refresh after a
+    /// version change writes none, not even a skill new in this release.
+    #[test]
+    fn the_session_refresh_skips_skills_for_an_mcp_profile_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut entry = InstallRecord {
+            harness: "gemini".to_string(),
+            scope: "user".to_string(),
+            version: "0.1.0".to_string(),
+            parts: receipt::Parts {
+                mcp: true,
+                hooks: false,
+                skills: true,
+            },
+            skills_delivery: Some(crystalline_core::SkillDelivery::Mcp),
+            ..Default::default()
+        };
+        reconcile_in(run_in(HarnessKind::Gemini, tmp.path()), &mut entry).unwrap();
+        assert!(entry.skills.is_empty());
+        let agents = tmp.path().join(".agents/skills");
+        assert!(!agents.exists(), "nothing written");
+
+        // The same row on files gets the skills new since 0.1.0.
+        entry.skills_delivery = None;
+        reconcile_in(run_in(HarnessKind::Gemini, tmp.path()), &mut entry).unwrap();
+        assert!(!entry.skills.is_empty());
+        assert!(agents.is_dir());
     }
 
     /// Kiro's hook file is ours by name: it goes, with its folder, when an

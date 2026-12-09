@@ -28,8 +28,10 @@ use crate::skills_placement::{self, Folders, Placement};
 ///
 /// Returns the notice lines, without the `[crystalline] ` prefix. A failed
 /// withdraw or restore is one notice and leaves the row as it was, so the
-/// next session start tries again. A call with nothing to do touches no
-/// file and returns no line.
+/// next session start tries again. A withdraw that fails halfway has
+/// already removed the files before the failure; the row stays on files
+/// until that retry. A call with nothing to do touches no file and returns
+/// no line.
 pub(crate) fn apply_delivery(
     book: &mut Receipt,
     kind: HarnessKind,
@@ -131,7 +133,11 @@ fn to_mcp(
         }
         notices.push(line);
     }
-    let (_, rebalance_notices) = skills_placement::rebalance(book, folders, Some(&departed));
+    // `departed` seeds a hand-over only on a real move. A row already on
+    // MCP has an emptied list, which would hand Cursor nothing and drop the
+    // marker and seeds a failed hand-over keeps for its retry.
+    let (_, rebalance_notices) =
+        skills_placement::rebalance(book, folders, (!was_mcp).then_some(&departed));
     notices.extend(rebalance_notices);
     notices
 }
@@ -164,8 +170,18 @@ fn to_files(
                     ));
                 }
                 Placement::Write(dir) => {
-                    match install::reconcile_skills(&dir, &row.skills, ReconcileMode::Install, None)
-                    {
+                    // A folder other rows still write holds their clean
+                    // copies: their recorded hashes count as clean too, so
+                    // an old copy is updated in place, not kept as an edit.
+                    // This row's own hashes come last and win on a clash.
+                    let prior: Vec<_> = skills_placement::other_writers(&dir, book, kind, folders)
+                        .into_iter()
+                        .filter_map(|h| book.find(h.id(), "user", None))
+                        .flat_map(|r| r.skills.iter().cloned())
+                        .filter(|r| install::is_plain_skill_name(&r.name))
+                        .chain(row.skills.iter().cloned())
+                        .collect();
+                    match install::reconcile_skills(&dir, &prior, ReconcileMode::Install, None) {
                         Ok((_, records)) => row.skills = records,
                         Err(e) => {
                             return vec![format!(
@@ -513,6 +529,195 @@ mod tests {
         for &(name, _) in managed().iter() {
             assert!(skill(&h.agents(), name).is_file(), "{name}");
         }
+    }
+
+    fn seeds(list: &[RecordedSkill]) -> Vec<RecordedSkill> {
+        list.iter()
+            .map(|r| RecordedSkill {
+                name: format!("{}{}", skills_placement::SEED_PREFIX, r.name),
+                sha256: r.sha256.clone(),
+            })
+            .collect()
+    }
+
+    /// Review Important 1: a later call on a row already on MCP is no move,
+    /// so its emptied list must not seed Cursor's retried hand-over.
+    #[test]
+    fn a_repeated_move_keeps_cursors_seeded_hand_over() {
+        let h = Home::new();
+        let listed: Vec<RecordedSkill> = records().into_iter().skip(1).collect();
+        let mut claude = user_row("claude-code", Vec::new());
+        claude.skills_delivery = Some(SkillDelivery::Mcp);
+        let mut cursor_skills = vec![marker("claude-code")];
+        cursor_skills.extend(seeds(&listed));
+        let cursor = user_row("cursor", cursor_skills.clone());
+
+        // The folder cannot be written: the marker and the seeds stay.
+        std::fs::create_dir_all(&h.home).unwrap();
+        std::fs::write(h.home.join(".agents"), "a file").unwrap();
+        let mut b = book(vec![claude.clone(), cursor.clone()]);
+        let notices = apply_delivery(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            SkillDelivery::Mcp,
+            WHY,
+            true,
+            &h.folders(),
+        );
+        assert_eq!(row(&b, "cursor").skills, cursor_skills, "{notices:?}");
+
+        // Once it can, Cursor gets the seeded skills.
+        std::fs::remove_file(h.home.join(".agents")).unwrap();
+        apply_delivery(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            SkillDelivery::Mcp,
+            WHY,
+            true,
+            &h.folders(),
+        );
+        assert_eq!(row(&b, "cursor").skills, listed);
+        assert!(!skill(&h.agents(), managed()[0].0).exists());
+        assert!(skill(&h.agents(), managed()[1].0).is_file());
+    }
+
+    /// Review Minor 1: a cover on MCP that still lists its files (a custom
+    /// endpoint kept them) seeds the hand-over with that list.
+    #[test]
+    fn a_cover_on_mcp_that_kept_its_list_seeds_the_hand_over() {
+        let h = Home::new();
+        let listed: Vec<RecordedSkill> = records().into_iter().skip(1).collect();
+        let mut claude = user_row("claude-code", listed.clone());
+        claude.skills_delivery = Some(SkillDelivery::Mcp);
+        let mut b = book(vec![
+            claude,
+            user_row("cursor", vec![marker("claude-code")]),
+        ]);
+        skills_placement::rebalance(&mut b, &h.folders(), None);
+        assert_eq!(row(&b, "cursor").skills, listed);
+        assert!(!skill(&h.agents(), managed()[0].0).exists());
+    }
+
+    /// Review Minor 3: going back to files in a folder another row still
+    /// writes, a copy matching that row's recorded hash is clean, not an
+    /// edit.
+    #[test]
+    fn a_restore_into_a_shared_folder_reads_the_other_writers_hashes() {
+        let h = Home::new();
+        seed(&h.agents());
+        let old = "an older shipped copy";
+        let first = managed()[0].0;
+        write(&h.agents(), first, old);
+        let mut codex = records();
+        codex[0].sha256 = sha256_hex(old.as_bytes());
+        let mut gemini = user_row("gemini", Vec::new());
+        gemini.skills_delivery = Some(SkillDelivery::Mcp);
+        let mut b = book(vec![user_row("codex", codex), gemini]);
+        apply_delivery(
+            &mut b,
+            HarnessKind::Gemini,
+            SkillDelivery::Files,
+            "back",
+            true,
+            &h.folders(),
+        );
+        assert!(
+            !h.agents().join(first).join("SKILL.md.bak").exists(),
+            "a clean old copy is updated in place"
+        );
+        assert_eq!(
+            std::fs::read_to_string(skill(&h.agents(), first)).unwrap(),
+            managed()[0].1
+        );
+        assert_eq!(row(&b, "gemini").skills, records());
+    }
+
+    #[test]
+    fn a_first_move_under_a_custom_endpoint_keeps_files_and_list() {
+        let h = Home::new();
+        seed(&h.claude());
+        let mut b = book(vec![user_row("claude-code", records())]);
+        let notices = apply_delivery(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            SkillDelivery::Mcp,
+            WHY,
+            false,
+            &h.folders(),
+        );
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(
+            notices[0].contains("stay while ANTHROPIC_BASE_URL is set"),
+            "{notices:?}"
+        );
+        let r = row(&b, "claude-code");
+        assert_eq!(r.skills, records());
+        assert_eq!(r.skills_delivery, Some(SkillDelivery::Mcp));
+        for &(name, _) in managed().iter() {
+            assert!(skill(&h.claude(), name).is_file(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_covered_row_moves_to_mcp_and_back() {
+        let h = Home::new();
+        seed(&h.claude());
+        let mut b = book(vec![
+            user_row("claude-code", records()),
+            user_row("cursor", vec![marker("claude-code")]),
+        ]);
+        apply_delivery(
+            &mut b,
+            HarnessKind::Cursor,
+            SkillDelivery::Mcp,
+            WHY,
+            true,
+            &h.folders(),
+        );
+        let r = row(&b, "cursor");
+        assert!(r.skills.is_empty());
+        assert_eq!(r.skills_delivery, Some(SkillDelivery::Mcp));
+        assert_eq!(entries(&h.agents()), 0);
+        assert_eq!(entries(&h.claude()), managed().len(), "Claude Code's stay");
+
+        apply_delivery(
+            &mut b,
+            HarnessKind::Cursor,
+            SkillDelivery::Files,
+            "back",
+            true,
+            &h.folders(),
+        );
+        let r = row(&b, "cursor");
+        assert_eq!(r.skills, vec![marker("claude-code")]);
+        assert_eq!(r.skills_delivery, Some(SkillDelivery::Files));
+        assert_eq!(entries(&h.agents()), 0);
+    }
+
+    #[test]
+    fn a_failed_withdraw_leaves_the_row_as_it_was() {
+        let h = Home::new();
+        seed(&h.claude());
+        // A folder where the file should be: the read fails.
+        let first = managed()[0].0;
+        std::fs::remove_file(skill(&h.claude(), first)).unwrap();
+        std::fs::create_dir_all(skill(&h.claude(), first)).unwrap();
+        let start = user_row("claude-code", records());
+        let mut b = book(vec![start.clone()]);
+        let notices = apply_delivery(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            SkillDelivery::Mcp,
+            WHY,
+            true,
+            &h.folders(),
+        );
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].starts_with("Could not remove"), "{notices:?}");
+        let r = row(&b, "claude-code");
+        assert_eq!(r.skills, start.skills);
+        assert_eq!(r.skills_delivery, None);
+        assert_eq!(r.skills_delivery_why, None);
     }
 
     /// Review Focus 3.

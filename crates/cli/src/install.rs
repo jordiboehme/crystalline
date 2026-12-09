@@ -2262,7 +2262,7 @@ fn render_human(header: String, parts: Parts<'_>) -> String {
     }
     match parts.skills {
         None => out.push_str("  Skills: skipped\n"),
-        Some(s) if s.over_mcp => out.push_str("  skills: delivered over MCP\n"),
+        Some(s) if s.over_mcp => out.push_str("  Skills: delivered over MCP\n"),
         Some(s) => {
             match s.covered_by.and_then(HarnessKind::from_id) {
                 Some(by) => out.push_str(&format!(

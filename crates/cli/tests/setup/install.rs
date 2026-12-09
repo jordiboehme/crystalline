@@ -2540,7 +2540,10 @@ fn install_keeps_the_recorded_delivery() {
         .unwrap();
     assert!(out.status.success());
     let stdout = String::from_utf8(out.stdout).unwrap();
-    assert!(stdout.contains("skills: delivered over MCP"), "{stdout}");
+    assert!(
+        stdout.contains("  Skills: delivered over MCP\n"),
+        "{stdout}"
+    );
     assert!(
         !home.join(".claude").join("skills").exists(),
         "no skill file written"
