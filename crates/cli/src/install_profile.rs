@@ -701,11 +701,7 @@ pub(crate) fn run_install(opts: &InstallOptions, json: bool) -> anyhow::Result<(
 
     let mcp_done = mcp.as_ref().is_some_and(|m| m.status != "failed");
     let hook_done = hook.as_ref().is_some_and(|h| h.installed);
-    let prior_parts = prior.as_ref().map(|p| p.parts).unwrap_or(receipt::Parts {
-        mcp: false,
-        hooks: false,
-        skills: false,
-    });
+    let prior_parts = prior.as_ref().map(|p| p.parts).unwrap_or_default();
     let parts = receipt::Parts {
         mcp: prior_parts.mcp || mcp_done,
         hooks: prior_parts.hooks || hook_done,
@@ -729,6 +725,7 @@ pub(crate) fn run_install(opts: &InstallOptions, json: bool) -> anyhow::Result<(
             Some(records) => records,
             None => prior.map(|p| p.skills).unwrap_or_default(),
         },
+        ..Default::default()
     });
     let (_, rebalance_notices) = skills_placement::rebalance(&mut book, &run.folders(), None);
 

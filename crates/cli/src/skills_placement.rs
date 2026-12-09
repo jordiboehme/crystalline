@@ -466,6 +466,7 @@ mod tests {
                     sha256: "x".into(),
                 })
                 .collect(),
+            ..Default::default()
         }
     }
     fn covered_row(h: &str, by: &str) -> InstallRecord {

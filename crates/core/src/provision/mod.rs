@@ -58,9 +58,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::config::{self, DomainEntry, GlobalConfig, Provision};
-use crate::harness::{HarnessKind, artifact_base};
+use crate::harness::{DeliveryEvidence, HarnessKind, SkillDelivery, artifact_base};
 use crate::manifest::{ArtifactType, Manifest};
 use crate::parse::parse_engram;
+use crate::time::Stamp;
 
 // --- installed-harness gate -----------------------------------------------
 
@@ -154,6 +155,208 @@ pub fn harnesses_with_hooks(path: &Path) -> Vec<HarnessKind> {
     HarnessKind::ALL
         .into_iter()
         .filter(|k| present.contains(k.id()))
+        .collect()
+}
+
+// --- skill delivery in the install receipt ----------------------------------
+//
+// The cli owns the receipt's model, but two writers outside it touch the
+// same file: the bridge records when its harness asked for `skills/list`,
+// and the session hook counts sessions and decides the delivery. Every
+// writer holds `installs.json.lock` across its load, change and save, so no
+// write is lost between them.
+
+/// The receipt format [`record_skills_list_seen`] knows how to edit. Mirrors
+/// the cli's own `FORMAT`; a file with another format is left alone.
+const INSTALL_RECEIPT_FORMAT: u64 = 1;
+
+/// How long the bridge waits for the receipt lock before it skips a record.
+const LIST_RECORD_WAIT: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A stored `skills_list_seen_at` younger than this is not written again.
+const LIST_RECORD_THROTTLE_SECONDS: i64 = 60;
+
+/// How often [`lock_install_receipt`] tries the lock while it waits.
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Take the lock every install receipt writer shares: `installs.json.lock`
+/// beside `install_receipt`, created when missing and never truncated.
+/// Tries once, then every 10 ms until `wait` has passed; `Ok(None)` when
+/// another handle still holds it then. The lock is held until the returned
+/// file drops.
+///
+/// The lock belongs to an open file, not to a thread or process: a second
+/// call in the same process while the first file is alive waits too, so a
+/// holder must never take it again.
+pub fn lock_install_receipt(
+    install_receipt: &Path,
+    wait: std::time::Duration,
+) -> std::io::Result<Option<std::fs::File>> {
+    let mut name = install_receipt
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "installs.json".into());
+    name.push(".lock");
+    let lock_path = install_receipt.with_file_name(name);
+    if let Some(parent) = lock_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)?;
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(LOCK_POLL.min(deadline - now));
+    }
+}
+
+/// The user-scope row of `kind` in a parsed receipt.
+fn user_row(value: &serde_json::Value, kind: HarnessKind) -> Option<&serde_json::Value> {
+    value.get("installs")?.as_array()?.iter().find(|row| {
+        row.get("harness").and_then(|v| v.as_str()) == Some(kind.id())
+            && row.get("scope").and_then(|v| v.as_str()) == Some("user")
+    })
+}
+
+/// The receipt at `path` as raw JSON; `None` when it is missing, unreadable
+/// or not JSON.
+fn read_install_receipt(path: &Path) -> Option<serde_json::Value> {
+    let bytes = std::fs::read(path).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// A stamp field of a receipt row; `None` when absent, null or unreadable.
+fn row_stamp(row: &serde_json::Value, key: &str) -> Option<Stamp> {
+    row.get(key)
+        .and_then(|v| v.as_str())
+        .and_then(crate::time::parse_lenient_stamp)
+}
+
+/// Record that `kind`'s own bridge answered a `skills/list` at `now`: set
+/// `skills_list_seen_at` on the harness's user-scope row and nothing else.
+/// The file is edited as raw JSON, so every other key and row keeps its
+/// meaning, even ones a newer binary wrote.
+///
+/// Best-effort and quick, since it runs inside the bridge: it waits at most
+/// 200 ms for the receipt lock. `Ok(false)` when nothing was written: no
+/// user row for the harness, a stored value under 60 s old, a busy lock, an
+/// unknown format, or a missing or corrupt file. A stored value in the
+/// future counts as under 60 s old.
+pub fn record_skills_list_seen(
+    install_receipt: &Path,
+    kind: HarnessKind,
+    now: Stamp,
+) -> std::io::Result<bool> {
+    if !install_receipt.exists() {
+        return Ok(false);
+    }
+    let Some(_lock) = lock_install_receipt(install_receipt, LIST_RECORD_WAIT)? else {
+        return Ok(false);
+    };
+    let Some(mut value) = read_install_receipt(install_receipt) else {
+        return Ok(false);
+    };
+    if value.get("format").and_then(|v| v.as_u64()) != Some(INSTALL_RECEIPT_FORMAT) {
+        return Ok(false);
+    }
+    let Some(row) = value
+        .get_mut("installs")
+        .and_then(|v| v.as_array_mut())
+        .and_then(|rows| {
+            rows.iter_mut().find(|row| {
+                row.get("harness").and_then(|v| v.as_str()) == Some(kind.id())
+                    && row.get("scope").and_then(|v| v.as_str()) == Some("user")
+            })
+        })
+    else {
+        return Ok(false);
+    };
+    if let Some(stored) = row_stamp(row, "skills_list_seen_at")
+        && now.since(stored).num_seconds() < LIST_RECORD_THROTTLE_SECONDS
+    {
+        return Ok(false);
+    }
+    let Some(row) = row.as_object_mut() else {
+        return Ok(false);
+    };
+    row.insert(
+        "skills_list_seen_at".to_string(),
+        crate::time::serde::stamp_json(now),
+    );
+    let mut text = serde_json::to_string_pretty(&value).map_err(std::io::Error::other)?;
+    text.push('\n');
+    config::save_bytes(install_receipt, text.as_bytes()).map_err(std::io::Error::other)?;
+    Ok(true)
+}
+
+/// How `kind` gets its skills, by its user-scope row in the install receipt.
+/// A user row without the field reads [`SkillDelivery::Files`], as does a
+/// value this binary does not know. `None` when there is no user row or the
+/// file cannot be read. Project-scope rows never switch delivery.
+pub fn skill_delivery(install_receipt: &Path, kind: HarnessKind) -> Option<SkillDelivery> {
+    let value = read_install_receipt(install_receipt)?;
+    let row = user_row(&value, kind)?;
+    Some(row_delivery(row).unwrap_or(SkillDelivery::Files))
+}
+
+/// The `skills_delivery` field of a row as stored: `None` when absent or
+/// unknown.
+fn row_delivery(row: &serde_json::Value) -> Option<SkillDelivery> {
+    row.get("skills_delivery")
+        .cloned()
+        .and_then(|v| serde_json::from_value(v).ok())
+}
+
+/// `kind`'s user-scope row as the decision reads it: the delivery as stored
+/// (`None` when the row has none, which [`crate::harness::skill_delivery::decide`]
+/// reads as files) and its evidence. `anthropic_base_url_set` is always
+/// false here; the caller fills it from its own environment. `None` when
+/// there is no user row or the file cannot be read.
+pub fn delivery_row(
+    install_receipt: &Path,
+    kind: HarnessKind,
+) -> Option<(Option<SkillDelivery>, DeliveryEvidence)> {
+    let value = read_install_receipt(install_receipt)?;
+    let row = user_row(&value, kind)?;
+    let sessions_since_seen = row
+        .get("sessions_since_seen")
+        .and_then(|v| v.as_u64())
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+        .unwrap_or(0);
+    Some((
+        row_delivery(row),
+        DeliveryEvidence {
+            skills_list_seen_at: row_stamp(row, "skills_list_seen_at"),
+            sessions_since_seen,
+            last_session_start: row_stamp(row, "last_session_start"),
+            anthropic_base_url_set: false,
+        },
+    ))
+}
+
+/// Harnesses whose user-scope row says `skills_delivery: "mcp"`, in
+/// [`HarnessKind`]'s declaration order. A project-scope row never counts. A
+/// missing or unreadable receipt is an empty list.
+pub fn harnesses_with_mcp_skills(install_receipt: &Path) -> Vec<HarnessKind> {
+    let Some(value) = read_install_receipt(install_receipt) else {
+        return Vec::new();
+    };
+    HarnessKind::ALL
+        .into_iter()
+        .filter(|kind| user_row(&value, *kind).and_then(row_delivery) == Some(SkillDelivery::Mcp))
         .collect()
 }
 
@@ -2196,6 +2399,252 @@ mod tests {
             vec![HarnessKind::Cursor, HarnessKind::Qwen],
             "the same order, only the rows that wired hooks"
         );
+    }
+
+    // --- skill delivery in the install receipt --------------------------------
+
+    /// One receipt row in the shape the cli writes, with extra fields spliced
+    /// in as raw JSON (`""` for none).
+    fn delivery_row_json(harness: &str, scope: &str, extra: &str) -> String {
+        let project = if scope == "project" {
+            r#""project_path": "/repo","#
+        } else {
+            ""
+        };
+        let extra = if extra.is_empty() {
+            String::new()
+        } else {
+            format!(",{extra}")
+        };
+        format!(
+            r#"{{"harness": "{harness}", "scope": "{scope}", {project} "version": "0.38.0", "parts": {{"mcp": true, "hooks": true, "skills": true}}, "skills": []{extra}}}"#
+        )
+    }
+
+    fn write_receipt(path: &Path, rows: &[String], top_extra: &str) {
+        std::fs::write(
+            path,
+            format!(
+                r#"{{"format": 1, {top_extra} "installs": [{}]}}"#,
+                rows.join(",")
+            ),
+        )
+        .unwrap();
+    }
+
+    fn read_json(path: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_delivery_reads_the_user_row_and_absent_means_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        write_receipt(
+            &path,
+            &[
+                delivery_row_json("claude-code", "project", r#""skills_delivery": "files""#),
+                delivery_row_json("claude-code", "user", r#""skills_delivery": "mcp""#),
+                delivery_row_json("codex", "user", ""),
+            ],
+            "",
+        );
+        assert_eq!(
+            skill_delivery(&path, HarnessKind::ClaudeCode),
+            Some(SkillDelivery::Mcp),
+            "the user row decides, not the project row before it"
+        );
+        assert_eq!(
+            skill_delivery(&path, HarnessKind::Codex),
+            Some(SkillDelivery::Files),
+            "a user row without the field reads files"
+        );
+        assert_eq!(skill_delivery(&path, HarnessKind::Cursor), None, "no row");
+
+        let corrupt = dir.path().join("corrupt.json");
+        std::fs::write(&corrupt, "{ nope").unwrap();
+        assert_eq!(skill_delivery(&corrupt, HarnessKind::ClaudeCode), None);
+        assert_eq!(
+            skill_delivery(&dir.path().join("missing.json"), HarnessKind::ClaudeCode),
+            None
+        );
+    }
+
+    #[test]
+    fn the_delivery_row_carries_the_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        write_receipt(
+            &path,
+            &[
+                delivery_row_json(
+                    "claude-code",
+                    "user",
+                    r#""skills_delivery": "mcp", "skills_list_seen_at": "2026-12-01T10:00:00Z", "sessions_since_seen": 3, "last_session_start": "2026-12-02T08:00:00Z""#,
+                ),
+                delivery_row_json("codex", "user", ""),
+            ],
+            "",
+        );
+        let (delivery, evidence) = delivery_row(&path, HarnessKind::ClaudeCode).unwrap();
+        assert_eq!(delivery, Some(SkillDelivery::Mcp));
+        assert_eq!(
+            evidence,
+            DeliveryEvidence {
+                skills_list_seen_at: Some(Stamp::from_ymd_hms(2026, 12, 1, 10, 0, 0).unwrap()),
+                sessions_since_seen: 3,
+                last_session_start: Some(Stamp::from_ymd_hms(2026, 12, 2, 8, 0, 0).unwrap()),
+                anthropic_base_url_set: false,
+            }
+        );
+        assert_eq!(
+            delivery_row(&path, HarnessKind::Codex),
+            Some((None, DeliveryEvidence::default())),
+            "a row without the fields has no delivery and no evidence"
+        );
+        assert_eq!(delivery_row(&path, HarnessKind::Cursor), None);
+    }
+
+    #[test]
+    fn the_list_record_touches_one_field_of_one_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        write_receipt(
+            &path,
+            &[
+                delivery_row_json("claude-code", "user", r#""skills_delivery": "files""#),
+                delivery_row_json("claude-code", "project", ""),
+            ],
+            r#""a_future_key": {"kept": true},"#,
+        );
+        let before = read_json(&path);
+        let t = Stamp::from_ymd_hms(2026, 12, 9, 12, 0, 0).unwrap();
+
+        assert!(record_skills_list_seen(&path, HarnessKind::ClaudeCode, t).unwrap());
+        let mut expected = before.clone();
+        expected["installs"][0]["skills_list_seen_at"] =
+            serde_json::Value::String("2026-12-09T12:00:00Z".to_string());
+        assert_eq!(read_json(&path), expected, "only one field of one row");
+        assert_eq!(read_json(&path)["a_future_key"]["kept"], true);
+        assert_eq!(read_json(&path)["installs"][1], before["installs"][1]);
+
+        let soon = t + crate::time::seconds(30);
+        assert!(
+            !record_skills_list_seen(&path, HarnessKind::ClaudeCode, soon).unwrap(),
+            "a value under 60 s old is kept"
+        );
+        assert_eq!(read_json(&path), expected);
+
+        let later = t + crate::time::seconds(61);
+        assert!(record_skills_list_seen(&path, HarnessKind::ClaudeCode, later).unwrap());
+        assert_eq!(
+            read_json(&path)["installs"][0]["skills_list_seen_at"],
+            "2026-12-09T12:01:01Z"
+        );
+    }
+
+    #[test]
+    fn the_list_record_skips_what_it_cannot_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Stamp::from_ymd_hms(2026, 12, 9, 12, 0, 0).unwrap();
+
+        let missing = dir.path().join("missing.json");
+        assert!(!record_skills_list_seen(&missing, HarnessKind::ClaudeCode, t).unwrap());
+        assert!(!missing.exists(), "no receipt is made up");
+
+        let corrupt = dir.path().join("corrupt.json");
+        std::fs::write(&corrupt, "{ nope").unwrap();
+        assert!(!record_skills_list_seen(&corrupt, HarnessKind::ClaudeCode, t).unwrap());
+        assert_eq!(std::fs::read_to_string(&corrupt).unwrap(), "{ nope");
+
+        let future = dir.path().join("future.json");
+        let text = format!(
+            r#"{{"format": 2, "installs": [{}]}}"#,
+            delivery_row_json("claude-code", "user", "")
+        );
+        std::fs::write(&future, &text).unwrap();
+        assert!(!record_skills_list_seen(&future, HarnessKind::ClaudeCode, t).unwrap());
+        assert_eq!(std::fs::read_to_string(&future).unwrap(), text);
+
+        let project_only = dir.path().join("project.json");
+        write_receipt(
+            &project_only,
+            &[delivery_row_json("claude-code", "project", "")],
+            "",
+        );
+        let text = std::fs::read_to_string(&project_only).unwrap();
+        assert!(
+            !record_skills_list_seen(&project_only, HarnessKind::ClaudeCode, t).unwrap(),
+            "a project row is never a delivery row"
+        );
+        assert_eq!(std::fs::read_to_string(&project_only).unwrap(), text);
+    }
+
+    #[test]
+    fn a_busy_lock_skips_the_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        write_receipt(&path, &[delivery_row_json("claude-code", "user", "")], "");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let held = lock_install_receipt(&path, std::time::Duration::ZERO)
+            .unwrap()
+            .expect("the lock is free");
+        let started = std::time::Instant::now();
+        let t = Stamp::from_ymd_hms(2026, 12, 9, 12, 0, 0).unwrap();
+        assert!(!record_skills_list_seen(&path, HarnessKind::ClaudeCode, t).unwrap());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert!(
+            lock_install_receipt(&path, std::time::Duration::from_millis(20))
+                .unwrap()
+                .is_none(),
+            "a second handle waits and gives up"
+        );
+        drop(held);
+        assert!(
+            lock_install_receipt(&path, std::time::Duration::ZERO)
+                .unwrap()
+                .is_some(),
+            "dropping the file frees the lock"
+        );
+        assert!(dir.path().join("installs.json.lock").exists());
+    }
+
+    #[test]
+    fn mcp_skills_lists_user_rows_on_mcp() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        write_receipt(
+            &path,
+            &[
+                delivery_row_json("codex", "user", r#""skills_delivery": "mcp""#),
+                delivery_row_json("claude-code", "user", r#""skills_delivery": "mcp""#),
+                delivery_row_json("cursor", "user", r#""skills_delivery": "files""#),
+                delivery_row_json("gemini", "user", ""),
+            ],
+            "",
+        );
+        assert_eq!(
+            harnesses_with_mcp_skills(&path),
+            vec![HarnessKind::ClaudeCode, HarnessKind::Codex],
+            "in declaration order"
+        );
+
+        let project = dir.path().join("project.json");
+        write_receipt(
+            &project,
+            &[delivery_row_json(
+                "claude-code",
+                "project",
+                r#""skills_delivery": "mcp""#,
+            )],
+            "",
+        );
+        assert!(
+            harnesses_with_mcp_skills(&project).is_empty(),
+            "a project row alone never moves to mcp"
+        );
+        assert!(harnesses_with_mcp_skills(&dir.path().join("missing.json")).is_empty());
     }
 
     // --- any_domain_declares ---------------------------------------------------

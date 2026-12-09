@@ -7709,6 +7709,7 @@ mod tests {
                     sha256: String::new(),
                 })
                 .collect(),
+            ..Default::default()
         };
         let nothing_on_disk = |_: &str| false;
         // Both missing, the row older than the new skill: only the new one

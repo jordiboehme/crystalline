@@ -2354,11 +2354,7 @@ fn install_legacy(opts: InstallOptions, json: bool) -> anyhow::Result<()> {
     // The receipt records the union of everything ever installed here: a
     // part skipped on this run keeps its earlier record, since skipping
     // means "do not touch", not "undo".
-    let prior_parts = prior.as_ref().map(|p| p.parts).unwrap_or(receipt::Parts {
-        mcp: false,
-        hooks: false,
-        skills: false,
-    });
+    let prior_parts = prior.as_ref().map(|p| p.parts).unwrap_or_default();
     let merged_parts = receipt::Parts {
         mcp: prior_parts.mcp || !opts.skip_mcp,
         hooks: prior_parts.hooks || !opts.skip_hooks,
@@ -2398,6 +2394,7 @@ fn install_legacy(opts: InstallOptions, json: bool) -> anyhow::Result<()> {
             Some(records) => records,
             None => prior.map(|p| p.skills).unwrap_or_default(),
         },
+        ..Default::default()
     });
     // A harness that reads another row's folder may now be covered by this
     // install, or a covered one handed back its own folder. Nothing to do,
@@ -2658,14 +2655,36 @@ pub(crate) fn auto_reconcile(current_version: &str, cwd: &Path) -> Vec<String> {
     let Ok(path) = receipt::receipt_path() else {
         return Vec::new();
     };
-    let Ok(mut book) = receipt::load(&path) else {
-        return Vec::new();
-    };
+    // Under the receipt lock, so a bridge's `skills/list` record or another
+    // session's start written meanwhile is not lost. A busy lock skips the
+    // refresh for this session; the next one catches up.
+    let mut notices = Vec::new();
+    let mut ran = false;
+    let saved = receipt::update(&path, |book| {
+        ran = true;
+        refresh_entries(book, current_version, cwd, &mut notices)
+    });
+    if ran && saved.is_err() {
+        notices.push(
+            "[crystalline] Could not rewrite the install receipt; the refresh may re-run next session."
+                .to_string(),
+        );
+    }
+    notices
+}
 
+/// The body of [`auto_reconcile`] on a loaded book: refresh the entries
+/// that apply here and rebalance the shared skills folders. Returns whether
+/// the book changed and must be saved.
+fn refresh_entries(
+    book: &mut receipt::Receipt,
+    current_version: &str,
+    cwd: &Path,
+    notices: &mut Vec<String>,
+) -> bool {
     // Resolved lazily: the canonicalize syscall only happens once a
     // version-mismatched project entry actually needs matching.
     let mut cwd_key: Option<String> = None;
-    let mut notices = Vec::new();
     let mut changed = false;
     for entry in &mut book.installs {
         if entry.version == current_version {
@@ -2711,7 +2730,7 @@ pub(crate) fn auto_reconcile(current_version: &str, cwd: &Path) -> Vec<String> {
     // no-op path stays the one receipt read above.
     let (home, copilot_home) = skills_placement::real_roots();
     let (rebalanced, rebalance_notices) = skills_placement::rebalance(
-        &mut book,
+        book,
         &skills_placement::Folders {
             home: &home,
             copilot_home: &copilot_home,
@@ -2723,14 +2742,7 @@ pub(crate) fn auto_reconcile(current_version: &str, cwd: &Path) -> Vec<String> {
             .into_iter()
             .map(|n| format!("[crystalline] {n}")),
     );
-    changed |= rebalanced;
-    if changed && receipt::save(&path, &book).is_err() {
-        notices.push(
-            "[crystalline] Could not rewrite the install receipt; the refresh may re-run next session."
-                .to_string(),
-        );
-    }
-    notices
+    changed | rebalanced
 }
 
 /// Re-run one receipt entry's hooks and skills parts. Project-scope paths
@@ -3422,6 +3434,7 @@ mod update_question_tests {
                 skills: true,
             },
             skills: Vec::new(),
+            ..Default::default()
         });
         receipt::save(&receipt, &book).unwrap();
         let no = run(
@@ -5523,6 +5536,7 @@ mod tests {
                 skills: true,
             },
             skills,
+            ..Default::default()
         }
     }
 
