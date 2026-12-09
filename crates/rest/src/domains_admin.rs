@@ -2544,7 +2544,7 @@ async fn settle_note(state: &RestState, identity: &Identity, domain: &str) -> Op
     // locked domain and on an archived repository; the other two do not.
     if state.engine.domain_is_read_only(domain).await {
         return Some(
-            "This domain is read-only. Until its owner turns read-only off, you can only take \
+            "This domain is read-only. Until its owner or a manager turns read-only off, you can only take \
              the team's text for these drafts."
                 .to_string(),
         );

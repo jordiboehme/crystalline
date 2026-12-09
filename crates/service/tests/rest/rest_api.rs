@@ -5347,7 +5347,8 @@ async fn the_engram_etag_and_vary_follow_who_reads_it() {
     assert_eq!(status, 200, "{}", put.text().await.unwrap());
 }
 
-const LOCKED: &str = "'eng' is read-only; its owner switches read_only off in the domain policies";
+const LOCKED: &str =
+    "'eng' is read-only; its owner or a manager switches read_only off in the domain policies";
 
 fn lock_eng(fixture: &Fixture) {
     let path = fixture._tmp.path().join("eng/MANIFEST.md");

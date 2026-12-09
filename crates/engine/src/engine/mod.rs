@@ -12787,11 +12787,13 @@ fn note_heading_stripped(receipt: &mut Value, stripped: Option<String>) {
 }
 
 /// The sentence a read-only domain refuses a write with:
-/// `'<domain>' is read-only; its owner switches read_only off in the domain policies`.
+/// `'<domain>' is read-only; its owner or a manager switches read_only off in the domain policies`.
 /// One spelling for the engine, REST, Fluid and the write-block reason
 /// (`WriteBlock::DomainLocked`).
 pub fn read_only_sentence(domain: &str) -> String {
-    format!("'{domain}' is read-only; its owner switches read_only off in the domain policies")
+    format!(
+        "'{domain}' is read-only; its owner or a manager switches read_only off in the domain policies"
+    )
 }
 
 /// The sentence a domain whose GitHub repository is archived refuses a

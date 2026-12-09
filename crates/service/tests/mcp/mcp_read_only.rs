@@ -18,7 +18,7 @@ const ALPHA: &str = "---\ntype: engram\ntitle: Alpha\npermalink: alpha\ntags:\n 
 
 /// A7's sentence, which every surface but the switch-off refusal speaks.
 const LOCKED: &str =
-    "'archive' is read-only; its owner switches read_only off in the domain policies";
+    "'archive' is read-only; its owner or a manager switches read_only off in the domain policies";
 
 /// The MCP switch-off refusal (spec A-1).
 const NOT_OVER_MCP: &str =

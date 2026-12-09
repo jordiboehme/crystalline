@@ -704,7 +704,7 @@ async fn a_read_only_domain_freezes_its_reflection() {
         );
         assert_eq!(
             err.to_string(),
-            "'eng' is read-only; its owner switches read_only off in the domain policies"
+            "'eng' is read-only; its owner or a manager switches read_only off in the domain policies"
         );
     };
     frozen(
@@ -817,7 +817,7 @@ async fn a_read_only_domain_answers_a_knowledge_none_contributor_with_its_senten
         .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "'eng' is read-only; its owner switches read_only off in the domain policies"
+        "'eng' is read-only; its owner or a manager switches read_only off in the domain policies"
     );
 }
 

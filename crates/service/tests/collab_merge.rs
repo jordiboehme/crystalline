@@ -559,7 +559,7 @@ async fn accepting_an_external_delete_closes_the_session() {
 }
 
 const LOCKED_ENG: &str =
-    "'eng' is read-only; its owner switches read_only off in the domain policies";
+    "'eng' is read-only; its owner or a manager switches read_only off in the domain policies";
 const ROOM_SWITCH_ON: &str =
     "only a manager of 'eng', its owner or an instance admin may change `read_only`";
 

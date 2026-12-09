@@ -2079,7 +2079,9 @@ mod tests {
             Some("https://team.example.com")
         );
         for text in [
-            format!("{REFUSED_OFF_START}'eng'; its owner switches it on in the domain policies"),
+            format!(
+                "{REFUSED_OFF_START}'eng'; its owner or a manager switches it on in the domain policies"
+            ),
             format!("Reflection for 'eng' {REFUSED_PENDING_NAMED}: a"),
             format!("Reflection for 'eng' {REFUSED_PENDING}"),
             format!("Reflection for 'eng' {REFUSED_PENDING_UNREADABLE}: reflections/x.md"),

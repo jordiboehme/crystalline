@@ -1033,7 +1033,7 @@ fn doctor_fix_leaves_a_read_only_domain_and_says_why() {
     .unwrap();
     assert!(
         stdout.contains(
-            "'eng' is read-only; its owner switches read_only off in the domain policies"
+            "'eng' is read-only; its owner or a manager switches read_only off in the domain policies"
         ),
         "{stdout}"
     );
