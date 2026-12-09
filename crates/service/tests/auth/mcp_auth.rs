@@ -3201,33 +3201,122 @@ async fn discover_onboards_each_caller_with_the_domains_it_may_see() {
     );
 }
 
-/// **The legacy handshake over HTTP names no domain at all.**
+/// **The legacy handshake over HTTP names the domains the caller may read,
+/// and only those.**
 ///
-/// `get_info` is synchronous and rmcp calls it with no request context, so this
-/// one channel cannot know who is connecting and cannot leave a private
-/// domain's bullets out of a per-caller block. It therefore carries every
-/// behavior rule, the count of the domains that are not private and the
-/// pointer at `list_domains` - which does resolve a caller and does filter -
-/// and no name.
+/// `initialize` carries a request context, so the gate's identity is known
+/// before the block is rendered. Each caller gets the block over its own
+/// scope: a stranger and an instance viewer see the two shared domains, a
+/// member of the private `lab` and an instance admin see `lab` as well. The
+/// positive legs matter as much as the negative ones: a handshake that lost
+/// the identity and fell back to the anonymous scope would hide `lab` from
+/// everybody and pass every negative check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_http_handshake_carries_the_rules_and_no_domain_name() {
+async fn the_http_handshake_names_exactly_the_domains_the_caller_may_read() {
     let ctx = mcp_ctx(true).await;
-    let token = ctx.token_for("out").await;
-    let handshake = raw_post(&ctx.addr, &initialize_body(), &[], Some(&token)).await;
+    ctx.add_member("lab", "mem", crystalline_service::rest::MemberLevel::Viewer)
+        .await;
 
+    for (who, sees_lab) in [
+        ("out", false),
+        ("looker", false),
+        ("mem", true),
+        ("boss", true),
+    ] {
+        let token = ctx.token_for(who).await;
+        let handshake = raw_post(&ctx.addr, &initialize_body(), &[], Some(&token)).await;
+        assert!(
+            handshake.contains("CRYSTALLINE KNOWLEDGE ROUTING")
+                && handshake.contains("Search before you answer"),
+            "{who} gets the rules:\n{handshake}"
+        );
+        // An instance viewer's rows carry the (read-only) marker.
+        assert!(
+            handshake.contains("- open")
+                && handshake.contains("Route here for shared questions")
+                && handshake.contains("- second")
+                && handshake.contains("Route here for second questions"),
+            "{who} sees both shared domains by name:\n{handshake}"
+        );
+        assert!(
+            !handshake.contains("domains registered"),
+            "{who} gets names, not the count line:\n{handshake}"
+        );
+        if sees_lab {
+            assert!(
+                handshake.contains("- lab")
+                    && handshake.contains("Route here for confidential lab questions"),
+                "{who} may read lab and sees it:\n{handshake}"
+            );
+        } else {
+            assert!(
+                !handshake.contains("- lab")
+                    && !handshake.contains("lab:")
+                    && !handshake.contains("confidential lab questions")
+                    && !handshake.contains("The private domain"),
+                "{who} may not read lab and never sees it:\n{handshake}"
+            );
+        }
+    }
+}
+
+/// **The open tier's handshake names the shared domains only.** With
+/// `auth.mcp` off a session has no identity and reads as anonymous, which
+/// sees no private domain, so its block names `open` and `second` and never
+/// `lab`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_open_tier_handshake_names_only_the_shared_domains() {
+    let ctx = mcp_ctx(false).await;
+    let handshake = raw_post(&ctx.addr, &initialize_body(), &[], None).await;
     assert!(
-        handshake.contains("CRYSTALLINE KNOWLEDGE ROUTING") && handshake.contains("Behavior:"),
-        "the rules still arrive:\n{handshake}"
+        handshake.contains("- open")
+            && handshake.contains("Route here for shared questions")
+            && handshake.contains("- second")
+            && handshake.contains("Route here for second questions"),
+        "the shared domains are named:\n{handshake}"
     );
     assert!(
-        handshake.contains("2 domains registered"),
-        "with the count line, which leaves the private `lab` out:\n{handshake}"
+        !handshake.contains("- lab")
+            && !handshake.contains("lab:")
+            && !handshake.contains("confidential lab questions"),
+        "the private one is not:\n{handshake}"
     );
-    assert!(
-        !handshake.contains("confidential lab questions")
-            && !handshake.contains("Route here for shared questions"),
-        "and no domain's routing bullets:\n{handshake}"
-    );
+}
+
+/// **A handshake whose scope cannot be read names nothing, and still
+/// answers.** The visibility table is broken, so what this caller may read is
+/// unanswerable. `initialize` and `server/discover` both hand out the short
+/// pointer, which names and counts no domain, instead of an error that ends
+/// the session or a block over every domain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handshake_whose_scope_cannot_be_read_names_no_domain() {
+    let ctx = mcp_ctx_with(true, Some(Fault::Visibility), false).await;
+    let token = ctx.token_for("boss").await;
+    let handshake = raw_post(&ctx.addr, &initialize_body(), &[], Some(&token)).await;
+    let discovered = era_post(
+        &ctx.addr,
+        1,
+        "server/discover",
+        serde_json::json!({}),
+        Some(&token),
+    )
+    .await;
+    for (path, text) in [("initialize", &handshake), ("server/discover", &discovered)] {
+        assert!(
+            text.contains("\"result\"") && text.contains("CRYSTALLINE KNOWLEDGE ROUTING"),
+            "{path} still answers with the pointer:\n{text}"
+        );
+        for name in ["open", "second", "lab"] {
+            assert!(
+                !text.contains(&format!("- {name}")) && !text.contains(&format!("{name}:")),
+                "{path} names no domain ({name}):\n{text}"
+            );
+        }
+        assert!(
+            !text.contains("registered"),
+            "{path} counts no domain:\n{text}"
+        );
+    }
 }
 
 /// **A resolver that cannot answer refuses; it never widens.**

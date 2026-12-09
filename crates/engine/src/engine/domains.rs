@@ -958,38 +958,9 @@ impl Engine {
         }
     }
 
-    /// [`Engine::routing_text`] with the domain lines replaced by the count
-    /// line: every behavior rule, no domain named, and only the domains that
-    /// are not private counted.
-    ///
-    /// What the legacy `initialize` handshake serves over HTTP. That handshake
-    /// has no caller to resolve (the instructions are built before any request
-    /// names one), so it cannot leave a private domain's bullets out of a
-    /// per-caller block; it hands out the countable half instead and points at
-    /// `list_domains`, which does resolve a caller. The count leaves out every
-    /// private domain, whoever connects: counting them would tell any peer that
-    /// private domains exist. A signed-in agent still finds the private domains
-    /// it may see through `list_domains`. See
-    /// [`crystalline_core::render_counted_instructions`].
-    ///
-    /// Stdio never calls this: a local session is the machine owner and gets
-    /// [`Engine::routing_text`], which names and counts every domain.
-    ///
-    /// Async because the private set lives in the accounts database. A set
-    /// that cannot be read is an error rather than the unfiltered count.
-    pub async fn routing_text_counted(&self) -> Result<String> {
-        let (private, _) = self
-            .visibility_for(&crate::scope::Scope::Unrestricted)
-            .await?;
-        Ok(crystalline_core::render_counted_instructions(
-            &self.routing_output(&private),
-        ))
-    }
-
     /// The routing block's model over every registered domain except the named
-    /// ones. The body of [`Engine::routing_text`],
-    /// [`Engine::routing_text_counted`] and [`Engine::routing_text_scoped`], so
-    /// a filtered block is the unfiltered one minus some bullets rather than a
+    /// ones. The body of [`Engine::routing_text`] and
+    /// [`Engine::routing_text_scoped`], so a filtered block is the unfiltered one minus some bullets rather than a
     /// second rendering.
     fn routing_output(&self, hidden: &HashSet<String>) -> crystalline_core::PromptOutput {
         // (1) The effective config, composed the same way a fresh load would
@@ -1097,15 +1068,10 @@ impl Engine {
     /// resolve: the CLI and the control socket are the machine owner, and they
     /// already have the files on disk.
     ///
-    /// The MCP handshake (`get_info`, which rmcp calls without a request
-    /// context) is the one channel that is neither - an HTTP peer whose
-    /// initialize instructions this server cannot key on anybody - and it is
-    /// answered by [`Engine::routing_text_counted`] rather than by this: no
-    /// caller to resolve means no bullets at all rather than everybody's, and a
-    /// count of the domains that are not private. The
-    /// era's own instructions channel (`server/discover`) does carry a request
-    /// context, and the `onboarding` prompt carries one too, so both are
-    /// scoped through here.
+    /// Every MCP channel over HTTP that hands out the block carries a request
+    /// context and is scoped through here: the legacy `initialize`, the era's
+    /// `server/discover` and the `onboarding` prompt. Only the stdio
+    /// handshake, which is the machine owner, gets the unfiltered block.
     ///
     /// Each domain this caller cannot write is marked (read-only).
     pub async fn routing_text_scoped(&self, scope: &crate::scope::Scope) -> Result<String> {

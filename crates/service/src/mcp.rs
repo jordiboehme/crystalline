@@ -53,17 +53,14 @@
 //! required. It re-fetches mid-session through `list_domains` with
 //! `include_routing=true`, the same index the instructions carry.
 //!
-//! **Over HTTP that block names no domain.** `get_info` is synchronous and rmcp
-//! calls it with no request context, so the legacy handshake cannot know who is
-//! connecting and cannot leave a private domain out of a per-caller block;
-//! there `initialize` renders [`crate::engine::Engine::routing_text_counted`]
-//! instead - every behavior rule, the count of the domains that are not
-//! private, and the pointer at `list_domains`, which does resolve a caller and
-//! does filter. Stdio keeps the
-//! whole block, because a local session is the machine owner. Every channel
-//! that *does* carry a request context is scoped per caller instead:
-//! `server/discover` through `McpServer::arrival_info_scoped`, the
-//! `onboarding` prompt, and `list_domains` itself.
+//! **Over HTTP that block names only the domains the caller may read.** Stdio
+//! keeps the whole block, because a local session is the machine owner. Over
+//! HTTP `initialize` and `server/discover` both carry a request context, so
+//! both render the block over the caller's own scope through
+//! `McpServer::http_arrival_info`, as the `onboarding` prompt and
+//! `list_domains` do. A caller whose scope cannot be read gets `get_info`'s
+//! short pointer, which names and counts no domain. The text depends on the
+//! caller, so it is rendered per request and never cached across callers.
 //!
 //! In read-only mode (the engine's `read_only` flag) the write-gated tools are
 //! filtered out of `list_tools` and `get_tool`; the routes stay registered so
@@ -5398,19 +5395,20 @@ impl McpServer {
         info
     }
 
-    /// [`McpServer::arrival_info`] for the one arrival path that knows who is
-    /// asking: the 2026-07-28 era's `server/discover`, which carries a request
-    /// context where `initialize` carries none.
+    /// [`McpServer::arrival_info`] over the domains `scope` may read: what
+    /// every HTTP arrival (`initialize` and `server/discover`, through
+    /// [`McpServer::http_arrival_info`]) and a limited stdio session get.
     ///
     /// Only the routing block is substituted, and only when the deployment's
     /// onboarding decision left one there. Everything else - the minimal-block
     /// decision, the TOON note, the server info, the capabilities - comes from
-    /// the shared builder, so the two arrival paths cannot grow a variant the
+    /// the shared builder, so the arrival paths cannot grow a variant the
     /// other lacks.
     ///
     /// A scope that cannot be resolved is an error rather than the unfiltered
     /// block: onboarding that names a domain the caller may not see is exactly
-    /// what this exists to prevent, and a client that gets an error re-asks.
+    /// what this exists to prevent. Over HTTP the caller turns that error into
+    /// the short pointer; a limited stdio session gets the error.
     async fn arrival_info_scoped(&self, scope: &Scope) -> Result<ServerConfig, ErrorData> {
         let mut info = self.arrival_info();
         if instructions_variant(self.engine.skills_serve(), self.gate.clone())
@@ -5424,6 +5422,44 @@ impl McpServer {
         }
         info.instructions = Some(instructions);
         Ok(info)
+    }
+
+    /// The arrival info an HTTP session gets from `initialize` and from
+    /// `server/discover` alike: the full block over the domains this caller
+    /// may read ([`McpServer::arrival_info_scoped`]), within `limit`.
+    ///
+    /// Never an error and never wider than the caller. When the scope cannot
+    /// be read (the private set or a lease is unreadable) or an agent's loop
+    /// binding is refused, the session gets [`McpServer::arrival_info`], which
+    /// over HTTP is `get_info`'s pointer: it names and counts no domain. An
+    /// error here would end an `initialize` and give the caller nothing to
+    /// re-fetch from; the pointer keeps `list_domains` one call away, and
+    /// that call is scoped. Only HTTP may take this path: on stdio
+    /// [`McpServer::arrival_info`] is the unscoped block.
+    async fn http_arrival_info(
+        &self,
+        context: &RequestContext<RoleServer>,
+        limit: Option<crystalline_engine::read_limit::Limit>,
+    ) -> ServerConfig {
+        debug_assert_eq!(self.transport, Transport::Http);
+        let pointer = self.arrival_info();
+        // A refused binding refuses every call of the session, so its
+        // onboarding names nothing either.
+        if mcp_agent(context).is_some() && self.bound_loop(context).is_err() {
+            return pointer;
+        }
+        let scope = self.scope_of(context);
+        match crystalline_engine::read_limit::within(limit, self.arrival_info_scoped(&scope)).await
+        {
+            Ok(info) => info,
+            Err(e) => {
+                tracing::warn!(
+                    "the handshake carries the short routing pointer, the caller's domains are unreadable: {}",
+                    e.message
+                );
+                pointer
+            }
+        }
     }
 
     /// The routing block a scoped channel (`server/discover`, the
@@ -6346,20 +6382,14 @@ impl ServerHandler for McpServer {
         // full block, which names and counts every domain: that caller is the
         // machine owner and has the files already.
         //
-        // Over HTTP the `initialize` handshake has no caller to resolve, so it
-        // cannot leave a private domain's bullets out of a per-caller block. It
-        // gets the countable half instead - every behavior rule, the number of
-        // domains that are not private, and the pointer at `list_domains`,
-        // which does resolve a caller and does filter. Leaving the private
-        // domains out of the count needs the accounts database, which this
-        // synchronous method cannot read, so [`McpServer::initialize`] puts
-        // that block in. What stands here is the conditional pointer, which
-        // names and counts nothing: it is what an HTTP peer gets if the
-        // private set cannot be read, never a count that includes it.
-        //
-        // The era's own instructions channel does not go through here at all
-        // ([`McpServer::discover`] carries a request context and is scoped);
-        // this is the legacy lifecycle only.
+        // Over HTTP this synchronous method has no caller to resolve, and
+        // naming a domain needs the caller's scope, which lives in the
+        // accounts database. [`McpServer::initialize`] and
+        // [`McpServer::discover`] put the scoped block in
+        // (`McpServer::http_arrival_info`). What stands here is the
+        // conditional pointer, which names and counts nothing: it is what an
+        // HTTP peer gets if its scope cannot be read, never a block wider than
+        // the caller.
         let mut instructions = match self.transport {
             Transport::Stdio => self.engine.routing_text(),
             Transport::Http => crystalline_core::prompt::render_conditional_minimal_instructions(),
@@ -6509,41 +6539,26 @@ impl ServerHandler for McpServer {
         }
         context.peer.set_peer_info(request);
 
-        // A limited session is onboarded to the domains it may read only:
-        // the stdio block `get_info` renders names every domain.
         let leases = self.leases_of(&context).await;
-        if let Some(limit) = self.read_limit(&context, &leases).await {
-            let scope = self.scope_of(&context);
-            let mut info = crystalline_engine::read_limit::within(
-                Some(limit),
-                self.arrival_info_scoped(&scope),
-            )
-            .await?;
-            info.protocol_version = newest_legacy_handshake_version();
-            return Ok(info);
-        }
-        let mut info = self.arrival_info();
-        // The HTTP routing block, counted over the domains that are not
-        // private (see [`Engine::routing_text_counted`]). Only when the
-        // deployment's onboarding decision left the full block in place; a
-        // private set that cannot be read keeps `get_info`'s pointer, which
-        // names and counts nothing.
-        if self.transport == Transport::Http
-            && instructions_variant(self.engine.skills_serve(), self.gate.clone())
-                == InstructionsVariant::Full
-        {
-            match self.engine.routing_text_counted().await {
-                Ok(mut instructions) => {
-                    if self.engine.response_format() == ResponseFormat::Toon {
-                        instructions.push_str(TOON_INSTRUCTIONS_NOTE);
-                    }
-                    info.instructions = Some(instructions);
-                }
-                Err(e) => tracing::warn!(
-                    "the handshake carries the short routing pointer, the private domains are unreadable: {e}"
-                ),
+        let limit = self.read_limit(&context, &leases).await;
+        let mut info = match (self.transport, limit) {
+            // Over HTTP the block names the domains this caller may read,
+            // and only those, as `server/discover` does.
+            (Transport::Http, limit) => {
+                self.engine.refresh_routing_cache().await;
+                self.http_arrival_info(&context, limit).await
             }
-        }
+            // A limited stdio session is onboarded to the domains it may read
+            // only: the stdio block `get_info` renders names every domain.
+            (Transport::Stdio, Some(limit)) => {
+                crystalline_engine::read_limit::within(
+                    Some(limit),
+                    self.arrival_info_scoped(&self.scope_of(&context)),
+                )
+                .await?
+            }
+            (Transport::Stdio, None) => self.arrival_info(),
+        };
         // **We supply the downgrade target; rmcp decides the echo.** Whatever
         // this handler returns is post-processed by rmcp's
         // `negotiate_protocol_version` (`service/server.rs:480`) on every
@@ -6603,8 +6618,11 @@ impl ServerHandler for McpServer {
     /// construction already accounts for: `DiscoverResult::from_server_info`
     /// sets `cache_scope: Private`, so a per-caller block is never cached
     /// across callers. The block is rendered through
-    /// `McpServer::arrival_info_scoped`, so a domain this caller may not see
-    /// is absent from its onboarding rather than named to it.
+    /// `McpServer::arrival_info_scoped` (over HTTP through
+    /// `McpServer::http_arrival_info`, exactly as `initialize` is), so a
+    /// domain this caller may not see is absent from its onboarding rather
+    /// than named to it. Over HTTP a scope that cannot be read gets the short
+    /// pointer, as `initialize` does, rather than an error.
     async fn discover(
         &self,
         context: RequestContext<RoleServer>,
@@ -6613,11 +6631,16 @@ impl ServerHandler for McpServer {
         // A limited session is onboarded to the domains it may read only.
         let leases = self.leases_of(&context).await;
         let limit = self.read_limit(&context, &leases).await;
-        let info = crystalline_engine::read_limit::within(
-            limit,
-            self.arrival_info_scoped(&self.scope_of(&context)),
-        )
-        .await?;
+        let info = match self.transport {
+            Transport::Http => self.http_arrival_info(&context, limit).await,
+            Transport::Stdio => {
+                crystalline_engine::read_limit::within(
+                    limit,
+                    self.arrival_info_scoped(&self.scope_of(&context)),
+                )
+                .await?
+            }
+        };
         Ok(DiscoverResult::from_server_info(
             self.supported_protocol_versions().into_owned(),
             info,

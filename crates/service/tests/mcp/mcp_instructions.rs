@@ -267,11 +267,12 @@ async fn instructions_note_toon_only_while_the_format_is_active() {
 
 /// **The served block fits a client's 2048-byte cut, TOON note included.**
 /// Five domains with long routing lines, the size of a person's real
-/// registry: the stdio block (the full head, a compact line of every name and
-/// the TOON note) and the HTTP handshake (the full head, the count line and
-/// the note) both stay inside `INSTRUCTIONS_BUDGET`. The engine reserves the
-/// note's bytes on the same check the server appends it on; this is where
-/// the two meet.
+/// registry: the stdio block and the HTTP handshake both carry the full head,
+/// a compact line of every name with its Scope words and the TOON note, and
+/// both stay inside `INSTRUCTIONS_BUDGET`. Over HTTP the caller here is the
+/// open tier with nothing private, so it may read all five. The engine
+/// reserves the note's bytes on the same check the server appends it on;
+/// this is where the two meet.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_served_block_with_its_toon_note_fits_the_budget_for_five_domains() {
     const LONG: &[&str] = &[
@@ -297,20 +298,18 @@ async fn the_served_block_with_its_toon_note_fits_the_budget_for_five_domains() 
             text.ends_with(crystalline_core::TOON_INSTRUCTIONS_NOTE),
             "the note is in the bytes counted:\n{text}"
         );
-        if matches!(transport, ServedTransport::Stdio) {
-            // Every name, with the first words of its Scope bullet.
-            for name in names {
-                assert!(
-                    text.contains(&format!("{name}: Everything")),
-                    "{name} named with its Scope words:\n{text}"
-                );
-            }
-        } else {
+        // Every name, with the first words of its Scope bullet, on both
+        // transports.
+        for name in names {
             assert!(
-                text.contains("5 domains registered;"),
-                "the handshake counts:\n{text}"
+                text.contains(&format!("{name}: Everything")),
+                "{name} named with its Scope words:\n{text}"
             );
         }
+        assert!(
+            !text.contains("domains registered"),
+            "names, not the count line:\n{text}"
+        );
         drop(client);
     }
 }
@@ -601,15 +600,12 @@ async fn an_onboarded_harness_gets_the_minimal_block() {
 /// surface exists for. The `onboarded` argument is passed and deliberately
 /// ignored on that transport.
 ///
-/// What it does not get is the domain lines. `get_info` is synchronous and rmcp
-/// hands it no request context, so the legacy handshake cannot know who is
-/// connecting and cannot leave a private domain's bullets out of a per-caller
-/// block; over HTTP it therefore carries every behavior rule, the count of
-/// the domains that are not private and the pointer at `list_domains` - which does resolve a
-/// caller and does filter - and no domain name at all. Stdio is the
-/// unchanged full block, pinned by every other test in this file.
+/// It gets the full block over the domains its caller may read: `initialize`
+/// carries a request context, so the caller (here the open tier, with nothing
+/// private) is resolved before the block is rendered. Stdio is the unchanged
+/// full block, pinned by every other test in this file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_http_session_gets_the_rules_and_no_domain_names() {
+async fn an_http_session_gets_the_rules_and_the_domains_it_may_read() {
     let h = Harness::build(&[("eng", &["Route here for eng questions"])], &[], false).await;
 
     let (client, _server) = h.connect_as(true, ServedTransport::Http).await;
@@ -623,22 +619,22 @@ async fn an_http_session_gets_the_rules_and_no_domain_names() {
         "an HTTP session still gets every behavior rule:\n{text}"
     );
     assert!(
-        text.contains("1 domain registered; list_domains with include_routing=true"),
-        "and the count line pointing at the call that does filter:\n{text}"
+        text.contains("- eng") && text.contains("Route here for eng questions"),
+        "and the domain it may read, by name:\n{text}"
     );
     assert!(
-        !text.contains("- eng:") && !text.contains("Route here for eng questions"),
-        "no domain is named to a caller this channel cannot resolve:\n{text}"
+        !text.contains("domain registered"),
+        "names, not the count line:\n{text}"
     );
 }
 
-/// **The HTTP handshake counts only the domains that are not private.** It
-/// cannot know who is connecting, so a count of every registered domain would
-/// tell any peer that private domains exist. A signed-in agent still finds its
-/// own private domains through `list_domains`, which resolves the caller. Stdio
-/// is the machine owner and keeps naming every domain, `lab` included.
+/// **The HTTP handshake leaves out a private domain its caller may not read.**
+/// The caller here has no identity, so it reads only what is shared: `eng` is
+/// named and `lab` is neither named nor counted, so nothing tells this peer
+/// that a private domain exists. Stdio is the machine owner and keeps naming
+/// every domain, `lab` included.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_http_handshake_counts_only_public_domains() {
+async fn the_http_handshake_leaves_out_a_private_domain() {
     let h = Harness::build(
         &[
             ("eng", &["Route here for eng questions"]),
@@ -671,12 +667,12 @@ async fn the_http_handshake_counts_only_public_domains() {
     let (client, _server) = h.connect_as(true, ServedTransport::Http).await;
     let text = instructions(&client);
     assert!(
-        text.contains("1 domain registered; list_domains with include_routing=true"),
-        "the count leaves the private domain out:\n{text}"
+        text.contains("- eng") && text.contains("Route here for eng questions"),
+        "the shared domain is named:\n{text}"
     );
     assert!(
-        !text.contains("2 domains") && !text.contains("lab questions"),
-        "and nothing else says it exists:\n{text}"
+        !text.contains("- lab") && !text.contains("lab questions") && !text.contains("registered"),
+        "and nothing says the private one exists:\n{text}"
     );
     drop(client);
 

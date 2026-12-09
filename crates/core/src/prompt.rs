@@ -118,8 +118,8 @@ pub struct PromptOutput {
     /// states the knowledge is curated externally. Seeded from
     /// `service.read_only`; a `--read-only` flag can force it on.
     pub read_only: bool,
-    /// Whether the MCP instructions ([`render_instructions`],
-    /// [`render_counted_instructions`]) tell the agent to read the `skills`
+    /// Whether the MCP instructions ([`render_instructions`]) tell the agent
+    /// to read the `skills`
     /// tool first ([`SKILLS_HINT`]). True when built; the engine clears it
     /// when `skills.serve` is off, since the tool is then not listed. The
     /// session-hook block ([`render_text`]) never carries the sentence.
@@ -738,8 +738,8 @@ pub fn behavior_bullets(read_only: bool) -> Vec<String> {
 /// differently. Until 0.38.0 the budget was 1900 for the block alone and the
 /// note was added on top, so the served text passed the cut.
 ///
-/// [`render_counted_instructions`] has no smaller tier to fall back to: the
-/// full head, a count line and the note must fit on their own, and a test
+/// [`render_instructions`]'s last tier has nothing smaller to fall back to:
+/// the full head, a count line and the note must fit on their own, and a test
 /// pins that for a three-digit count.
 pub const INSTRUCTIONS_BUDGET: usize = 1990;
 
@@ -951,9 +951,8 @@ fn instructions_head(output: &PromptOutput) -> String {
 pub const SKILLS_HINT: &str = "Before your first Crystalline task, call the skills tool: no arguments lists them, name reads one.";
 
 /// The single line that stands in for the domain list: how many are
-/// registered, and the one call that returns them. One writer, so
-/// [`render_instructions`]'s last tier and [`render_counted_instructions`]
-/// cannot word it differently.
+/// registered, and the one call that returns them: [`render_instructions`]'s
+/// last tier.
 fn push_count_line(output: &PromptOutput, out: &mut String) {
     let n = output.domains.len();
     let noun = if n == 1 { "domain" } else { "domains" };
@@ -961,32 +960,6 @@ fn push_count_line(output: &PromptOutput, out: &mut String) {
         out,
         "{n} {noun} registered; list_domains with include_routing=true returns the full index and its behavior rules."
     );
-}
-
-/// [`render_instructions`] with the domain lines always replaced by the count
-/// line: the whole of the behavior rules, none of the names.
-///
-/// **For the one onboarding channel that cannot know who is asking.** The
-/// legacy `initialize` handshake is answered from `get_info`, which rmcp calls
-/// with no request context at all, so an HTTP server has no caller to scope the
-/// block to and cannot leave a private domain's name out of it. Naming every
-/// registered domain to every anonymous peer that opens a session is exactly
-/// what a private domain is not, so that channel renders this instead and
-/// points at `list_domains`, which does resolve a caller and does filter.
-///
-/// Stdio is unaffected and keeps the full block: a local session is the machine
-/// owner, which already has the files on disk.
-///
-/// The count is the length of `output.domains`, so it counts what the caller
-/// built `output` over. The HTTP handshake builds it over the domains that are
-/// not private (`Engine::routing_text_counted` takes the private ones out
-/// first): there is nobody here to make a private domain visible to, and
-/// counting it would tell any peer that it exists. A signed-in agent still
-/// finds the private domains it may see through `list_domains`.
-pub fn render_counted_instructions(output: &PromptOutput) -> String {
-    let mut counted = instructions_head(output);
-    push_count_line(output, &mut counted);
-    counted
 }
 
 /// Render the minimal `instructions` variant: the same "CRYSTALLINE KNOWLEDGE
@@ -1545,32 +1518,25 @@ mod tests {
             output.read_only = read_only;
             let hook = render_text(&output);
             assert!(hook.contains(&line), "read_only={read_only} hook:\n{hook}");
-            for (channel, text) in [
-                ("render_instructions", render_instructions(&output)),
-                (
-                    "render_counted_instructions",
-                    render_counted_instructions(&output),
-                ),
-            ] {
-                assert!(
-                    !text.contains(TENTATIVE_BULLET),
-                    "read_only={read_only} {channel}:\n{text}"
-                );
-                // Every other rule is there, in the same order, the last one
-                // without its re-fetch clause.
-                let expected: String = behavior_bullets(read_only)
-                    .iter()
-                    .filter(|b| *b != TENTATIVE_BULLET)
-                    .map(|b| match b.strip_suffix(REFETCH_CLAUSE) {
-                        Some(head) => format!("- {head}.\n"),
-                        None => format!("- {b}\n"),
-                    })
-                    .collect();
-                assert!(
-                    text.contains(&format!("Behavior:\n{expected}")),
-                    "read_only={read_only} {channel}:\n{text}"
-                );
-            }
+            let text = render_instructions(&output);
+            assert!(
+                !text.contains(TENTATIVE_BULLET),
+                "read_only={read_only}:\n{text}"
+            );
+            // Every other rule is there, in the same order, the last one
+            // without its re-fetch clause.
+            let expected: String = behavior_bullets(read_only)
+                .iter()
+                .filter(|b| *b != TENTATIVE_BULLET)
+                .map(|b| match b.strip_suffix(REFETCH_CLAUSE) {
+                    Some(head) => format!("- {head}.\n"),
+                    None => format!("- {b}\n"),
+                })
+                .collect();
+            assert!(
+                text.contains(&format!("Behavior:\n{expected}")),
+                "read_only={read_only}:\n{text}"
+            );
         }
     }
 
@@ -1597,23 +1563,19 @@ mod tests {
                 hook.contains(REFETCH_CLAUSE),
                 "read_only={read_only}:\n{hook}"
             );
-            for text in [
-                render_instructions(&output),
-                render_counted_instructions(&output),
-            ] {
-                assert!(text.contains(LAST), "read_only={read_only}:\n{text}");
-                assert!(
-                    !text.contains("re-fetches"),
-                    "read_only={read_only}:\n{text}"
-                );
-                // The intro still tells a pure MCP client where the index is.
-                assert!(
-                    text.contains(
-                        "list_domains with include_routing=true returns this index and its behavior rules at any time."
-                    ),
-                    "read_only={read_only}:\n{text}"
-                );
-            }
+            let text = render_instructions(&output);
+            assert!(text.contains(LAST), "read_only={read_only}:\n{text}");
+            assert!(
+                !text.contains("re-fetches"),
+                "read_only={read_only}:\n{text}"
+            );
+            // The intro still tells a pure MCP client where the index is.
+            assert!(
+                text.contains(
+                    "list_domains with include_routing=true returns this index and its behavior rules at any time."
+                ),
+                "read_only={read_only}:\n{text}"
+            );
         }
     }
 
@@ -2040,16 +2002,16 @@ mod tests {
         }
     }
 
-    /// The counted block (the HTTP handshake) has no smaller tier: the full
-    /// head, a count line and the TOON note must fit on their own. Pinned
-    /// for the largest head (read-write, skills hint) and a three-digit
-    /// count, so a rule that grows the head fails here first.
+    /// The count tier has nothing smaller to fall back to: the full head, a
+    /// count line and the TOON note must fit on their own. Pinned for the
+    /// largest head (read-write, skills hint) and a three-digit count, so a
+    /// rule that grows the head fails here first.
     ///
     /// The margin is small: 84 bytes in 0.38.0 (head 1658, count line 110,
     /// note 138, 1906 of 1990). It was 11 bytes before the re-fetch clause
     /// left the budgeted rules.
     #[test]
-    fn the_counted_block_and_the_note_fit_the_budget() {
+    fn the_count_tier_and_the_note_fit_the_budget() {
         for read_only in [false, true] {
             let names: Vec<String> = (0..999).map(|i| format!("d{i}")).collect();
             let bullets = ["x"];
@@ -2058,9 +2020,10 @@ mod tests {
             let mut output = output_of(&domains);
             output.read_only = read_only;
             output.reserved_bytes = TOON_INSTRUCTIONS_NOTE.len();
-            let served = format!(
-                "{}{TOON_INSTRUCTIONS_NOTE}",
-                render_counted_instructions(&output)
+            let served = format!("{}{TOON_INSTRUCTIONS_NOTE}", render_instructions(&output));
+            assert!(
+                served.contains("999 domains registered;"),
+                "read_only={read_only}: the names do not fit, so the count tier:\n{served}"
             );
             assert!(
                 served.len() <= INSTRUCTIONS_BUDGET,
@@ -2248,21 +2211,14 @@ mod tests {
             let mut output = generate_prompt_unscoped(&global, &BTreeMap::new());
             output.read_only = read_only;
             assert!(output.skills_tool, "a fresh prompt names the skills tool");
-            for (channel, text) in [
-                ("render_instructions", render_instructions(&output)),
-                (
-                    "render_counted_instructions",
-                    render_counted_instructions(&output),
-                ),
-            ] {
-                let at = text
-                    .find(HINT)
-                    .unwrap_or_else(|| panic!("read_only={read_only} {channel}:\n{text}"));
-                assert!(
-                    at < text.find("Behavior:\n").unwrap(),
-                    "read_only={read_only} {channel}: the hint comes before the rules:\n{text}"
-                );
-            }
+            let text = render_instructions(&output);
+            let at = text
+                .find(HINT)
+                .unwrap_or_else(|| panic!("read_only={read_only}:\n{text}"));
+            assert!(
+                at < text.find("Behavior:\n").unwrap(),
+                "read_only={read_only}: the hint comes before the rules:\n{text}"
+            );
 
             let mut workspace = generate_prompt(&global, tmp.path(), &BTreeMap::new());
             workspace.read_only = read_only;
@@ -2276,15 +2232,11 @@ mod tests {
             );
 
             output.skills_tool = false;
-            for text in [
-                render_instructions(&output),
-                render_counted_instructions(&output),
-            ] {
-                assert!(
-                    !text.contains("skills"),
-                    "no skills tool is listed:\n{text}"
-                );
-            }
+            let text = render_instructions(&output);
+            assert!(
+                !text.contains("skills"),
+                "no skills tool is listed:\n{text}"
+            );
         }
         for text in [
             render_minimal_instructions(),
