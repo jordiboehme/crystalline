@@ -162,7 +162,7 @@ impl Engine {
         let table = self.name_table_now().await;
         let old = names::localize_in(&table, old, &hidden);
         let old = old.as_str();
-        self.require_domain_owner_refusing(old, scope, Engine::rename_refusal(old))
+        self.require_domain_manager_refusing(old, scope, Engine::rename_refusal(old))
             .await?;
         if let Some(env) = self.overlay.env_domain(old) {
             return Err(EngineError::Conflict(format!(
@@ -1945,8 +1945,8 @@ impl Engine {
     /// otherwise stop the rename halfway or hand the old state to it.
     ///
     /// The state-folder refusal names a path on this server's filesystem,
-    /// which is server-layout information a non-admin owner of a private
-    /// domain (the other caller who reaches this rename) has no other way to
+    /// which is server-layout information a non-admin owner or manager of a
+    /// private domain (the other callers who reach this rename) have no way to
     /// learn; `scope` decides whether the message may say it, never whether
     /// the rename is refused - the status is the same 409 either way.
     async fn refuse_leftovers(
@@ -2049,11 +2049,10 @@ impl Engine {
         entry.file_path().and_then(|root| domain_name_at(&root))
     }
 
-    /// The refusal for a caller who may see the domain and does not own it.
+    /// The refusal for a caller who may see the domain and does not manage it.
     pub(super) fn rename_refusal(name: &str) -> EngineError {
         EngineError::Forbidden(format!(
-            "renaming domain '{name}' is for an instance admin, or for the owner of a private \
-             domain; ask an admin to rename it"
+            "renaming domain '{name}' is for a manager of it, its owner or an instance admin"
         ))
     }
 }
@@ -2099,9 +2098,10 @@ pub(super) fn io_error(e: std::io::Error) -> EngineError {
 /// Whether `scope` may already learn a path on this server's filesystem: the
 /// machine owner (the CLI, the control socket, a local stdio MCP session)
 /// always can, and so can an instance admin, who administers every domain. A
-/// private domain's own non-admin owner reaches a rename too - the same
-/// `require_domain_owner_refusing` gate that admits an admin admits them -
-/// and a refusal built for them carries none of the server's own layout.
+/// private domain's non-admin owner or manager reaches a rename too - the
+/// same `require_domain_manager_refusing` gate that admits an admin admits
+/// them - and a refusal built for them carries none of the server's own
+/// layout.
 pub(super) fn may_see_server_paths(scope: &crate::scope::Scope) -> bool {
     matches!(
         scope,
