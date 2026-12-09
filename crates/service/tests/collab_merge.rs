@@ -815,3 +815,48 @@ async fn a_manager_in_a_manifest_room_changes_a_policy() {
     assert!(after.contains("\nreflection: on\n"), "{after}");
     assert_ne!(after, before);
 }
+
+/// An editor's unsaved routing line and a manager's `reflection` change in
+/// one MANIFEST room: the save is refused, since the editor may not change
+/// the key, and the refusal says that the editor's unsaved edits are what
+/// hold the save back.
+#[tokio::test]
+async fn a_mixed_manifest_room_says_whose_edits_hold_the_save_back() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    with_members(&engine, tmp.path()).await;
+    let manifest = tmp.path().join("eng/MANIFEST.md");
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let sessions = CollabSessions::new(engine.clone());
+    let editor = sessions
+        .join_as("eng", "manifest", None, user("ed"))
+        .await
+        .unwrap();
+    let doc = sync_client(&editor).await;
+    append_line(&editor, &doc, "- Route here for build questions").await;
+
+    let mut manager = sessions
+        .join_as("eng", "manifest", None, user("mgr"))
+        .await
+        .unwrap();
+    let doc = sync_client(&manager).await;
+    let current = {
+        let text = doc.get_or_insert_text("content");
+        text.get_string(&doc.transact())
+    };
+    assert!(current.contains("- Route here for build questions"));
+    replace_all(&manager, &doc, &reflection_on(&current)).await;
+    manager
+        .session
+        .handle_frame(manager.conn, &control::encode(&Control::Flush))
+        .await;
+    manager.session.tick_save(Instant::now()).await;
+    let Control::SaveFailed { detail } = next_control(&mut manager.rx).await else {
+        panic!("the room save is refused");
+    };
+    assert_eq!(
+        detail,
+        "only a manager of 'eng', its owner or an instance admin may change `reflection`. \
+         Unsaved edits in this room by someone who may not change it hold the save back."
+    );
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+}

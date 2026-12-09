@@ -2796,6 +2796,8 @@ impl CollabSession {
             Err(err) => return Some(err.to_string()),
         };
         for key in keys {
+            let mut refusal = None;
+            let mut someone_may = false;
             for scope in state.edited_by.values() {
                 let refused = match scope {
                     Some(scope) => self
@@ -2805,9 +2807,23 @@ impl CollabSession {
                         .err(),
                     None => Some(Engine::policy_key_refusal(&self.domain, key)),
                 };
-                if let Some(err) = refused {
-                    return Some(err.to_string());
+                match refused {
+                    Some(err) => {
+                        refusal.get_or_insert(err);
+                    }
+                    None => someone_may = true,
                 }
+            }
+            if let Some(err) = refusal {
+                // Somebody here may change the key and somebody else who
+                // typed may not: say that the other person's unsaved edits
+                // are why the save waits, or the one who may reads a rule
+                // that seems to speak about them.
+                return Some(if someone_may {
+                    format!("{err}. {ROOM_HELD_BACK}")
+                } else {
+                    err.to_string()
+                });
             }
         }
         None
@@ -3716,6 +3732,13 @@ async fn run_saver(session: Arc<CollabSession>) {
         }
     }
 }
+
+/// What a MANIFEST room adds to a policy refusal when another person who
+/// typed since the last save may change the key: a room saves everybody's
+/// typing at once, so the edits of someone who may not change the key hold
+/// back the save of someone who may.
+pub(crate) const ROOM_HELD_BACK: &str =
+    "Unsaved edits in this room by someone who may not change it hold the save back.";
 
 #[cfg(test)]
 mod tests {
