@@ -1545,6 +1545,104 @@ async fn an_instance_viewer_who_manages_a_domain_never_makes_its_manifest_a_skil
     assert_eq!(bytes, b"echo bench\n");
 }
 
+/// Hand the permalink `manifest` of `domain` from the MANIFEST to the engram
+/// `to`, as an editor may: the MANIFEST answers to `elsewhere` after it.
+async fn give_the_manifest_permalink_away(ctx: &RestCtx, domain: &str, to: &str) {
+    for (identifier, from, into) in [
+        ("manifest", "permalink: manifest".to_string(), "permalink: elsewhere"),
+        (to, format!("permalink: {to}"), "permalink: manifest"),
+    ] {
+        ctx.engine
+            .edit_engram_as(
+                &crystalline_service::params::EditParams {
+                    identifier: identifier.into(),
+                    domain: domain.into(),
+                    operation: "find_replace".into(),
+                    find_text: Some(from),
+                    content: Some(into.into()),
+                    ..Default::default()
+                },
+                None,
+                &crystalline_service::Scope::Unrestricted,
+            )
+            .await
+            .expect("the machine owner moves the permalink");
+    }
+}
+
+/// A 422 whose problem detail is `sentence`, exactly.
+async fn unprocessable_with(resp: reqwest::Response, sentence: &str) {
+    let status = resp.status();
+    let body = resp.text().await.unwrap();
+    assert_eq!(status, 422, "{body}");
+    let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(problem["detail"], sentence, "{body}");
+}
+
+/// The manager's own MANIFEST routes write the MANIFEST and nothing else:
+/// once an editor gave the permalink `manifest` to another engram, the
+/// policies PATCH of a file domain and the whole-MANIFEST PUT of a virtual
+/// one are refused instead of writing into that engram.
+#[tokio::test]
+async fn a_manager_route_never_writes_the_engram_that_took_the_manifest_permalink() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let mgr = ctx.as_user("vmgr").await;
+    give_the_manifest_permalink_away(&ctx, "lab", "secret").await;
+    let secret = ctx._tmp.path().join("lab/secret.md");
+    let before = std::fs::read_to_string(&secret).unwrap();
+    assert!(before.contains("permalink: manifest"), "{before}");
+    unprocessable_with(
+        mgr.patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+            .await,
+        "the permalink 'manifest' in 'lab' names another engram than its MANIFEST; give the \
+         MANIFEST its permalink back first",
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&secret).unwrap(), before);
+
+    ctx.engine.domain_add_virtual("bench").await.unwrap();
+    ctx.make_private("bench", "keeper").await;
+    ctx.add_member("bench", "vmgr", MemberLevel::Manager).await;
+    ctx.engine
+        .write_engram_as(
+            &crystalline_service::params::WriteParams {
+                path: None,
+                base64: None,
+                domain: "bench".into(),
+                title: "Bench Note".into(),
+                content: Some("- kept as it is".into()),
+                folder: None,
+                engram_type: None,
+                tags: vec![],
+                status: None,
+                metadata: None,
+                overwrite: false,
+                model: None,
+                share_link: None,
+                expected_checksum: None,
+            },
+            None,
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .expect("the machine owner writes a note");
+    give_the_manifest_permalink_away(&ctx, "bench", "bench-note").await;
+    let held = ctx
+        .engine
+        .manifest_markdown("bench")
+        .await
+        .expect("the note answers to manifest");
+    assert!(held.contains("kept as it is"), "{held}");
+    unprocessable_with(
+        mgr.put_manifest("bench", |text| format!("{text}\n- more\n"))
+            .await,
+        "the permalink 'manifest' in 'bench' names another engram than its MANIFEST; give the \
+         MANIFEST its permalink back first",
+    )
+    .await;
+    assert_eq!(ctx.engine.manifest_markdown("bench").await.unwrap(), held);
+}
+
 /// An instance editor who is a viewer member of `lab` is refused the same
 /// way: the instance role does not lift a member's level.
 #[tokio::test]

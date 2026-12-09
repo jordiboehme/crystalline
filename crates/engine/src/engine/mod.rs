@@ -12962,6 +12962,21 @@ pub(crate) fn is_manifest_path(rel: &str) -> bool {
     rel == "MANIFEST.md"
 }
 
+/// Refuse a write that resolved the MANIFEST of `domain` by its permalink
+/// `manifest` when that permalink names the engram at `rel`, which is not
+/// the MANIFEST: an editor gave the permalink away. The policies and the
+/// whole-MANIFEST save are a manager's, and a manager writes the MANIFEST
+/// and nothing else.
+pub(crate) fn refuse_unless_manifest_row(domain: &str, rel: &str) -> Result<()> {
+    if is_manifest_path(rel) {
+        return Ok(());
+    }
+    Err(EngineError::Conflict(format!(
+        "the permalink 'manifest' in '{domain}' names another engram than its MANIFEST; give \
+         the MANIFEST its permalink back first"
+    )))
+}
+
 /// Why an import leaves out a file under `reflections/` where a Reflection
 /// keeps that folder; re-exported so the archive screen gives the same words.
 pub use crystalline_core::reflection::REFLECTION_NOT_IMPORTED;

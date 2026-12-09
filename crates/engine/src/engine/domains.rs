@@ -590,6 +590,7 @@ impl Engine {
                 let store = self.store.lock().await;
                 match store.find_engram(domain, "manifest").await? {
                     Some(desc) => {
+                        super::refuse_unless_manifest_row(domain, &desc.path)?;
                         let stamp = virtual_stamp(markdown);
                         self.index_markdown(
                             &*store,

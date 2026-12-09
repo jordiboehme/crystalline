@@ -284,6 +284,7 @@ impl Engine {
         let overlay = view.actor().map(str::to_string);
         let actor = self.actor_for(None, overlay.as_deref());
         let (desc, source) = view.resolve("manifest").await?;
+        super::refuse_unless_manifest_row(domain, &desc.path)?;
         // The pact is seeded before the switch is written: a seed that fails
         // leaves the switch off, so sending the switch again seeds it. A
         // draft seeds nothing, since the switch is not in effect yet.
@@ -378,6 +379,7 @@ impl Engine {
         let overlay = view.actor().map(str::to_string);
         let actor = self.actor_for(None, overlay.as_deref());
         let (desc, source) = view.resolve("manifest").await?;
+        super::refuse_unless_manifest_row(domain, &desc.path)?;
         self.apply_source_edit(
             &desc,
             &source,
