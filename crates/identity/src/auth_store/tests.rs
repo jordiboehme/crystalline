@@ -7693,8 +7693,9 @@ mod postgres {
         let scratch = crate::auth_store::pg::AuthScratch::new(&url, "nom");
         let loc = AccountsLocation::Postgres(scratch.config());
         let opts = PgSessionOptions::default();
+        let newest = AUTH_MIGRATIONS.steps.last().map_or(0, |m| m.version);
         match AuthStore::open_at_no_migrate(&loc, &opts).await {
-            Err(AuthOpenError::Behind { found: 0, need: 3 }) => {}
+            Err(AuthOpenError::Behind { found: 0, need }) if need == newest => {}
             Err(other) => panic!("{other}"),
             Ok(_) => panic!("an unmigrated schema opened"),
         }
@@ -7709,10 +7710,7 @@ mod postgres {
             .await
             .unwrap();
         match AuthStore::open_at_no_migrate(&loc, &opts).await {
-            Err(AuthOpenError::TooNew {
-                found: 99,
-                known: 3,
-            }) => {}
+            Err(AuthOpenError::TooNew { found: 99, known }) if known == newest => {}
             Err(other) => panic!("{other}"),
             Ok(_) => panic!("a newer schema opened"),
         }
