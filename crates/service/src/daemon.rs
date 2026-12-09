@@ -557,6 +557,7 @@ pub async fn run_serve(
     // A Postgres connection that leaves this machine without
     // `sslmode=verify-full` is said once at every start, active or standby,
     // before the database is taken; `status` and `doctor` say it too.
+    #[cfg(feature = "postgres")]
     if let Some(warning) = crate::durable::database_tls_warning(&loaded.effective) {
         tracing::warn!("{warning}");
     }
