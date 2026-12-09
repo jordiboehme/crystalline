@@ -174,7 +174,7 @@ impl SkillsListRecorder {
     /// Whether the receipt already holds a value under a minute old.
     fn stored_is_fresh(&self, now: crystalline_core::time::Stamp) -> bool {
         crystalline_core::provision::delivery_row(&self.receipt, self.kind)
-            .and_then(|(_, evidence)| evidence.skills_list_seen_at)
+            .and_then(|row| row.evidence.skills_list_seen_at)
             .is_some_and(|seen| now.since(seen).num_seconds() < FRESH_SECONDS)
     }
 

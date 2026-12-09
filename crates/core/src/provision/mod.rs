@@ -343,17 +343,25 @@ fn row_delivery(row: &serde_json::Value) -> Option<SkillDelivery> {
         .and_then(|v| serde_json::from_value(v).ok())
 }
 
-/// `kind`'s user-scope row as the decision reads it: the delivery as stored
-/// (`None` when the row has none or it is null, which
-/// [`crate::harness::skill_delivery::decide`] reads as files; a value this
-/// binary does not know reads [`SkillDelivery::Files`], as in
-/// [`skill_delivery`]) and its evidence. `anthropic_base_url_set` is always
-/// false here; the caller fills it from its own environment. `None` when
+/// `kind`'s user-scope row as the session decision reads it
+/// ([`crate::harness::skill_delivery::session_decision`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeliveryRow {
+    /// The delivery as stored: `None` when the row has none or it is null,
+    /// which [`crate::harness::skill_delivery::decide`] reads as files; a
+    /// value this binary does not know reads [`SkillDelivery::Files`], as in
+    /// [`skill_delivery`].
+    pub delivery: Option<SkillDelivery>,
+    /// The row's evidence. `anthropic_base_url_set` is always false here;
+    /// the caller fills it from its own environment.
+    pub evidence: DeliveryEvidence,
+    /// The row has the MCP part (`parts.mcp`); absent reads false.
+    pub mcp_part: bool,
+}
+
+/// `kind`'s user-scope row as the session decision reads it. `None` when
 /// there is no user row or the file cannot be read.
-pub fn delivery_row(
-    install_receipt: &Path,
-    kind: HarnessKind,
-) -> Option<(Option<SkillDelivery>, DeliveryEvidence)> {
+pub fn delivery_row(install_receipt: &Path, kind: HarnessKind) -> Option<DeliveryRow> {
     let value = read_install_receipt(install_receipt)?;
     let row = user_row(&value, kind)?;
     let sessions_since_seen = row
@@ -365,15 +373,21 @@ pub fn delivery_row(
         None | Some(serde_json::Value::Null) => None,
         Some(_) => Some(row_delivery(row).unwrap_or(SkillDelivery::Files)),
     };
-    Some((
+    let mcp_part = row
+        .get("parts")
+        .and_then(|p| p.get("mcp"))
+        .and_then(|m| m.as_bool())
+        .unwrap_or(false);
+    Some(DeliveryRow {
         delivery,
-        DeliveryEvidence {
+        evidence: DeliveryEvidence {
             skills_list_seen_at: row_stamp(row, "skills_list_seen_at"),
             sessions_since_seen,
             last_session_start: row_stamp(row, "last_session_start"),
             anthropic_base_url_set: false,
         },
-    ))
+        mcp_part,
+    })
 }
 
 /// Harnesses whose user-scope row says `skills_delivery: "mcp"`, in
@@ -3174,10 +3188,11 @@ mod tests {
             ],
             "",
         );
-        let (delivery, evidence) = delivery_row(&path, HarnessKind::ClaudeCode).unwrap();
-        assert_eq!(delivery, Some(SkillDelivery::Mcp));
+        let row = delivery_row(&path, HarnessKind::ClaudeCode).unwrap();
+        assert_eq!(row.delivery, Some(SkillDelivery::Mcp));
+        assert!(row.mcp_part);
         assert_eq!(
-            evidence,
+            row.evidence,
             DeliveryEvidence {
                 skills_list_seen_at: Some(Stamp::from_ymd_hms(2026, 12, 1, 10, 0, 0).unwrap()),
                 sessions_since_seen: 3,
@@ -3187,8 +3202,22 @@ mod tests {
         );
         assert_eq!(
             delivery_row(&path, HarnessKind::Codex),
-            Some((None, DeliveryEvidence::default())),
+            Some(DeliveryRow {
+                delivery: None,
+                evidence: DeliveryEvidence::default(),
+                mcp_part: true,
+            }),
             "a row without the fields has no delivery and no evidence"
+        );
+        let no_part = dir.path().join("no-part.json");
+        write_receipt(
+            &no_part,
+            &[r#"{"harness": "codex", "scope": "user", "version": "0.38.0", "parts": {"hooks": true}, "skills": []}"#.to_string()],
+            "",
+        );
+        assert!(
+            !delivery_row(&no_part, HarnessKind::Codex).unwrap().mcp_part,
+            "a row without parts.mcp has no MCP part"
         );
         assert_eq!(delivery_row(&path, HarnessKind::Cursor), None);
     }
@@ -3390,7 +3419,9 @@ mod tests {
             ],
             "",
         );
-        let (delivery, _) = delivery_row(&path, HarnessKind::ClaudeCode).unwrap();
+        let delivery = delivery_row(&path, HarnessKind::ClaudeCode)
+            .unwrap()
+            .delivery;
         assert_eq!(
             delivery,
             Some(SkillDelivery::Files),
@@ -3400,7 +3431,7 @@ mod tests {
             skill_delivery(&path, HarnessKind::ClaudeCode),
             Some(SkillDelivery::Files)
         );
-        let (delivery, _) = delivery_row(&path, HarnessKind::Codex).unwrap();
+        let delivery = delivery_row(&path, HarnessKind::Codex).unwrap().delivery;
         assert_eq!(delivery, None, "null is no stored value");
     }
 

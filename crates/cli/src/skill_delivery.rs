@@ -9,9 +9,10 @@
 //! Code folder it reads goes away. Project-scope rows are never touched: a
 //! project's skills folder may be committed and shared.
 
-use crystalline_core::config::{GlobalConfig, SkillsServe};
+use crystalline_core::config::GlobalConfig;
 use crystalline_core::harness::skill_delivery::{
-    WHY_LISTED, WHY_NO_EVIDENCE, WHY_NO_LIST_FOR_14_DAYS, WHY_UNCHANGED, decide, session_counted,
+    ANTHROPIC_BASE_URL, WHY_LISTED, WHY_NO_EVIDENCE, WHY_NO_LIST_FOR_14_DAYS, WHY_UNCHANGED,
+    session_decision,
 };
 use crystalline_core::time::{self, Stamp};
 use crystalline_core::{DeliveryEvidence, HarnessKind, SkillDelivery};
@@ -19,12 +20,6 @@ use crystalline_core::{DeliveryEvidence, HarnessKind, SkillDelivery};
 use crate::install::{self, ReconcileMode};
 use crate::receipt::{self, InstallRecord, Receipt};
 use crate::skills_placement::{self, Folders, Placement};
-
-/// Why a harness with `skills.serve` off keeps its files.
-pub(crate) const WHY_SERVE_OFF: &str = "skills.serve is off";
-
-/// Why a harness installed without the MCP part keeps its files.
-pub(crate) const WHY_NO_MCP_PART: &str = "no Crystalline MCP server is registered for this harness";
 
 /// The harness whose session start counts and decides its skill delivery,
 /// from the hook's `--harness` flag and its payload.
@@ -53,9 +48,11 @@ pub(crate) fn session_harness(
 }
 
 /// Whether `ANTHROPIC_BASE_URL` is set for this session. An empty value
-/// counts as not set.
+/// counts as not set. The MCP bridge reads it the same way.
 pub(crate) fn anthropic_base_url_set() -> bool {
-    std::env::var_os("ANTHROPIC_BASE_URL").is_some_and(|v| !v.is_empty())
+    crystalline_core::harness::skill_delivery::anthropic_base_url_set(
+        std::env::var_os(ANTHROPIC_BASE_URL).as_deref(),
+    )
 }
 
 /// Count this session start for `kind`'s user-scope row, decide its skill
@@ -84,32 +81,27 @@ pub(crate) fn decide_and_apply(
     let Some(mut row) = book.find(kind.id(), "user", None).cloned() else {
         return Vec::new();
     };
-    let (decided, why) = if global.skills_serve() == SkillsServe::Never {
-        (SkillDelivery::Files, WHY_SERVE_OFF)
-    } else if !row.parts.mcp {
-        (SkillDelivery::Files, WHY_NO_MCP_PART)
-    } else {
-        let counted = session_counted(
-            &DeliveryEvidence {
-                skills_list_seen_at: row.skills_list_seen_at,
-                sessions_since_seen: row.sessions_since_seen,
-                last_session_start: row.last_session_start,
-                anthropic_base_url_set: base_url_set,
-            },
-            now,
-        );
+    // The same decision the MCP bridge reads for this session's list.
+    let decision = session_decision(
+        global.skills_serve(),
+        row.parts.mcp,
+        row.skills_delivery,
+        global.skill_delivery_override(kind),
+        &DeliveryEvidence {
+            skills_list_seen_at: row.skills_list_seen_at,
+            sessions_since_seen: row.sessions_since_seen,
+            last_session_start: row.last_session_start,
+            anthropic_base_url_set: base_url_set,
+        },
+        now,
+    );
+    if let Some(counted) = &decision.counted {
         row.sessions_since_seen = counted.sessions_since_seen;
         row.last_session_start = counted.last_session_start;
-        let decision = decide(
-            row.skills_delivery,
-            global.skill_delivery_override(kind),
-            &counted,
-            now,
-        );
         // `apply_delivery` reads the row from the book again.
         book.upsert(row.clone());
-        decision
-    };
+    }
+    let (decided, why) = (decision.delivery, decision.why);
     // "Nothing changes" keeps a reason that names past evidence, so the
     // last real decision stays readable. A reason that names a setting or
     // one session's environment no longer holds once `decide` gets this far
@@ -383,6 +375,7 @@ mod tests {
 
     use super::*;
     use crate::receipt::{Parts, RecordedSkill, sha256_hex};
+    use crystalline_core::harness::skill_delivery::{WHY_NO_MCP_PART, WHY_SERVE_OFF};
 
     const WHY: &str = crystalline_core::harness::skill_delivery::WHY_LISTED;
 

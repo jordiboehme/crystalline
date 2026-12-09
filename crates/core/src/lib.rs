@@ -127,12 +127,12 @@ pub use prompt::{
     render_json, render_minimal_instructions, render_text,
 };
 pub use provision::{
-    ActionStatus, Agent, ArtifactAction, ArtifactFile, Command, DeferringMcpRunner, DesiredFile,
-    DesiredMcp, DesiredPayload, DesiredSet, DomainArtifacts, DomainSources, HarnessState,
-    InstalledFile, InstalledMcp, McpArtifact, McpOutcome, McpRunner, ProvisionReceipt, SourceStamp,
-    delivery_row, desired_set, harness_supports, harnesses_with_hooks, harnesses_with_mcp_skills,
-    is_plain_component, lock_install_receipt, reconcile_harness, record_skills_list_seen,
-    resolve_source_roots, scan_domain, skill_delivery,
+    ActionStatus, Agent, ArtifactAction, ArtifactFile, Command, DeferringMcpRunner, DeliveryRow,
+    DesiredFile, DesiredMcp, DesiredPayload, DesiredSet, DomainArtifacts, DomainSources,
+    HarnessState, InstalledFile, InstalledMcp, McpArtifact, McpOutcome, McpRunner,
+    ProvisionReceipt, SourceStamp, delivery_row, desired_set, harness_supports,
+    harnesses_with_hooks, harnesses_with_mcp_skills, is_plain_component, lock_install_receipt,
+    reconcile_harness, record_skills_list_seen, resolve_source_roots, scan_domain, skill_delivery,
 };
 pub use schema::{
     FieldDecl, FieldType, ScalarType, Schema, SchemaDrift, SchemaIssue, ValidationMode,

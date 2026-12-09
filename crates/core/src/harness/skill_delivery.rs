@@ -41,6 +41,79 @@ pub const WHY_NO_LIST_FOR_14_DAYS: &str = "no skill list request for 14 days";
 pub const WHY_NO_EVIDENCE: &str = "no skill list request seen yet";
 /// Nothing new, so nothing changes.
 pub const WHY_UNCHANGED: &str = "no new evidence, so nothing changes";
+/// `skills.serve` is off, so the harness keeps its files.
+pub const WHY_SERVE_OFF: &str = "skills.serve is off";
+/// The harness was installed without the MCP part, so it keeps its files.
+pub const WHY_NO_MCP_PART: &str = "no Crystalline MCP server is registered for this harness";
+
+/// The variable that sends a harness's model requests to another endpoint.
+/// A session with it set reads no MCP skills.
+pub const ANTHROPIC_BASE_URL: &str = "ANTHROPIC_BASE_URL";
+
+/// Whether [`ANTHROPIC_BASE_URL`] counts as set, from the value the caller
+/// read from its environment. An empty value counts as not set. The session
+/// hook and the MCP bridge both ask this, so they agree on it.
+pub fn anthropic_base_url_set(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty())
+}
+
+/// What one session start decides for a harness's user-scope row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionDecision {
+    /// The delivery.
+    pub delivery: SkillDelivery,
+    /// Why, in the words doctor and the receipt show.
+    pub why: &'static str,
+    /// A setting decided it (`skills.serve` off, no MCP part, or the
+    /// override `on` or `off`), not the evidence.
+    pub by_setting: bool,
+    /// The evidence with this session counted, when the evidence was read
+    /// at all. `None` when `skills.serve` off or a missing MCP part decided
+    /// first; the row's counters then stay as they are.
+    pub counted: Option<DeliveryEvidence>,
+}
+
+/// The decision a session start makes, before anything moves on disk.
+/// The session hook carries it out; the MCP bridge reads the same answer to
+/// decide what its session lists, so both run exactly this.
+///
+/// `skills.serve` off and a row without the MCP part decide files before
+/// anything else: a recorded `skills/list` (the bridge records it whatever
+/// the daemon answers) must never move skills to MCP where they are not
+/// served. Otherwise the session is counted ([`session_counted`]) and
+/// [`decide`] runs on the counted evidence.
+pub fn session_decision(
+    serve: crate::config::SkillsServe,
+    mcp_part: bool,
+    current: Option<SkillDelivery>,
+    ovr: SkillDeliveryOverride,
+    ev: &DeliveryEvidence,
+    now: Stamp,
+) -> SessionDecision {
+    let guard = if serve == crate::config::SkillsServe::Never {
+        Some(WHY_SERVE_OFF)
+    } else if !mcp_part {
+        Some(WHY_NO_MCP_PART)
+    } else {
+        None
+    };
+    if let Some(why) = guard {
+        return SessionDecision {
+            delivery: SkillDelivery::Files,
+            why,
+            by_setting: true,
+            counted: None,
+        };
+    }
+    let counted = session_counted(ev, now);
+    let (delivery, why) = decide(current, ovr, &counted, now);
+    SessionDecision {
+        delivery,
+        why,
+        by_setting: ovr != SkillDeliveryOverride::Auto,
+        counted: Some(counted),
+    }
+}
 
 /// How a harness gets its skills.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,5 +523,51 @@ mod tests {
         }
         assert_eq!(switches, vec![(14, Files)], "one switch and no way back");
         assert_eq!(current, Some(Files));
+    }
+
+    /// The guards decide before the evidence is read, and the session is
+    /// counted only when it is.
+    #[test]
+    fn the_session_decision_guards_first_and_then_counts() {
+        use crate::config::SkillsServe;
+        let listed = DeliveryEvidence {
+            skills_list_seen_at: Some(days_ago(1)),
+            sessions_since_seen: 4,
+            last_session_start: Some(days_ago(2)),
+            anthropic_base_url_set: false,
+        };
+        let off = session_decision(SkillsServe::Never, true, Some(Mcp), On, &listed, now());
+        assert_eq!(
+            off,
+            SessionDecision {
+                delivery: Files,
+                why: WHY_SERVE_OFF,
+                by_setting: true,
+                counted: None,
+            }
+        );
+        let no_part = session_decision(SkillsServe::Auto, false, None, Auto, &listed, now());
+        assert_eq!((no_part.delivery, no_part.why), (Files, WHY_NO_MCP_PART));
+        assert!(no_part.by_setting && no_part.counted.is_none());
+
+        let listed_now = session_decision(SkillsServe::Auto, true, None, Auto, &listed, now());
+        assert_eq!((listed_now.delivery, listed_now.why), (Mcp, WHY_LISTED));
+        assert!(!listed_now.by_setting);
+        assert_eq!(
+            listed_now.counted,
+            Some(session_counted(&listed, now())),
+            "the session is counted before the decision"
+        );
+        let forced = session_decision(SkillsServe::Always, true, None, Off, &listed, now());
+        assert_eq!((forced.delivery, forced.why), (Files, WHY_OVERRIDE_OFF));
+        assert!(forced.by_setting && forced.counted.is_some());
+    }
+
+    #[test]
+    fn an_empty_base_url_counts_as_not_set() {
+        use std::ffi::OsStr;
+        assert!(!anthropic_base_url_set(None));
+        assert!(!anthropic_base_url_set(Some(OsStr::new(""))));
+        assert!(anthropic_base_url_set(Some(OsStr::new("http://proxy"))));
     }
 }
