@@ -398,7 +398,7 @@ async fn every_stdio_onboarding_channel_lists_the_mounted_domains() {
     let machine = LocalMachine::start(true).await;
     machine.connect(&server, "acme", "keeper").await;
     // The two mounted rows this test pins; lab and team would only crowd
-    // the block toward its count line.
+    // the block toward its compact line.
     machine.mount_only(&["open", "platform"]);
     let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
     let initialized = client

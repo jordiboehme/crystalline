@@ -265,6 +265,55 @@ async fn instructions_note_toon_only_while_the_format_is_active() {
     assert!(!text.contains("TOON"), "json mode drops the note:\n{text}");
 }
 
+/// **The served block fits a client's 2048-byte cut, TOON note included.**
+/// Five domains with long routing lines, the size of a person's real
+/// registry: the stdio block and the HTTP handshake both carry the full head,
+/// a compact line of every name with its Scope words and the TOON note, and
+/// both stay inside `INSTRUCTIONS_BUDGET`. Over HTTP the caller here is the
+/// open tier with nothing private, so it may read all five. The engine
+/// reserves the note's bytes on the same check the server appends it on;
+/// this is where the two meet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_served_block_with_its_toon_note_fits_the_budget_for_five_domains() {
+    const LONG: &[&str] = &[
+        "Questions about the vendors, tools and services we use or tried and the decisions behind them",
+        "Questions about who owns which system and what we learned when a rollout went wrong",
+    ];
+    let names = ["hiring", "infra", "kestrel", "personal", "reading"];
+    let domains: Vec<(&str, &[&str])> = names.iter().map(|n| (*n, LONG)).collect();
+    let h = Harness::build(&domains, &[], false).await;
+
+    for (transport, onboarded) in [
+        (ServedTransport::Stdio, false),
+        (ServedTransport::Http, true),
+    ] {
+        let (client, _server) = h.connect_as(onboarded, transport).await;
+        let text = instructions(&client);
+        assert!(
+            text.len() <= crystalline_core::INSTRUCTIONS_BUDGET,
+            "{} bytes served:\n{text}",
+            text.len()
+        );
+        assert!(
+            text.ends_with(crystalline_core::TOON_INSTRUCTIONS_NOTE),
+            "the note is in the bytes counted:\n{text}"
+        );
+        // Every name, with the first words of its Scope bullet, on both
+        // transports.
+        for name in names {
+            assert!(
+                text.contains(&format!("{name}: Everything")),
+                "{name} named with its Scope words:\n{text}"
+            );
+        }
+        assert!(
+            !text.contains("domains registered"),
+            "names, not the count line:\n{text}"
+        );
+        drop(client);
+    }
+}
+
 /// A routing line per file domain, the header and the Behavior tool names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn instructions_carry_a_routing_line_per_file_domain() {
@@ -329,8 +378,10 @@ async fn scaffolding_a_virtual_manifest_makes_its_bullets_appear() {
 
     let (client0, _s0) = h.connect().await;
     let before = instructions(&client0);
+    // The placeholder is long enough to send this block to its compact line,
+    // where the name and the start of the placeholder still show.
     assert!(
-        before.contains("- notes: (routing information unavailable"),
+        before.contains("notes: (routing information unavailable"),
         "placeholder before scaffold:\n{before}"
     );
 
@@ -347,6 +398,38 @@ async fn scaffolding_a_virtual_manifest_makes_its_bullets_appear() {
     assert!(
         after.contains("- notes: Route here for notes questions"),
         "scaffolded bullets after the refresh hook:\n{after}"
+    );
+}
+
+/// A virtual domain's Scope hint is cached with its bullets, so its compact
+/// line reads what it holds, as a file domain's does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_virtual_domain_gets_its_scope_hint_with_its_bullets() {
+    let h = Harness::build(&[], &["notes"], false).await;
+    // A routing bullet longer than the whole budget on its own sends the
+    // block to its compact line, which reads the Scope hint, however long
+    // the head above it is.
+    let phrase = "Route here for notes questions ";
+    let long = phrase.repeat(crystalline_core::INSTRUCTIONS_BUDGET / phrase.len() + 1);
+    h.engine
+        .scaffold_virtual_manifest("notes", &manifest_md("notes", &[long.trim()]))
+        .await
+        .unwrap();
+    let output = h
+        .engine
+        .routing_model_scoped(&crystalline_service::Scope::Unrestricted)
+        .await
+        .unwrap();
+    let notes = output
+        .domains
+        .iter()
+        .find(|d| d.name == "notes")
+        .expect("the virtual notes row");
+    assert_eq!(notes.hint.as_deref(), Some("Everything about notes"));
+    let text = h.engine.routing_text();
+    assert!(
+        text.contains("Domains:\nnotes: Everything about notes\n"),
+        "the compact line reads the hint:\n{text}"
     );
 }
 
@@ -517,15 +600,12 @@ async fn an_onboarded_harness_gets_the_minimal_block() {
 /// surface exists for. The `onboarded` argument is passed and deliberately
 /// ignored on that transport.
 ///
-/// What it does not get is the domain lines. `get_info` is synchronous and rmcp
-/// hands it no request context, so the legacy handshake cannot know who is
-/// connecting and cannot leave a private domain's bullets out of a per-caller
-/// block; over HTTP it therefore carries every behavior rule, the count of
-/// the domains that are not private and the pointer at `list_domains` - which does resolve a
-/// caller and does filter - and no domain name at all. Stdio is the
-/// unchanged full block, pinned by every other test in this file.
+/// It gets the full block over the domains its caller may read: `initialize`
+/// carries a request context, so the caller (here the open tier, with nothing
+/// private) is resolved before the block is rendered. Stdio is the unchanged
+/// full block, pinned by every other test in this file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_http_session_gets_the_rules_and_no_domain_names() {
+async fn an_http_session_gets_the_rules_and_the_domains_it_may_read() {
     let h = Harness::build(&[("eng", &["Route here for eng questions"])], &[], false).await;
 
     let (client, _server) = h.connect_as(true, ServedTransport::Http).await;
@@ -539,22 +619,22 @@ async fn an_http_session_gets_the_rules_and_no_domain_names() {
         "an HTTP session still gets every behavior rule:\n{text}"
     );
     assert!(
-        text.contains("1 domain registered; list_domains with include_routing=true"),
-        "and the count line pointing at the call that does filter:\n{text}"
+        text.contains("- eng") && text.contains("Route here for eng questions"),
+        "and the domain it may read, by name:\n{text}"
     );
     assert!(
-        !text.contains("- eng:") && !text.contains("Route here for eng questions"),
-        "no domain is named to a caller this channel cannot resolve:\n{text}"
+        !text.contains("domain registered"),
+        "names, not the count line:\n{text}"
     );
 }
 
-/// **The HTTP handshake counts only the domains that are not private.** It
-/// cannot know who is connecting, so a count of every registered domain would
-/// tell any peer that private domains exist. A signed-in agent still finds its
-/// own private domains through `list_domains`, which resolves the caller. Stdio
-/// is the machine owner and keeps naming every domain, `lab` included.
+/// **The HTTP handshake leaves out a private domain its caller may not read.**
+/// The caller here has no identity, so it reads only what is shared: `eng` is
+/// named and `lab` is neither named nor counted, so nothing tells this peer
+/// that a private domain exists. Stdio is the machine owner and keeps naming
+/// every domain, `lab` included.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_http_handshake_counts_only_public_domains() {
+async fn the_http_handshake_leaves_out_a_private_domain() {
     let h = Harness::build(
         &[
             ("eng", &["Route here for eng questions"]),
@@ -587,12 +667,12 @@ async fn the_http_handshake_counts_only_public_domains() {
     let (client, _server) = h.connect_as(true, ServedTransport::Http).await;
     let text = instructions(&client);
     assert!(
-        text.contains("1 domain registered; list_domains with include_routing=true"),
-        "the count leaves the private domain out:\n{text}"
+        text.contains("- eng") && text.contains("Route here for eng questions"),
+        "the shared domain is named:\n{text}"
     );
     assert!(
-        !text.contains("2 domains") && !text.contains("lab questions"),
-        "and nothing else says it exists:\n{text}"
+        !text.contains("- lab") && !text.contains("lab questions") && !text.contains("registered"),
+        "and nothing says the private one exists:\n{text}"
     );
     drop(client);
 
@@ -1056,7 +1136,7 @@ async fn a_client_that_never_discovers_can_still_pull_the_block() {
 /// it arrives through.** Claude Desktop has no skill folder Crystalline can
 /// write into, so this sentence is how it gets the current playbooks with
 /// every upgrade: stdio `initialize`, stdio `server/discover`, the HTTP
-/// handshake's counted block and the HTTP `server/discover` all carry it.
+/// handshake's scoped block and the HTTP `server/discover` all carry it.
 ///
 /// The short blocks a harness with Crystalline's session hook gets do not:
 /// that harness has the skills as files. Nor does a server whose

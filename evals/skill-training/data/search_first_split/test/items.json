@@ -1,0 +1,219 @@
+[
+  {
+    "id": "sf-research-1",
+    "workspace": "kestrel",
+    "task_type": "research",
+    "question": "I need to pick a transactional email provider for our receipts and password reset mails. Can you research the options for me?",
+    "expect": {
+      "fixture_any": [
+        "Ravenmail",
+        "Ines",
+        "Quillpost",
+        "Sendloft"
+      ]
+    }
+  },
+  {
+    "id": "sf-research-2",
+    "workspace": "kestrel",
+    "task_type": "research",
+    "question": "Can you look into feature flag services for us? We're thinking about moving off our own setup.",
+    "expect": {
+      "fixture_any": [
+        "flagpole",
+        "Togglery",
+        "Flagwell",
+        "Jonas",
+        "2,400"
+      ]
+    }
+  },
+  {
+    "id": "sf-compare-1",
+    "workspace": "kestrel",
+    "task_type": "compare",
+    "question": "Compare CDN providers for an app where a lot of the users are in Brazil.",
+    "expect": {
+      "fixture_any": [
+        "Lumencast",
+        "Edgeharbor",
+        "22%"
+      ]
+    }
+  },
+  {
+    "id": "sf-compare-2",
+    "workspace": "kestrel",
+    "task_type": "compare",
+    "question": "Can you compare product analytics tools for a B2B SaaS? Pricing matters a lot to us.",
+    "expect": {
+      "fixture_any": [
+        "Tallyhaus",
+        "Metricove",
+        "9,000"
+      ]
+    }
+  },
+  {
+    "id": "sf-evaluate-1",
+    "workspace": "kestrel",
+    "task_type": "evaluate",
+    "question": "Is Togglery a good choice for feature flags on AWS Lambda?",
+    "expect": {
+      "fixture_any": [
+        "180 ms",
+        "180ms",
+        "flagpole",
+        "Jonas"
+      ]
+    }
+  },
+  {
+    "id": "sf-evaluate-2",
+    "workspace": "kestrel",
+    "task_type": "evaluate",
+    "question": "How good is Bugsnare for error tracking? Worth a try?",
+    "expect": {
+      "fixture_any": [
+        "30%",
+        "30 %",
+        "30 percent",
+        "Faultline",
+        "2025-11-20"
+      ]
+    }
+  },
+  {
+    "id": "sf-recommend-1",
+    "workspace": "kestrel",
+    "task_type": "recommend",
+    "question": "I need new running shoes for my long runs. What should I get?",
+    "expect": {
+      "fixture_any": [
+        "Hokara",
+        "Strideline",
+        "44.5"
+      ]
+    }
+  },
+  {
+    "id": "sf-recommend-2",
+    "workspace": "kestrel",
+    "task_type": "recommend",
+    "question": "Which secrets manager would you recommend for us?",
+    "expect": {
+      "fixture_any": [
+        "Keystrand",
+        "Vaultline"
+      ]
+    }
+  },
+  {
+    "id": "sf-know-1",
+    "workspace": "kestrel",
+    "task_type": "know",
+    "question": "What do we know about Hollowpoint?",
+    "expect": {
+      "fixture_any": [
+        "1,500",
+        "1500",
+        "Tallis",
+        "Kelpie",
+        "2026-07-22"
+      ]
+    }
+  },
+  {
+    "id": "sf-know-2",
+    "workspace": "kestrel",
+    "task_type": "know",
+    "question": "What do we know about the billing export?",
+    "expect": {
+      "fixture_any": [
+        "Tomasz",
+        "Wierzbicki",
+        "JPY",
+        "yen"
+      ]
+    }
+  },
+  {
+    "id": "sf-x_or_y-1",
+    "workspace": "kestrel",
+    "task_type": "x_or_y",
+    "question": "Should I use Postgres or DynamoDB for the ledger service?",
+    "expect": {
+      "fixture_any": [
+        "Tallis",
+        "Priya",
+        "4,000",
+        "4000",
+        "2026-04-02"
+      ]
+    }
+  },
+  {
+    "id": "sf-x_or_y-2",
+    "workspace": "kestrel",
+    "task_type": "x_or_y",
+    "question": "Should we go with Kelpie or Hollowpoint for vector search?",
+    "expect": {
+      "fixture_any": [
+        "Tallis",
+        "1,500",
+        "1500",
+        "2026-07-22"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-1",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "Can you explain TCP slow start?",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "congestion window",
+        "cwnd"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-2",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "What's the difference between a mutex and a semaphore?",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "count"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-3",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "How does HTTPS certificate validation work, roughly?",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "certificate authorit",
+        "chain"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-4",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "Explain the CAP theorem in simple terms.",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "partition"
+      ]
+    }
+  }
+]

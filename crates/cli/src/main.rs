@@ -7037,6 +7037,7 @@ fn mounted_row(
         preferred: false,
         read_only,
         reflect_open,
+        hint: None,
     })
 }
 
@@ -7676,6 +7677,7 @@ mod tests {
             warnings: Vec::new(),
             read_only: false,
             skills_tool: true,
+            reserved_bytes: 0,
         };
         let plain = crystalline_core::render_json(&output);
         let stale = vec!["Note: a".to_string(), "Note: b".to_string()];
@@ -7698,6 +7700,7 @@ mod tests {
             warnings: Vec::new(),
             read_only: false,
             skills_tool: true,
+            reserved_bytes: 0,
         };
         let plain = crystalline_core::render_json(&output);
         let head = plain.trim_end().strip_suffix('}').unwrap().trim_end();

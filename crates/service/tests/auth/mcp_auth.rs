@@ -1481,7 +1481,26 @@ async fn break_the_write_list_table(path: &std::path::Path) {
         .unwrap();
 }
 
-/// Which table of the resolver's accounts store [`mcp_ctx_with`] breaks.
+/// Drop the `automation_lease` table of an index that is not open, so every
+/// lease read fails and nothing else does. Sequential, like
+/// [`break_the_visibility_table`].
+async fn break_the_lease_table(path: &std::path::Path) {
+    let name = path.to_string_lossy().to_string();
+    let db = match turso::Builder::new_local(&name)
+        .experimental_multiprocess_wal(true)
+        .build()
+        .await
+    {
+        Ok(db) => db,
+        Err(_) => turso::Builder::new_local(&name).build().await.unwrap(),
+    };
+    let conn = db.connect().unwrap();
+    conn.execute_batch("DROP TABLE automation_lease;")
+        .await
+        .unwrap();
+}
+
+/// Which table [`mcp_ctx_with`] breaks.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
     /// `domain_acl`: what a caller may see is unanswerable.
@@ -1490,6 +1509,9 @@ enum Fault {
     /// The resolver's store holds the same accounts, so only the write list
     /// fails.
     WriteList,
+    /// `automation_lease` in the index: which runs a caller holds is
+    /// unanswerable. The accounts store is healthy.
+    Leases,
 }
 
 async fn mcp_ctx(mcp_auth: bool) -> VisibilityCtx {
@@ -1506,7 +1528,13 @@ async fn mcp_team_ctx() -> VisibilityCtx {
 }
 
 async fn mcp_ctx_with(mcp_auth: bool, fault: Option<Fault>, team: bool) -> VisibilityCtx {
-    mcp_ctx_built(mcp_auth, fault, team, None).await
+    mcp_ctx_built(mcp_auth, fault, team, None, 0).await
+}
+
+/// [`mcp_ctx`] with `extra` more shared domains (`shared-domain-00` and on)
+/// beside `open` and `second`, so the routing block reaches its count tier.
+async fn mcp_ctx_with_many(extra: usize) -> VisibilityCtx {
+    mcp_ctx_built(true, None, false, None, extra).await
 }
 
 /// [`mcp_team_ctx`] with a forge double injected, so a test can assert that a
@@ -1517,6 +1545,7 @@ async fn mcp_team_ctx_with_forge() -> VisibilityCtx {
         None,
         true,
         Some(Arc::new(crate::support::MockProvider::new())),
+        0,
     )
     .await
 }
@@ -1526,10 +1555,22 @@ async fn mcp_ctx_built(
     fault: Option<Fault>,
     team: bool,
     mock: Option<Arc<crate::support::MockProvider>>,
+    extra_shared: usize,
 ) -> VisibilityCtx {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let mut cfg = GlobalConfig::default();
+    for i in 0..extra_shared {
+        let name = format!("shared-domain-{i:02}");
+        let dir = root.join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("MANIFEST.md"),
+            VIS_SECOND_MANIFEST.replace("second", &name),
+        )
+        .unwrap();
+        cfg.domains.insert(name, DomainEntry::file(dir));
+    }
     for (name, manifest) in [
         ("open", VIS_OPEN_MANIFEST),
         ("second", VIS_SECOND_MANIFEST),
@@ -1581,7 +1622,16 @@ async fn mcp_ctx_built(
     });
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
-    let store = TursoStore::open_in_memory().await.unwrap();
+    let store = if fault == Some(Fault::Leases) {
+        // Migrate a file index, close it, break the lease table, open it
+        // again: the recorded migrations do not put the table back.
+        let path = root.join("index.db");
+        drop(TursoStore::open(&path).await.unwrap());
+        break_the_lease_table(&path).await;
+        TursoStore::open(&path).await.unwrap()
+    } else {
+        TursoStore::open_in_memory().await.unwrap()
+    };
     let mut built = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
         // An empty temp directory, so nothing here ever reads the developer's
         // real OS keychain looking for a GitHub credential.
@@ -1611,11 +1661,12 @@ async fn mcp_ctx_built(
         .await
         .unwrap();
 
-    if let Some(fault) = fault {
+    if let Some(fault) = fault.filter(|f| *f != Fault::Leases) {
         let broken_path = root.join("broken-auth.db");
         match fault {
             Fault::Visibility => break_the_visibility_table(&broken_path).await,
             Fault::WriteList => break_the_write_list_table(&broken_path).await,
+            Fault::Leases => unreachable!("the index is broken above"),
         }
         let broken = Arc::new(AuthStore::open(&broken_path).await.unwrap());
         if fault == Fault::WriteList {
@@ -3201,33 +3252,204 @@ async fn discover_onboards_each_caller_with_the_domains_it_may_see() {
     );
 }
 
-/// **The legacy handshake over HTTP names no domain at all.**
+/// **The legacy handshake over HTTP names the domains the caller may read,
+/// and only those.**
 ///
-/// `get_info` is synchronous and rmcp calls it with no request context, so this
-/// one channel cannot know who is connecting and cannot leave a private
-/// domain's bullets out of a per-caller block. It therefore carries every
-/// behavior rule, the count of the domains that are not private and the
-/// pointer at `list_domains` - which does resolve a caller and does filter -
-/// and no name.
+/// `initialize` carries a request context, so the gate's identity is known
+/// before the block is rendered. Each caller gets the block over its own
+/// scope: a stranger and an instance viewer see the two shared domains, a
+/// member of the private `lab` and an instance admin see `lab` as well. The
+/// positive legs matter as much as the negative ones: a handshake that lost
+/// the identity and fell back to the anonymous scope would hide `lab` from
+/// everybody and pass every negative check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_http_handshake_carries_the_rules_and_no_domain_name() {
+async fn the_http_handshake_names_exactly_the_domains_the_caller_may_read() {
     let ctx = mcp_ctx(true).await;
-    let token = ctx.token_for("out").await;
-    let handshake = raw_post(&ctx.addr, &initialize_body(), &[], Some(&token)).await;
+    ctx.add_member("lab", "mem", crystalline_service::rest::MemberLevel::Viewer)
+        .await;
 
+    for (who, sees_lab) in [
+        ("out", false),
+        ("looker", false),
+        ("mem", true),
+        ("boss", true),
+    ] {
+        let token = ctx.token_for(who).await;
+        let handshake = raw_post(&ctx.addr, &initialize_body(), &[], Some(&token)).await;
+        assert!(
+            handshake.contains("CRYSTALLINE KNOWLEDGE ROUTING")
+                && handshake.contains("Search before you answer"),
+            "{who} gets the rules:\n{handshake}"
+        );
+        // An instance viewer's rows carry the (read-only) marker.
+        assert!(
+            handshake.contains("- open")
+                && handshake.contains("Route here for shared questions")
+                && handshake.contains("- second")
+                && handshake.contains("Route here for second questions"),
+            "{who} sees both shared domains by name:\n{handshake}"
+        );
+        assert!(
+            !handshake.contains("domains registered"),
+            "{who} gets names, not the count line:\n{handshake}"
+        );
+        if sees_lab {
+            assert!(
+                handshake.contains("- lab")
+                    && handshake.contains("Route here for confidential lab questions"),
+                "{who} may read lab and sees it:\n{handshake}"
+            );
+        } else {
+            assert!(
+                !handshake.contains("- lab")
+                    && !handshake.contains("lab:")
+                    && !handshake.contains("confidential lab questions")
+                    && !handshake.contains("The private domain"),
+                "{who} may not read lab and never sees it:\n{handshake}"
+            );
+        }
+    }
+}
+
+/// **The open tier's handshake names the shared domains only.** With
+/// `auth.mcp` off a session has no identity and reads as anonymous, which
+/// sees no private domain, so its block names `open` and `second` and never
+/// `lab`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_open_tier_handshake_names_only_the_shared_domains() {
+    let ctx = mcp_ctx(false).await;
+    let handshake = raw_post(&ctx.addr, &initialize_body(), &[], None).await;
     assert!(
-        handshake.contains("CRYSTALLINE KNOWLEDGE ROUTING") && handshake.contains("Behavior:"),
-        "the rules still arrive:\n{handshake}"
+        handshake.contains("- open")
+            && handshake.contains("Route here for shared questions")
+            && handshake.contains("- second")
+            && handshake.contains("Route here for second questions"),
+        "the shared domains are named:\n{handshake}"
     );
     assert!(
-        handshake.contains("2 domains registered"),
-        "with the count line, which leaves the private `lab` out:\n{handshake}"
+        !handshake.contains("- lab")
+            && !handshake.contains("lab:")
+            && !handshake.contains("confidential lab questions"),
+        "the private one is not:\n{handshake}"
     );
-    assert!(
-        !handshake.contains("confidential lab questions")
-            && !handshake.contains("Route here for shared questions"),
-        "and no domain's routing bullets:\n{handshake}"
-    );
+}
+
+/// **A handshake whose scope cannot be read names nothing, and still
+/// answers.** The visibility table is broken, so what this caller may read is
+/// unanswerable. `initialize` and `server/discover` both hand out the short
+/// pointer, which names and counts no domain, instead of an error that ends
+/// the session or a block over every domain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handshake_whose_scope_cannot_be_read_names_no_domain() {
+    let ctx = mcp_ctx_with(true, Some(Fault::Visibility), false).await;
+    let token = ctx.token_for("boss").await;
+    let handshake = raw_post(&ctx.addr, &initialize_body(), &[], Some(&token)).await;
+    let discovered = era_post(
+        &ctx.addr,
+        1,
+        "server/discover",
+        serde_json::json!({}),
+        Some(&token),
+    )
+    .await;
+    for (path, text) in [("initialize", &handshake), ("server/discover", &discovered)] {
+        assert!(
+            text.contains("\"result\"") && text.contains("CRYSTALLINE KNOWLEDGE ROUTING"),
+            "{path} still answers with the pointer:\n{text}"
+        );
+        for name in ["open", "second", "lab"] {
+            assert!(
+                !text.contains(&format!("- {name}")) && !text.contains(&format!("{name}:")),
+                "{path} names no domain ({name}):\n{text}"
+            );
+        }
+        assert!(
+            !text.contains("registered"),
+            "{path} counts no domain:\n{text}"
+        );
+    }
+}
+
+/// The sentence the short pointer carries, which names and counts no domain.
+const POINTER: &str = "If the Crystalline knowledge routing block is not already in your context";
+
+/// The `initialize` and the `server/discover` answers for `token`.
+async fn handshakes(ctx: &VisibilityCtx, token: &str) -> [String; 2] {
+    [
+        raw_post(&ctx.addr, &initialize_body(), &[], Some(token)).await,
+        era_post(
+            &ctx.addr,
+            1,
+            "server/discover",
+            serde_json::json!({}),
+            Some(token),
+        )
+        .await,
+    ]
+}
+
+/// **A caller who may read no domain gets the pointer, not an empty
+/// index.** An account whose instance knowledge level is `none` and that is
+/// a member of no private domain may read nothing, so the full block would
+/// say "(no domains are registered yet)", which is false for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_caller_who_may_read_no_domain_gets_the_pointer() {
+    let ctx = mcp_ctx(true).await;
+    ctx.store.set_role("out", Role::None).await.unwrap();
+    let token = ctx.token_for("out").await;
+    for answer in handshakes(&ctx, &token).await {
+        assert!(answer.contains(POINTER), "the pointer:\n{answer}");
+        assert!(
+            !answer.contains("no domains are registered") && !answer.contains("- open"),
+            "no empty index and no name:\n{answer}"
+        );
+    }
+}
+
+/// **A handshake whose leases cannot be read gets the pointer.** Without the
+/// leases the read limit hides every domain, so the full block would say
+/// "(no domains are registered yet)"; the pointer is what an unreadable
+/// scope gets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handshake_whose_leases_cannot_be_read_gets_the_pointer() {
+    let ctx = mcp_ctx_with(true, Some(Fault::Leases), false).await;
+    let token = ctx.token_for("boss").await;
+    for answer in handshakes(&ctx, &token).await {
+        assert!(
+            answer.contains("\"result\"") && answer.contains(POINTER),
+            "the pointer:\n{answer}"
+        );
+        assert!(
+            !answer.contains("no domains are registered") && !answer.contains("- open"),
+            "no empty index and no name:\n{answer}"
+        );
+    }
+}
+
+/// **The count tier counts only what the caller may read.** With 60 more
+/// shared domains not even the bare names fit, so the block ends on the count
+/// line. A stranger's count leaves the private `lab` out and nothing names
+/// it; a member's count has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_count_tier_leaves_out_a_private_domain_the_caller_may_not_read() {
+    let ctx = mcp_ctx_with_many(60).await;
+    ctx.add_member("lab", "mem", crystalline_service::rest::MemberLevel::Viewer)
+        .await;
+    for (who, count) in [("out", 62), ("mem", 63)] {
+        let token = ctx.token_for(who).await;
+        for answer in handshakes(&ctx, &token).await {
+            assert!(
+                answer.contains(&format!("Domains:\\n{count} domains registered;")),
+                "{who} gets the count tier with {count}:\n{answer}"
+            );
+            assert!(
+                !answer.contains("- lab")
+                    && !answer.contains("lab:")
+                    && !answer.contains("confidential lab questions"),
+                "{who}: the count tier names no domain:\n{answer}"
+            );
+        }
+    }
 }
 
 /// **A resolver that cannot answer refuses; it never widens.**

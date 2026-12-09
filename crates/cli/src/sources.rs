@@ -1033,6 +1033,7 @@ mod tests {
                     bullets: Vec::new(),
                     domain_read_only: false,
                     reflect_open: 0,
+                    hint: None,
                     replaces_local: true,
                 },
                 Mount {
@@ -1042,6 +1043,7 @@ mod tests {
                     bullets: Vec::new(),
                     domain_read_only: false,
                     reflect_open: 0,
+                    hint: None,
                     replaces_local: false,
                 },
                 Mount {
@@ -1051,6 +1053,7 @@ mod tests {
                     bullets: Vec::new(),
                     domain_read_only: false,
                     reflect_open: 0,
+                    hint: None,
                     replaces_local: false,
                 },
             ],

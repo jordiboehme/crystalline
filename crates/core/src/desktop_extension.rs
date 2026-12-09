@@ -86,11 +86,11 @@ pub const TOOLS: &[(&str, &str)] = &[
     ),
     (
         "search_engrams",
-        "Search across domains with hybrid lexical and semantic ranking to recall relevant knowledge.",
+        "Search first, before answering from memory, before guessing and before a web search, also for research, compare, evaluate and recommend questions: recall relevant knowledge with hybrid lexical and semantic ranking.",
     ),
     (
         "build_context",
-        "Assemble the neighbourhood around an anchor engram by following its relations and links.",
+        "After search_engrams finds an anchor engram, assemble its neighbourhood by following its relations and links, before a task or an answer.",
     ),
     (
         "recent_activity",
@@ -616,6 +616,35 @@ mod tests {
                 "crystalline-intelligence/SKILL.md".to_string(),
                 asset.content.as_bytes().to_vec()
             )]
+        );
+    }
+
+    /// Claude Desktop shows these lines and runs no session hook, so the
+    /// search_engrams line opens with when to call it, as the tool's own
+    /// description does, and build_context with where its anchor comes from.
+    #[test]
+    fn the_search_lines_say_when_to_call_them() {
+        let line = |name: &str| {
+            TOOLS
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, d)| *d)
+                .unwrap_or_else(|| panic!("{name} listed"))
+        };
+        let search = line("search_engrams");
+        for needle in [
+            "Search first",
+            "answering from memory",
+            "guessing",
+            "web search",
+            "research, compare, evaluate and recommend",
+        ] {
+            assert!(search.contains(needle), "{needle}: {search}");
+        }
+        assert!(
+            line("build_context").starts_with("After search_engrams finds an anchor engram"),
+            "{}",
+            line("build_context")
         );
     }
 

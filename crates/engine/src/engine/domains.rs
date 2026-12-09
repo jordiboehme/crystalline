@@ -760,7 +760,7 @@ impl Engine {
             if !entry.is_virtual() {
                 continue;
             }
-            let (routing, _, locked) = self.virtual_manifest_facts(name).await;
+            let (routing, _, locked, _) = self.virtual_manifest_facts(name).await;
             bullets.insert(name.clone(), routing);
             if locked {
                 read_only.insert(name.clone());
@@ -952,44 +952,16 @@ impl Engine {
                             // The onboarding block stays count-free: session
                             // start is where the counts are named.
                             reflect_open: 0,
+                            hint: m.hint.clone(),
                         }),
                 );
         }
     }
 
-    /// [`Engine::routing_text`] with the domain lines replaced by the count
-    /// line: every behavior rule, no domain named, and only the domains that
-    /// are not private counted.
-    ///
-    /// What the legacy `initialize` handshake serves over HTTP. That handshake
-    /// has no caller to resolve (the instructions are built before any request
-    /// names one), so it cannot leave a private domain's bullets out of a
-    /// per-caller block; it hands out the countable half instead and points at
-    /// `list_domains`, which does resolve a caller. The count leaves out every
-    /// private domain, whoever connects: counting them would tell any peer that
-    /// private domains exist. A signed-in agent still finds the private domains
-    /// it may see through `list_domains`. See
-    /// [`crystalline_core::render_counted_instructions`].
-    ///
-    /// Stdio never calls this: a local session is the machine owner and gets
-    /// [`Engine::routing_text`], which names and counts every domain.
-    ///
-    /// Async because the private set lives in the accounts database. A set
-    /// that cannot be read is an error rather than the unfiltered count.
-    pub async fn routing_text_counted(&self) -> Result<String> {
-        let (private, _) = self
-            .visibility_for(&crate::scope::Scope::Unrestricted)
-            .await?;
-        Ok(crystalline_core::render_counted_instructions(
-            &self.routing_output(&private),
-        ))
-    }
-
     /// The routing block's model over every registered domain except the named
-    /// ones. The body of [`Engine::routing_text`],
-    /// [`Engine::routing_text_counted`] and [`Engine::routing_text_scoped`], so
-    /// a filtered block is the unfiltered one minus some bullets rather than a
-    /// second rendering.
+    /// ones. The body of [`Engine::routing_text`] and
+    /// [`Engine::routing_text_scoped`], so a filtered block is the unfiltered
+    /// one minus some bullets rather than a second rendering.
     fn routing_output(&self, hidden: &HashSet<String>) -> crystalline_core::PromptOutput {
         // (1) The effective config, composed the same way a fresh load would
         // see it. With a config path this is a fresh file read plus the overlay;
@@ -1045,15 +1017,28 @@ impl Engine {
         // one's is in the cache the same refresh fills for its bullets. The
         // scoped blocks then mark per caller (`mark_unwritable_rows`).
         let locked = self.virtual_read_only.read().unwrap().clone();
+        let hints = self.routing_virtual_hints.read().unwrap().clone();
         for domain in &mut output.domains {
             if locked.contains(&domain.name) {
                 domain.read_only = true;
+            }
+            // A virtual domain's Scope hint comes from the same cache refresh
+            // as its bullets; a file domain's came off its MANIFEST in core.
+            if domain.hint.is_none()
+                && let Some(hint) = hints.get(&domain.name)
+            {
+                domain.hint = Some(hint.clone());
             }
         }
         output.read_only = self.read_only();
         // `skills.serve = false` takes the skills tool off the list, so the
         // instructions do not point at it.
         output.skills_tool = self.skills_serve() != crystalline_core::config::SkillsServe::Never;
+        // The service appends the TOON note after the block on the same
+        // check, so the block leaves it room inside the budget.
+        if self.response_format() == crystalline_core::config::ResponseFormat::Toon {
+            output.reserved_bytes = crystalline_core::TOON_INSTRUCTIONS_NOTE.len();
+        }
         output
     }
 
@@ -1083,21 +1068,15 @@ impl Engine {
     /// resolve: the CLI and the control socket are the machine owner, and they
     /// already have the files on disk.
     ///
-    /// The MCP handshake (`get_info`, which rmcp calls without a request
-    /// context) is the one channel that is neither - an HTTP peer whose
-    /// initialize instructions this server cannot key on anybody - and it is
-    /// answered by [`Engine::routing_text_counted`] rather than by this: no
-    /// caller to resolve means no bullets at all rather than everybody's, and a
-    /// count of the domains that are not private. The
-    /// era's own instructions channel (`server/discover`) does carry a request
-    /// context, and the `onboarding` prompt carries one too, so both are
-    /// scoped through here.
+    /// Every MCP channel over HTTP that hands out the block carries a request
+    /// context and is scoped: the legacy `initialize` and the era's
+    /// `server/discover` render [`Engine::routing_model_scoped`], the
+    /// `onboarding` prompt goes through here. Only the stdio
+    /// handshake, which is the machine owner, gets the unfiltered block.
     ///
     /// Each domain this caller cannot write is marked (read-only).
     pub async fn routing_text_scoped(&self, scope: &crate::scope::Scope) -> Result<String> {
-        let hidden = self.hidden_for(scope).await?;
-        let mut output = self.routing_output(&hidden);
-        self.mark_unwritable_rows(&mut output, scope).await;
+        let output = self.routing_model_scoped(scope).await?;
         Ok(crystalline_core::render_instructions(&output))
     }
 

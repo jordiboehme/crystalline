@@ -1301,3 +1301,55 @@ async fn an_agent_in_its_run_never_reaches_provision() {
         );
     }
 }
+
+/// The sentence the short pointer carries, which names and counts no domain.
+const POINTER: &str = "If the Crystalline knowledge routing block is not already in your context";
+
+/// The legacy `initialize` and the modern `server/discover` of one agent
+/// session, with the run-loop header when `run_loop` names one: both raw
+/// answers.
+async fn handshakes(server: &RemoteServer, token: &str, run_loop: Option<&str>) -> [String; 2] {
+    let mut headers: Vec<(&str, &str)> = Vec::new();
+    if let Some(lp) = run_loop {
+        headers.push(("X-Crystalline-Run-Loop", lp));
+    }
+    let initialized = raw_post(
+        &server.addr,
+        &crate::support::initialize_body_as("agent-gates-test"),
+        &headers,
+        Some(token),
+    )
+    .await;
+    let discovered = mcp(server, "server/discover", json!({}), token, run_loop).await;
+    [initialized, discovered]
+}
+
+/// **An agent that may not read gets a handshake that names no domain.**
+/// Outside a run of its loop every read is refused, so its onboarding is the
+/// short pointer, on `initialize` and on `server/discover` alike. Inside the
+/// run it is onboarded to the domains it may read. A session whose loop
+/// binding is refused (here a header naming a loop the agent does not run)
+/// gets the pointer even while the agent holds a lease.
+#[tokio::test]
+async fn an_agent_that_may_not_read_gets_a_handshake_that_names_no_domain() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let token = agent(&server, "writer", AgentLoops::Evolve).await;
+
+    for answer in handshakes(&server, &token, None).await {
+        assert!(answer.contains(POINTER), "outside a run:\n{answer}");
+        assert!(!answer.contains("- open"), "outside a run:\n{answer}");
+    }
+
+    work_for_both_loops(&server).await;
+    take(&server, &token, "evolve").await;
+    for answer in handshakes(&server, &token, None).await {
+        assert!(
+            answer.contains("- open") && !answer.contains(POINTER),
+            "inside the run the domain is named:\n{answer}"
+        );
+    }
+    for answer in handshakes(&server, &token, Some("reflect")).await {
+        assert!(answer.contains(POINTER), "refused binding:\n{answer}");
+        assert!(!answer.contains("- open"), "refused binding:\n{answer}");
+    }
+}

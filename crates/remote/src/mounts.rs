@@ -96,6 +96,11 @@ pub struct RemoteDomain {
     /// curates (0.26.0); 0 from an older server, which sends none.
     #[serde(default)]
     pub reflect_open: u64,
+    /// The first sentence of its MANIFEST's first Scope bullet, for the
+    /// compact domain line (0.38.0). `None` from an older server, which
+    /// sends none; the line then falls back to the first routing bullet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint: Option<String>,
 }
 
 /// One domain registered on this machine.
@@ -125,6 +130,9 @@ pub struct Mount {
     pub domain_read_only: bool,
     /// Its open reflect items, from the source's routing model.
     pub reflect_open: u64,
+    /// Its compact-line hint, from the source's routing model; see
+    /// [`RemoteDomain::hint`].
+    pub hint: Option<String>,
     /// Whether it is the same domain as a local copy (same origin), which
     /// is hidden while this source is connected. True whatever name either
     /// of them has; the hidden copy is in [`MountTable::shadowed`] with
@@ -817,6 +825,7 @@ pub fn assign(
                 bullets: domain.bullets,
                 domain_read_only: domain.domain_read_only,
                 reflect_open: domain.reflect_open,
+                hint: domain.hint,
             });
         }
         if let Some(list) = &source.domains {
@@ -1093,6 +1102,7 @@ mod tests {
             origin: repo.and_then(origin),
             domain_read_only: false,
             reflect_open: 0,
+            hint: None,
         }
     }
 

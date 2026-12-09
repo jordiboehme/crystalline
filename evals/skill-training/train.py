@@ -27,6 +27,7 @@ from envs.crystalline_presentation.adapter import CrystallinePresentationAdapter
 from envs.crystalline_provisioning.adapter import CrystallineProvisioningAdapter
 from envs.crystalline_routing.adapter import CrystallineRoutingAdapter
 from envs.crystalline_schema.adapter import CrystallineSchemaAdapter
+from envs.crystalline_search_first.adapter import CrystallineSearchFirstAdapter
 from seed import ensure_prompts, make_seed
 
 
@@ -46,6 +47,9 @@ def main() -> None:
     )
     skillopt_train._ENV_REGISTRY["crystalline_presentation"] = (
         CrystallinePresentationAdapter
+    )
+    skillopt_train._ENV_REGISTRY["crystalline_search_first"] = (
+        CrystallineSearchFirstAdapter
     )
     skillopt_train.main()
 
