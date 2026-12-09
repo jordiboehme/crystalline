@@ -477,7 +477,7 @@ async fn a_read_only_domain_refuses_the_upgrade() {
     let body: serde_json::Value = serde_json::from_str(&refusal_detail(&err)).unwrap();
     assert_eq!(
         body["detail"],
-        "'eng' is read-only; its owner switches read_only off in the domain policies"
+        "'eng' is read-only; its owner or a manager switches read_only off in the domain policies"
     );
 }
 
@@ -546,7 +546,7 @@ async fn restoring_a_draft_into_a_read_only_domain_is_refused() {
     };
     assert_eq!(
         detail,
-        "'team' is read-only; its owner switches read_only off in the domain policies"
+        "'team' is read-only; its owner or a manager switches read_only off in the domain policies"
     );
     assert!(
         fx.engine

@@ -886,7 +886,8 @@ async fn the_schema_verbs_refuse_a_hidden_domain_as_unregistered() {
     );
 }
 
-const OWNER_RULE: &str = "only the owner of 'lab' or an instance admin may change `read_only`";
+const MANAGER_RULE: &str =
+    "only a manager of 'lab', its owner or an instance admin may change `read_only`";
 
 fn lab_manifest(tmp: &tempfile::TempDir) -> String {
     std::fs::read_to_string(tmp.path().join("lab/MANIFEST.md")).unwrap()
@@ -951,10 +952,10 @@ async fn a_private_read_only_domain_is_unknown_to_a_stranger() {
     );
 }
 
-/// Only the owner or an instance admin switches it off: a member is refused
-/// with the owner rule's own words.
+/// Only a manager, the owner or an instance admin switches it off: a viewer
+/// or an editor member is refused with the manager rule's own words.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_owner_or_an_admin_switches_read_only_off() {
+async fn only_a_manager_the_owner_or_an_admin_switches_read_only_off() {
     let (tmp, engine) = fixture().await;
     std::fs::write(
         tmp.path().join("lab/MANIFEST.md"),
@@ -971,7 +972,7 @@ async fn only_the_owner_or_an_admin_switches_read_only_off() {
             matches!(refused, crystalline_service::EngineError::Forbidden(_)),
             "{member}: {refused:?}"
         );
-        assert_eq!(refused.to_string(), OWNER_RULE);
+        assert_eq!(refused.to_string(), MANAGER_RULE);
     }
     engine
         .set_manifest_policies("lab", &off, &user("keeper"))
@@ -980,9 +981,9 @@ async fn only_the_owner_or_an_admin_switches_read_only_off() {
     assert!(!engine.domain_is_read_only("lab").await);
 }
 
-/// Switching read_only on is the owner's, like switching it off (decision
+/// Switching read_only on is a manager's, like switching it off (decision
 /// D10): an editor of the domain is refused on every path that writes the
-/// MANIFEST, with the owner rule's own sentence, and nothing is written.
+/// MANIFEST, with the manager rule's own sentence, and nothing is written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_editor_cannot_switch_read_only_on_by_any_path() {
     let (tmp, engine) = fixture().await;
@@ -993,7 +994,7 @@ async fn an_editor_cannot_switch_read_only_on_by_any_path() {
             matches!(err, crystalline_service::EngineError::Forbidden(_)),
             "{err:?}"
         );
-        assert_eq!(err.to_string(), OWNER_RULE);
+        assert_eq!(err.to_string(), MANAGER_RULE);
     };
 
     // The policies card and REST PATCH.
@@ -1023,12 +1024,15 @@ async fn an_editor_cannot_switch_read_only_on_by_any_path() {
     };
     refused(engine.save_engram(&save, &ed).await.unwrap_err());
 
-    // The MANIFEST editor's own verb, now that it carries the scope.
-    refused(
-        engine
-            .save_manifest("lab", &switch_on(&before), &sha256(&before), &ed, false)
-            .await
-            .unwrap_err(),
+    // The MANIFEST editor's own verb is a manager's as a whole, so the
+    // editor is refused before the switch-on is even read.
+    let err = engine
+        .save_manifest("lab", &switch_on(&before), &sha256(&before), &ed, false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "only a manager of 'lab', its owner or an instance admin may save its whole MANIFEST"
     );
 
     // A restore of the MANIFEST.
@@ -1042,7 +1046,7 @@ async fn an_editor_cannot_switch_read_only_on_by_any_path() {
     assert_eq!(lab_manifest(&tmp), before, "the MANIFEST is byte-identical");
     assert!(!engine.domain_is_read_only("lab").await);
 
-    // The editor still edits the MANIFEST: only the switch-on is the owner's.
+    // The editor still edits the MANIFEST: only the switch-on is a manager's.
     let other = crystalline_service::params::EditParams {
         identifier: "manifest".into(),
         domain: "lab".into(),
@@ -1059,7 +1063,8 @@ async fn an_editor_cannot_switch_read_only_on_by_any_path() {
     // A shared domain has no owning account: an instance editor holds
     // `Write` there, so only an admin switches it, and `out` is refused.
     let out = user("out");
-    let open_rule = "only the owner of 'open' or an instance admin may change `read_only`";
+    let open_rule =
+        "only a manager of 'open', its owner or an instance admin may change `read_only`";
     let err = engine
         .set_manifest_policies("open", &on, &out)
         .await
@@ -1100,7 +1105,8 @@ async fn a_move_onto_the_manifest_cannot_switch_read_only_on_for_an_editor() {
     std::fs::write(open.join("plain.md"), note("plain", false)).unwrap();
     std::fs::write(lab.join("lab-locker.md"), note("lab-locker", true)).unwrap();
     engine.sync(None).await.unwrap();
-    let open_rule = "only the owner of 'open' or an instance admin may change `read_only`";
+    let open_rule =
+        "only a manager of 'open', its owner or an instance admin may change `read_only`";
     let onto_manifest = |identifier: &str, domain: &str| MoveParams {
         identifier: identifier.into(),
         domain: domain.into(),
@@ -1203,7 +1209,7 @@ async fn a_move_onto_a_lowercase_manifest_cannot_switch_read_only_on_for_an_edit
     );
     assert_eq!(
         err.to_string(),
-        "only the owner of 'open' or an instance admin may change `read_only`"
+        "only a manager of 'open', its owner or an instance admin may change `read_only`"
     );
     assert_eq!(snapshot(&open), before, "nothing moved");
     assert!(!engine.domain_is_read_only("open").await);
@@ -1322,7 +1328,7 @@ async fn a_capture_over_a_virtual_manifest_cannot_switch_read_only_on() {
     );
     assert_eq!(
         err.to_string(),
-        "only the owner of 'scratch' or an instance admin may change `read_only`"
+        "only a manager of 'scratch', its owner or an instance admin may change `read_only`"
     );
     assert!(!engine.domain_is_read_only("scratch").await);
 }
@@ -1356,10 +1362,104 @@ async fn a_capture_over_a_virtual_manifest_that_leaves_the_flag_alone_lands() {
     assert!(!engine.domain_is_read_only("scratch").await);
 }
 
-/// A member who does not own a domain that is already locked is still refused
-/// when they set `read_only: on` again: the key is the owner's whatever its
-/// current value, so a non-owner cannot even re-state it. The MANIFEST is
-/// byte-identical afterwards.
+/// A virtual MANIFEST written as `boss` (an instance admin), declaring
+/// `policy` beside the routing.
+async fn write_virtual_manifest(engine: &Engine, domain: &str, policy: Option<(&str, &str)>) {
+    let p = crystalline_service::params::WriteParams {
+        path: None,
+        base64: None,
+        domain: domain.into(),
+        title: "MANIFEST".into(),
+        content: Some("## Scope\n\n- x\n\n## When to Use\n\n- y\n".into()),
+        folder: None,
+        engram_type: Some("manifest".into()),
+        tags: vec!["manifest".into()],
+        status: None,
+        metadata: policy.map(|(key, value)| serde_json::json!({ key: value })),
+        overwrite: true,
+        model: None,
+        share_link: None,
+        expected_checksum: None,
+    };
+    engine
+        .write_engram_as(&p, None, &admin("boss"))
+        .await
+        .expect("the admin writes the MANIFEST");
+}
+
+fn delete_manifest(domain: &str) -> crystalline_service::params::DeleteParams {
+    crystalline_service::params::DeleteParams {
+        identifier: "manifest".into(),
+        domain: domain.into(),
+        expected_checksum: None,
+    }
+}
+
+/// Deleting a virtual domain's MANIFEST, or moving it away, sets every
+/// policy key back to its default, so where one is not at its default the
+/// delete is a manager's:
+/// an instance editor who may write the shared domain is refused and the
+/// row stays, an instance admin deletes it. Where every key is at its
+/// default the delete changes no policy, and the editor deletes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_virtual_manifest_that_holds_a_policy_is_a_managers() {
+    let (_tmp, engine) = fixture().await;
+    engine.domain_add_virtual("scratch").await.unwrap();
+    write_virtual_manifest(&engine, "scratch", Some(("sharing", "direct"))).await;
+    let refused = engine
+        .delete_engram_as(&delete_manifest("scratch"), None, &user("out"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, crystalline_service::EngineError::Forbidden(_)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "only a manager of 'scratch', its owner or an instance admin may change `sharing`; \
+         removing the MANIFEST would set it back to its default"
+    );
+    assert!(
+        engine.manifest_markdown("scratch").await.is_ok(),
+        "the MANIFEST row stays"
+    );
+    engine
+        .delete_engram_as(&delete_manifest("scratch"), None, &admin("boss"))
+        .await
+        .expect("an instance admin deletes it");
+
+    // Moving the MANIFEST away resets the keys too, so it meets the same
+    // rule.
+    engine.domain_add_virtual("moved").await.unwrap();
+    write_virtual_manifest(&engine, "moved", Some(("sharing", "direct"))).await;
+    let away = MoveParams {
+        domain: "moved".into(),
+        identifier: "manifest".into(),
+        destination: "old-manifest".into(),
+        destination_domain: None,
+        permalink: None,
+        update_links: None,
+    };
+    let refused = engine.move_engram(&away, &user("out")).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "only a manager of 'moved', its owner or an instance admin may change `sharing`; \
+         removing the MANIFEST would set it back to its default"
+    );
+    assert!(engine.manifest_markdown("moved").await.is_ok());
+
+    engine.domain_add_virtual("plain").await.unwrap();
+    write_virtual_manifest(&engine, "plain", None).await;
+    engine
+        .delete_engram_as(&delete_manifest("plain"), None, &user("out"))
+        .await
+        .expect("a MANIFEST with every key at its default is the editor's to delete");
+}
+
+/// A member who does not manage a domain that is already locked is still
+/// refused when they set `read_only: on` again: the key is a manager's
+/// whatever its current value, so a member below a manager cannot even
+/// re-state it. The MANIFEST is byte-identical afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_non_owner_setting_read_only_on_a_locked_domain_gets_the_owner_sentence() {
     let (tmp, engine) = fixture().await;
@@ -1380,7 +1480,7 @@ async fn a_non_owner_setting_read_only_on_a_locked_domain_gets_the_owner_sentenc
             matches!(refused, crystalline_service::EngineError::Forbidden(_)),
             "{member}: {refused:?}"
         );
-        assert_eq!(refused.to_string(), OWNER_RULE);
+        assert_eq!(refused.to_string(), MANAGER_RULE);
     }
     assert_eq!(lab_manifest(&tmp), before, "the MANIFEST is byte-identical");
     assert!(engine.domain_is_read_only("lab").await);
@@ -1449,7 +1549,7 @@ async fn a_reviewing_draft_move_onto_the_manifest_is_judged_by_the_draft() {
     );
     assert_eq!(
         err.to_string(),
-        "only the owner of 'open' or an instance admin may change `read_only`"
+        "only a manager of 'open', its owner or an instance admin may change `read_only`"
     );
     assert!(!engine.domain_is_read_only("open").await);
 

@@ -141,6 +141,9 @@ impl Engine {
         // since the last sync still has its engram row until the next one.
         self.refuse_reflection_identifier(&p.domain, &desc.path)
             .await?;
+        // An edit the manager fallback admitted writes the MANIFEST this
+        // view resolved, or nothing.
+        crate::manager_write::refuse_unless_manifest(&desc.domain, &desc.path)?;
         self.screen_granted_path(&desc.domain, &desc.path, scope, join)
             .await?;
         // An `evolve_ack` assignment is the one set_frontmatter key whose value
@@ -177,6 +180,11 @@ impl Engine {
                 let holders = self
                     .folder_pair_holders(&view, &desc, &pairs, scope)
                     .await?;
+                // Taking the pair back on other engrams is a write to them,
+                // which the manager fallback never covers.
+                if !holders.is_empty() {
+                    crate::manager_write::refuse_other_engrams(&desc.domain)?;
+                }
                 Some((here, holders))
             }
             _ => None,
@@ -311,6 +319,11 @@ impl Engine {
                             // The switch was on when this edit began; one that
                             // went off meanwhile is not switched on unscreened.
                             super::reflection::refuse_unscreened_switch_on(current, &text)?;
+                        }
+                        // A MANIFEST never becomes a skill, nor renames
+                        // one: a skill's rename moves its files.
+                        if is_manifest {
+                            super::refuse_skill_manifest_text(&text)?;
                         }
                         let text = match &skill_facts {
                             Some(facts) => {
@@ -606,29 +619,44 @@ impl Engine {
             unchanged: true,
             room_passed: false,
         };
-        // A MANIFEST edit may switch read_only on, which is the owner's
-        // (decision D10, on every tier). The verdict is asked here, before any
-        // lock, because `domain_is_read_only` may take the store lock and
-        // `apply` cannot await. A domain that is read-only already is not a
-        // switch-on (only the owner's unlock reaches here for it).
-        let may_switch_on = !is_manifest_path(&desc.path)
-            || self.domain_is_read_only(&desc.domain).await
-            || self
-                .require_domain_owner_refusing(
-                    &desc.domain,
-                    scope,
-                    Self::owner_key_refusal(&desc.domain, crystalline_core::READ_ONLY_KEY),
-                )
+        // A MANIFEST edit may change a policy key, which needs the right the
+        // policies need (`Engine::refuse_policy_changes`). The verdicts are
+        // asked here, before any lock, because the gate may take the store
+        // lock and `apply` cannot await: the base MANIFEST the edit is
+        // compared with, and the refusal for each key this caller may not
+        // change. Compared with the base and never a draft, as the other
+        // MANIFEST writers compare.
+        let policy_gate = if is_manifest_path(&desc.path) {
+            let base = self
+                .manifest_source(&desc.domain)
                 .await
-                .is_ok();
-        let manifest_domain = desc.domain.clone();
+                .map_err(SourceEditFailure::before)?
+                .markdown;
+            let mut refused: Vec<(&'static str, String)> = Vec::new();
+            for spec in crystalline_core::policy_registry() {
+                if !text_gated_policy(spec.key) {
+                    continue;
+                }
+                if let Err(e) = self
+                    .require_policy_writer(&desc.domain, spec.key, scope)
+                    .await
+                {
+                    refused.push((spec.key, e.to_string()));
+                }
+            }
+            (!refused.is_empty()).then_some((base, refused))
+        } else {
+            None
+        };
+        let gated_domain = desc.domain.clone();
         let mut apply = move |current: &str| -> Result<String> {
             let edited = apply(current)?;
-            if !may_switch_on && crystalline_core::read_only_of_source(&edited).is_on() {
-                return Err(Engine::owner_key_refusal(
-                    &manifest_domain,
-                    crystalline_core::READ_ONLY_KEY,
-                ));
+            if let Some((base, refused)) = &policy_gate {
+                for key in crystalline_core::changed_policy_keys(&gated_domain, base, &edited) {
+                    if let Some((_, sentence)) = refused.iter().find(|(k, _)| *k == key) {
+                        return Err(EngineError::Forbidden(sentence.clone()));
+                    }
+                }
             }
             Ok(edited)
         };

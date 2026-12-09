@@ -106,6 +106,7 @@ import { ConflictDialog } from "./ConflictDialog";
 import { DiffPane } from "./DiffPaneLazy";
 import { DiscardConfirm } from "./DiscardConfirm";
 import type { ShareDialogProps } from "./ShareDialog";
+import { DOMAIN_LOCK_LINE } from "./DomainLockChip";
 import { ConnectToShare, SharingAs } from "./ShareIdentityAction";
 import { preselect, substantive } from "./changes";
 import { BUTTON, FOCUS_RING, Field } from "./primitives";
@@ -924,7 +925,7 @@ export default function ShareDialogBody({
                   id={lockedReasonId}
                   className="text-sm text-slate-600 dark:text-slate-300"
                 >
-                  {`'${domain}' is read-only; its owner switches read_only off in the domain policies`}
+                  {`'${domain}' is read-only; ${DOMAIN_LOCK_LINE}`}
                 </p>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2">

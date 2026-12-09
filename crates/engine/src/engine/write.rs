@@ -438,6 +438,12 @@ impl Engine {
                 join,
             )
             .await;
+        // A capture the manager fallback admitted lands on the MANIFEST, or
+        // nowhere: its landing is what this write replaces.
+        crate::manager_write::refuse_unless_capture_lands_on_manifest(
+            &p.domain,
+            landing.as_deref().unwrap_or(&rel),
+        )?;
         // A join is into ONE draft: screened on where the capture would land,
         // or on the slug path when no landing could be worked out, and ahead of
         // every refusal that names something inside the owner's draft. The
@@ -520,6 +526,10 @@ impl Engine {
         let (mut markdown, domain_names_normalized) = self
             .normalize_domain_spellings_for(&crystalline_core::to_lf(&markdown), scope)
             .await?;
+        // A MANIFEST never becomes a skill, whoever writes it.
+        if names_the_manifest(&path) {
+            super::refuse_skill_manifest_text(&markdown)?;
+        }
         // A skill engram meets its own rules here, ahead of all three arms
         // below, so every one of them lands the prepared text. Any other
         // text pays the one parse `is_skill_text` makes.
@@ -563,7 +573,7 @@ impl Engine {
         // meets (decision D10): here, ahead of all three arms below and with
         // no lock in hand.
         if names_the_manifest(&path) {
-            self.refuse_read_only_switch_on(&p.domain, &markdown, scope)
+            self.refuse_policy_changes(&p.domain, &markdown, scope)
                 .await?;
         }
 
@@ -1296,8 +1306,11 @@ impl Engine {
         // since the last sync still has its engram row until the next one.
         self.refuse_reflection_identifier(&p.domain, &desc.path)
             .await?;
+        // A save the manager fallback admitted writes the MANIFEST this view
+        // resolved, or nothing.
+        crate::manager_write::refuse_unless_manifest(&desc.domain, &desc.path)?;
         if is_manifest_path(&desc.path) {
-            self.refuse_read_only_switch_on(&p.domain, &p.content, scope)
+            self.refuse_policy_changes(&p.domain, &p.content, scope)
                 .await?;
             self.screen_manifest_write(&p.domain, None, &p.content)
                 .await?;
@@ -1650,6 +1663,10 @@ impl Engine {
         // engram in its folder, while a pending switch leaves the engrams
         // still there editable, as every other verb does.
         refuse_reserved_destination(&desc.path, self.reflection_mode(view.domain()).await?)?;
+        // A MANIFEST never becomes a skill, in a draft either.
+        if is_manifest_path(&desc.path) {
+            super::refuse_skill_manifest_text(&p.content)?;
+        }
         // No caller-carried scope reaches a room: this is the machine's own
         // save of a document somebody has open, the same account every room
         // writes as before there was anything else to be (see
@@ -1827,8 +1844,7 @@ impl Engine {
             return Err(EngineError::ReadOnly);
         }
         if is_manifest_path(&normalize_rel(path)) {
-            self.refuse_read_only_switch_on(domain, content, scope)
-                .await?;
+            self.refuse_policy_changes(domain, content, scope).await?;
         }
         let view = DomainView::for_write(self, domain, scope).await?;
         // After the scoped view, so a caller who may not see the domain learns

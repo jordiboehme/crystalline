@@ -3016,7 +3016,7 @@ async fn save_manifest_refuses_a_read_only_domain_and_checks_the_switch_on() {
     assert!(matches!(err, EngineError::DomainReadOnly(_)), "{err}");
     assert_eq!(
         err.to_string(),
-        "'eng' is read-only; its owner switches read_only off in the domain policies"
+        "'eng' is read-only; its owner or a manager switches read_only off in the domain policies"
     );
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),

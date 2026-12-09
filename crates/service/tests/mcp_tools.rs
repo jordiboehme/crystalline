@@ -9439,7 +9439,7 @@ async fn a_read_only_domain_refuses_reflection_writes_at_call_time() {
     ] {
         let text = reflection_refusal(peer, tool, args).await;
         assert!(
-            text.contains("'eng' is read-only; its owner switches read_only off"),
+            text.contains("'eng' is read-only; its owner or a manager switches read_only off"),
             "{tool}: {text}"
         );
     }

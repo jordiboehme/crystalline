@@ -1496,7 +1496,7 @@ async fn a_write_to_a_mounted_read_only_domain_gets_the_servers_sentence_under_i
     .to_string();
     assert!(
         refusal.contains(
-            "'open' is read-only; its owner switches read_only off in the domain policies"
+            "'open' is read-only; its owner or a manager switches read_only off in the domain policies"
         ),
         "{refusal}"
     );

@@ -55,6 +55,7 @@ impl Engine {
             // (`Engine::attachment_delete_joined`), ahead of the delete: a
             // path a share-link shows as somebody else's draft is refused in
             // the save's words rather than deleted under this caller's name.
+            crate::manager_write::refuse_unless_manifest(&p.domain, &path)?;
             self.screen_granted_path(&p.domain, &path, scope, None)
                 .await?;
             // Through the view this verb already built, so an attachment
@@ -90,9 +91,18 @@ impl Engine {
         // since the last sync still has its engram row until the next one.
         self.refuse_reflection_identifier(&p.domain, &desc.path)
             .await?;
+        // A delete the manager fallback admitted removes the MANIFEST this
+        // view resolved, or nothing.
+        crate::manager_write::refuse_unless_manifest(&desc.domain, &desc.path)?;
         // A file domain's MANIFEST is never deleted, in a draft either: the
         // domain needs it.
         refuse_manifest_removal(&source, &desc.path)?;
+        // A virtual domain's MANIFEST row may go, but that sets every policy
+        // key back to its default, so a key that is not at its default makes
+        // the delete a manager's, as changing that key would be.
+        if matches!(source, ContentSource::Virtual) && names_the_manifest(&desc.path) {
+            self.refuse_manifest_reset(&p.domain, scope).await?;
+        }
         // **The open document outranks both substrates, and the probe is above
         // the lock.** A caller's `expected_checksum` came from a read, and a
         // read of a page somebody has open answers the live text and its
@@ -143,6 +153,9 @@ impl Engine {
         } else {
             None
         };
+        // A MANIFEST that is a skill takes the skill's files with it, which
+        // the manager fallback never covers.
+        crate::manager_write::refuse_skill_manifest_delete(&desc.domain, skill_text.as_deref())?;
         if let Some(expected) = &p.expected_checksum {
             let current = visible.clone().ok_or_else(|| {
                 EngineError::NotFound(format!(

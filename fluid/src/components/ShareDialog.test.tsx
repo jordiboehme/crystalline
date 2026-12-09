@@ -1674,7 +1674,7 @@ describe("the share dialog", () => {
 
   it("says in plain view why a locked domain cannot share", async () => {
     const LOCKED =
-      "'eng' is read-only; its owner switches read_only off in the domain policies";
+      "'eng' is read-only; its owner or a manager switches read_only off in the domain policies";
     serve({
       "/domains/eng/manifest": () => ({
         domain: "eng",

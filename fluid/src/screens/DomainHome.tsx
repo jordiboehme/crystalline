@@ -125,7 +125,7 @@ import { ITEM_CLASSES } from "../components/menu";
 import { BUTTON, Chip, FOCUS_RING } from "../components/primitives";
 import { slugAssigner } from "../anchors";
 import { MissingOrReflection } from "./DomainMissing";
-import { isMissing, useDomainRights } from "../domainRights";
+import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
 import { orderQuery, useEngramsOrder } from "../engramsOrder";
 import { frontmatterFilters } from "../filters";
 import { isWebAddress, plural } from "../format";
@@ -346,6 +346,7 @@ function DomainPage({
     summary,
     members,
     own,
+    manage,
     isRenaming,
     renameDisabledReason,
     writeDisabledReason,
@@ -394,7 +395,8 @@ function DomainPage({
   const manifestEditable =
     manifest.data !== undefined || isMissing(manifest.error);
   const mayEditManifest =
-    capabilities.canAdminister && canWrite && manifestEditable;
+    manifestEditable &&
+    mayEditManifestIn(manage, canWrite, capabilities, domainLocked);
   const onStart =
     mayEditManifest && !isRenaming
       ? (section: string) => {
@@ -421,16 +423,16 @@ function DomainPage({
         },
       });
     }
+    if (mayEditManifest && !isRenaming) {
+      rows.push({
+        id: "manifest-edit",
+        title: "Edit MANIFEST",
+        run: () => {
+          void navigate(manifestEditRoute(domain));
+        },
+      });
+    }
     if (capabilities.canAdminister) {
-      if (canWrite && manifestEditable && !isRenaming) {
-        rows.push({
-          id: "manifest-edit",
-          title: "Edit MANIFEST",
-          run: () => {
-            void navigate(manifestEditRoute(domain));
-          },
-        });
-      }
       rows.push({
         id: "download-archive",
         title: "Download archive",
@@ -469,7 +471,7 @@ function DomainPage({
     capabilities.canAdminister,
     domain,
     isRenaming,
-    manifestEditable,
+    mayEditManifest,
     navigate,
   ]);
   useRegisterCommands(commands);
@@ -548,7 +550,7 @@ function DomainPage({
               )}
               <DomainActions
                 domain={domain}
-                own={own}
+                mayRename={manage}
                 renameDisabledReasonId={
                   renameDisabledReason !== undefined
                     ? renameReasonId
@@ -572,7 +574,7 @@ function DomainPage({
             The reasons the controls above are shut, outside the menu's
             portal so the ids always resolve.
           */}
-          {own && renameDisabledReason !== undefined && (
+          {manage && renameDisabledReason !== undefined && (
             <span id={renameReasonId} className="sr-only">
               {renameDisabledReason}
             </span>
@@ -643,7 +645,7 @@ function DomainPage({
           Only for somebody who may rename the domain, because both answers
           go through the rename gate.
         */}
-        {own && summary?.renamePending != null && (
+        {manage && summary?.renamePending != null && (
           <PendingRenameBanner
             domain={domain}
             from={summary.renamePending.from}
@@ -668,7 +670,7 @@ function DomainPage({
             <p>
               {`This domain calls itself '${summary.canonicalName ?? domain}', but '${summary.canonicalName ?? domain}' is another domain here, so links that name '${summary.canonicalName ?? domain}' reach that one. Rename one of them to line them up.`}
             </p>
-            {own && (
+            {manage && (
               <>
                 <button
                   type="button"
@@ -901,7 +903,7 @@ function countPages(nodes: TreeNode[]): number {
  */
 function DomainActions({
   domain,
-  own,
+  mayRename,
   renameDisabledReasonId,
   mayDownload,
   mayImport,
@@ -910,8 +912,8 @@ function DomainActions({
   onImport,
 }: {
   domain: string;
-  /** An admin, or a private domain's owner: who may rename. */
-  own: boolean;
+  /** Owner, manager or admin: who may rename. */
+  mayRename: boolean;
   renameDisabledReasonId: string | undefined;
   mayDownload: boolean;
   mayImport: boolean;
@@ -921,7 +923,7 @@ function DomainActions({
 }) {
   return (
     <MoreActions>
-      {own && (
+      {mayRename && (
         <ShutItem
           label="Rename domain"
           icon={TextCursorInput}
@@ -949,7 +951,7 @@ function DomainActions({
           onSelect={onImport}
         />
       )}
-      {(own || mayDownload || mayImport) && <ActionSeparator />}
+      {(mayRename || mayDownload || mayImport) && <ActionSeparator />}
       <DropdownMenu.Item asChild className={ITEM_CLASSES}>
         <Link to={domainSettingsRoute(domain)} {...PREFETCH.domainSettings}>
           <Settings aria-hidden="true" size={16} strokeWidth={1.75} />

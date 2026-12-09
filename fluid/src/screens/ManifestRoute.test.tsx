@@ -131,7 +131,13 @@ describe("the MANIFEST route", () => {
   });
 
   it("is not offered to a non-admin, same as the not-found screen", async () => {
-    serveAs("editor");
+    serveAs("editor", {
+      "/domains/eng/members": () => ({
+        owner: null,
+        visibility: "shared",
+        members: [],
+      }),
+    });
     renderApp("/d/eng/manifest/edit");
     await waitFor(() => {
       expect(

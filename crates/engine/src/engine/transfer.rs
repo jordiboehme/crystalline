@@ -159,8 +159,9 @@ impl Engine {
         if let Some((_, abs)) = files.iter().find(|(rel, _)| is_manifest_path(rel))
             && let Ok(text) = std::fs::read_to_string(abs)
         {
-            self.refuse_read_only_switch_on(domain, &text, &crate::scope::Scope::Unrestricted)
+            self.refuse_policy_changes(domain, &text, &crate::scope::Scope::Unrestricted)
                 .await?;
+            super::refuse_skill_manifest_text(&text)?;
         }
         let store = self.store.lock().await;
         let domain_id = store

@@ -259,8 +259,8 @@ export interface PolicyView {
   values: string[];
   default: string;
   meaning: string;
-  /** Who may change it: the domain's owner (or an admin), or an admin alone. */
-  changedBy: "owner" | "admin";
+  /** Who may change it: a manager of the domain (its owner and an admin included), or an admin alone. */
+  changedBy: "manager" | "admin";
 }
 
 /** A MANIFEST as the domain page reads it. */
@@ -326,7 +326,8 @@ function readPolicies(value: unknown): PolicyView[] {
         values: asStrings(record?.values),
         default: asString(record?.default) ?? effective,
         meaning: asString(record?.meaning) ?? "",
-        changedBy: asString(record?.changed_by) === "admin" ? "admin" : "owner",
+        changedBy:
+          asString(record?.changed_by) === "admin" ? "admin" : "manager",
       },
     ];
   });
@@ -485,13 +486,17 @@ export async function fetchManifestDetail(
  * `keepName` answers the question a changed `domain_name` raises: the text is
  * saved as typed, the old name stays as an alias and no rename question is
  * left behind.
+ *
+ * In a domain that reviews changes the save is the caller's draft: `draft` is
+ * true and `markdown` and `checksum` are the draft's, so the next save is
+ * guarded by it.
  */
 export async function saveManifest(
   domain: string,
   markdown: string,
   checksum: string,
   opts: { keepName?: boolean } = {},
-): Promise<ManifestDetail> {
+): Promise<ManifestDetail & { draft: boolean }> {
   const payload = await api<unknown>(
     `/domains/${encodeSegment(domain)}/manifest`,
     {
@@ -508,6 +513,9 @@ export async function saveManifest(
     checksum: asString(record?.checksum),
     missing: record?.missing === true,
     sections: readManifestSections(record?.sections),
+    // Said only when the server said it: in a domain that reviews changes the
+    // save is the caller's draft, and the answer carries that draft.
+    draft: record?.draft === true,
   };
 }
 

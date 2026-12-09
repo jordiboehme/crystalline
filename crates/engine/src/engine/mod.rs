@@ -1212,6 +1212,12 @@ pub struct Engine {
     // before it writes. See `Engine::hold_next_skill_check_until`.
     #[cfg(any(test, feature = "testing"))]
     hold_next_skill_check: std::sync::Mutex<Option<RoomScreenGate>>,
+    // A gate: when armed, the next manager fallback that
+    // `Engine::writes_manifest_as_manager` lets through signals `entered`
+    // after its answer and waits for `release` before it returns. See
+    // `Engine::hold_next_manager_admission_until`.
+    #[cfg(any(test, feature = "testing"))]
+    hold_next_manager_admission: std::sync::Mutex<Option<RoomScreenGate>>,
     // The effective `skills.serve` value, snapshotted while this engine is
     // built and never re-read. See `Engine::skills_serve` for why it is frozen
     // and `Engine::with_env_overlay` for why the snapshot is taken twice.
@@ -2753,6 +2759,8 @@ impl Engine {
             hold_next_row_fence: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             hold_next_skill_check: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            hold_next_manager_admission: std::sync::Mutex::new(None),
             skills_serve,
             instance_id: String::new(),
             label: String::new(),
@@ -3306,6 +3314,41 @@ impl Engine {
         let handles = (gate.entered.clone(), gate.release.clone());
         *self.hold_next_skill_check.lock().unwrap() = Some(gate);
         handles
+    }
+
+    /// Hold the next manager fallback [`Engine::writes_manifest_as_manager`]
+    /// lets through, after its answer and before it returns: it signals
+    /// `entered` there and waits for `release`. Lets a test change what the
+    /// identifier names between the surface's gate and the verb's own
+    /// resolve. Armed for one answer and consumed by it, and compiled out of
+    /// a released binary like the seams above.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_next_manager_admission_until(
+        &self,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        let gate = RoomScreenGate {
+            entered: std::sync::Arc::new(tokio::sync::Notify::new()),
+            release: std::sync::Arc::new(tokio::sync::Notify::new()),
+        };
+        let handles = (gate.entered.clone(), gate.release.clone());
+        *self.hold_next_manager_admission.lock().unwrap() = Some(gate);
+        handles
+    }
+
+    /// The gate above, consuming the arming; returns at once when none is
+    /// armed. Does nothing at all outside a test build.
+    async fn take_manager_admission_hold(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let gate = self.hold_next_manager_admission.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+        }
     }
 
     /// The gate above, consuming the arming; returns at once when none is
@@ -6551,12 +6594,22 @@ impl Engine {
         out
     }
 
-    /// The refusal an owner key earns from a caller who does not own the
-    /// domain. One spelling for the policies path and the MANIFEST text
-    /// paths, so a person reads the same rule whichever way they tried.
-    pub(crate) fn owner_key_refusal(domain: &str, key: &str) -> EngineError {
+    /// The refusal a policy key earns from a caller who may not change it:
+    /// the manager rule, or for a key only an instance admin changes
+    /// ([`crystalline_core::PolicyRole::Admin`]) the admin rule. One spelling
+    /// for the policies path and the MANIFEST text paths, so a person reads
+    /// the same rule whichever way they tried.
+    pub(crate) fn policy_key_refusal(domain: &str, key: &str) -> EngineError {
+        policy_key_refusal_in(crystalline_core::policy_registry(), domain, key)
+    }
+
+    /// The refusal a save of the whole MANIFEST earns from a caller who does
+    /// not manage the domain. It names the whole save, since an editor
+    /// still edits the routing and the sections through the other paths.
+    pub(crate) fn manifest_refusal(domain: &str) -> EngineError {
         EngineError::Forbidden(format!(
-            "only the owner of '{domain}' or an instance admin may change `{key}`"
+            "only a manager of '{domain}', its owner or an instance admin may save its whole \
+             MANIFEST"
         ))
     }
 
@@ -6570,27 +6623,67 @@ impl Engine {
             && !self.domain_is_read_only(domain).await
     }
 
-    /// Refuse a MANIFEST write that switches `read_only` on, unless `scope`
-    /// owns the domain or administers the instance (decision D10). Every
-    /// MANIFEST text writer calls it with the text it is about to write; the
-    /// policies path meets the same rule through its owner-key gate. The
-    /// anonymous open tier is refused too: the 0.24.3 open-tier rule does not
-    /// cover this key (spec A-1).
-    pub async fn refuse_read_only_switch_on(
+    /// The policy keys writing `after` as `domain`'s MANIFEST would change,
+    /// among those a text write is gated on (see [`text_gated_policy`]).
+    /// Compared with the base MANIFEST and never a draft, as the `read_only`
+    /// check always was: a draft that already holds a change still holds it
+    /// at its next edit. A MANIFEST that is not there yet reads as the empty
+    /// text, every key at its default.
+    pub(crate) async fn manifest_policy_changes(
+        &self,
+        domain: &str,
+        after: &str,
+    ) -> Result<Vec<&'static str>> {
+        let before = self.manifest_source(domain).await?.markdown;
+        Ok(
+            crystalline_core::changed_policy_keys(domain, &before, after)
+                .into_iter()
+                .filter(|key| text_gated_policy(key))
+                .collect(),
+        )
+    }
+
+    /// Refuse a MANIFEST write that changes a policy key, unless `scope` may
+    /// change that key through the policies: a manager of the domain, its
+    /// owner or an instance admin, and the open tier for every key but
+    /// `read_only` (`Engine::require_policy_writer`, decision D10 and spec
+    /// A-1). Every MANIFEST text writer calls it with the text it is about
+    /// to write, so a policy reads the same rule whichever way it is
+    /// changed. Everything else in the MANIFEST (routing, description,
+    /// sections) stays open to whoever may write the domain.
+    pub async fn refuse_policy_changes(
         &self,
         domain: &str,
         after: &str,
         scope: &crate::scope::Scope,
     ) -> Result<()> {
-        if !self.switches_read_only_on(domain, after).await {
-            return Ok(());
+        for key in self.manifest_policy_changes(domain, after).await? {
+            self.require_policy_writer(domain, key, scope).await?;
         }
-        self.require_domain_owner_refusing(
-            domain,
-            scope,
-            Self::owner_key_refusal(domain, crystalline_core::READ_ONLY_KEY),
-        )
-        .await
+        Ok(())
+    }
+
+    /// Refuse a delete of `domain`'s MANIFEST, or a move that takes it away,
+    /// when that would set a policy key back to its default, unless `scope`
+    /// may change that key: the check [`Engine::refuse_policy_changes`]
+    /// makes against the empty text, which reads as every key at its
+    /// default. The refusal says the removal is why.
+    pub(crate) async fn refuse_manifest_reset(
+        &self,
+        domain: &str,
+        scope: &crate::scope::Scope,
+    ) -> Result<()> {
+        for key in self.manifest_policy_changes(domain, "").await? {
+            if let Err(err) = self.require_policy_writer(domain, key, scope).await {
+                return Err(match err {
+                    EngineError::Forbidden(sentence) => EngineError::Forbidden(format!(
+                        "{sentence}; removing the MANIFEST would set it back to its default"
+                    )),
+                    other => other,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Whether `identifier` names `domain`'s MANIFEST, resolved the way a
@@ -6601,6 +6694,77 @@ impl Engine {
             self.resolve_in(identifier, domain).await,
             Ok((desc, _)) if is_manifest_path(&desc.path)
         )
+    }
+
+    /// Whether `scope` writes `target` in `domain` as the domain's manager
+    /// although the capped write right refuses them: `target` is the
+    /// domain's own MANIFEST, written in place or deleted, and `scope` may
+    /// save it whole ([`Engine::require_manifest_saver`]: a manager of the
+    /// domain, its owner or an instance admin, read uncapped by the instance
+    /// role, with the write list). The one rule the write gates of MCP and
+    /// REST ask after their capped gate refused for the instance role or the
+    /// membership, so an instance viewer who manages a domain edits, saves,
+    /// captures over and deletes its MANIFEST. A move is never this rule's,
+    /// at either end: it takes the text out of the MANIFEST or puts an
+    /// ordinary engram's text in, so it keeps the plain gate. Every other
+    /// gate the write meets stays: the policy and admin key checks, the reset
+    /// rule of a delete, the lock.
+    ///
+    /// The identifier is resolved through `DomainView::for_write` (a
+    /// reviewing domain answers with this caller's own draft), and only the
+    /// exact path `MANIFEST.md` counts: no other spelling of the file, no
+    /// `MANIFEST.md` in a folder. That is the gate's answer only: the
+    /// surface then runs the verb inside [`crate::manager_write::admitted`],
+    /// and the verb refuses unless what it resolves through its own view (a
+    /// joined draft included) is that `MANIFEST.md`, so a title or permalink
+    /// changed in between, or a draft that answers the name otherwise, never
+    /// writes another engram.
+    pub async fn writes_manifest_as_manager(
+        &self,
+        domain: &str,
+        target: ManifestTarget<'_>,
+        scope: &crate::scope::Scope,
+    ) -> bool {
+        let Ok(view) = DomainView::for_write(self, domain, scope).await else {
+            return false;
+        };
+        let own = match target {
+            ManifestTarget::Engram(identifier) => matches!(
+                view.resolve(identifier).await,
+                Ok((desc, _)) if is_manifest_path(&desc.path)
+            ),
+            // A capture over the MANIFEST: at the root, titled after it, and
+            // an overwrite. An overwrite lands on what holds its permalink
+            // (`permalink_holder`, the landing's own question), so that must
+            // be the MANIFEST itself.
+            ManifestTarget::Capture {
+                folder,
+                title,
+                overwrite,
+            } => {
+                let at_root = folder.is_none_or(str::is_empty);
+                let named = Self::engram_destination(folder, title)
+                    .is_ok_and(|(_, permalink)| permalink == MANIFEST_PERMALINK);
+                let holder = match (
+                    at_root && named && overwrite,
+                    self.domain_source(domain).await,
+                ) {
+                    (true, Ok((domain_id, _))) => view
+                        .permalink_holder(domain_id, MANIFEST_PERMALINK)
+                        .await
+                        .ok()
+                        .flatten(),
+                    _ => None,
+                };
+                holder.is_some_and(|path| is_manifest_path(&path))
+            }
+        };
+        drop(view);
+        let admitted = own && self.require_manifest_saver(domain, scope).await.is_ok();
+        if admitted {
+            self.take_manager_admission_hold().await;
+        }
+        admitted
     }
 
     /// Whose drafts a READ may lay over the base, for the verbs that answer
@@ -9825,6 +9989,7 @@ mod index_files_tests;
 mod schemas;
 mod search;
 mod skill_engrams;
+pub(crate) use skill_engrams::is_skill_text;
 mod skills_catalog;
 mod sources;
 mod sync;
@@ -12627,11 +12792,13 @@ fn note_heading_stripped(receipt: &mut Value, stripped: Option<String>) {
 }
 
 /// The sentence a read-only domain refuses a write with:
-/// `'<domain>' is read-only; its owner switches read_only off in the domain policies`.
+/// `'<domain>' is read-only; its owner or a manager switches read_only off in the domain policies`.
 /// One spelling for the engine, REST, Fluid and the write-block reason
 /// (`WriteBlock::DomainLocked`).
 pub fn read_only_sentence(domain: &str) -> String {
-    format!("'{domain}' is read-only; its owner switches read_only off in the domain policies")
+    format!(
+        "'{domain}' is read-only; its owner or a manager switches read_only off in the domain policies"
+    )
 }
 
 /// The sentence a domain whose GitHub repository is archived refuses a
@@ -12646,10 +12813,238 @@ pub fn archived_sentence(domain: &str, repo: &str) -> String {
     )
 }
 
+/// Whether a text write of the MANIFEST that changes `key` must pass the
+/// policy gate: every key a manager changes, except the three the engine
+/// fills in itself under the caller's scope (`reflection_home` at a
+/// Reflection switch-on, `evolve_home` at a scheduled evolve run's claim,
+/// `team` at a share). A person never sets those by hand: the policies
+/// refuse them.
+pub(crate) fn text_gated_policy(key: &str) -> bool {
+    text_gated_policy_in(crystalline_core::policy_registry(), key)
+}
+
+/// [`text_gated_policy`] against `registry`, so a test can hand it a key
+/// marked `admin`; today none is.
+fn text_gated_policy_in(registry: &[crystalline_core::PolicyKey], key: &str) -> bool {
+    !matches!(
+        key,
+        crystalline_core::REFLECTION_HOME_KEY
+            | crystalline_core::EVOLVE_HOME_KEY
+            | crystalline_core::TEAM_KEY
+    ) && policy_role_in(registry, key).is_some()
+}
+
+/// Who changes `key` by `registry`, or `None` for a key it does not know.
+fn policy_role_in(
+    registry: &[crystalline_core::PolicyKey],
+    key: &str,
+) -> Option<crystalline_core::PolicyRole> {
+    registry
+        .iter()
+        .find(|spec| spec.key == key)
+        .map(|spec| spec.changed_by)
+}
+
+/// What a write call names, for [`Engine::writes_manifest_as_manager`]:
+/// whether it is the domain's own MANIFEST is answered from this. A move has
+/// no target here: it never passes that rule.
+#[derive(Debug, Clone, Copy)]
+pub enum ManifestTarget<'a> {
+    /// An existing engram, by identifier: an edit, a save or a delete.
+    Engram(&'a str),
+    /// A capture's destination.
+    Capture {
+        /// The folder the capture is filed under.
+        folder: Option<&'a str>,
+        /// The title its file name and permalink are made from.
+        title: &'a str,
+        /// Whether it replaces what answers to its permalink.
+        overwrite: bool,
+    },
+}
+
+/// The permalink a MANIFEST answers to.
+const MANIFEST_PERMALINK: &str = "manifest";
+
+/// The sentence a policy key only an instance admin changes
+/// ([`crystalline_core::PolicyRole::Admin`]) refuses everybody else with.
+/// One spelling for the engine, REST and MCP.
+pub fn admin_policy_sentence(key: &str) -> String {
+    format!("only an instance admin may change `{key}`")
+}
+
+/// Whether `scope` holds the instance admin role: the machine owner, or an
+/// account its surface resolved as an admin. The open tier never does, as
+/// MCP `configure` and the JSON API read it.
+pub(crate) fn is_instance_admin(scope: &crate::scope::Scope) -> bool {
+    matches!(
+        scope,
+        crate::scope::Scope::Unrestricted | crate::scope::Scope::User { admin: true, .. }
+    )
+}
+
+/// [`Engine::policy_key_refusal`] against `registry`.
+fn policy_key_refusal_in(
+    registry: &[crystalline_core::PolicyKey],
+    domain: &str,
+    key: &str,
+) -> EngineError {
+    EngineError::Forbidden(match policy_role_in(registry, key) {
+        Some(crystalline_core::PolicyRole::Admin) => admin_policy_sentence(key),
+        _ => format!(
+            "only a manager of '{domain}', its owner or an instance admin may change `{key}`"
+        ),
+    })
+}
+
+/// [`admin_key_refusal_in`] against the registry.
+pub(crate) fn admin_key_refusal(key: &str, scope: &crate::scope::Scope) -> Option<EngineError> {
+    admin_key_refusal_in(crystalline_core::policy_registry(), key, scope)
+}
+
+/// The refusal `scope` earns for `key` before any domain right is asked,
+/// when `registry` marks the key [`crystalline_core::PolicyRole::Admin`] and
+/// `scope` is no instance admin. `None` for every other key and caller.
+fn admin_key_refusal_in(
+    registry: &[crystalline_core::PolicyKey],
+    key: &str,
+    scope: &crate::scope::Scope,
+) -> Option<EngineError> {
+    (policy_role_in(registry, key) == Some(crystalline_core::PolicyRole::Admin)
+        && !is_instance_admin(scope))
+    .then(|| EngineError::Forbidden(admin_policy_sentence(key)))
+}
+
+#[cfg(test)]
+mod policy_gate_tests {
+    use super::*;
+    use crate::scope::Scope;
+    use crystalline_core::{PolicyKey, PolicyRole};
+
+    /// A registry with one key a manager changes and one only an instance
+    /// admin changes, as the real one will have once a key is `admin`.
+    fn stand_in() -> [PolicyKey; 2] {
+        [
+            PolicyKey {
+                key: "guarded",
+                kind: crystalline_core::PolicyKind::Choice,
+                values: &["on", "off"],
+                default: "off",
+                meaning: "A stand-in key only an admin changes.",
+                changed_by: PolicyRole::Admin,
+            },
+            PolicyKey {
+                key: "sharing",
+                kind: crystalline_core::PolicyKind::Choice,
+                values: &["proposal", "direct"],
+                default: "proposal",
+                meaning: "A stand-in manager key.",
+                changed_by: PolicyRole::Manager,
+            },
+        ]
+    }
+
+    fn user(admin: bool) -> Scope {
+        Scope::User {
+            account: "ada".into(),
+            admin,
+        }
+    }
+
+    /// A text write of the MANIFEST gates an admin key as it gates a
+    /// manager's key; the keys the engine fills in and unknown keys stay
+    /// out.
+    #[test]
+    fn a_text_write_gates_an_admin_key_too() {
+        let registry = stand_in();
+        assert!(text_gated_policy_in(&registry, "sharing"));
+        assert!(text_gated_policy_in(&registry, "guarded"));
+        assert!(!text_gated_policy_in(&registry, "nonsense"));
+        assert!(!text_gated_policy(crystalline_core::TEAM_KEY));
+        assert!(!text_gated_policy(crystalline_core::REFLECTION_HOME_KEY));
+        assert!(!text_gated_policy(crystalline_core::EVOLVE_HOME_KEY));
+    }
+
+    /// An admin key needs an instance admin whatever the domain right: a
+    /// manager who is not one, the open tier and an agent are refused with
+    /// the admin sentence; the machine owner and an admin account pass to
+    /// the domain gate. A manager's key is never this gate's.
+    #[test]
+    fn an_admin_key_needs_an_instance_admin() {
+        let registry = stand_in();
+        let sentence = |scope: &Scope| {
+            admin_key_refusal_in(&registry, "guarded", scope).map(|e| match e {
+                EngineError::Forbidden(text) => text,
+                other => panic!("not a refusal: {other:?}"),
+            })
+        };
+        let wanted = Some("only an instance admin may change `guarded`".to_string());
+        assert_eq!(sentence(&user(false)), wanted);
+        assert_eq!(sentence(&Scope::Anonymous), wanted);
+        assert_eq!(
+            sentence(&Scope::OpenTierIdentity {
+                account: "ada".into()
+            }),
+            wanted
+        );
+        assert_eq!(sentence(&user(true)), None);
+        assert_eq!(sentence(&Scope::Unrestricted), None);
+        assert!(admin_key_refusal_in(&registry, "sharing", &user(false)).is_none());
+        assert!(admin_key_refusal_in(&registry, "nonsense", &user(false)).is_none());
+    }
+
+    /// The refusal names the rule the key has: the manager rule for a
+    /// manager's key, the admin rule for an admin key.
+    #[test]
+    fn the_refusal_names_the_rule_of_the_key() {
+        let registry = stand_in();
+        let text = |key: &str| policy_key_refusal_in(&registry, "lab", key).to_string();
+        assert_eq!(
+            text("sharing"),
+            "only a manager of 'lab', its owner or an instance admin may change `sharing`"
+        );
+        assert_eq!(
+            text("guarded"),
+            "only an instance admin may change `guarded`"
+        );
+    }
+}
+
 /// Whether `rel` is the MANIFEST's path exactly, the file routing reads on a
 /// case-sensitive file system.
 pub(crate) fn is_manifest_path(rel: &str) -> bool {
     rel == "MANIFEST.md"
+}
+
+/// Refuse `text` as a MANIFEST when it is a skill engram, for every caller.
+/// A skill owns the files under its folder in `assets/skills/`, and renaming
+/// or deleting it moves or deletes them, so a MANIFEST that was one would
+/// reach past itself; and a MANIFEST must say `type: manifest` (M002).
+pub(crate) fn refuse_skill_manifest_text(text: &str) -> Result<()> {
+    if is_skill_text(text) {
+        return Err(EngineError::Invalid(MANIFEST_NO_SKILL.to_string()));
+    }
+    Ok(())
+}
+
+/// What [`refuse_skill_manifest_text`] answers.
+pub(crate) const MANIFEST_NO_SKILL: &str = "a MANIFEST cannot be a skill engram: keep `type: \
+                                            manifest` and write the skill as an engram of its own";
+
+/// Refuse a write that resolved the MANIFEST of `domain` by its permalink
+/// `manifest` when that permalink names the engram at `rel`, which is not
+/// the MANIFEST: an editor gave the permalink away. Every write that finds
+/// the MANIFEST this way (the policies, the whole-MANIFEST save, a domain
+/// rename, the name write-back, the team marker) writes the MANIFEST and
+/// nothing else, whoever asks.
+pub(crate) fn refuse_unless_manifest_row(domain: &str, rel: &str) -> Result<()> {
+    if is_manifest_path(rel) {
+        return Ok(());
+    }
+    Err(EngineError::Conflict(format!(
+        "the permalink 'manifest' in '{domain}' names another engram than its MANIFEST; give \
+         the MANIFEST its permalink back first"
+    )))
 }
 
 /// Why an import leaves out a file under `reflections/` where a Reflection
@@ -15894,6 +16289,53 @@ mod hidden_copy_tests {
         assert!(
             matches!(refused, EngineError::UnknownDomain { .. }),
             "{refused}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod manifest_skill_tests {
+    use super::*;
+    use crystalline_index::TursoStore;
+
+    /// A co-editing room's save into a draft of the MANIFEST refuses a skill
+    /// text, as every other writer of MANIFEST text does.
+    #[tokio::test]
+    async fn a_room_draft_save_never_makes_the_manifest_a_skill() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("notes");
+        std::fs::create_dir_all(&root).unwrap();
+        let manifest = "---\ntype: manifest\ntitle: notes\npermalink: manifest\ntags:\n  - \
+                        manifest\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# notes\n\n\
+                        ## When to Use\n\n- Route here for notes questions\n";
+        std::fs::write(root.join("MANIFEST.md"), manifest).unwrap();
+        let mut config = GlobalConfig::default();
+        config
+            .domains
+            .insert("notes".to_string(), DomainEntry::file(root.clone()));
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+            .with_state_dir(tmp.path().join("state"));
+        engine.sync(Some("notes")).await.unwrap();
+        let view = DomainView::for_actor(&engine, "notes", &HashSet::new(), "ada").unwrap();
+        let p: crate::params::SaveParams = serde_json::from_value(json!({
+            "domain": "notes",
+            "identifier": "manifest",
+            "content": manifest.replace(
+                "type: manifest",
+                "type: skill\nname: notes-checks\ndescription: Runs the notes checks.",
+            ),
+            "expected_checksum": sha256_hex(manifest.as_bytes()),
+        }))
+        .unwrap();
+        let refused = engine
+            .save_engram_in_overlay(&view, &p, "MANIFEST.md")
+            .await
+            .unwrap_err();
+        assert_eq!(refused.to_string(), MANIFEST_NO_SKILL);
+        assert_eq!(
+            std::fs::read_to_string(root.join("MANIFEST.md")).unwrap(),
+            manifest
         );
     }
 }

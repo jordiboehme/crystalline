@@ -3926,3 +3926,69 @@ both_backends!(
     the_last_sync_kept_in_memory_follows_a_rename_and_a_removal,
     the_last_sync_kept_in_memory_follows_a_rename_and_a_removal_body
 );
+
+/// Adds `bob`, an editor member of `eng`, and `cid`, a manager of `eng` who
+/// is only an instance viewer, to the machine's accounts.
+async fn with_editor_and_manager(m: &Machine) -> (Scope, Scope) {
+    let auth = AuthStore::open(&m.state().join("web-auth.db"))
+        .await
+        .unwrap();
+    for (name, role, level) in [
+        ("bob", Role::Editor, MemberLevel::Editor),
+        ("cid", Role::Viewer, MemberLevel::Manager),
+    ] {
+        auth.add_user(name, name, None, role, "pw12345678")
+            .await
+            .unwrap();
+        auth.upsert_domain_member("eng", name, level, None, "ada")
+            .await
+            .unwrap();
+    }
+    drop(auth);
+    let user = |account: &str| Scope::User {
+        account: account.to_string(),
+        admin: false,
+    };
+    (user("bob"), user("cid"))
+}
+
+/// A manager renames the domain they manage, an instance viewer included;
+/// an editor member is refused with the rename sentence.
+async fn a_manager_renames_and_an_editor_member_does_not_body(store: Arc<Mutex<dyn Store>>) {
+    let m = machine(store).await;
+    let (bob, cid) = with_editor_and_manager(&m).await;
+    let engine = m.engine(true).await;
+    let err = engine
+        .rename_domain("eng", "platform", false, &bob)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "renaming domain 'eng' is for a manager of it, its owner or an instance admin"
+    );
+    engine
+        .rename_domain("eng", "platform", false, &cid)
+        .await
+        .unwrap();
+    let config = std::fs::read_to_string(m.config_path()).unwrap();
+    assert!(config.contains("platform:"), "{config}");
+}
+both_backends!(
+    a_manager_renames_and_an_editor_member_does_not,
+    a_manager_renames_and_an_editor_member_does_not_body
+);
+
+/// A manager answers the rename question a MANIFEST opened, as the owner
+/// does; an editor member may not.
+async fn a_manager_answers_the_rename_question_body(store: Arc<Mutex<dyn Store>>) {
+    let m = question_machine(store).await;
+    let (bob, cid) = with_editor_and_manager(&m).await;
+    let engine = m.engine(true).await;
+    let err = engine.keep_manifest_rename("eng", &bob).await.unwrap_err();
+    assert!(matches!(err, EngineError::Forbidden(_)), "{err}");
+    engine.keep_manifest_rename("eng", &cid).await.unwrap();
+}
+both_backends!(
+    a_manager_answers_the_rename_question,
+    a_manager_answers_the_rename_question_body
+);

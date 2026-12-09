@@ -21,6 +21,7 @@ import type { Answer } from "../test/harness";
 import {
   STARTER_DOCUMENT,
   answersFor,
+  defaultPolicyRows,
   domainsResponse,
   manifestSectionsResponse,
   meResponse,
@@ -157,6 +158,81 @@ beforeEach(() => {
 });
 
 describe("the MANIFEST editor", () => {
+  it("opens for a manager who is an instance viewer, and is not found for an editor member", async () => {
+    const members = (level: string) => () => ({
+      owner: "grace",
+      visibility: "private",
+      members: [
+        {
+          principal: "ada",
+          level,
+          reflection: "default",
+          added_by: "grace",
+          added_at: "2026-09-01T00:00:00Z",
+        },
+      ],
+    });
+    serveEditor({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "viewer" }) }),
+      "/domains/eng/members": members("manager"),
+    });
+    const first = renderApp("/d/eng/manifest/edit");
+    expect(await screen.findByLabelText("MANIFEST source")).toBeVisible();
+    first.unmount();
+
+    serveEditor({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "editor" }) }),
+      "/domains/eng/members": members("editor"),
+    });
+    renderApp("/d/eng/manifest/edit");
+    expect(
+      await screen.findByText("nothing is filed at this address"),
+    ).toBeVisible();
+    expect(screen.queryByLabelText("MANIFEST source")).toBeNull();
+  });
+
+  it("is not found on a locked domain, and on a read-only instance, even for a manager", async () => {
+    const lockedPolicies = defaultPolicyRows().map((row) =>
+      row.key === "read_only"
+        ? { ...row, declared: "on", effective: "on" }
+        : row,
+    );
+    serveEditor({
+      "/domains/eng/manifest": () =>
+        manifestResponse({
+          sections: manifestSectionsResponse({ policies: lockedPolicies }),
+        }),
+    });
+    const first = renderApp("/d/eng/manifest/edit");
+    expect(
+      await screen.findByText("nothing is filed at this address"),
+    ).toBeVisible();
+    first.unmount();
+
+    serveEditor({
+      "/auth/me": () =>
+        meResponse({ user: userFixture({ role: "admin" }), read_only: true }),
+    });
+    renderApp("/d/eng/manifest/edit");
+    expect(
+      await screen.findByText("nothing is filed at this address"),
+    ).toBeVisible();
+  });
+
+  it("says so when the members read fails, instead of claiming nothing is there", async () => {
+    serveEditor({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "editor" }) }),
+      "/domains/eng/members": () => {
+        throw new ApiProblem(500, "boom", "The members could not be read.");
+      },
+    });
+    renderApp("/d/eng/manifest/edit");
+    expect(
+      await screen.findByText("The members could not be read."),
+    ).toBeVisible();
+    expect(screen.queryByText("nothing is filed at this address")).toBeNull();
+  });
+
   it("keeps the findings under the buffer at full width", async () => {
     // The one thing this screen's column held, and it is never what goes: the
     // notice above the buffer names the findings, and jumping to the line a
@@ -192,6 +268,32 @@ describe("the MANIFEST editor", () => {
     });
     expect(firstIfMatch()).toBe('"m1"');
     expect(await screen.findByText("Saved")).toBeInTheDocument();
+  });
+
+  it("says when a save became the caller's draft in a domain that reviews changes", async () => {
+    const put = vi.fn(() => manifestResponse({ checksum: "m2", draft: true }));
+    serveEditor(savingManifest(put));
+    renderApp("/d/eng/manifest/edit");
+    await screen.findByLabelText("MANIFEST source");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(put).toHaveBeenCalled();
+    });
+    expect(
+      await screen.findByText(
+        "Saved to your draft. The domain's MANIFEST changes when the draft is shared and lands.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing of a draft when the save landed in the domain", async () => {
+    const put = vi.fn(() => manifestResponse({ checksum: "m2" }));
+    serveEditor(savingManifest(put));
+    renderApp("/d/eng/manifest/edit");
+    await screen.findByLabelText("MANIFEST source");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(screen.queryByText(/Saved to your draft/)).toBeNull();
   });
 
   it("appends the seeded section and leaves it unsaved", async () => {

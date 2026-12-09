@@ -14,6 +14,7 @@ pub mod harness_cli;
 #[doc(hidden)]
 pub mod index_files;
 pub mod maintenance;
+pub mod manager_write;
 pub mod nudge;
 #[doc(hidden)]
 pub mod origin;

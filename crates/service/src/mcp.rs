@@ -1117,8 +1117,8 @@ use crate::collab::session::AgentPeer;
 use crate::domain_view::DomainView;
 use crate::engine::{
     ACTOR_MAX_CHARS, AGENT_DECIDES_NOTHING, ConfigureAction, Engine, EngineError, LiveWriteTarget,
-    OVERLAY_NEEDS_IDENTITY, ProvisionAction, ReflectionSearch, SEARCH_DEFAULT_LIMIT, ShareActor,
-    WriteBlock, sanitize_actor,
+    ManifestTarget, OVERLAY_NEEDS_IDENTITY, ProvisionAction, ReflectionSearch,
+    SEARCH_DEFAULT_LIMIT, ShareActor, WriteBlock, sanitize_actor,
 };
 /// The two facts the `crystalline mcp` process resolved about its harness,
 /// re-exported here because [`McpServer::with_harness_gate`] takes one.
@@ -1132,6 +1132,7 @@ use crate::params::*;
 use crate::scope::Scope;
 use crate::similar::SimilarProbe;
 use crate::subscribers::{SkillAudience, SkillReader};
+use crystalline_engine::manager_write;
 
 /// reflect's arguments as the MCP tool takes them: [`ReflectParams`], with a
 /// key it does not take refused instead of ignored. An agent that sent
@@ -2318,6 +2319,38 @@ impl McpServer {
         }
     }
 
+    /// [`McpServer::refuse_unwritable`] for a write of `target`: the MANIFEST
+    /// is also its manager's. A caller the instance role refuses still edits,
+    /// captures over or deletes `domain`'s own MANIFEST when they may save it
+    /// whole ([`Engine::writes_manifest_as_manager`]: a manager of the domain,
+    /// its owner or an instance admin, read uncapped), as the JSON API lets
+    /// them. A move never comes here. The write list still refuses: that rule
+    /// asks it too, so the first refusal stands. Every other engram keeps the
+    /// capped gate, and the engine still asks the policy keys, the admin keys
+    /// and the reset rule.
+    ///
+    /// [`WriteGate::Manager`] means the fallback let the call through: the
+    /// caller runs the verb inside `manager_write::admitted`, so the verb
+    /// holds it to what it resolves itself.
+    async fn refuse_unwritable_at(
+        &self,
+        domain: &str,
+        target: ManifestTarget<'_>,
+        scope: &Scope,
+    ) -> Result<WriteGate, ErrorData> {
+        let Some(refusal) = self.refuse_unwritable(domain, scope).await? else {
+            return Ok(WriteGate::Writer);
+        };
+        if self
+            .engine
+            .writes_manifest_as_manager(domain, target, scope)
+            .await
+        {
+            return Ok(WriteGate::Manager);
+        }
+        Ok(WriteGate::Refused(refusal))
+    }
+
     /// Who a reflection tool call is: an agent under this connection's scope,
     /// named the way a write's actor is, and the open tier (`auth.mcp` off,
     /// no account) curating what it can see, as `refuse_unwritable` lets it
@@ -2756,9 +2789,27 @@ impl McpServer {
             .map(sanitize_actor)
             .filter(|m| !m.is_empty());
         let scope = &caller.scope;
-        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
-            return Ok(Verdict::Refused(refusal));
-        }
+        // A capture onto the MANIFEST (a virtual domain's: a file domain
+        // refuses it in the engine) is its manager's too; an upload never is.
+        let gate = match p.path {
+            Some(_) => match self.refuse_unwritable(&p.domain, scope).await? {
+                Some(refusal) => WriteGate::Refused(refusal),
+                None => WriteGate::Writer,
+            },
+            None => {
+                let target = ManifestTarget::Capture {
+                    folder: p.folder.as_deref(),
+                    title: &p.title,
+                    overwrite: p.overwrite,
+                };
+                self.refuse_unwritable_at(&p.domain, target, scope).await?
+            }
+        };
+        let admitted = match gate {
+            WriteGate::Refused(refusal) => return Ok(Verdict::Refused(refusal)),
+            WriteGate::Writer => false,
+            WriteGate::Manager => true,
+        };
         // **With `path` this is an upload, a person's upload.** The editor
         // gate above is REST's `require_domain_write`; the engine runs the
         // REST route's own write (`Engine::attachment_write_joined`), so the
@@ -2836,10 +2887,17 @@ impl McpServer {
 
         // A permalink collision is the engine's own error, which names the
         // argument that would replace the engram; the agent decides.
-        let receipt = match self
-            .engine
-            .write_engram_present(&p, actor.as_deref(), scope, join.as_ref(), peer.as_ref())
-            .await
+        let receipt = match manager_write::admitted(
+            admitted,
+            self.engine.write_engram_present(
+                &p,
+                actor.as_deref(),
+                scope,
+                join.as_ref(),
+                peer.as_ref(),
+            ),
+        )
+        .await
         {
             Ok(receipt) => receipt,
             Err(e) => return overlay_refusal(e).map(Verdict::Refused),
@@ -3015,9 +3073,14 @@ impl McpServer {
                 return Ok(Verdict::Refused(mcp_unlock_refusal(&p.domain)));
             }
         }
-        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
-            return Ok(Verdict::Refused(refusal));
-        }
+        let admitted = match self
+            .refuse_unwritable_at(&p.domain, ManifestTarget::Engram(&p.identifier), scope)
+            .await?
+        {
+            WriteGate::Refused(refusal) => return Ok(Verdict::Refused(refusal)),
+            WriteGate::Writer => false,
+            WriteGate::Manager => true,
+        };
         // Which draft this edit is inside, if any: the link presented on this
         // call, or - for a session already inside one - the join whose draft
         // the identifier names. An edit of anything else in that domain is the
@@ -3032,16 +3095,17 @@ impl McpServer {
                     .await
             }
         };
-        let receipt = match self
-            .engine
-            .edit_engram_present(
+        let receipt = match manager_write::admitted(
+            admitted,
+            self.engine.edit_engram_present(
                 &p,
                 caller.actor().as_deref(),
                 scope,
                 join.as_ref(),
                 caller.peer().as_ref(),
-            )
-            .await
+            ),
+        )
+        .await
         {
             Ok(receipt) => receipt,
             Err(e) => return overlay_refusal(e).map(Verdict::Refused),
@@ -3077,6 +3141,9 @@ impl McpServer {
         // normalizes what the verb does not is gating a different string from
         // the one that gets written to, which is the same disagreement between
         // the gate and the engine that this gate exists to end.
+        //
+        // A move of the MANIFEST, or onto it, is never a manager's write
+        // over the capped gate (`Engine::writes_manifest_as_manager`).
         let destination = p.destination_domain.as_deref().unwrap_or(&p.domain);
         for end in [p.domain.as_str(), destination] {
             if let Some(refusal) = self.refuse_unwritable(end, scope).await? {
@@ -3134,13 +3201,20 @@ impl McpServer {
     async fn delete_core(&self, p: DeleteParams, caller: &Caller) -> Result<Verdict, ErrorData> {
         let p = self.localized_in(p, &caller.scope).await?;
         let scope = &caller.scope;
-        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
-            return Ok(Verdict::Refused(refusal));
-        }
-        let receipt = match self
-            .engine
-            .delete_engram_as(&p, caller.actor().as_deref(), scope)
-            .await
+        let admitted = match self
+            .refuse_unwritable_at(&p.domain, ManifestTarget::Engram(&p.identifier), scope)
+            .await?
+        {
+            WriteGate::Refused(refusal) => return Ok(Verdict::Refused(refusal)),
+            WriteGate::Writer => false,
+            WriteGate::Manager => true,
+        };
+        let receipt = match manager_write::admitted(
+            admitted,
+            self.engine
+                .delete_engram_as(&p, caller.actor().as_deref(), scope),
+        )
+        .await
         {
             Ok(receipt) => receipt,
             Err(e) => return overlay_refusal(e).map(Verdict::Refused),
@@ -3942,7 +4016,7 @@ impl McpServer {
     #[tool(
         name = "list_domains",
         title = "List domains",
-        description = "List the registered domains with their engram counts to see what the agent has been taught. If no CRYSTALLINE KNOWLEDGE ROUTING block reached you this session, call this at session start with include_routing=true: it returns each domain's When to Use routing bullets plus the behavior rules for this server's tools; follow them and route searches through those domains before answering from memory. The same call re-fetches the index mid-session. Every domain in the answer says whether it is private - visible only to its owner, the accounts invited into it and instance admins - so which domains are private is answered from this one call rather than domain by domain. A domain row carries read_only: true when you cannot write in that domain: it is locked by its owner, your role only reads, or it is not on your account's write list. For a caller who is not signed in, a domain that reviews changes before they land is marked too. Do not plan writes there; write where no row says so. This is a domain row's read_only, not the instance-wide read_only some answers carry.",
+        description = "List the registered domains with their engram counts to see what the agent has been taught. If no CRYSTALLINE KNOWLEDGE ROUTING block reached you this session, call this at session start with include_routing=true: it returns each domain's When to Use routing bullets plus the behavior rules for this server's tools; follow them and route searches through those domains before answering from memory. The same call re-fetches the index mid-session. Every domain in the answer says whether it is private - visible only to its owner, the accounts invited into it and instance admins - so which domains are private is answered from this one call rather than domain by domain. A domain row carries read_only: true when you cannot write in that domain: it is locked by a manager of it, its owner or an instance admin, your role only reads, or it is not on your account's write list. For a caller who is not signed in, a domain that reviews changes before they land is marked too. Do not plan writes there; write where no row says so. This is a domain row's read_only, not the instance-wide read_only some answers carry.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_domains(
@@ -5728,9 +5802,9 @@ impl McpServer {
         let answer = if p.set.is_empty() && p.unset.is_empty() {
             self.engine.domain_settings(&domain, &scope).await
         } else {
-            // A key only an instance admin may change is this layer's check,
-            // as it is REST's: the engine checks the owner rule only. A hidden
-            // domain is the not-found first.
+            // A key only an instance admin may change is asked here first,
+            // as REST asks it, and the engine asks it again. A hidden domain
+            // is the not-found first.
             if let Err(e) = self.engine.require_domain(&domain, &scope).await {
                 return Err(to_error(e));
             }
@@ -7466,7 +7540,17 @@ fn admin_policy_refusal<'a>(
                 spec.key == key.as_str() && spec.changed_by == crystalline_core::PolicyRole::Admin
             })
         })
-        .map(|key| format!("only an instance admin may change `{key}`"))
+        .map(|key| crystalline_engine::engine::admin_policy_sentence(key))
+}
+
+/// What [`McpServer::refuse_unwritable_at`] answered.
+enum WriteGate {
+    /// Refused, with the sentence to hand back.
+    Refused(String),
+    /// The caller writes the domain.
+    Writer,
+    /// The caller passes only as the domain's manager writing its MANIFEST.
+    Manager,
 }
 
 /// What an authenticated non-admin agent is told when it tries to change what
@@ -7902,7 +7986,7 @@ fn refuse(message: impl Into<String>) -> Result<CallToolResult, ErrorData> {
 /// same scope.
 fn mcp_unlock_refusal(domain: &str) -> String {
     format!(
-        "'{domain}' is read-only. Only a person switches it off, in the domain policies; ask the owner."
+        "'{domain}' is read-only. Only a person switches it off, in the domain policies; ask its owner or a manager."
     )
 }
 
@@ -8467,8 +8551,8 @@ mod tests {
                 kind: crystalline_core::PolicyKind::Choice,
                 values: &["proposal", "direct"],
                 default: "proposal",
-                meaning: "A stand-in owner key.",
-                changed_by: crystalline_core::PolicyRole::Owner,
+                meaning: "A stand-in manager key.",
+                changed_by: crystalline_core::PolicyRole::Manager,
             },
         ];
         let keys = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();

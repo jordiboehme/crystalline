@@ -8,7 +8,7 @@ use predicates::prelude::PredicateBooleanExt;
 use predicates::str::contains;
 
 const SENTENCE: &str =
-    "'eng' is read-only; its owner switches read_only off in the domain policies";
+    "'eng' is read-only; its owner or a manager switches read_only off in the domain policies";
 
 const ALPHA: &str = "---\ntype: engram\ntitle: Alpha\npermalink: alpha\ntags:\n  - eng\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# Alpha\n\nBody.\n\n## Part\n\nA part to split off.\n";
 

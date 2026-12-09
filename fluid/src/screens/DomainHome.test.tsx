@@ -565,6 +565,103 @@ describe("the domain screen", () => {
     ).toHaveAttribute("href", "/d/eng/manifest/edit");
   });
 
+  it("offers Edit MANIFEST and Rename domain to a manager who is an instance viewer", async () => {
+    serve(
+      {
+        "/domains/eng/members": () => ({
+          owner: "grace",
+          visibility: "private",
+          members: [
+            {
+              principal: "ada",
+              level: "manager",
+              reflection: "default",
+              added_by: "grace",
+              added_at: "2026-09-01T00:00:00Z",
+            },
+          ],
+        }),
+      },
+      "editor",
+      () => meResponse({ user: userFixture({ role: "viewer" }) }),
+    );
+
+    renderApp("/d/eng");
+
+    const body = await screenBody();
+    expect(
+      await within(body).findByRole("link", { name: "Edit MANIFEST" }),
+    ).toHaveAttribute("href", "/d/eng/manifest/edit");
+    const menu = await openActions();
+    expect(
+      within(menu).getByRole("menuitem", { name: "Rename domain" }),
+    ).toBeVisible();
+  });
+
+  it("offers an instance editor who manages the domain the same doors, the palette row included", async () => {
+    serve({
+      "/domains/eng/members": () => ({
+        owner: "grace",
+        visibility: "private",
+        members: [
+          {
+            principal: "ada",
+            level: "manager",
+            reflection: "default",
+            added_by: "grace",
+            added_at: "2026-09-01T00:00:00Z",
+          },
+        ],
+      }),
+      // The listing marks the domain read-only for this account, as it does
+      // for an account off the domain's write list.
+      "/domains": () =>
+        listingOf(domainRow({ read_only: true, may_share: true })),
+    });
+    const user = userEvent.setup();
+
+    renderApp("/d/eng");
+
+    const body = await screenBody();
+    expect(
+      await within(body).findByRole("link", { name: "Edit MANIFEST" }),
+    ).toBeVisible();
+    await user.keyboard("{Meta>}k{/Meta}");
+    expect(
+      await screen.findByRole("option", { name: /edit manifest/i }),
+    ).toBeVisible();
+  });
+
+  it("offers neither to an editor member of the domain", async () => {
+    serve({
+      "/domains/eng/members": () => ({
+        owner: "grace",
+        visibility: "private",
+        members: [
+          {
+            principal: "ada",
+            level: "editor",
+            reflection: "default",
+            added_by: "grace",
+            added_at: "2026-09-01T00:00:00Z",
+          },
+        ],
+      }),
+    });
+
+    renderApp("/d/eng");
+
+    const body = await screenBody();
+    await within(body).findByText("What this domain is for, in one paragraph.");
+    expect(
+      within(body).queryByRole("link", { name: "Edit MANIFEST" }),
+    ).toBeNull();
+    const menu = await openActions();
+    expect(
+      within(menu).queryByRole("menuitem", { name: "Rename domain" }),
+    ).toBeNull();
+  });
+
   it("offers no Edit MANIFEST below admin", async () => {
     serve();
 
@@ -1421,7 +1518,7 @@ describe("the domain screen", () => {
         ],
         merged: [],
         settle_note:
-          "This domain is read-only. Until its owner turns read-only off, you can only take the team's text for these drafts.",
+          "This domain is read-only. Until its owner or a manager turns read-only off, you can only take the team's text for these drafts.",
       }),
     });
 
@@ -1429,7 +1526,7 @@ describe("the domain screen", () => {
 
     const notice = await screen.findByRole("region", { name: "Your drafts" });
     expect(notice).toHaveTextContent(
-      "This domain is read-only. Until its owner turns read-only off, you can only take the team's text for these drafts.",
+      "This domain is read-only. Until its owner or a manager turns read-only off, you can only take the team's text for these drafts.",
     );
   });
 

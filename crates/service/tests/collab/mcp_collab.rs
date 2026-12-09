@@ -3066,8 +3066,7 @@ async fn resolve_conflict_merged_without_content_is_a_clean_invalid_params_error
 // --- a locally switched-on lock on a team domain ------------------------------
 
 /// The MCP switch-off refusal for `brand` (spec A-1).
-const BRAND_NOT_OVER_MCP: &str =
-    "'brand' is read-only. Only a person switches it off, in the domain policies; ask the owner.";
+const BRAND_NOT_OVER_MCP: &str = "'brand' is read-only. Only a person switches it off, in the domain policies; ask its owner or a manager.";
 
 /// A team domain whose MANIFEST this machine switched `read_only: on`
 /// locally (a local change the share never sends), beside one more local

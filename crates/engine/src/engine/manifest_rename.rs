@@ -26,8 +26,8 @@ impl Engine {
     /// start, and the question is answered "finished" before the journal
     /// goes.
     ///
-    /// Gated as a rename: an instance admin, or the owner of a private
-    /// domain. Refused on a read-only instance, for a domain with no open
+    /// Gated as a rename: an instance admin, or the owner or a manager of a
+    /// private domain. Refused on a read-only instance, for a domain with no open
     /// question, while the name the MANIFEST declares reaches another domain
     /// here, and for everything a rename refuses before it looks at a domain.
     ///
@@ -208,7 +208,7 @@ impl Engine {
         let hidden = self.hidden_for(scope).await?;
         let table = self.name_table_now().await;
         let local = names::localize_in(&table, domain, &hidden);
-        self.require_domain_owner_refusing(&local, scope, Engine::rename_refusal(&local))
+        self.require_domain_manager_refusing(&local, scope, Engine::rename_refusal(&local))
             .await?;
         let question = self.rename_question(&local).ok_or_else(|| {
             EngineError::Conflict(format!(
@@ -222,7 +222,7 @@ impl Engine {
     /// [`Engine::rename_domain`] and the two answers to a rename question
     /// pass.
     pub(super) async fn may_rename(&self, domain: &str, scope: &crate::scope::Scope) -> bool {
-        self.require_domain_owner_refusing(domain, scope, Engine::rename_refusal(domain))
+        self.require_domain_manager_refusing(domain, scope, Engine::rename_refusal(domain))
             .await
             .is_ok()
     }

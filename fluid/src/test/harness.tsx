@@ -136,7 +136,7 @@ export function policyRow(
     values,
     default: dflt,
     meaning,
-    changed_by: "owner",
+    changed_by: "manager",
   };
 }
 

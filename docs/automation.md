@@ -289,7 +289,7 @@ The evolve loop can also run on an instance of its own instead of in remote mode
 
 ## Triggers
 
-A trigger is off by default. Two MANIFEST keys turn it on per domain: `reflect_trigger` and `evolve_trigger`, each `off` or `webhook`. The domain owner changes them, in the MANIFEST or in the domain policies card in Fluid.
+A trigger is off by default. Two MANIFEST keys turn it on per domain: `reflect_trigger` and `evolve_trigger`, each `off` or `webhook`. A domain manager, its owner or an instance admin changes them, in the MANIFEST or in the domain policies card in Fluid.
 
 Where the webhook goes is the instance's choice, never the MANIFEST's, since a MANIFEST travels with a shared domain. There is one URL for both loops and every domain; the body says which loop and which domain:
 

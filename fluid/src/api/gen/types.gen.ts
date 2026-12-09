@@ -2646,7 +2646,8 @@ export type PatchBody = {
  */
 export type PolicyView = {
     /**
-     * Who may change it: `owner` (the domain's owner or an instance admin) or `admin`.
+     * Who may change it: `manager` (a manager of the domain, its owner or
+     * an instance admin) or `admin` (an instance admin).
      */
     changed_by: string;
     /**
@@ -6684,7 +6685,7 @@ export type SetDomainPoliciesErrors = {
      */
     401: ProblemDetail;
     /**
-     * This instance is read-only (answered ahead of validation), the caller may write the domain but is neither its owner nor an admin, the key needs an admin, or the request did not echo its CSRF token.
+     * This instance is read-only (answered ahead of validation), the caller is not a manager of the domain, its owner or an instance admin, is off their write list, the key needs an admin, or the request did not echo its CSRF token.
      */
     403: ProblemDetail;
     /**
@@ -6740,7 +6741,7 @@ export type SaveDomainManifestErrors = {
      */
     401: ProblemDetail;
     /**
-     * The caller is not an admin, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account. A read-only instance answers this ahead of the precondition check, so it is never 428.
+     * The caller is not a manager of the domain, its owner or an instance admin, is off their write list, changes a policy key only an admin changes, did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account. All of these are answered ahead of the precondition check, so they are never 428.
      */
     403: ProblemDetail;
     /**
@@ -8277,7 +8278,7 @@ export type RenameDomainErrors = {
      */
     401: ProblemDetail;
     /**
-     * The caller may not write the domain, may write it but is neither its owner nor an instance admin, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
+     * The caller is not a manager of the domain, its owner or an instance admin, is off their write list, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
      */
     403: ProblemDetail;
     /**
