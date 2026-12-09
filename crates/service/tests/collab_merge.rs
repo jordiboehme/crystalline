@@ -561,7 +561,39 @@ async fn accepting_an_external_delete_closes_the_session() {
 const LOCKED_ENG: &str =
     "'eng' is read-only; its owner switches read_only off in the domain policies";
 const ROOM_SWITCH_ON: &str =
-    "a co-editing room does not switch read_only on; the owner switches it in the domain policies";
+    "only a manager of 'eng', its owner or an instance admin may change `read_only`";
+
+/// `eng` made private to `keeper`, with `ed` an editor member and `mgr` a
+/// manager who is only an instance viewer.
+async fn with_members(engine: &Engine, root: &std::path::Path) {
+    use crystalline_service::rest::{AuthStore, MemberLevel, Role};
+    let auth = Arc::new(AuthStore::open(&root.join("web-auth.db")).await.unwrap());
+    for (name, role) in [
+        ("keeper", Role::Editor),
+        ("ed", Role::Editor),
+        ("mgr", Role::Viewer),
+    ] {
+        auth.add_user(name, name, None, role, "pw12345678")
+            .await
+            .unwrap();
+    }
+    auth.set_domain_visibility("eng", true, "keeper")
+        .await
+        .unwrap();
+    for (name, level) in [("ed", MemberLevel::Editor), ("mgr", MemberLevel::Manager)] {
+        auth.upsert_domain_member("eng", name, level, None, "keeper")
+            .await
+            .unwrap();
+    }
+    engine.set_domain_access(Arc::new(crystalline_service::DomainAccess::new(auth)));
+}
+
+fn user(account: &str) -> crystalline_service::Scope {
+    crystalline_service::Scope::User {
+        account: account.into(),
+        admin: false,
+    }
+}
 
 fn lock(dir: &std::path::Path) {
     let manifest = dir.join("MANIFEST.md");
@@ -614,16 +646,20 @@ async fn restoring_into_a_read_only_domain_is_refused_and_the_file_stays_gone() 
     );
 }
 
-/// A room saves as the machine owner and cannot name who typed a line, so it
-/// lands no switch-on at all (decision D10): the save fails with the room's
-/// sentence, the room stays open, and the MANIFEST is unchanged.
+/// A room lands a policy change only when everybody who typed since the
+/// last save may make it (decision D10): an editor's switch-on fails with
+/// the policy rule, the room stays open, and the MANIFEST is unchanged.
 #[tokio::test]
 async fn a_room_does_not_switch_read_only_on() {
     let (tmp, engine, _scratch) = engine_fixture().await;
+    with_members(&engine, tmp.path()).await;
     let manifest = tmp.path().join("eng/MANIFEST.md");
     let before = std::fs::read_to_string(&manifest).unwrap();
     let sessions = CollabSessions::new(engine.clone());
-    let mut joined = sessions.join("eng", "manifest", None).await.unwrap();
+    let mut joined = sessions
+        .join_as("eng", "manifest", None, user("ed"))
+        .await
+        .unwrap();
     let doc = sync_client(&joined).await;
     replace_all(
         &joined,
@@ -650,14 +686,18 @@ async fn a_room_does_not_switch_read_only_on() {
 
 /// The same rule on "restore mine": a MANIFEST deleted on disk reads as
 /// unlocked, so restoring a room text that says `read_only: on` is a
-/// switch-on, and the room refuses it with its own sentence.
+/// switch-on, and the room refuses it for an editor with the policy rule.
 #[tokio::test]
 async fn a_room_does_not_restore_a_switch_on() {
     let (tmp, engine, _scratch) = engine_fixture().await;
+    with_members(&engine, tmp.path()).await;
     let manifest = tmp.path().join("eng/MANIFEST.md");
     let before = std::fs::read_to_string(&manifest).unwrap();
     let sessions = CollabSessions::new(engine.clone());
-    let mut joined = sessions.join("eng", "manifest", None).await.unwrap();
+    let mut joined = sessions
+        .join_as("eng", "manifest", None, user("ed"))
+        .await
+        .unwrap();
     let doc = sync_client(&joined).await;
     append_line(&joined, &doc, "- one more line").await;
     std::fs::remove_file(&manifest).unwrap();
@@ -691,4 +731,87 @@ async fn a_room_does_not_restore_a_switch_on() {
     };
     assert_eq!(detail, ROOM_SWITCH_ON);
     assert!(!manifest.exists(), "nothing was restored");
+}
+
+/// The MANIFEST text with `reflection: on` added to its frontmatter.
+fn reflection_on(text: &str) -> String {
+    text.replacen("\n---\n", "\nreflection: on\n---\n", 1)
+}
+
+/// A policy key typed into a MANIFEST room is a manager's: an editor's
+/// change of `reflection` fails with the key's rule and nothing lands.
+#[tokio::test]
+async fn an_editor_in_a_manifest_room_does_not_change_a_policy() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    with_members(&engine, tmp.path()).await;
+    let manifest = tmp.path().join("eng/MANIFEST.md");
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let sessions = CollabSessions::new(engine.clone());
+    let mut joined = sessions
+        .join_as("eng", "manifest", None, user("ed"))
+        .await
+        .unwrap();
+    let doc = sync_client(&joined).await;
+    replace_all(&joined, &doc, &reflection_on(&before)).await;
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(Instant::now()).await;
+    let Control::SaveFailed { detail } = next_control(&mut joined.rx).await else {
+        panic!("an editor's policy change is refused");
+    };
+    assert_eq!(
+        detail,
+        "only a manager of 'eng', its owner or an instance admin may change `reflection`"
+    );
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), before);
+}
+
+/// A manager's change of `reflection` in a MANIFEST room lands, and so does
+/// an editor's routing line.
+#[tokio::test]
+async fn a_manager_in_a_manifest_room_changes_a_policy() {
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    with_members(&engine, tmp.path()).await;
+    let manifest = tmp.path().join("eng/MANIFEST.md");
+    let before = std::fs::read_to_string(&manifest).unwrap();
+    let sessions = CollabSessions::new(engine.clone());
+    let mut editor = sessions
+        .join_as("eng", "manifest", None, user("ed"))
+        .await
+        .unwrap();
+    let doc = sync_client(&editor).await;
+    append_line(&editor, &doc, "- Route here for build questions").await;
+    editor
+        .session
+        .handle_frame(editor.conn, &control::encode(&Control::Flush))
+        .await;
+    editor.session.tick_save(Instant::now()).await;
+    let Control::Saved { .. } = next_control(&mut editor.rx).await else {
+        panic!("an editor's routing line lands");
+    };
+    let routed = std::fs::read_to_string(&manifest).unwrap();
+    assert!(
+        routed.contains("- Route here for build questions"),
+        "{routed}"
+    );
+
+    let mut manager = sessions
+        .join_as("eng", "manifest", None, user("mgr"))
+        .await
+        .unwrap();
+    let doc = sync_client(&manager).await;
+    replace_all(&manager, &doc, &reflection_on(&routed)).await;
+    manager
+        .session
+        .handle_frame(manager.conn, &control::encode(&Control::Flush))
+        .await;
+    manager.session.tick_save(Instant::now()).await;
+    let Control::Saved { .. } = next_control(&mut manager.rx).await else {
+        panic!("a manager's policy change lands");
+    };
+    let after = std::fs::read_to_string(&manifest).unwrap();
+    assert!(after.contains("\nreflection: on\n"), "{after}");
+    assert_ne!(after, before);
 }

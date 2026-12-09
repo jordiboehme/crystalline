@@ -69,12 +69,6 @@ pub const SAVE_MAX_LAG_MS: u64 = 15_000;
 pub const IDLE_CHECK_MS: u64 = 10_000;
 /// How often the per-session saver wakes up to ask whether anything is due.
 const SAVER_TICK_MS: u64 = 250;
-/// What a room answers when its text would switch `read_only` on. The saver
-/// writes as the machine owner and cannot name who typed the line, so it
-/// lands no switch-on for anybody (decision D10); the policies card, which
-/// knows the caller, is the way.
-const ROOM_SWITCH_ON_REFUSAL: &str =
-    "a co-editing room does not switch read_only on; the owner switches it in the domain policies";
 /// How long an agent stands in the participant strip after its last action.
 ///
 /// An agent holds no socket, so nothing tells the room when it has finished:
@@ -1555,6 +1549,14 @@ struct SessionState {
     /// last person to leave is still named by the final save, and cleared
     /// only when a save lands, so a refused save keeps them for its retry.
     editors: std::collections::BTreeSet<String>,
+    /// Who sent an edit since the last save landed, one entry per
+    /// connection, with the scope the surface that opened it authenticated
+    /// (`None` for a connection with no recorded scope). A MANIFEST save that
+    /// changes a policy key lands only when every one of them may change it
+    /// (`CollabSession::doc_policy_refusal`): the room cannot tell whose
+    /// keystroke holds the key, so it asks of all of them. Kept past a
+    /// disconnect and cleared with `editors`.
+    edited_by: HashMap<ConnId, Option<crate::scope::Scope>>,
     /// The accounts that typed each heading of a reflection room that has
     /// no id yet, gathered from `editors` as each save lands. A heading gets
     /// its id only with the room's close, when its typists have usually
@@ -1736,6 +1738,7 @@ impl CollabSession {
                 authors: HashMap::new(),
                 viewers: HashMap::new(),
                 editors: std::collections::BTreeSet::new(),
+                edited_by: HashMap::new(),
                 new_heading_authors: std::collections::BTreeMap::new(),
                 agents: HashMap::new(),
                 guests: HashMap::new(),
@@ -1858,6 +1861,10 @@ impl CollabSession {
                     if applied.is_ok() {
                         if edited && let Some(author) = state.authors.get(&conn).cloned() {
                             state.editors.insert(author);
+                        }
+                        if edited {
+                            let viewer = state.viewers.get(&conn).cloned();
+                            state.edited_by.insert(conn, viewer);
                         }
                         let now = Instant::now();
                         state.dirty = true;
@@ -2310,6 +2317,7 @@ impl CollabSession {
             state.dirty = false;
             // The document is the saved text again: nobody's change is pending.
             state.editors.clear();
+            state.edited_by.clear();
             state.last_edit = None;
             state.oldest_unsaved = None;
             if matches!(state.save_state, SaveStateTag::Ok) {
@@ -2654,6 +2662,7 @@ impl CollabSession {
             state.dirty = false;
             // The document is the saved text again: nobody's change is pending.
             state.editors.clear();
+            state.edited_by.clear();
             state.oldest_unsaved = None;
             if !matches!(state.save_state, SaveStateTag::Ok) {
                 // The document matches the file again, so the standing save
@@ -2700,8 +2709,8 @@ impl CollabSession {
                 return SaveOutcome::Done(None);
             }
         };
-        if self.doc_switches_read_only_on(state, &file).await {
-            self.fail_save(state, ROOM_SWITCH_ON_REFUSAL.to_string());
+        if let Some(refusal) = self.doc_policy_refusal(state, &file).await {
+            self.fail_save(state, refusal);
             return SaveOutcome::Done(None);
         }
         let receipt = self.write_doc(state, &file).await;
@@ -2761,13 +2770,47 @@ impl CollabSession {
         }
     }
 
-    /// Whether landing `text` at `path` would switch this room's domain to
-    /// read-only: the path is the MANIFEST, the base MANIFEST says off (a
-    /// missing one reads as off), and the text says on. Read against the
-    /// base, never a draft, the same transition the engine's own check reads.
-    async fn room_switches_read_only_on(&self, path: &str, text: &str) -> bool {
-        crate::engine::is_manifest_path(path)
-            && self.engine.switches_read_only_on(&self.domain, text).await
+    /// Why landing `text` at `path` would change a policy key nobody who
+    /// typed since the last save may change, or `None`. Only the MANIFEST
+    /// holds policy keys. The keys are those `text` changes against the base
+    /// MANIFEST (a missing one reads as every key at its default), the same
+    /// compare the engine's other MANIFEST writers make, and each person who
+    /// typed must pass `Engine::require_policy_writer` for each of them. A
+    /// change nobody typed in this room came in through an engine write that
+    /// met the gate already.
+    async fn room_policy_refusal(
+        &self,
+        state: &SessionState,
+        path: &str,
+        text: &str,
+    ) -> Option<String> {
+        if !crate::engine::is_manifest_path(path) || state.edited_by.is_empty() {
+            return None;
+        }
+        let keys = match self
+            .engine
+            .manifest_policy_changes(&self.domain, text)
+            .await
+        {
+            Ok(keys) => keys,
+            Err(err) => return Some(err.to_string()),
+        };
+        for key in keys {
+            for scope in state.edited_by.values() {
+                let refused = match scope {
+                    Some(scope) => self
+                        .engine
+                        .require_policy_writer(&self.domain, key, scope)
+                        .await
+                        .err(),
+                    None => Some(Engine::policy_key_refusal(&self.domain, key)),
+                };
+                if let Some(err) = refused {
+                    return Some(err.to_string());
+                }
+            }
+        }
+        None
     }
 
     /// Record and announce a save refusal that is nobody's conflict.
@@ -2780,8 +2823,8 @@ impl CollabSession {
     /// `detail` comes from the caller: the engine's own refusal of the save
     /// (`err.to_string()`), so a move-blocked author's room says the exact
     /// sentence [`crate::engine::joined_write_is_elsewhere`] gives the request
-    /// path, or a room constant such as `ROOM_SWITCH_ON_REFUSAL` when the room
-    /// itself refuses. It is never composed here.
+    /// path, or a policy refusal (`CollabSession::doc_policy_refusal`) when
+    /// the room itself refuses. It is never composed here.
     fn fail_save(&self, state: &mut SessionState, detail: String) {
         let repeat = matches!(state.save_state, SaveStateTag::Failed)
             && state.failure_detail.as_deref() == Some(detail.as_str());
@@ -3056,9 +3099,9 @@ impl CollabSession {
         };
         // The restore writes as the machine owner too (base arm) or through
         // the room's view (draft arm), so the room is the only place that can
-        // refuse a switch-on here.
-        if self.doc_switches_read_only_on(state, &file).await {
-            self.refuse_restore(state, ROOM_SWITCH_ON_REFUSAL.to_string());
+        // refuse a policy change here.
+        if let Some(refusal) = self.doc_policy_refusal(state, &file).await {
+            self.refuse_restore(state, refusal);
             return None;
         }
         let restored = self.restore_doc(&view, state, &file).await;
@@ -3438,12 +3481,12 @@ impl CollabSession {
         }
     }
 
-    /// Whether the save would switch the domain to read-only.
-    async fn doc_switches_read_only_on(&self, state: &SessionState, file: &str) -> bool {
+    /// Why the save would change a policy key it may not, or `None`.
+    async fn doc_policy_refusal(&self, state: &SessionState, file: &str) -> Option<String> {
         match self.doc() {
-            RoomDoc::Engram(_) => self.room_switches_read_only_on(&state.path, file).await,
+            RoomDoc::Engram(_) => self.room_policy_refusal(state, &state.path, file).await,
             // A reflection is never the MANIFEST.
-            RoomDoc::Reflection(_) => false,
+            RoomDoc::Reflection(_) => None,
         }
     }
 
@@ -3550,6 +3593,7 @@ impl CollabSession {
             }
         }
         state.editors.clear();
+        state.edited_by.clear();
     }
 
     /// After a reflection room's save landed and before `editors` is
