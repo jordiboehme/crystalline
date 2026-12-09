@@ -51,11 +51,19 @@ and its own ``allowed_tools`` / ``disallowed_tools``, plus
 ``builtin_tools`` to cut the built-in tool set down to what the env
 needs.
 
+An env that must prove what each session was given (the search-first
+benchmark: no user hooks, skills or auto-memory may reach the agent)
+passes ``extra_args`` (more ``claude`` flags) and ``check_session``,
+which reads the parsed stream-json events and returns a list of
+problems; any problem aborts the batch before the task is scored or
+cached.
+
 Results are resume-aware per out_root: a task whose result.json already
 exists is loaded, not re-run, matching the built-in envs' behavior.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -84,6 +92,7 @@ ScoreFn = Callable[..., tuple[int, float, list[str]]]
 SetupFn = Callable[[dict, Path], tuple[Path, Any]]
 TeardownFn = Callable[[Any], None]
 SessionEnvFn = Callable[[Path], dict]
+SessionCheckFn = Callable[[list[dict]], list[str]]
 
 
 class TransientRolloutError(RuntimeError):
@@ -330,6 +339,7 @@ def build_claude_command(
     allowed_tools: list[str] | None = None,
     disallowed_tools: list[str] | None = None,
     builtin_tools: list[str] | None = None,
+    extra_args: list[str] | None = None,
 ) -> list[str]:
     """The ``claude -p`` command line of one eval session.
 
@@ -357,6 +367,7 @@ def build_claude_command(
     ]
     if has_skill:
         cmd.extend(["--append-system-prompt-file", str(skill_path)])
+    cmd.extend(extra_args or [])
     return cmd
 
 
@@ -381,6 +392,8 @@ def rollout_one(
     allowed_tools: list[str] | None = None,
     disallowed_tools: list[str] | None = None,
     builtin_tools: list[str] | None = None,
+    extra_args: list[str] | None = None,
+    check_session: SessionCheckFn | None = None,
     default_task_type: str,
     sandbox_prefix: str,
 ) -> dict:
@@ -426,7 +439,7 @@ def rollout_one(
             max_turns=max_turns, skill_path=skill_path,
             has_skill=bool(skill_content.strip()),
             allowed_tools=allowed_tools, disallowed_tools=disallowed_tools,
-            builtin_tools=builtin_tools,
+            builtin_tools=builtin_tools, extra_args=extra_args,
         )
 
         claude_env = None
@@ -462,6 +475,13 @@ def rollout_one(
             raise TransientRolloutError(
                 f"task {item['id']}: {transient}"
             )
+        if check_session is not None:
+            problems = check_session(events)
+            if problems:
+                raise RuntimeError(
+                    f"task {item['id']}: session check failed: "
+                    + "; ".join(problems)
+                )
 
         # Score while the sandbox is alive so post-state checks can read
         # the domain files the agent may have written.
@@ -520,6 +540,8 @@ def run_batch(
     allowed_tools: list[str] | None = None,
     disallowed_tools: list[str] | None = None,
     builtin_tools: list[str] | None = None,
+    extra_args: list[str] | None = None,
+    check_session: SessionCheckFn | None = None,
     default_task_type: str,
     sandbox_prefix: str,
 ) -> list[dict]:
@@ -546,6 +568,8 @@ def run_batch(
             allowed_tools=allowed_tools,
             disallowed_tools=disallowed_tools,
             builtin_tools=builtin_tools,
+            extra_args=extra_args,
+            check_session=check_session,
             default_task_type=default_task_type,
             sandbox_prefix=sandbox_prefix,
         )
@@ -559,6 +583,40 @@ def run_batch(
     with open(out / "rollouts.json", "w", encoding="utf-8") as f:
         json.dump(results, f, ensure_ascii=False, indent=2)
     return results
+
+
+# ── Real-home guard ────────────────────────────────────────────────────────
+
+def guard_digest(
+    home: Path,
+    rels: list[str],
+    exclude: dict[str, set[str]] | None = None,
+) -> dict[str, str]:
+    """A checksum per path under ``home`` (a folder or a single file).
+
+    ``exclude`` maps a guarded folder to the names directly inside it that
+    are left out, for files a live process outside the benchmark writes.
+    A missing path hashes to the digest of nothing, so its appearance shows
+    up as a change too.
+    """
+    exclude = exclude or {}
+    out = {}
+    for rel in rels:
+        root = home / rel
+        skip = exclude.get(rel, set())
+        h = hashlib.sha256()
+        if root.is_file():
+            h.update(hashlib.sha256(root.read_bytes()).digest())
+        elif root.exists():
+            for p in sorted(root.rglob("*")):
+                inner = p.relative_to(root)
+                if inner.parts[0] in skip:
+                    continue
+                h.update(inner.as_posix().encode())
+                if p.is_file() and not p.is_symlink():
+                    h.update(hashlib.sha256(p.read_bytes()).digest())
+        out[rel] = h.hexdigest()
+    return out
 
 
 # ── Sandbox post-state helpers (verify snapshots, frontmatter) ────────────

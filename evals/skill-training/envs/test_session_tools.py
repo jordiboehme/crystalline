@@ -11,7 +11,15 @@ import pytest
 
 from envs import common
 
-ENVS = ["routing", "capture", "schema", "collaboration", "evolve", "memory", "provisioning"]
+ENVS = [
+    "routing", "capture", "schema", "collaboration", "evolve", "memory",
+    "provisioning", "presentation", "search_first",
+]
+
+# The one named exception: the search-first benchmark measures whether an
+# agent reaches for the web before Crystalline, so it must offer the web.
+# Nothing else outside the sandbox may be offered there either.
+WEB_EXCEPTION = {"search_first": {"WebSearch", "WebFetch"}}
 
 
 def _tools_arg(cmd: list[str]) -> list[str]:
@@ -20,9 +28,9 @@ def _tools_arg(cmd: list[str]) -> list[str]:
     return [t for t in value.split(",") if t]
 
 
-def _assert_safe(cmd: list[str]) -> None:
+def _assert_safe(cmd: list[str], allowed: set[str] = frozenset()) -> None:
     tools = _tools_arg(cmd)
-    assert not set(tools) & set(common.OUTSIDE_REACHING_TOOLS)
+    assert not set(tools) & (set(common.OUTSIDE_REACHING_TOOLS) - allowed)
     assert "--disallowedTools" in cmd
 
 
@@ -58,4 +66,4 @@ def test_each_env_passes_a_safe_allow_list(env, tmp_path):
         disallowed_tools=captured.get("disallowed_tools"),
         builtin_tools=builtin,
     )
-    _assert_safe(cmd)
+    _assert_safe(cmd, WEB_EXCEPTION.get(env, set()))
