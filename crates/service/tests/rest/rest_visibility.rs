@@ -126,6 +126,7 @@ impl SessionClient {
 struct RestCtx {
     addr: std::net::SocketAddr,
     auth: Arc<AuthStore>,
+    engine: Arc<Engine>,
     _tmp: tempfile::TempDir,
 }
 
@@ -313,10 +314,11 @@ impl RestCtx {
         } else {
             auth
         };
-        let addr = serve(engine, auth.clone());
+        let addr = serve(engine.clone(), auth.clone());
         RestCtx {
             addr,
             auth,
+            engine,
             _tmp: tmp,
         }
     }
@@ -1306,6 +1308,101 @@ async fn an_instance_viewer_who_manages_a_domain_saves_its_manifest_as_an_engram
             .unwrap()
             .contains("Kept by the manager")
     );
+}
+
+/// The manager's right on the engram routes is the MANIFEST in place and
+/// nothing else: the same instance viewer who manages `lab` is refused a
+/// save of another engram, a create at the MANIFEST's path (the create
+/// route never overwrites) and both moves, of the MANIFEST away and of an
+/// engram onto it.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_a_domain_writes_nothing_else_over_rest() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let role = "this account's knowledge level is viewer, and editor access is required";
+    let mgr = ctx.as_user("vmgr").await;
+    let read = mgr.get("/api/v1/domains/lab/engrams/secret").await;
+    assert_eq!(read.status(), 200);
+    let etag = read.headers()["etag"].to_str().unwrap().to_string();
+    let body: serde_json::Value = read.json().await.unwrap();
+    let content = format!("{}\n- more\n", body["content"].as_str().unwrap());
+    refused_with(
+        mgr.request(reqwest::Method::PUT, "/api/v1/domains/lab/engrams/secret")
+            .header("if-match", etag)
+            .json(&json!({ "content": content }))
+            .send()
+            .await
+            .unwrap(),
+        role,
+    )
+    .await;
+    refused_with(
+        mgr.post_json(
+            "/api/v1/domains/lab/engrams",
+            json!({ "title": "MANIFEST", "content": "- a capture" }),
+        )
+        .await,
+        role,
+    )
+    .await;
+    for (case, body) in [
+        (
+            "the MANIFEST away",
+            json!({ "permalink": "manifest", "destination": "old-manifest" }),
+        ),
+        (
+            "an engram onto the MANIFEST",
+            json!({ "permalink": "secret", "destination": "MANIFEST", "new_permalink": "keep" }),
+        ),
+    ] {
+        let answer = mgr.post_json("/api/v1/domains/lab/move", body).await;
+        let status = answer.status();
+        let text = answer.text().await.unwrap();
+        assert_eq!(status, 403, "{case}: {text}");
+        let problem: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(problem["detail"], role, "{case}");
+    }
+}
+
+/// A virtual domain's MANIFEST is removed over REST by its manager whatever
+/// their instance role; an editor member who is an instance viewer and a
+/// viewer member are refused, and the MANIFEST stays until the manager
+/// removes it.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_a_virtual_domain_removes_its_manifest_over_rest() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    ctx.engine.domain_add_virtual("bench").await.unwrap();
+    ctx.make_private("bench", "keeper").await;
+    ctx.add_member("bench", "vmgr", MemberLevel::Manager).await;
+    ctx.add_member("bench", "vmem", MemberLevel::Editor).await;
+    ctx.add_member("bench", "mem", MemberLevel::Viewer).await;
+    let remove = |client: SessionClient| async move {
+        let read = client.get("/api/v1/domains/bench/engrams/manifest").await;
+        assert_eq!(read.status(), 200);
+        let etag = read.headers()["etag"].to_str().unwrap().to_string();
+        client
+            .request(
+                reqwest::Method::DELETE,
+                "/api/v1/domains/bench/engrams/manifest",
+            )
+            .header("if-match", etag)
+            .send()
+            .await
+            .unwrap()
+    };
+    refused_with(
+        remove(ctx.as_user("vmem").await).await,
+        "this account's knowledge level is viewer, and editor access is required",
+    )
+    .await;
+    refused_with(
+        remove(ctx.as_user("mem").await).await,
+        "your membership on this domain is viewer, and editor access is required",
+    )
+    .await;
+    assert!(ctx.engine.manifest_markdown("bench").await.is_ok());
+    let removed = remove(ctx.as_user("vmgr").await).await;
+    assert_eq!(removed.status(), 204, "{:?}", removed.text().await);
+    assert!(ctx.engine.manifest_markdown("bench").await.is_err());
 }
 
 /// An instance editor who is a viewer member of `lab` is refused the same
@@ -2574,10 +2671,11 @@ async fn a_private_domain_with_other_names() -> RestCtx {
     auth.set_domain_visibility("hush-lab", true, "keeper")
         .await
         .unwrap();
-    let addr = serve(engine, auth.clone());
+    let addr = serve(engine.clone(), auth.clone());
     RestCtx {
         addr,
         auth,
+        engine,
         _tmp: tmp,
     }
 }

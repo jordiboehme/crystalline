@@ -2295,13 +2295,14 @@ impl McpServer {
     }
 
     /// [`McpServer::refuse_unwritable`] for a write of `target`: the MANIFEST
-    /// is also its manager's. A caller the capped right refuses still writes
-    /// `domain`'s MANIFEST when they may save it whole
-    /// ([`Engine::writes_manifest_as_manager`]: a manager of the domain, its
-    /// owner or an instance admin, read uncapped), as the JSON API lets them.
-    /// The write list still refuses: that gate asks it too, so the first
-    /// refusal stands. Every other engram keeps the capped gate, and the
-    /// engine still asks the policy keys, the admin keys and the reset rule.
+    /// is also its manager's. A caller the instance role refuses still edits,
+    /// captures over or deletes `domain`'s own MANIFEST when they may save it
+    /// whole ([`Engine::writes_manifest_as_manager`]: a manager of the domain,
+    /// its owner or an instance admin, read uncapped), as the JSON API lets
+    /// them. A move never comes here. The write list still refuses: that rule
+    /// asks it too, so the first refusal stands. Every other engram keeps the
+    /// capped gate, and the engine still asks the policy keys, the admin keys
+    /// and the reset rule.
     async fn refuse_unwritable_at(
         &self,
         domain: &str,
@@ -2766,6 +2767,7 @@ impl McpServer {
                 let target = ManifestTarget::Capture {
                     folder: p.folder.as_deref(),
                     title: &p.title,
+                    overwrite: p.overwrite,
                 };
                 self.refuse_unwritable_at(&p.domain, target, scope).await?
             }
@@ -3095,15 +3097,11 @@ impl McpServer {
         // the one that gets written to, which is the same disagreement between
         // the gate and the engine that this gate exists to end.
         //
-        // Each end may be the MANIFEST's (moving it away, or onto the
-        // destination's), which is its manager's write as well.
+        // A move of the MANIFEST, or onto it, is never a manager's write
+        // over the capped gate (`Engine::writes_manifest_as_manager`).
         let destination = p.destination_domain.as_deref().unwrap_or(&p.domain);
         for end in [p.domain.as_str(), destination] {
-            let target = ManifestTarget::Move {
-                source: (end == p.domain).then_some(p.identifier.as_str()),
-                destination: (end == destination).then_some(p.destination.as_str()),
-            };
-            if let Some(refusal) = self.refuse_unwritable_at(end, target, scope).await? {
+            if let Some(refusal) = self.refuse_unwritable(end, scope).await? {
                 return Ok(Verdict::Refused(refusal));
             }
         }

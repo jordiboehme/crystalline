@@ -5441,7 +5441,7 @@ async fn an_instance_viewer_who_manages_a_domain_configures_it_over_mcp() {
             serde_json::json!({ "domain": "lab", "set": { "reflection": "on" } }),
         )
         .await;
-    assert!(!set.contains("\"isError\":true"), "{set}");
+    tool_receipt(&set);
     assert!(
         std::fs::read_to_string(ctx.path("lab", "MANIFEST.md"))
             .unwrap()
@@ -5476,7 +5476,7 @@ async fn an_instance_viewer_who_manages_a_domain_edits_its_manifest_over_mcp() {
             }),
         )
         .await;
-    assert!(!edited.contains("\"isError\":true"), "{edited}");
+    tool_receipt(&edited);
     let path = ctx.path("lab", "MANIFEST.md");
     let manifest = std::fs::read_to_string(&path).unwrap();
     assert!(manifest.contains("bench notes too"), "{edited}");
@@ -5492,7 +5492,7 @@ async fn an_instance_viewer_who_manages_a_domain_edits_its_manifest_over_mcp() {
             }),
         )
         .await;
-    assert!(!rewritten.contains("\"isError\":true"), "{rewritten}");
+    tool_receipt(&rewritten);
     let manifest = std::fs::read_to_string(&path).unwrap();
     assert!(manifest.contains("sharing: direct\n"), "{rewritten}");
     // A manager of `lab` is no editor of anything else in it over MCP
@@ -5508,9 +5508,9 @@ async fn an_instance_viewer_who_manages_a_domain_edits_its_manifest_over_mcp() {
             }),
         )
         .await;
-    assert!(
-        note.contains("your access to 'lab' is viewer, and editor access is required to change it"),
-        "{note}"
+    assert_eq!(
+        tool_refusal(&note),
+        "your access to 'lab' is viewer, and editor access is required to change it"
     );
 
     let member = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("vmem").await)).await;
@@ -5593,11 +5593,40 @@ fn scratch_manifest(routing: &str) -> crystalline_service::params::WriteParams {
 const SCRATCH_VIEWER: &str =
     "your access to 'scratch' is viewer, and editor access is required to change it";
 
-/// Every MCP path that writes a virtual domain's MANIFEST is its manager's
-/// whatever their instance role: an instance viewer who manages `scratch`
-/// captures over its MANIFEST with `write_engram`. An editor member who is
-/// an instance viewer and a viewer member are refused, and the MANIFEST
-/// stays as it was.
+/// The result of one MCP tool call out of its event-stream answer.
+fn tool_result(raw: &str) -> serde_json::Value {
+    let data = raw
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap_or_else(|| panic!("no data line: {raw}"));
+    let answer: serde_json::Value = serde_json::from_str(data).unwrap();
+    answer["result"].clone()
+}
+
+/// The receipt a successful tool call answered, its first text block read
+/// as JSON. Panics on a refusal or a protocol error.
+fn tool_receipt(raw: &str) -> serde_json::Value {
+    let result = tool_result(raw);
+    assert_ne!(result["isError"], true, "{raw}");
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no text block: {raw}"));
+    serde_json::from_str(text).unwrap()
+}
+
+/// The sentence a refused tool call answered, exactly.
+fn tool_refusal(raw: &str) -> String {
+    let result = tool_result(raw);
+    assert_eq!(result["isError"], true, "{raw}");
+    result["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+/// A capture over a virtual domain's MANIFEST is its manager's whatever
+/// their instance role: an instance viewer who manages `scratch` replaces
+/// its MANIFEST with `write_engram`. Only the MANIFEST at the root counts:
+/// a capture titled after it in a folder, or one that does not overwrite,
+/// keeps the plain gate. An editor member who is an instance viewer and a
+/// viewer member are refused, and the MANIFEST stays as it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_instance_viewer_who_manages_a_virtual_domain_captures_its_manifest_over_mcp() {
     let ctx = mcp_ctx(true).await;
@@ -5614,23 +5643,30 @@ async fn an_instance_viewer_who_manages_a_virtual_domain_captures_its_manifest_o
             "overwrite": true,
         })
     };
+    let before = ctx.scratch_manifest_text().await;
     for who in ["vmem", "mem"] {
-        let before = ctx.scratch_manifest_text().await;
         let session = McpTestSession::open(&ctx.addr, Some(&ctx.token_for(who).await)).await;
         let refused = session
             .call_tool("write_engram", args("- An outsider's line"))
             .await;
-        assert!(
-            refused.contains(&format!("\"text\":\"{SCRATCH_VIEWER}\"")),
-            "{who}: {refused}"
-        );
+        assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER, "{who}");
         assert_eq!(ctx.scratch_manifest_text().await, before, "{who}");
     }
     let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let mut in_folder = args("- In a folder");
+    in_folder["folder"] = serde_json::json!("sub");
+    let mut no_overwrite = args("- Not an overwrite");
+    no_overwrite["overwrite"] = serde_json::json!(false);
+    for (case, call) in [("folder", in_folder), ("no overwrite", no_overwrite)] {
+        let refused = manager.call_tool("write_engram", call).await;
+        assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER, "{case}");
+    }
+    assert_eq!(ctx.scratch_manifest_text().await, before);
     let written = manager
         .call_tool("write_engram", args("- Route here for the manager's bench"))
         .await;
-    assert!(!written.contains("\"isError\":true"), "{written}");
+    let receipt = tool_receipt(&written);
+    assert_eq!(receipt["permalink"], "manifest", "{written}");
     assert!(
         ctx.scratch_manifest_text()
             .await
@@ -5639,13 +5675,27 @@ async fn an_instance_viewer_who_manages_a_virtual_domain_captures_its_manifest_o
     );
 }
 
-/// Deleting a virtual MANIFEST that holds a policy, or moving it away, is
-/// its manager's over MCP whatever their instance role; the editor member
-/// and the viewer member are refused before the engine's reset rule.
+/// The manager's right covers the MANIFEST in place and its delete, never a
+/// move and never another engram: an instance viewer who manages `scratch`
+/// is refused moving the MANIFEST away, moving an ordinary engram onto it
+/// and editing that engram, and deletes the MANIFEST (which holds a policy,
+/// so the reset rule applies). The editor member and the viewer member are
+/// refused the delete and the move.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_instance_viewer_who_manages_a_virtual_domain_moves_and_deletes_its_manifest_over_mcp() {
+async fn an_instance_viewer_who_manages_a_virtual_domain_deletes_its_manifest_and_moves_nothing() {
     let ctx = mcp_ctx(true).await;
     ctx.virtual_scratch().await;
+    let mut note = scratch_manifest("- unused");
+    note.title = "Bench Note".into();
+    note.content = Some("A note in scratch.".into());
+    note.engram_type = Some("engram".into());
+    note.tags = vec![];
+    note.metadata = None;
+    note.overwrite = false;
+    ctx.engine
+        .write_engram_as(&note, None, &crystalline_service::Scope::Unrestricted)
+        .await
+        .expect("the machine owner writes a note");
     let before = ctx.scratch_manifest_text().await;
     let delete = serde_json::json!({ "domain": "scratch", "identifier": "manifest" });
     let away = serde_json::json!({
@@ -5653,41 +5703,43 @@ async fn an_instance_viewer_who_manages_a_virtual_domain_moves_and_deletes_its_m
         "identifier": "manifest",
         "destination": "old-manifest",
     });
+    let onto = serde_json::json!({
+        "domain": "scratch",
+        "identifier": "bench-note",
+        "destination": "MANIFEST",
+        "permalink": "keep",
+    });
     for who in ["vmem", "mem"] {
         let session = McpTestSession::open(&ctx.addr, Some(&ctx.token_for(who).await)).await;
         for (tool, args) in [("delete_engram", &delete), ("move_engram", &away)] {
             let refused = session.call_tool(tool, args.clone()).await;
-            assert!(
-                refused.contains(&format!("\"text\":\"{SCRATCH_VIEWER}\"")),
-                "{who} {tool}: {refused}"
-            );
+            assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER, "{who} {tool}");
         }
         assert_eq!(ctx.scratch_manifest_text().await, before, "{who}");
     }
     let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
-    let moved = manager.call_tool("move_engram", away.clone()).await;
-    assert!(!moved.contains("\"isError\":true"), "{moved}");
-    assert!(!moved.contains("\"error\""), "{moved}");
-    // Back where it was, by the same manager, and then deleted.
-    let back = manager
-        .call_tool(
-            "move_engram",
-            serde_json::json!({
-                "domain": "scratch",
-                "identifier": "old-manifest",
-                "destination": "MANIFEST",
-            }),
-        )
-        .await;
-    assert!(!back.contains("\"isError\":true"), "{back}");
-    assert!(!back.contains("\"error\""), "{back}");
-    assert!(
-        ctx.engine.manifest_markdown("scratch").await.is_ok(),
-        "{back}"
-    );
+    let edit_note = serde_json::json!({
+        "domain": "scratch",
+        "identifier": "bench-note",
+        "operation": "append",
+        "content": "x",
+    });
+    for (case, tool, args) in [
+        ("the MANIFEST away", "move_engram", &away),
+        ("a note onto the MANIFEST", "move_engram", &onto),
+        ("a note's edit", "edit_engram", &edit_note),
+    ] {
+        let refused = manager.call_tool(tool, args.clone()).await;
+        assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER, "{case}");
+    }
+    assert_eq!(ctx.scratch_manifest_text().await, before);
     let deleted = manager.call_tool("delete_engram", delete).await;
-    assert!(!deleted.contains("\"isError\":true"), "{deleted}");
-    assert!(!deleted.contains("\"error\""), "{deleted}");
+    let receipt = tool_receipt(&deleted);
+    assert_eq!(receipt["domain"], "scratch", "{deleted}");
+    assert!(
+        ctx.engine.manifest_markdown("scratch").await.is_err(),
+        "the MANIFEST is gone: {deleted}"
+    );
 }
 
 /// Below Manage nobody changes a policy over MCP `configure`: an editor

@@ -1713,8 +1713,9 @@ pub(crate) const LINK_GITHUB_TO_WRITE: &str = "You have not linked your GitHub a
 /// gated here either: they need the domain right Manage, read uncapped by
 /// the instance role, which is the engine's gate. So an instance viewer who
 /// manages a private domain does those, and this gate would refuse them.
-/// The engram routes that write, move or delete the MANIFEST ask
-/// [`require_domain_write_at`], which lets that manager through as well.
+/// The engram routes that save, create over or delete the MANIFEST ask
+/// [`require_domain_write_at`], which lets that manager through as well; a
+/// move keeps this gate.
 ///
 /// `DELETE /domains/{domain}` used to be the third. It is not admin-only any
 /// more: it runs `Identity::require_account` and hands the decision to
@@ -1728,14 +1729,67 @@ pub(crate) async fn require_domain_write(
     identity: &Identity,
     domain: &str,
 ) -> Result<Caller, ApiError> {
+    require_domain_write_for(state, identity, domain, None).await
+}
+
+/// [`require_domain_write`] for a write of `target`: the MANIFEST is also
+/// its manager's. A caller refused for the instance role or the membership
+/// still edits, captures over or deletes `domain`'s own MANIFEST when they
+/// may save it whole ([`crate::engine::Engine::writes_manifest_as_manager`]:
+/// a manager of the domain, its owner or an instance admin, read uncapped by
+/// the instance role), as the MANIFEST save and MCP let them. A move never
+/// comes here. The other refusals stand: the not-found, the sign-in, the
+/// write list and the GitHub link of a governed domain. The engine still
+/// asks the policy keys, the admin keys and the reset rule.
+pub(crate) async fn require_domain_write_at(
+    state: &RestState,
+    identity: &Identity,
+    domain: &str,
+    target: crate::engine::ManifestTarget<'_>,
+) -> Result<Caller, ApiError> {
+    require_domain_write_for(state, identity, domain, Some(target)).await
+}
+
+/// The gate both answer through; `manifest` is the target that may lift the
+/// instance role's and the membership's refusal.
+async fn require_domain_write_for(
+    state: &RestState,
+    identity: &Identity,
+    domain: &str,
+    manifest: Option<crate::engine::ManifestTarget<'_>>,
+) -> Result<Caller, ApiError> {
     let scope = identity.scope();
     state.engine.require_domain(domain, &scope).await?;
+    // Whether this caller writes `manifest` as the domain's manager, asked
+    // only once a refusal it could lift is in hand.
+    let manager = || async {
+        match manifest {
+            Some(target) => {
+                state
+                    .engine
+                    .writes_manifest_as_manager(domain, target, &scope)
+                    .await
+            }
+            None => false,
+        }
+    };
     // A signed-in account is still required on a governed domain, so the
     // anonymous visitor gets the 401 every other write gives it.
     let caller = if state.access.governs(domain) {
         Caller::Account(identity.require_account()?)
     } else {
-        identity.require_editor()?
+        match identity.require_editor() {
+            Ok(caller) => caller,
+            // The instance role's refusal is the one a manager of the
+            // domain passes for its MANIFEST.
+            Err(refused) if refused.status == axum::http::StatusCode::FORBIDDEN => {
+                return match identity.require_account() {
+                    Ok(user) if manager().await => Ok(Caller::Account(user)),
+                    _ => Err(refused),
+                };
+            }
+            Err(refused) => return Err(refused),
+        }
     };
     // The capped right rather than the bare domain answer, so this gate and the
     // MCP one are one rule with one spelling (`DomainAccess::write_right`). It
@@ -1765,45 +1819,16 @@ pub(crate) async fn require_domain_write(
             }
             return Err(ApiError::forbidden(LINK_GITHUB_TO_WRITE));
         }
+        // The membership's refusal, which a manager passes for its MANIFEST.
+        if manager().await {
+            return Ok(caller);
+        }
         return Err(ApiError::forbidden(format!(
             "your membership on this domain is {}, and editor access is required",
             member_level_word(right)
         )));
     }
     Ok(caller)
-}
-
-/// [`require_domain_write`] for a write of `target`: the MANIFEST is also
-/// its manager's. A caller this gate refuses still writes `domain`'s
-/// MANIFEST when they may save it whole
-/// ([`crate::engine::Engine::writes_manifest_as_manager`]: a manager of the
-/// domain, its owner or an instance admin, read uncapped by the instance
-/// role), as the MANIFEST save and MCP let them. The caller needs an account;
-/// a refusal by the write list stands, since that gate asks it too. The
-/// engine still asks the policy keys, the admin keys and the reset rule.
-pub(crate) async fn require_domain_write_at(
-    state: &RestState,
-    identity: &Identity,
-    domain: &str,
-    target: crate::engine::ManifestTarget<'_>,
-) -> Result<Caller, ApiError> {
-    match require_domain_write(state, identity, domain).await {
-        Err(refused) if refused.status == axum::http::StatusCode::FORBIDDEN => {
-            let Ok(user) = identity.require_account() else {
-                return Err(refused);
-            };
-            if state
-                .engine
-                .writes_manifest_as_manager(domain, target, &identity.scope())
-                .await
-            {
-                Ok(Caller::Account(user))
-            } else {
-                Err(refused)
-            }
-        }
-        answer => answer,
-    }
 }
 
 pub(crate) use crate::scope::member_level_word;

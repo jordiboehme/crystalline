@@ -6650,36 +6650,60 @@ impl Engine {
     }
 
     /// Whether `scope` writes `target` in `domain` as the domain's manager
-    /// although the capped write right refuses them: `target` touches the
-    /// MANIFEST and `scope` may save it whole ([`Engine::require_manifest_saver`]:
-    /// a manager of the domain, its owner or an instance admin, read uncapped
-    /// by the instance role, with the write list). The one rule the write
-    /// gates of MCP and REST ask after their capped gate refused, so an
-    /// instance viewer who manages a domain writes its MANIFEST on every
-    /// path. Every other gate the write meets stays: the policy and admin
-    /// key checks, the reset rule of a delete or move, the lock.
+    /// although the capped write right refuses them: `target` is the
+    /// domain's own MANIFEST, written in place or deleted, and `scope` may
+    /// save it whole ([`Engine::require_manifest_saver`]: a manager of the
+    /// domain, its owner or an instance admin, read uncapped by the instance
+    /// role, with the write list). The one rule the write gates of MCP and
+    /// REST ask after their capped gate refused for the instance role or the
+    /// membership, so an instance viewer who manages a domain edits, saves,
+    /// captures over and deletes its MANIFEST. A move is never this rule's,
+    /// at either end: it takes the text out of the MANIFEST or puts an
+    /// ordinary engram's text in, so it keeps the plain gate. Every other
+    /// gate the write meets stays: the policy and admin key checks, the reset
+    /// rule of a delete, the lock.
+    ///
+    /// The identifier is resolved through the view the write resolves it
+    /// through (`DomainView::for_write`, so a reviewing domain answers
+    /// with this caller's own draft), and only the exact path `MANIFEST.md`
+    /// counts: no other spelling of the file, no `MANIFEST.md` in a folder.
+    /// The write resolves it again under its own lock; an engram moved onto
+    /// that path in between is moved there by somebody who may.
     pub async fn writes_manifest_as_manager(
         &self,
         domain: &str,
         target: ManifestTarget<'_>,
         scope: &crate::scope::Scope,
     ) -> bool {
-        let touches = match target {
-            ManifestTarget::Engram(identifier) => self.names_manifest(domain, identifier).await,
-            ManifestTarget::Capture { folder, title } => Self::engram_destination(folder, title)
-                .is_ok_and(|(rel, _)| names_the_manifest(&rel)),
-            ManifestTarget::Move {
-                source,
-                destination,
+        let identifier = match target {
+            ManifestTarget::Engram(identifier) => identifier,
+            // A capture over the MANIFEST: at the root, titled after it, and
+            // an overwrite, which lands on whatever answers to its permalink.
+            // That must be the MANIFEST itself, not an engram that took the
+            // permalink over.
+            ManifestTarget::Capture {
+                folder,
+                title,
+                overwrite,
             } => {
-                let from = match source {
-                    Some(identifier) => self.names_manifest(domain, identifier).await,
-                    None => false,
-                };
-                from || destination.is_some_and(|dest| names_the_manifest(&normalize_md(dest)))
+                let at_root = folder.is_none_or(str::is_empty);
+                let named = Self::engram_destination(folder, title)
+                    .is_ok_and(|(_, permalink)| permalink == MANIFEST_PERMALINK);
+                if !(at_root && named && overwrite) {
+                    return false;
+                }
+                MANIFEST_PERMALINK
             }
         };
-        touches && self.require_manifest_saver(domain, scope).await.is_ok()
+        let Ok(view) = DomainView::for_write(self, domain, scope).await else {
+            return false;
+        };
+        let own = matches!(
+            view.resolve(identifier).await,
+            Ok((desc, _)) if is_manifest_path(&desc.path)
+        );
+        drop(view);
+        own && self.require_manifest_saver(domain, scope).await.is_ok()
     }
 
     /// Whose drafts a READ may lay over the base, for the verbs that answer
@@ -12756,30 +12780,26 @@ fn policy_role_in(
         .map(|spec| spec.changed_by)
 }
 
-/// What one end of a write call names, for
-/// [`Engine::writes_manifest_as_manager`]: whether it touches the domain's
-/// MANIFEST is answered from this.
+/// What a write call names, for [`Engine::writes_manifest_as_manager`]:
+/// whether it is the domain's own MANIFEST is answered from this. A move has
+/// no target here: it never passes that rule.
 #[derive(Debug, Clone, Copy)]
 pub enum ManifestTarget<'a> {
     /// An existing engram, by identifier: an edit, a save or a delete.
     Engram(&'a str),
-    /// A capture's destination, from its folder and title.
+    /// A capture's destination.
     Capture {
         /// The folder the capture is filed under.
         folder: Option<&'a str>,
-        /// The title its file name is made from.
+        /// The title its file name and permalink are made from.
         title: &'a str,
-    },
-    /// One domain of a move: `source` when the engram moves out of it,
-    /// `destination` (the path) when it lands in it; both for a move inside
-    /// one domain.
-    Move {
-        /// The moved engram's identifier, at the source end.
-        source: Option<&'a str>,
-        /// The destination path, at the destination end.
-        destination: Option<&'a str>,
+        /// Whether it replaces what answers to its permalink.
+        overwrite: bool,
     },
 }
+
+/// The permalink a MANIFEST answers to.
+const MANIFEST_PERMALINK: &str = "manifest";
 
 /// The sentence a policy key only an instance admin changes
 /// ([`crystalline_core::PolicyRole::Admin`]) refuses everybody else with.
