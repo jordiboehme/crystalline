@@ -5991,7 +5991,11 @@ async fn a_manager_fallback_capture_that_lands_elsewhere_names_no_landing() {
         .expect("the machine owner writes a note");
     for (identifier, from, to) in [
         ("manifest", "permalink: manifest", "permalink: elsewhere"),
-        ("hidden-page", "permalink: hidden-page", "permalink: manifest"),
+        (
+            "hidden-page",
+            "permalink: hidden-page",
+            "permalink: manifest",
+        ),
     ] {
         ctx.engine
             .edit_engram_as(

@@ -327,9 +327,7 @@ impl Engine {
                         // becomes a skill, nor renames one: a skill's
                         // rename moves its files.
                         if manager_admitted && is_skill_text(&text) {
-                            return Err(crate::manager_write::skill_manifest_refusal(
-                                &desc.domain,
-                            ));
+                            return Err(crate::manager_write::skill_manifest_refusal(&desc.domain));
                         }
                         let text = match &skill_facts {
                             Some(facts) => {

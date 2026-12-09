@@ -1549,7 +1549,11 @@ async fn an_instance_viewer_who_manages_a_domain_never_makes_its_manifest_a_skil
 /// `to`, as an editor may: the MANIFEST answers to `elsewhere` after it.
 async fn give_the_manifest_permalink_away(ctx: &RestCtx, domain: &str, to: &str) {
     for (identifier, from, into) in [
-        ("manifest", "permalink: manifest".to_string(), "permalink: elsewhere"),
+        (
+            "manifest",
+            "permalink: manifest".to_string(),
+            "permalink: elsewhere",
+        ),
         (to, format!("permalink: {to}"), "permalink: manifest"),
     ] {
         ctx.engine
