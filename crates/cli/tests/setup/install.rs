@@ -2488,3 +2488,67 @@ fn auto_reconcile_never_asks() {
         "a second install keeps it"
     );
 }
+
+/// Only the session hook decides how a harness gets its skills; an install
+/// carries the recorded delivery over. On MCP it writes no skill file.
+#[test]
+fn install_keeps_the_recorded_delivery() {
+    let work = tempfile::tempdir().unwrap();
+    let home = work.path().join("home");
+    let bin_dir = work.path().join("bin");
+    let log = work.path().join("claude.log");
+    write_shim(&bin_dir, "claude", &log);
+
+    // A fresh machine: the six files, and no delivery recorded.
+    install_cmd(&home, &bin_dir)
+        .args(["install", "claude-code"])
+        .assert()
+        .success();
+    assert!(claude_skill(&home, "crystalline-routing").is_file());
+    let entry = &read_json(&receipt_file(&home))["installs"][0];
+    assert_eq!(entry["skills"].as_array().unwrap().len(), 6);
+    for key in [
+        "skills_delivery",
+        "skills_delivery_why",
+        "skills_list_seen_at",
+        "sessions_since_seen",
+        "last_session_start",
+    ] {
+        assert!(entry.get(key).is_none(), "{key}: {entry}");
+    }
+
+    // The session hook moved Claude Code to MCP and withdrew the files.
+    std::fs::remove_dir_all(home.join(".claude").join("skills")).unwrap();
+    let delivery = json!({
+        "skills_delivery": "mcp",
+        "skills_delivery_why": "the harness asked for the skill list over MCP",
+        "skills_list_seen_at": "2026-12-01T10:00:00Z",
+        "sessions_since_seen": 3,
+        "last_session_start": "2026-12-02T10:00:00Z",
+    });
+    tamper_receipt(&home, |r| {
+        let row = r["installs"][0].as_object_mut().unwrap();
+        row.insert("skills".to_string(), json!([]));
+        for (k, v) in delivery.as_object().unwrap() {
+            row.insert(k.clone(), v.clone());
+        }
+    });
+
+    let out = install_cmd(&home, &bin_dir)
+        .args(["install", "claude-code"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert!(stdout.contains("skills: delivered over MCP"), "{stdout}");
+    assert!(
+        !home.join(".claude").join("skills").exists(),
+        "no skill file written"
+    );
+    let entry = &read_json(&receipt_file(&home))["installs"][0];
+    assert_eq!(entry["skills"], json!([]));
+    assert_eq!(entry["version"], env!("CARGO_PKG_VERSION"));
+    for (k, v) in delivery.as_object().unwrap() {
+        assert_eq!(&entry[k], v, "{k}");
+    }
+}

@@ -37,6 +37,12 @@ mod recall;
 mod receipt;
 mod render;
 mod skill_adopt;
+// Task 5's session step is the caller; until it lands only the tests are.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the session step in Task 5 calls it")
+)]
+mod skill_delivery;
 mod skills_placement;
 mod sources;
 mod update;

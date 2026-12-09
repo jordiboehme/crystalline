@@ -531,6 +531,7 @@ fn install_skills(
                 dir: folder.display().to_string(),
                 skills: Vec::new(),
                 covered_by: Some(by.id()),
+                over_mcp: false,
             },
             vec![skills_placement::covered_marker(by)],
         )),
@@ -687,6 +688,13 @@ pub(crate) fn run_install(opts: &InstallOptions, json: bool) -> anyhow::Result<(
     // lets the other parts stand: the receipt then keeps what it recorded.
     let (skills, new_records) = if opts.skip_skills {
         (None, None)
+    } else if prior.as_ref().is_some_and(install::gets_skills_over_mcp) {
+        // The session hook withdrew the files; the row keeps its list.
+        let dir = run.at(harness.profile().skills_write);
+        (
+            Some(install::skills_over_mcp_report(&dir)),
+            Some(prior_skills.to_vec()),
+        )
     } else {
         match install_skills(harness, &book, prior_skills, &run.folders()) {
             Ok((report, records)) => (Some(report), Some(records)),
@@ -715,7 +723,7 @@ pub(crate) fn run_install(opts: &InstallOptions, json: bool) -> anyhow::Result<(
         (Some(p), true) => p.version.clone(),
         _ => env!("CARGO_PKG_VERSION").to_string(),
     };
-    book.upsert(InstallRecord {
+    let mut row = InstallRecord {
         harness: harness.id().to_string(),
         scope: "user".to_string(),
         project_path: None,
@@ -723,10 +731,12 @@ pub(crate) fn run_install(opts: &InstallOptions, json: bool) -> anyhow::Result<(
         parts,
         skills: match new_records {
             Some(records) => records,
-            None => prior.map(|p| p.skills).unwrap_or_default(),
+            None => prior.as_ref().map(|p| p.skills.clone()).unwrap_or_default(),
         },
         ..Default::default()
-    });
+    };
+    install::carry_delivery(&mut row, prior.as_ref());
+    book.upsert(row);
     let (_, rebalance_notices) = skills_placement::rebalance(&mut book, &run.folders(), None);
 
     let mut notices = Vec::new();
@@ -855,8 +865,11 @@ pub(crate) fn reconcile(harness: HarnessKind, entry: &mut InstallRecord) -> anyh
     install_pointer(&mut run);
     // A covered row wrote no files: Auto mode on its marker alone would see
     // every skill missing and record an empty list, losing the marker the
-    // hand-over depends on.
-    if entry.parts.skills && !skills_placement::is_covered(entry) {
+    // hand-over depends on. A row on MCP has no files at all.
+    if entry.parts.skills
+        && !skills_placement::is_covered(entry)
+        && !install::gets_skills_over_mcp(entry)
+    {
         let dir = run.at(harness.profile().skills_write);
         let (_, records) = install::reconcile_skills(
             &dir,

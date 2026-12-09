@@ -1665,6 +1665,7 @@ fn reconcile_skill_set(
             dir: dir.display().to_string(),
             skills,
             covered_by: None,
+            over_mcp: false,
         },
         records,
     ))
@@ -1744,6 +1745,70 @@ fn retire(
             }
         }
     }
+}
+
+/// Withdraw the built-in skill files from `dir` when the harness moves to
+/// MCP delivery: every managed skill and every plain name in `prior`. A
+/// `SKILL.md` equal to the embedded copy or to its recorded hash is removed
+/// (`removed-mcp`, the folder pruned when that empties it); any other is a
+/// person's edit and becomes `SKILL.md.bak` (`kept-bak`, replacing an older
+/// backup, as [`retire`] does). A missing file is not reported.
+pub(crate) fn withdraw_skills(
+    dir: &Path,
+    prior: &[receipt::RecordedSkill],
+) -> anyhow::Result<SkillsReport> {
+    let prior_hash: std::collections::HashMap<&str, &str> = prior
+        .iter()
+        .map(|r| (r.name.as_str(), r.sha256.as_str()))
+        .collect();
+    let managed = managed_skills();
+    let embedded: std::collections::HashMap<&str, &str> = managed.iter().copied().collect();
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut skills = Vec::new();
+    // The managed set first, then the receipt's leftovers. The receipt is
+    // attacker-writable local state, so a hostile name (and every
+    // `covered:` marker) is skipped before it reaches `dir.join(name)`.
+    let names = managed
+        .iter()
+        .map(|&(name, _)| name)
+        .chain(prior.iter().map(|r| r.name.as_str()))
+        .filter(|name| is_plain_skill_name(name));
+    for name in names {
+        if !seen.insert(name) {
+            continue;
+        }
+        let skill_dir = dir.join(name);
+        let path = skill_dir.join("SKILL.md");
+        let existing = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(anyhow::anyhow!("could not read {}: {e}", path.display())),
+            Ok(existing) => existing,
+        };
+        let clean = embedded.get(name).is_some_and(|c| existing == c.as_bytes())
+            || prior_hash.get(name).copied() == Some(receipt::sha256_hex(&existing).as_str());
+        let status = if clean {
+            remove_skill(&path, &skill_dir)?;
+            "removed-mcp"
+        } else {
+            let bak = skill_dir.join("SKILL.md.bak");
+            // Windows refuses a rename onto an existing file; the old
+            // backup loses to the newer edit, as in `retire`.
+            let _ = std::fs::remove_file(&bak);
+            std::fs::rename(&path, &bak)
+                .map_err(|e| anyhow::anyhow!("could not move {} aside: {e}", path.display()))?;
+            "kept-bak"
+        };
+        skills.push(SkillReport {
+            name: name.to_string(),
+            status,
+        });
+    }
+    Ok(SkillsReport {
+        dir: dir.display().to_string(),
+        skills,
+        covered_by: None,
+        over_mcp: false,
+    })
 }
 
 /// Remove each managed skill plus any receipt-recorded or list-retired
@@ -1834,6 +1899,7 @@ pub(crate) fn uninstall_skills(
         dir: dir.display().to_string(),
         skills,
         covered_by: None,
+        over_mcp: false,
     })
 }
 
@@ -1883,6 +1949,7 @@ pub(crate) fn skills_to_remove(
                 })
                 .collect(),
             covered_by: None,
+            over_mcp: false,
         }),
     }
 }
@@ -1967,9 +2034,17 @@ pub(crate) struct SkillsReport {
     pub(crate) skills: Vec<SkillReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) covered_by: Option<&'static str>,
+    /// The harness gets its skills over MCP, so an install wrote no file.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) over_mcp: bool,
 }
 
 impl SkillsReport {
+    /// Every skill's name and status.
+    pub(crate) fn statuses(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        self.skills.iter().map(|s| (s.name.as_str(), s.status))
+    }
+
     /// The skills an uninstall kept because a person edited them.
     pub(crate) fn kept_modified(&self) -> impl Iterator<Item = &str> {
         self.skills
@@ -2119,6 +2194,8 @@ fn skill_label(status: &str) -> &str {
         "installed-new" => "installed (new in this version)",
         "kept-shared" => "kept (another harness still uses this folder)",
         "covered" => "nothing to remove (another harness's folder covered it)",
+        "removed-mcp" => "removed (delivered over MCP now)",
+        "kept-bak" => "kept as SKILL.md.bak (locally modified)",
         other => other,
     }
 }
@@ -2185,6 +2262,7 @@ fn render_human(header: String, parts: Parts<'_>) -> String {
     }
     match parts.skills {
         None => out.push_str("  Skills: skipped\n"),
+        Some(s) if s.over_mcp => out.push_str("  skills: delivered over MCP\n"),
         Some(s) => {
             match s.covered_by.and_then(HarnessKind::from_id) {
                 Some(by) => out.push_str(&format!(
@@ -2282,8 +2360,14 @@ fn install_legacy(opts: InstallOptions, json: bool) -> anyhow::Result<()> {
         Some(install_hooks(opts.harness, &paths.settings)?)
     };
     let mut new_records = None;
+    let over_mcp = !opts.project && prior.as_ref().is_some_and(gets_skills_over_mcp);
     let skills = if opts.skip_skills {
         None
+    } else if over_mcp {
+        // The session hook withdrew the files; writing them back would show
+        // every skill twice. The row keeps what it recorded.
+        new_records = prior.as_ref().map(|p| p.skills.clone());
+        Some(skills_over_mcp_report(&paths.skills_dir))
     } else {
         let prior_skills = prior.as_ref().map(|p| p.skills.as_slice()).unwrap_or(&[]);
         let (report, records) = reconcile_skills(
@@ -2384,7 +2468,7 @@ fn install_legacy(opts: InstallOptions, json: bool) -> anyhow::Result<()> {
         env!("CARGO_PKG_VERSION").to_string()
     };
 
-    book.upsert(receipt::InstallRecord {
+    let mut row = receipt::InstallRecord {
         harness: opts.harness.id().to_string(),
         scope: scope.to_string(),
         project_path,
@@ -2392,10 +2476,12 @@ fn install_legacy(opts: InstallOptions, json: bool) -> anyhow::Result<()> {
         parts: merged_parts,
         skills: match new_records {
             Some(records) => records,
-            None => prior.map(|p| p.skills).unwrap_or_default(),
+            None => prior.as_ref().map(|p| p.skills.clone()).unwrap_or_default(),
         },
         ..Default::default()
-    });
+    };
+    carry_delivery(&mut row, prior.as_ref());
+    book.upsert(row);
     // A harness that reads another row's folder may now be covered by this
     // install, or a covered one handed back its own folder. Nothing to do,
     // and no file touched, on a machine with only the legacy harnesses.
@@ -2745,6 +2831,40 @@ fn refresh_entries(
     changed | rebalanced
 }
 
+/// Whether a receipt row gets its skills over MCP, so no skill file is
+/// written for it. Only the session hook records this, on a user-scope row.
+pub(crate) fn gets_skills_over_mcp(row: &receipt::InstallRecord) -> bool {
+    row.skills_delivery == Some(crystalline_core::SkillDelivery::Mcp)
+}
+
+/// The report of a skills part that wrote nothing because the harness gets
+/// its skills over MCP.
+pub(crate) fn skills_over_mcp_report(dir: &Path) -> SkillsReport {
+    SkillsReport {
+        dir: dir.display().to_string(),
+        skills: Vec::new(),
+        covered_by: None,
+        over_mcp: true,
+    }
+}
+
+/// A new user-scope row carries the five delivery fields of the row it
+/// replaces: only the session hook decides the delivery, an install never
+/// does. A project-scope row has none.
+pub(crate) fn carry_delivery(
+    row: &mut receipt::InstallRecord,
+    prior: Option<&receipt::InstallRecord>,
+) {
+    let Some(prior) = prior.filter(|p| p.scope == "user" && row.scope == "user") else {
+        return;
+    };
+    row.skills_delivery = prior.skills_delivery;
+    row.skills_delivery_why = prior.skills_delivery_why.clone();
+    row.skills_list_seen_at = prior.skills_list_seen_at;
+    row.sessions_since_seen = prior.sessions_since_seen;
+    row.last_session_start = prior.last_session_start;
+}
+
 /// Re-run one receipt entry's hooks and skills parts. Project-scope paths
 /// from `harness_paths` are relative to the working directory, which is
 /// exactly the recorded project directory whenever this is called.
@@ -2763,8 +2883,8 @@ fn reconcile_entry(
     }
     // A covered row wrote no files: Auto mode on its marker alone would see
     // every skill missing and record an empty list, losing the marker the
-    // hand-over depends on.
-    if entry.parts.skills && !skills_placement::is_covered(entry) {
+    // hand-over depends on. A row on MCP has no files at all.
+    if entry.parts.skills && !skills_placement::is_covered(entry) && !gets_skills_over_mcp(entry) {
         let (_, records) = reconcile_skills(
             &paths.skills_dir,
             &entry.skills,
@@ -5680,6 +5800,30 @@ mod tests {
         reconcile_entry(HarnessKind::Cursor, &mut entry, &paths).unwrap();
         assert_eq!(entry.skills, vec![marker]);
         assert!(!paths.skills_dir.exists(), "nothing written");
+    }
+
+    /// A row on MCP has no skill files: the session-start refresh after a
+    /// version change must not write them back, not even a skill new in
+    /// this release.
+    #[test]
+    fn the_session_refresh_skips_skills_for_an_mcp_row() {
+        let work = tempfile::tempdir().unwrap();
+        let paths = HarnessPaths {
+            settings: work.path().join("settings.json"),
+            skills_dir: work.path().join("skills"),
+        };
+        let mut entry = user_row("claude-code", Vec::new());
+        entry.version = "0.1.0".to_string();
+        entry.parts.hooks = false;
+        entry.skills_delivery = Some(crystalline_core::SkillDelivery::Mcp);
+        reconcile_entry(HarnessKind::ClaudeCode, &mut entry, &paths).unwrap();
+        assert!(entry.skills.is_empty());
+        assert!(!paths.skills_dir.exists(), "nothing written");
+
+        // The same row on files gets the skills new since 0.1.0.
+        entry.skills_delivery = None;
+        reconcile_entry(HarnessKind::ClaudeCode, &mut entry, &paths).unwrap();
+        assert!(!entry.skills.is_empty());
     }
 
     fn marker_of(by: &str) -> RecordedSkill {

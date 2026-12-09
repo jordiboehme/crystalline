@@ -22,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crystalline_core::{HarnessKind, PathSpec, config};
+use crystalline_core::{HarnessKind, PathSpec, SkillDelivery, config};
 
 use crate::install;
 use crate::receipt::{self, InstallRecord, Receipt, RecordedSkill};
@@ -120,20 +120,28 @@ fn can_be_covered(harness: HarnessKind) -> bool {
     p.skills_reads.iter().any(|r| *r != p.skills_write)
 }
 
-fn write_folder(harness: HarnessKind, folders: &Folders<'_>) -> PathBuf {
+/// The user skills folder `harness` writes, resolved under `folders`.
+pub(crate) fn write_folder(harness: HarnessKind, folders: &Folders<'_>) -> PathBuf {
     harness
         .profile()
         .skills_write
         .resolve_in(folders.home, folders.copilot_home)
 }
 
+/// Whether a row gets its skills over MCP. Such a row has no files to
+/// share: it neither writes a folder for the reference count nor covers
+/// another harness, and the rebalance leaves it alone.
+fn over_mcp(row: &InstallRecord) -> bool {
+    row.skills_delivery == Some(SkillDelivery::Mcp)
+}
+
 /// The user-scope rows with skills installed that write files, in
-/// `HarnessKind::ALL` order. The reference count: a folder's files belong to
-/// these rows.
+/// `HarnessKind::ALL` order, rows on MCP left out. The reference count: a
+/// folder's files belong to these rows.
 fn writers(book: &Receipt) -> impl Iterator<Item = (HarnessKind, &InstallRecord)> {
     HarnessKind::ALL.into_iter().filter_map(move |h| {
         book.find(h.id(), "user", None)
-            .filter(|r| r.parts.skills && writes_files(r))
+            .filter(|r| r.parts.skills && !over_mcp(r) && writes_files(r))
             .map(|r| (h, r))
     })
 }
@@ -143,11 +151,11 @@ fn writers(book: &Receipt) -> impl Iterator<Item = (HarnessKind, &InstallRecord)
 /// is not itself covered, whatever its list holds. An emptied list means
 /// the person removed every skill, which a covered harness must respect
 /// too, so covering stops only when the row is uninstalled or its skills
-/// part removed.
+/// part removed. A row on MCP writes no folder, so it covers nothing.
 fn covers(book: &Receipt) -> impl Iterator<Item = (HarnessKind, &InstallRecord)> {
     HarnessKind::ALL.into_iter().filter_map(move |h| {
         book.find(h.id(), "user", None)
-            .filter(|r| r.parts.skills && !is_covered(r))
+            .filter(|r| r.parts.skills && !over_mcp(r) && !is_covered(r))
             .map(|r| (h, r))
     })
 }
@@ -191,7 +199,21 @@ pub(crate) fn folder_written_by_others(
     except: HarnessKind,
     folders: &Folders<'_>,
 ) -> bool {
-    writers(book).any(|(h, _)| h != except && write_folder(h, folders) == folder)
+    !other_writers(folder, book, except, folders).is_empty()
+}
+
+/// The harnesses behind [`folder_written_by_others`], in `HarnessKind::ALL`
+/// order, for a notice that names them.
+pub(crate) fn other_writers(
+    folder: &Path,
+    book: &Receipt,
+    except: HarnessKind,
+    folders: &Folders<'_>,
+) -> Vec<HarnessKind> {
+    writers(book)
+        .filter(|(h, _)| *h != except && write_folder(*h, folders) == folder)
+        .map(|(h, _)| h)
+        .collect()
 }
 
 /// The steps that bring every user-scope row that can be covered in line
@@ -217,7 +239,7 @@ pub(crate) fn rebalance_plan(book: &Receipt, folders: &Folders<'_>) -> Vec<Rebal
         let Some(row) = sim.find(harness.id(), "user", None) else {
             continue;
         };
-        if !row.parts.skills {
+        if !row.parts.skills || over_mcp(row) {
             continue;
         }
         let mut next = row.clone();
@@ -258,7 +280,8 @@ pub(crate) fn rebalance_plan(book: &Receipt, folders: &Folders<'_>) -> Vec<Rebal
 /// cover was just uninstalled; else the copy a failed hand-over kept in the
 /// row itself ([`SEED_PREFIX`] entries); else the cover's own row when it is
 /// still in the receipt with its skills part removed. `None` when none is
-/// known (an older binary removed the cover's row).
+/// known (an older binary removed the cover's row, or the cover moved to MCP
+/// and its emptied list says nothing about what it had).
 fn cover_list(
     row: &InstallRecord,
     book: &Receipt,
@@ -281,7 +304,9 @@ fn cover_list(
     if !kept.is_empty() {
         return Some(kept);
     }
-    book.find(by.id(), "user", None).map(|r| r.skills.clone())
+    book.find(by.id(), "user", None)
+        .filter(|r| !over_mcp(r))
+        .map(|r| r.skills.clone())
 }
 
 /// Write a handed-over row's skills into `to`, its own folder.
@@ -700,6 +725,53 @@ mod tests {
             rebalance_plan(&mixed, &f).as_slice(),
             [RebalanceStep::Cover { .. }]
         ));
+    }
+
+    /// A row on MCP has no files to share: it neither covers another
+    /// harness nor counts as a writer of its folder.
+    #[test]
+    fn an_mcp_row_neither_writes_nor_covers() {
+        let t = tempfile::tempdir().unwrap();
+        let (home, cop) = folders(t.path());
+        let f = Folders {
+            home: &home,
+            copilot_home: &cop,
+        };
+        let mut claude = row("claude-code", true, 4);
+        claude.skills_delivery = Some(SkillDelivery::Mcp);
+        let b = book(vec![claude]);
+        assert!(
+            matches!(placement(HarnessKind::Cursor, &b, &f), Placement::Write(ref p) if *p == home.join(".agents/skills")),
+            "Claude Code on MCP writes no ~/.claude/skills for Cursor to read"
+        );
+
+        let mut codex = row("codex", true, 4);
+        codex.skills_delivery = Some(SkillDelivery::Mcp);
+        let b = book(vec![codex, row("gemini", true, 4)]);
+        let agents = home.join(".agents/skills");
+        assert!(!folder_written_by_others(
+            &agents,
+            &b,
+            HarnessKind::Gemini,
+            &f
+        ));
+        assert!(folder_written_by_others(
+            &agents,
+            &b,
+            HarnessKind::Codex,
+            &f
+        ));
+        assert_eq!(
+            other_writers(&agents, &b, HarnessKind::Codex, &f),
+            vec![HarnessKind::Gemini]
+        );
+
+        let mut cursor = row("cursor", true, 4);
+        cursor.skills_delivery = Some(SkillDelivery::Mcp);
+        assert!(
+            rebalance_plan(&book(vec![row("claude-code", true, 4), cursor]), &f).is_empty(),
+            "a row on MCP is never covered or handed over"
+        );
     }
 
     #[test]
