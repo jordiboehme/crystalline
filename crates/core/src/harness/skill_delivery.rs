@@ -64,9 +64,6 @@ pub struct SessionDecision {
     pub delivery: SkillDelivery,
     /// Why, in the words doctor and the receipt show.
     pub why: &'static str,
-    /// A setting decided it (`skills.serve` off, no MCP part, or the
-    /// override `on` or `off`), not the evidence.
-    pub by_setting: bool,
     /// The evidence with this session counted, when the evidence was read
     /// at all. `None` when `skills.serve` off or a missing MCP part decided
     /// first; the row's counters then stay as they are.
@@ -101,7 +98,6 @@ pub fn session_decision(
         return SessionDecision {
             delivery: SkillDelivery::Files,
             why,
-            by_setting: true,
             counted: None,
         };
     }
@@ -110,7 +106,6 @@ pub fn session_decision(
     SessionDecision {
         delivery,
         why,
-        by_setting: ovr != SkillDeliveryOverride::Auto,
         counted: Some(counted),
     }
 }
@@ -542,17 +537,15 @@ mod tests {
             SessionDecision {
                 delivery: Files,
                 why: WHY_SERVE_OFF,
-                by_setting: true,
                 counted: None,
             }
         );
         let no_part = session_decision(SkillsServe::Auto, false, None, Auto, &listed, now());
         assert_eq!((no_part.delivery, no_part.why), (Files, WHY_NO_MCP_PART));
-        assert!(no_part.by_setting && no_part.counted.is_none());
+        assert!(no_part.counted.is_none());
 
         let listed_now = session_decision(SkillsServe::Auto, true, None, Auto, &listed, now());
         assert_eq!((listed_now.delivery, listed_now.why), (Mcp, WHY_LISTED));
-        assert!(!listed_now.by_setting);
         assert_eq!(
             listed_now.counted,
             Some(session_counted(&listed, now())),
@@ -560,7 +553,7 @@ mod tests {
         );
         let forced = session_decision(SkillsServe::Always, true, None, Off, &listed, now());
         assert_eq!((forced.delivery, forced.why), (Files, WHY_OVERRIDE_OFF));
-        assert!(forced.by_setting && forced.counted.is_some());
+        assert!(forced.counted.is_some());
     }
 
     #[test]

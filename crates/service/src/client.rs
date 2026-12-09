@@ -178,12 +178,11 @@ fn skills_list_recorder_at(
 /// session hook reads MCP: the hook and this process read the receipt in
 /// either order. So it runs the hook's own decision
 /// ([`session_decision`]: the same guards, the same session count and the
-/// same `ANTHROPIC_BASE_URL` test) on the row as this process finds it. A
-/// setting that decided (`skills.serve` off, no MCP part, the override)
-/// is the answer, as it is for the hook. Otherwise the answer is MCP when
-/// the row already says MCP (the hook ran first and counted this session)
-/// or the decision gives MCP, else files. Reading MCP where the hook reads
-/// files only lists the tool next to the files, the safe direction.
+/// same `ANTHROPIC_BASE_URL` test) on the row as this process finds it. The
+/// answer is MCP when the row already says MCP (the hook ran first, or this
+/// session is a resume the hook does not decide for, and the files are
+/// gone) or the decision gives MCP, else files. Reading MCP where the hook
+/// reads files only lists the tool next to the files, the safe direction.
 fn resolve_harness_gate_at(
     harness: Option<&str>,
     receipt: &Path,
@@ -221,11 +220,7 @@ fn resolve_harness_gate_at(
             &evidence,
             now,
         );
-        if decision.by_setting {
-            decision.delivery
-        } else if row.delivery == Some(SkillDelivery::Mcp)
-            || decision.delivery == SkillDelivery::Mcp
-        {
+        if row.delivery == Some(SkillDelivery::Mcp) || decision.delivery == SkillDelivery::Mcp {
             SkillDelivery::Mcp
         } else {
             SkillDelivery::Files
@@ -4229,12 +4224,34 @@ mod tests {
         }
     }
 
-    /// The override travels in the gate: `off` reads files and takes the
-    /// extension away even from a row that says MCP, as the hook reads it.
+    /// The override travels in the gate: `off` takes the extension away and
+    /// keeps a fresh list from reading MCP, as the hook reads it. A row that
+    /// already says MCP still reads MCP: its files are gone until the hook
+    /// brings them back.
     #[test]
     fn the_gate_carries_the_override() {
         let tmp = tempfile::tempdir().unwrap();
         let receipt = tmp.path().join("installs.json");
+        write_row(
+            &receipt,
+            &Row {
+                delivery: Some(SkillDelivery::Files),
+                seen: Some(days_before_now(1.0 / 1440.0)),
+                sessions: 1,
+                last_start: Some(days_before_now(1.0)),
+                mcp_part: true,
+            },
+        );
+        assert_eq!(
+            gate_with(&receipt, &GlobalConfig::default(), false, test_now()).skill_delivery,
+            Some(SkillDelivery::Mcp),
+            "a fresh list reads MCP without the override"
+        );
+        let off = config("skills:\n  mcp:\n    claude-code: off\n");
+        let gate = gate_with(&receipt, &off, false, test_now());
+        assert!(gate.skills_mcp_off);
+        assert_eq!(gate.skill_delivery, Some(SkillDelivery::Files));
+
         write_row(
             &receipt,
             &Row {
@@ -4248,7 +4265,11 @@ mod tests {
         let off = config("skills:\n  mcp:\n    claude-code: off\n");
         let gate = gate_with(&receipt, &off, false, test_now());
         assert!(gate.skills_mcp_off);
-        assert_eq!(gate.skill_delivery, Some(SkillDelivery::Files));
+        assert_eq!(
+            gate.skill_delivery,
+            Some(SkillDelivery::Mcp),
+            "a row on MCP has no files until the hook brings them back, so the tool stays"
+        );
 
         let on = config("skills:\n  mcp:\n    claude-code: on\n");
         let gate = gate_with(&receipt, &on, false, test_now());
