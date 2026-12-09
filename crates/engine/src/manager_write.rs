@@ -29,11 +29,22 @@ tokio::task_local! {
 /// is. No domain is named: each of these verbs writes into one domain, and
 /// a name the verb spells another way (an alias it localizes) must not
 /// switch the check off.
-pub async fn admitted<F: Future>(admitted: bool, work: F) -> F::Output {
-    if admitted {
-        ADMITTED.scope((), work).await
-    } else {
-        work.await
+///
+/// Not an `async fn`: `work` is boxed once, before the branch, so the
+/// caller's future holds a pointer instead of the verb. As an `async fn`
+/// this held `work` twice over (the argument, then the scoped future or the
+/// plain await), twice the verb's size inside every caller's future, and in
+/// a debug build its poll and the caller's poll frames together added about
+/// 66 KB to the deepest stack of an MCP `edit_engram`, which the SQL
+/// parser's recursion under it then ran past a 2 MiB worker stack.
+pub fn admitted<F: Future>(admitted: bool, work: F) -> impl Future<Output = F::Output> {
+    let work = Box::pin(work);
+    async move {
+        if admitted {
+            ADMITTED.scope((), work).await
+        } else {
+            work.await
+        }
     }
 }
 
