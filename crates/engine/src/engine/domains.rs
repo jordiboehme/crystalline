@@ -455,6 +455,10 @@ impl Engine {
         if self.read_only {
             return Err(EngineError::ReadOnly);
         }
+        // Before the document is read, so a caller who may not save it
+        // learns nothing about what it sent.
+        self.require_domain_manager_refusing(domain, scope, Self::manifest_refusal(domain))
+            .await?;
         // Saved as LF, the one line ending anything is stored with.
         let markdown = crystalline_core::to_lf(markdown);
         let markdown: &str = &markdown;
@@ -473,14 +477,11 @@ impl Engine {
                     .into(),
             ));
         }
-        self.require_domain_manager_refusing(domain, scope, Self::manifest_refusal(domain))
-            .await?;
         // The MANIFEST editor writes the whole document, so on a read-only
         // domain it is refused like every other write; the switch-off goes
         // through the domain policies, which is what the sentence says.
         self.refuse_read_only_domain(domain, scope).await?;
-        self.refuse_read_only_switch_on(domain, markdown, scope)
-            .await?;
+        self.refuse_policy_changes(domain, markdown, scope).await?;
         // A MANIFEST that switches Reflection on meets the screens the
         // domain policies meet.
         self.screen_manifest_write(domain, None, markdown).await?;

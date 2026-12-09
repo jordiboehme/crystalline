@@ -1032,7 +1032,7 @@ async fn an_editor_cannot_switch_read_only_on_by_any_path() {
         .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "only a manager of 'lab', its owner or an instance admin may edit its MANIFEST"
+        "only a manager of 'lab', its owner or an instance admin may save its whole MANIFEST"
     );
 
     // A restore of the MANIFEST.

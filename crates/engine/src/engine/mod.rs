@@ -6557,10 +6557,12 @@ impl Engine {
     }
 
     /// The refusal a save of the whole MANIFEST earns from a caller who does
-    /// not manage the domain.
+    /// not manage the domain. It names the whole save, since an editor
+    /// still edits the routing and the sections through the other paths.
     pub(crate) fn manifest_refusal(domain: &str) -> EngineError {
         EngineError::Forbidden(format!(
-            "only a manager of '{domain}', its owner or an instance admin may edit its MANIFEST"
+            "only a manager of '{domain}', its owner or an instance admin may save its whole \
+             MANIFEST"
         ))
     }
 
@@ -6574,28 +6576,44 @@ impl Engine {
             && !self.domain_is_read_only(domain).await
     }
 
-    /// Refuse a MANIFEST write that switches `read_only` on, unless `scope`
-    /// manages the domain, owns it or administers the instance (decision
-    /// D10, widened to managers in 0.38.0). Every MANIFEST text writer calls
-    /// it with the text it is about to write; the policies path meets the
-    /// same rule through its policy-key gate. The anonymous open tier is
-    /// refused too: the 0.24.3 open-tier rule does not cover this key (spec
-    /// A-1).
-    pub async fn refuse_read_only_switch_on(
+    /// The policy keys writing `after` as `domain`'s MANIFEST would change,
+    /// among those a text write is gated on (see [`text_gated_policy`]).
+    /// Compared with the base MANIFEST and never a draft, as the `read_only`
+    /// check always was: a draft that already holds a change still holds it
+    /// at its next edit. A MANIFEST that is not there yet reads as the empty
+    /// text, every key at its default.
+    pub(crate) async fn manifest_policy_changes(
+        &self,
+        domain: &str,
+        after: &str,
+    ) -> Result<Vec<&'static str>> {
+        let before = self.manifest_source(domain).await?.markdown;
+        Ok(
+            crystalline_core::changed_policy_keys(domain, &before, after)
+                .into_iter()
+                .filter(|key| text_gated_policy(key))
+                .collect(),
+        )
+    }
+
+    /// Refuse a MANIFEST write that changes a policy key, unless `scope` may
+    /// change that key through the policies: a manager of the domain, its
+    /// owner or an instance admin, and the open tier for every key but
+    /// `read_only` (`Engine::require_policy_writer`, decision D10 and spec
+    /// A-1). Every MANIFEST text writer calls it with the text it is about
+    /// to write, so a policy reads the same rule whichever way it is
+    /// changed. Everything else in the MANIFEST (routing, description,
+    /// sections) stays open to whoever may write the domain.
+    pub async fn refuse_policy_changes(
         &self,
         domain: &str,
         after: &str,
         scope: &crate::scope::Scope,
     ) -> Result<()> {
-        if !self.switches_read_only_on(domain, after).await {
-            return Ok(());
+        for key in self.manifest_policy_changes(domain, after).await? {
+            self.require_policy_writer(domain, key, scope).await?;
         }
-        self.require_domain_manager_refusing(
-            domain,
-            scope,
-            Self::policy_key_refusal(domain, crystalline_core::READ_ONLY_KEY),
-        )
-        .await
+        Ok(())
     }
 
     /// Whether `identifier` names `domain`'s MANIFEST, resolved the way a
@@ -12652,6 +12670,23 @@ pub fn archived_sentence(domain: &str, repo: &str) -> String {
 
 /// Whether `rel` is the MANIFEST's path exactly, the file routing reads on a
 /// case-sensitive file system.
+/// Whether a text write of the MANIFEST that changes `key` must pass the
+/// policy gate: every key a manager changes, except the three the engine
+/// fills in itself under the caller's scope (`reflection_home` at a
+/// Reflection switch-on, `evolve_home` at a scheduled evolve run's claim,
+/// `team` at a share). A person never sets those by hand: the policies
+/// refuse them.
+pub(crate) fn text_gated_policy(key: &str) -> bool {
+    !matches!(
+        key,
+        crystalline_core::REFLECTION_HOME_KEY
+            | crystalline_core::EVOLVE_HOME_KEY
+            | crystalline_core::TEAM_KEY
+    ) && crystalline_core::policy_registry()
+        .iter()
+        .any(|spec| spec.key == key && spec.changed_by == crystalline_core::PolicyRole::Manager)
+}
+
 pub(crate) fn is_manifest_path(rel: &str) -> bool {
     rel == "MANIFEST.md"
 }

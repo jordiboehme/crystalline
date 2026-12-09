@@ -563,7 +563,7 @@ impl Engine {
         // meets (decision D10): here, ahead of all three arms below and with
         // no lock in hand.
         if names_the_manifest(&path) {
-            self.refuse_read_only_switch_on(&p.domain, &markdown, scope)
+            self.refuse_policy_changes(&p.domain, &markdown, scope)
                 .await?;
         }
 
@@ -1297,7 +1297,7 @@ impl Engine {
         self.refuse_reflection_identifier(&p.domain, &desc.path)
             .await?;
         if is_manifest_path(&desc.path) {
-            self.refuse_read_only_switch_on(&p.domain, &p.content, scope)
+            self.refuse_policy_changes(&p.domain, &p.content, scope)
                 .await?;
             self.screen_manifest_write(&p.domain, None, &p.content)
                 .await?;
@@ -1827,8 +1827,7 @@ impl Engine {
             return Err(EngineError::ReadOnly);
         }
         if is_manifest_path(&normalize_rel(path)) {
-            self.refuse_read_only_switch_on(domain, content, scope)
-                .await?;
+            self.refuse_policy_changes(domain, content, scope).await?;
         }
         let view = DomainView::for_write(self, domain, scope).await?;
         // After the scoped view, so a caller who may not see the domain learns

@@ -1634,3 +1634,19 @@ fn set_team_marker_writes_one_line_after_the_title_and_is_idempotent() {
     // The rest of the text is kept as it was.
     assert_eq!(marked.replace("team: github\n", ""), source);
 }
+
+/// A policy key changes when the value the domain reads changes: writing
+/// out a default is no change, and a `domain_name` left out reads as the
+/// domain's own name.
+#[test]
+fn changed_policy_keys_compares_what_the_domain_reads() {
+    let head = "---\ntype: manifest\ntitle: eng\npermalink: manifest\n";
+    let before = format!("{head}domain_name: eng\n---\n\n# eng\n");
+    let same = format!("{head}reflection: off\n---\n\n# eng\n\n- more routing\n");
+    assert!(crystalline_core::changed_policy_keys("eng", &before, &same).is_empty());
+    let changed = format!("{head}domain_name: platform\nreflection: on\n---\n\n# eng\n");
+    assert_eq!(
+        crystalline_core::changed_policy_keys("eng", &before, &changed),
+        vec![DOMAIN_NAME_KEY, REFLECTION_KEY]
+    );
+}

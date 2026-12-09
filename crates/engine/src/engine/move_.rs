@@ -400,7 +400,7 @@ impl Engine {
                 })?,
                 None => self.move_source_text(&src_source, &src, &p.domain).await?,
             };
-            self.refuse_read_only_switch_on(&dest_domain, &text, scope)
+            self.refuse_policy_changes(&dest_domain, &text, scope)
                 .await?;
             // No MANIFEST stands there before the move.
             self.screen_manifest_write(&dest_domain, Some(""), &text)
@@ -695,7 +695,7 @@ impl Engine {
         if let Some(screened) = &screened
             && *screened != original
         {
-            self.refuse_read_only_switch_on(&dest_domain, &original, scope)
+            self.refuse_policy_changes(&dest_domain, &original, scope)
                 .await?;
             self.screen_manifest_write(&dest_domain, Some(""), &original)
                 .await?;

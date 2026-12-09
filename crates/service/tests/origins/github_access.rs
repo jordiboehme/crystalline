@@ -881,3 +881,35 @@ async fn a_github_admin_or_maintainer_changes_the_policies() {
     let on_disk = std::fs::read_to_string(tmp.path().join("kb/MANIFEST.md")).unwrap();
     assert!(on_disk.contains("\nsharing: proposal\n"), "{on_disk}");
 }
+
+/// On a domain GitHub governs, a GitHub maintainer is the domain's manager
+/// and renames it; a GitHub writer is refused.
+#[tokio::test]
+async fn a_github_maintainer_renames_the_domain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (forge, eng, _auth) = setup(tmp.path(), None).await;
+    let user = |account: &str| Scope::User {
+        account: account.into(),
+        admin: false,
+    };
+    collaborators(
+        &forge,
+        "acme/kb",
+        &[
+            (ADA_ID, "ada-gh", "write"),
+            (AGENT_ID, "agent-gh", "maintain"),
+        ],
+    );
+    forget_warm_up(&eng);
+    let err = eng
+        .rename_domain("kb", "handbook", true, &user("ada"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "renaming domain 'kb' is for a manager of it, its owner or an instance admin"
+    );
+    eng.rename_domain("kb", "handbook", true, &user("agent"))
+        .await
+        .unwrap();
+}

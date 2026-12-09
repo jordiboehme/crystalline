@@ -606,29 +606,44 @@ impl Engine {
             unchanged: true,
             room_passed: false,
         };
-        // A MANIFEST edit may switch read_only on, which is a manager's
-        // (decision D10, on every tier). The verdict is asked here, before any
-        // lock, because `domain_is_read_only` may take the store lock and
-        // `apply` cannot await. A domain that is read-only already is not a
-        // switch-on (only a manager's unlock reaches here for it).
-        let may_switch_on = !is_manifest_path(&desc.path)
-            || self.domain_is_read_only(&desc.domain).await
-            || self
-                .require_domain_manager_refusing(
-                    &desc.domain,
-                    scope,
-                    Self::policy_key_refusal(&desc.domain, crystalline_core::READ_ONLY_KEY),
-                )
+        // A MANIFEST edit may change a policy key, which needs the right the
+        // policies need (`Engine::refuse_policy_changes`). The verdicts are
+        // asked here, before any lock, because the gate may take the store
+        // lock and `apply` cannot await: the base MANIFEST the edit is
+        // compared with, and the refusal for each key this caller may not
+        // change. Compared with the base and never a draft, as the other
+        // MANIFEST writers compare.
+        let policy_gate = if is_manifest_path(&desc.path) {
+            let base = self
+                .manifest_source(&desc.domain)
                 .await
-                .is_ok();
-        let manifest_domain = desc.domain.clone();
+                .map_err(SourceEditFailure::before)?
+                .markdown;
+            let mut refused: Vec<(&'static str, String)> = Vec::new();
+            for spec in crystalline_core::policy_registry() {
+                if !text_gated_policy(spec.key) {
+                    continue;
+                }
+                if let Err(e) = self
+                    .require_policy_writer(&desc.domain, spec.key, scope)
+                    .await
+                {
+                    refused.push((spec.key, e.to_string()));
+                }
+            }
+            (!refused.is_empty()).then_some((base, refused))
+        } else {
+            None
+        };
+        let gated_domain = desc.domain.clone();
         let mut apply = move |current: &str| -> Result<String> {
             let edited = apply(current)?;
-            if !may_switch_on && crystalline_core::read_only_of_source(&edited).is_on() {
-                return Err(Engine::policy_key_refusal(
-                    &manifest_domain,
-                    crystalline_core::READ_ONLY_KEY,
-                ));
+            if let Some((base, refused)) = &policy_gate {
+                for key in crystalline_core::changed_policy_keys(&gated_domain, base, &edited) {
+                    if let Some((_, sentence)) = refused.iter().find(|(k, _)| *k == key) {
+                        return Err(EngineError::Forbidden(sentence.clone()));
+                    }
+                }
             }
             Ok(edited)
         };

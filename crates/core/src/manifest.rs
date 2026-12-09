@@ -993,6 +993,41 @@ pub fn sharing_at(root: &Path) -> Sharing {
     Manifest::from_engram(&engram, &source).sharing()
 }
 
+/// The policy keys whose value differs between two MANIFEST sources of the
+/// domain named `domain` here, in registry order. Values are compared as the
+/// domain reads them (the effective value), so writing out a default or a
+/// spelling the key reads the same is no change, and a `domain_name` left
+/// out reads as `domain`, as the policy rows read it. A source that does not
+/// parse reads as declaring nothing, every key at its default.
+pub fn changed_policy_keys(domain: &str, before: &str, after: &str) -> Vec<&'static str> {
+    let values = |markdown: &str| -> Vec<String> {
+        let manifest = parse_engram(markdown)
+            .ok()
+            .map(|engram| Manifest::from_engram(&engram, markdown));
+        policy_registry()
+            .iter()
+            .map(|spec| {
+                let effective = manifest
+                    .as_ref()
+                    .and_then(|m| m.policy(spec.key))
+                    .map_or(spec.default, |(_, effective)| effective);
+                if spec.key == DOMAIN_NAME_KEY && effective.is_empty() {
+                    domain.to_string()
+                } else {
+                    effective.to_string()
+                }
+            })
+            .collect()
+    };
+    let (before, after) = (values(before), values(after));
+    policy_registry()
+        .iter()
+        .zip(before.iter().zip(after.iter()))
+        .filter(|(_, (b, a))| b != a)
+        .map(|(spec, _)| spec.key)
+        .collect()
+}
+
 /// The [`ReadOnly`] switch a MANIFEST source declares. [`ReadOnly::Off`]
 /// whenever the source does not parse or declares nothing.
 ///
