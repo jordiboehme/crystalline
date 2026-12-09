@@ -1376,12 +1376,19 @@ fn skill_files(home: &std::path::Path) -> usize {
 }
 
 /// What the harness's bridge does when it answers a `skills/list`.
+///
+/// The list is stamped five minutes ago, as the previous session's bridge
+/// would have recorded it: a list from the last two minutes may have come
+/// after this session's bridge read the receipt, and its move to MCP leaves
+/// the files for one more start.
 fn record_skills_list(home: &std::path::Path) {
+    let five_minutes_ago = crystalline_core::time::now()
+        .saturating_sub(crystalline_core::time::saturating_seconds(300));
     assert!(
         crystalline_core::provision::record_skills_list_seen(
             &receipt_path(home),
             crystalline_core::HarnessKind::ClaudeCode,
-            crystalline_core::time::now(),
+            five_minutes_ago,
         )
         .unwrap()
     );

@@ -49,6 +49,26 @@ pub(crate) fn session_harness(
 
 /// Whether `ANTHROPIC_BASE_URL` is set for this session. An empty value
 /// counts as not set. The MCP bridge reads it the same way.
+/// A `skills/list` recorded less than this many seconds before a session
+/// start (or stamped after it) may have landed after that session's MCP
+/// bridge read the receipt: the harness opens its MCP connection while its
+/// session hook runs. That bridge then hid the skill surface, so a move to
+/// MCP that this list decides records MCP but leaves the files for one more
+/// start. Two minutes.
+pub(crate) const LIST_TOO_RECENT_TO_WITHDRAW_SECS: i64 = 120;
+
+/// Whether a move to MCP may withdraw the skill files in this start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Withdraw {
+    /// Remove them now.
+    Now,
+    /// `ANTHROPIC_BASE_URL` is set: this session reads no MCP skills.
+    NotWhileBaseUrlSet,
+    /// The list that decided came too late for this session's bridge
+    /// ([`LIST_TOO_RECENT_TO_WITHDRAW_SECS`]); the next start removes them.
+    NextStart,
+}
+
 pub(crate) fn anthropic_base_url_set() -> bool {
     crystalline_core::harness::skill_delivery::anthropic_base_url_set(
         std::env::var_os(ANTHROPIC_BASE_URL).as_deref(),
@@ -118,7 +138,23 @@ pub(crate) fn decide_and_apply(
             }
     });
     let why = kept_why.as_deref().unwrap_or(why);
-    apply_delivery(book, kind, decided, why, !base_url_set, folders)
+    // A list this recent may have come after this session's bridge read
+    // the receipt and hid the skill surface: keep the files one more start.
+    let list_too_recent = row
+        .skills_list_seen_at
+        .is_some_and(|seen| now.since(seen).num_seconds() < LIST_TOO_RECENT_TO_WITHDRAW_SECS);
+    let withdraw = if base_url_set {
+        Withdraw::NotWhileBaseUrlSet
+    } else if decided == SkillDelivery::Mcp
+        && row.skills_delivery != Some(SkillDelivery::Mcp)
+        && why == WHY_LISTED
+        && list_too_recent
+    {
+        Withdraw::NextStart
+    } else {
+        Withdraw::Now
+    };
+    apply_delivery(book, kind, decided, why, withdraw, folders)
 }
 
 /// The session step of `crystalline prompt system`: [`decide_and_apply`]
@@ -169,8 +205,11 @@ pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<Str
 ///
 /// Moving to MCP withdraws the row's skill files from the folder it writes,
 /// unless another row still writes that folder (the files stay for it) or
-/// `remove_allowed` is false (while `ANTHROPIC_BASE_URL` is set this session
-/// reads no MCP skills, so nothing is removed and the row keeps its list).
+/// `withdraw` holds them back: while `ANTHROPIC_BASE_URL` is set this
+/// session reads no MCP skills, and a list that came too late for this
+/// session's bridge leaves them for the next start. Then nothing is
+/// removed and the row keeps its list, so the next start that may remove
+/// them does.
 /// Going back to files after MCP writes the managed set again in install
 /// mode, or records the covered marker when another harness's folder covers
 /// this one. `Files` without an earlier MCP only records the decision. The
@@ -187,14 +226,14 @@ pub(crate) fn apply_delivery(
     kind: HarnessKind,
     decided: SkillDelivery,
     why: &str,
-    remove_allowed: bool,
+    withdraw: Withdraw,
     folders: &Folders<'_>,
 ) -> Vec<String> {
     let Some(row) = book.find(kind.id(), "user", None).cloned() else {
         return Vec::new();
     };
     match decided {
-        SkillDelivery::Mcp => to_mcp(book, kind, row, why, remove_allowed, folders),
+        SkillDelivery::Mcp => to_mcp(book, kind, row, why, withdraw, folders),
         SkillDelivery::Files => to_files(book, kind, row, why, folders),
     }
 }
@@ -211,7 +250,7 @@ fn to_mcp(
     kind: HarnessKind,
     mut row: InstallRecord,
     why: &str,
-    remove_allowed: bool,
+    withdraw: Withdraw,
     folders: &Folders<'_>,
 ) -> Vec<String> {
     let name = kind.display_name();
@@ -224,12 +263,18 @@ fn to_mcp(
         // A covered row wrote no files of its own: only its marker goes.
         row.skills.clear();
     } else if row.parts.skills && (!was_mcp || lists_files(&row)) {
-        if !remove_allowed {
+        if withdraw != Withdraw::Now {
             if !was_mcp {
-                details.push(format!(
-                    "The skill files in {} stay while ANTHROPIC_BASE_URL is set.",
-                    dir.display()
-                ));
+                details.push(match withdraw {
+                    Withdraw::NotWhileBaseUrlSet => format!(
+                        "The skill files in {} stay while ANTHROPIC_BASE_URL is set.",
+                        dir.display()
+                    ),
+                    _ => format!(
+                        "The skill files in {} stay until the next session start.",
+                        dir.display()
+                    ),
+                });
             }
         } else {
             let others = skills_placement::other_writers(&dir, book, kind, folders);
@@ -490,7 +535,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         for &(name, _) in managed().iter() {
@@ -513,7 +558,7 @@ mod tests {
                 HarnessKind::ClaudeCode,
                 SkillDelivery::Mcp,
                 WHY,
-                true,
+                Withdraw::Now,
                 &h.folders(),
             )
             .is_empty(),
@@ -534,7 +579,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            false,
+            Withdraw::NotWhileBaseUrlSet,
             &h.folders(),
         );
         assert!(notices.is_empty(), "{notices:?}");
@@ -555,7 +600,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         assert_eq!(entries(&h.claude()), 0);
@@ -574,7 +619,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         let bak = h.claude().join(edited).join("SKILL.md.bak");
@@ -592,7 +637,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Files,
             "back",
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         assert_eq!(notices.len(), 1, "{notices:?}");
@@ -621,7 +666,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Files,
             "back",
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         for &(name, body) in managed().iter() {
@@ -650,7 +695,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         assert_eq!(entries(&h.claude()), 0, "~/.claude/skills is empty");
@@ -669,7 +714,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Files,
             "back",
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         assert_eq!(row(&b, "cursor").skills, vec![marker("claude-code")]);
@@ -726,7 +771,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         assert_eq!(row(&b, "cursor").skills, cursor_skills, "{notices:?}");
@@ -738,7 +783,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         assert_eq!(row(&b, "cursor").skills, listed);
@@ -783,7 +828,7 @@ mod tests {
             HarnessKind::Gemini,
             SkillDelivery::Files,
             "back",
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         assert!(
@@ -807,7 +852,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            false,
+            Withdraw::NotWhileBaseUrlSet,
             &h.folders(),
         );
         assert_eq!(notices.len(), 1, "{notices:?}");
@@ -836,7 +881,7 @@ mod tests {
             HarnessKind::Cursor,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         let r = row(&b, "cursor");
@@ -850,7 +895,7 @@ mod tests {
             HarnessKind::Cursor,
             SkillDelivery::Files,
             "back",
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         let r = row(&b, "cursor");
@@ -874,7 +919,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         assert_eq!(notices.len(), 1, "{notices:?}");
@@ -899,7 +944,7 @@ mod tests {
             HarnessKind::Gemini,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         for &(name, body) in managed().iter() {
@@ -930,7 +975,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Mcp,
             WHY,
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         assert_eq!(entries(&h.claude()), 0, "the user row moved");
@@ -954,7 +999,7 @@ mod tests {
                 HarnessKind::ClaudeCode,
                 SkillDelivery::Mcp,
                 WHY,
-                true,
+                Withdraw::Now,
                 &h.folders(),
             )
             .is_empty()
@@ -1163,7 +1208,8 @@ mod tests {
             let h = Home::new();
             seed(&h.claude());
             let mut start = user_row("claude-code", records());
-            start.skills_list_seen_at = Some(now() - saturating_seconds(60));
+            // Well before this start: the bridge of this session read it.
+            start.skills_list_seen_at = Some(now() - saturating_seconds(300));
             start.last_session_start = Some(now() - saturating_seconds(600));
             start.sessions_since_seen = 1;
             let mut b = book(vec![start]);
@@ -1193,6 +1239,115 @@ mod tests {
                 assert_eq!(entries(&h.claude()), 0);
             }
         }
+    }
+
+    /// Review Important 1: session 1's own bridge read the row on files,
+    /// then its `skills/list` was recorded, then its hook decides MCP. The
+    /// bridge hid the surface, so the files stay for this session and the
+    /// row says MCP. The next start withdraws them and Cursor gets its own
+    /// copies.
+    #[test]
+    fn a_list_recorded_just_before_the_hook_moves_the_files_one_start_later() {
+        let h = Home::new();
+        seed(&h.claude());
+        let mut start = user_row("claude-code", records());
+        start.last_session_start = Some(days_ago(1));
+        start.sessions_since_seen = 3;
+        // The list this session's own bridge recorded, seconds ago.
+        start.skills_list_seen_at = Some(now() - saturating_seconds(5));
+        let mut b = book(vec![start, user_row("cursor", vec![marker("claude-code")])]);
+        let notices = decide_and_apply(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            &GlobalConfig::default(),
+            false,
+            now(),
+            &h.folders(),
+        );
+        let r = row(&b, "claude-code");
+        assert_eq!(r.skills_delivery, Some(SkillDelivery::Mcp));
+        assert_eq!(r.skills_delivery_why.as_deref(), Some(why::WHY_LISTED));
+        assert_eq!(r.skills, records(), "the row keeps its list");
+        assert_eq!(entries(&h.claude()), managed().len(), "{notices:?}");
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains("stay until the next session start")),
+            "{notices:?}"
+        );
+
+        let next = now() + saturating_seconds(3_600);
+        let notices = decide_and_apply(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            &GlobalConfig::default(),
+            false,
+            next,
+            &h.folders(),
+        );
+        let r = row(&b, "claude-code");
+        assert_eq!(r.skills_delivery, Some(SkillDelivery::Mcp));
+        assert!(r.skills.is_empty(), "{notices:?}");
+        assert_eq!(entries(&h.claude()), 0, "{notices:?}");
+        assert_eq!(row(&b, "cursor").skills, records());
+        for &(name, _) in managed().iter() {
+            assert!(skill(&h.agents(), name).is_file(), "{name}");
+        }
+    }
+
+    /// A list stamped a little in the future (clock skew) is as recent as
+    /// one seconds old; one older than the window moves at once.
+    #[test]
+    fn only_a_list_inside_the_window_holds_the_files_back() {
+        for (seen_secs_ago, files_stay) in [
+            (-5, true),
+            (0, true),
+            (LIST_TOO_RECENT_TO_WITHDRAW_SECS - 1, true),
+            (LIST_TOO_RECENT_TO_WITHDRAW_SECS, false),
+            (600, false),
+        ] {
+            let h = Home::new();
+            seed(&h.claude());
+            let mut start = user_row("claude-code", records());
+            start.last_session_start = Some(days_ago(1));
+            start.skills_list_seen_at = Some(now() - saturating_seconds(seen_secs_ago));
+            let mut b = book(vec![start]);
+            decide_and_apply(
+                &mut b,
+                HarnessKind::ClaudeCode,
+                &GlobalConfig::default(),
+                false,
+                now(),
+                &h.folders(),
+            );
+            assert_eq!(
+                row(&b, "claude-code").skills_delivery,
+                Some(SkillDelivery::Mcp),
+                "{seen_secs_ago}"
+            );
+            let expected = if files_stay { managed().len() } else { 0 };
+            assert_eq!(entries(&h.claude()), expected, "{seen_secs_ago}");
+        }
+    }
+
+    /// The override `on` moves at once whatever the list's age: the bridge
+    /// read MCP from the same setting.
+    #[test]
+    fn the_override_on_withdraws_at_once() {
+        let h = Home::new();
+        seed(&h.claude());
+        let mut start = user_row("claude-code", records());
+        start.skills_list_seen_at = Some(now() - saturating_seconds(5));
+        let mut b = book(vec![start]);
+        decide_and_apply(
+            &mut b,
+            HarnessKind::ClaudeCode,
+            &config("skills:\n  mcp:\n    claude-code: on\n"),
+            false,
+            now(),
+            &h.folders(),
+        );
+        assert_eq!(entries(&h.claude()), 0);
     }
 
     #[test]
@@ -1313,7 +1468,7 @@ mod tests {
             HarnessKind::ClaudeCode,
             SkillDelivery::Files,
             "back",
-            true,
+            Withdraw::Now,
             &h.folders(),
         );
         let bak = h.claude().join(edited).join("SKILL.md.bak");

@@ -124,12 +124,13 @@ where
 /// the harness's row (see [`skills_list_recorder`] and
 /// [`crate::skills_seen`]). Only this process knows which harness asked.
 ///
-/// Every uncertain input resolves to [`HarnessGate::default`], meaning serve
-/// everything with the full instructions: no argument (a registration
-/// predating the flag), an id this binary does not know, a missing or corrupt
-/// receipt, or a harness the receipt does not list with hooks. An over-served
-/// client pays duplicated context; an under-served one loses onboarding it
-/// cannot rediscover.
+/// Every uncertain input resolves to serving everything with the full
+/// instructions: no argument (a registration predating the flag), an id this
+/// binary does not know, and a missing or corrupt receipt give
+/// [`HarnessGate::default`]; a harness the receipt lists without hooks gets
+/// the default gate with only its delivery filled in, which serves the same.
+/// An over-served client pays duplicated context; an under-served one loses
+/// onboarding it cannot rediscover.
 fn resolve_harness_gate(harness: Option<&str>, global: &GlobalConfig) -> HarnessGate {
     let Ok(receipt) = crystalline_core::provision::install_receipt_path() else {
         return HarnessGate::default();
@@ -274,9 +275,18 @@ pub async fn run_mcp(
     // which is what SEP-2567 needs of a gate that stays on a listing. It is
     // re-sent on each daemon reconnect and never re-derived daemon-side.
     // config.yaml's `skills.mcp.<harness>` override and `skills.serve` go
-    // into the gate, loaded the way the session hook loads them. A config
-    // that does not load leaves both at their defaults here; the daemon or
-    // the embedded stack below reports it.
+    // into the gate, loaded through the same chokepoint the session hook
+    // uses. A config that does not load leaves both at their defaults here;
+    // the daemon or the embedded stack below reports it.
+    //
+    // Inside an app package the hook falls back to the daemon's config and
+    // this process does not: it reads the package's copy. A packaged hook
+    // never moves files (the write fence refuses its receipt lock), so the
+    // two can only differ when that copy sets `skills.mcp.<harness>: off`
+    // and the daemon's config does not, with the row on MCP: then the tool
+    // is listed but the extension is off, and domain skills are out of reach
+    // until a session outside the package brings the files back. Asking the
+    // daemon here would cost a control round trip on every packaged spawn.
     let global = overlay::load(config_path)
         .map(|loaded| loaded.effective)
         .unwrap_or_default();
@@ -4304,6 +4314,9 @@ mod tests {
         let currents = [None, Some(SkillDelivery::Files), Some(SkillDelivery::Mcp)];
         let seens = [
             None,
+            // Seconds before now: the bridge's own record can land between
+            // its read and the hook's.
+            Some(days_before_now(5.0 / 86_400.0)),
             Some(days_before_now(1.0 / 1440.0)),
             Some(days_before_now(1.0)),
             Some(days_before_now(20.0)),

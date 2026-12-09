@@ -3463,13 +3463,17 @@ pub fn acquire_ownership() -> anyhow::Result<Ownership> {
 }
 
 /// How many bytes of handshake line are read before giving up on finding the
-/// newline. The line is `mcp`, `ctl` or `mcp` plus options; 256 leaves room
-/// for every option a bridge sends, a domain name of the longest allowed
-/// length included, without letting a misbehaving client stall the accept
-/// loop. It was 16, which fit `mcp claude-code` with one byte to spare, and
-/// then 64, which an unattended run's line with a domain name over about 30
-/// characters already passed, so its session was dropped.
-const MODE_LINE_CAP: usize = 256;
+/// newline. The line is `mcp`, `ctl` or `mcp` plus options. The longest legal
+/// line carries a domain name of [`MAX_DOMAIN_NAME_CHARS`] characters of up
+/// to 4 bytes each (a name may hold any Unicode alphanumeric), 256 bytes,
+/// plus under 100 bytes of tokens; 512 covers it with room to grow without
+/// letting a misbehaving client stall the accept loop. It was 16, which fit
+/// `mcp claude-code` with one byte to spare, and then 64, which an
+/// unattended run's line with a domain name over about 30 characters
+/// already passed, so its session was dropped.
+///
+/// [`MAX_DOMAIN_NAME_CHARS`]: crystalline_core::config::registration::MAX_DOMAIN_NAME_CHARS
+const MODE_LINE_CAP: usize = 512;
 
 /// Read the one-line handshake from an accepted stream without consuming past
 /// the newline. Bounded so a misbehaving client cannot stall the accept loop.
@@ -4371,19 +4375,26 @@ mod tests {
     }
 
     /// The longest line this bridge can send fits the daemon's cap, with a
-    /// domain name as long as a name may be.
+    /// domain name as long as a name may be, in 4-byte characters.
     #[test]
     fn the_longest_mode_line_fits_the_cap() {
         let longest = HarnessGate {
             onboarding_verified: false,
             skills_mcp_off: true,
             unattended: true,
+            // A legal name of the longest length in 4-byte characters.
             run_domain: Some(
-                "d".repeat(crystalline_core::config::registration::MAX_DOMAIN_NAME_CHARS),
+                "\u{1D7D8}".repeat(crystalline_core::config::registration::MAX_DOMAIN_NAME_CHARS),
             ),
             run_loop: Some(crystalline_core::automation::Loop::Reflect),
             ..VERIFIED_GATE
         };
+        let domain = longest.run_domain.clone().unwrap();
+        assert!(
+            crystalline_core::config::registration::validate_domain_name(&domain).is_ok(),
+            "the name is legal"
+        );
+        assert_eq!(domain.len(), 4 * domain.chars().count());
         let line = mcp_mode_line(longest, true);
         assert!(line.len() < MODE_LINE_CAP, "{} bytes: {line}", line.len());
     }
