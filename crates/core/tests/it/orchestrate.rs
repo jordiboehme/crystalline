@@ -2408,3 +2408,146 @@ fn skill_engrams_are_asked_for_only_when_a_copy_could_change() {
     assert!(decided);
     assert!(copies_recorded, "recorded copies may have to retire");
 }
+
+/// The bytes of every skill `fetch` names, the digests of the rest: what a
+/// session start with a daemon hands to `session_notices`.
+fn with_bytes_for(fetch: &[(String, String)], md: &str) -> provision::EngramSkills {
+    let wanted = fetch.iter().any(|(_, n)| n == "release-checks");
+    known(vec![release_checks("harbor", md, wanted)])
+}
+
+/// A harness that starts writing skill files at a start without a daemon
+/// (newly installed, or Claude Code back from mcp) gets no copy then, and
+/// gets it at the next start that has a daemon, with digests unchanged.
+#[test]
+fn a_harness_that_starts_writing_skills_without_a_daemon_gets_copies_at_the_next_start() {
+    for before_over_mcp in [None, Some(vec![ClaudeCode])] {
+        let _guard = HOME_LOCK.lock().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let (_dir, global) = skills_only_domain();
+        let receipt_dir = tempfile::tempdir().unwrap();
+        let receipt = receipt_dir.path().join("provisions.json");
+        let copy = home.path().join(".claude/skills/release-checks/SKILL.md");
+        let digests = || vec![release_checks("harbor", RELEASE_MD, false)];
+
+        let previous = set_home(home.path());
+        let (before, mcp) = match &before_over_mcp {
+            None => (vec![Codex], vec![]),
+            Some(mcp) => (vec![ClaudeCode, Codex], mcp.clone()),
+        };
+        apply_with(
+            &global,
+            &receipt,
+            &before,
+            &mcp,
+            &known(vec![release_checks("harbor", RELEASE_MD, true)]),
+        );
+        let both = [ClaudeCode, Codex];
+        provision::session_notices(
+            &global,
+            &receipt,
+            &both,
+            &[],
+            &provision::EngramSkills::Unknown,
+            &no_env(),
+        );
+        let without_daemon = copy.is_file();
+        let fetch = provision::engram_skills_to_fetch(&receipt, &both, &[], &digests(), false);
+        provision::session_notices(
+            &global,
+            &receipt,
+            &both,
+            &[],
+            &with_bytes_for(&fetch, RELEASE_MD),
+            &no_env(),
+        );
+        let with_daemon = std::fs::read_to_string(&copy).ok();
+        restore_home(previous);
+
+        assert!(!without_daemon, "{before_over_mcp:?}: no bytes, no copy");
+        assert_eq!(fetch.len(), 1, "{before_over_mcp:?}: the start asks");
+        assert_eq!(
+            with_daemon.as_deref(),
+            Some(RELEASE_MD),
+            "{before_over_mcp:?}: the copy arrives"
+        );
+    }
+}
+
+/// The first start of a new files harness with a daemon running copies the
+/// skill engrams at once.
+#[test]
+fn a_new_files_harness_gets_copies_at_its_first_start_with_a_daemon() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skills_only_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let copy = home.path().join(".claude/skills/release-checks/SKILL.md");
+
+    let previous = set_home(home.path());
+    apply_with(
+        &global,
+        &receipt,
+        &[Codex],
+        &[],
+        &known(vec![release_checks("harbor", RELEASE_MD, true)]),
+    );
+    let both = [ClaudeCode, Codex];
+    let fetch = provision::engram_skills_to_fetch(
+        &receipt,
+        &both,
+        &[],
+        &[release_checks("harbor", RELEASE_MD, false)],
+        false,
+    );
+    provision::session_notices(
+        &global,
+        &receipt,
+        &both,
+        &[],
+        &with_bytes_for(&fetch, RELEASE_MD),
+        &no_env(),
+    );
+    let copied = std::fs::read_to_string(&copy).ok();
+    restore_home(previous);
+
+    assert_eq!(copied.as_deref(), Some(RELEASE_MD));
+}
+
+/// A skill engram deleted while its new bytes had not arrived yet leaves
+/// the listing: the next start sees it and retires the old copy.
+#[test]
+fn a_skill_deleted_while_unsettled_is_retired_at_the_next_start() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let (_dir, global) = skills_only_domain();
+    let receipt_dir = tempfile::tempdir().unwrap();
+    let receipt = receipt_dir.path().join("provisions.json");
+    let copy = home.path().join(".agents/skills/release-checks/SKILL.md");
+    let changed = RELEASE_MD.replace("Run the checks.", "Run every check.");
+
+    let previous = set_home(home.path());
+    apply_with(
+        &global,
+        &receipt,
+        &[Codex],
+        &[],
+        &known(vec![release_checks("harbor", RELEASE_MD, true)]),
+    );
+    apply_with(
+        &global,
+        &receipt,
+        &[Codex],
+        &[],
+        &known(vec![release_checks("harbor", &changed, false)]),
+    );
+    let notices =
+        provision::session_notices(&global, &receipt, &[Codex], &[], &known(vec![]), &no_env());
+    let left = copy.exists();
+    restore_home(previous);
+
+    assert!(!left, "retired: {notices:?}");
+    let state = provision::load(&receipt).unwrap();
+    assert!(state.engram_copies.is_empty());
+}

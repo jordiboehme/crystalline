@@ -940,6 +940,48 @@ fn settled_engram_digests(
     out
 }
 
+/// [`ProvisionReceipt::engram_skills`] without every skill that some skill
+/// folder owner in `owners` does not hold at its recorded digest, for an
+/// apply without a listing. Such an apply cannot write a copy for a harness
+/// that just started writing skill files (newly installed, or back from
+/// mcp); the skill then reads as unsettled, and the next start with a
+/// daemon asks for its bytes.
+fn still_held_engram_digests(
+    receipt: &ProvisionReceipt,
+    owners: &[HarnessKind],
+) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut out = BTreeMap::new();
+    for (domain, files) in &receipt.engram_skills {
+        let mut by_skill: BTreeMap<&str, Vec<(&String, &String)>> = BTreeMap::new();
+        for (key, sha) in files {
+            let skill = key
+                .strip_prefix("skills/")
+                .and_then(|rest| rest.split_once('/'))
+                .map_or(key.as_str(), |(name, _)| name);
+            by_skill.entry(skill).or_default().push((key, sha));
+        }
+        let mut kept = BTreeMap::new();
+        for (_, files) in by_skill {
+            let held = files.iter().all(|(key, sha)| {
+                owners.iter().all(|h| {
+                    receipt
+                        .harnesses
+                        .get(h.id())
+                        .and_then(|st| st.files.get(*key))
+                        .is_some_and(|row| &row.domain == domain && &row.sha256 == *sha)
+                })
+            });
+            if held {
+                kept.extend(files.into_iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+        }
+        if !kept.is_empty() {
+            out.insert(domain.clone(), kept);
+        }
+    }
+    out
+}
+
 /// The skill engrams of `listing` (a digest-only listing) whose bytes the
 /// next [`apply`] needs, as `(domain, name)` pairs: a skill whose digests
 /// differ from what the receipt at `receipt_path` recorded as settled, and
@@ -950,7 +992,9 @@ fn settled_engram_digests(
 /// (that would mean reading it); it is kept until the skill changes.
 ///
 /// A session start passes `stat_copies: false` and asks only for what its
-/// prefilter also sees, a digest difference: a copy a person's own file
+/// prefilter also sees: a digest difference, or a skill folder owner with no
+/// receipt entry yet or one recorded as reading skills over MCP (a harness
+/// that starts writing skill files). A copy a person's own file
 /// keeps out, one whose write failed, or one that was deleted would
 /// otherwise fetch bytes at every start that no apply uses. An explicit
 /// apply passes `true`, writes a deleted copy again and names a kept-out
@@ -966,6 +1010,15 @@ pub fn engram_skills_to_fetch(
     let writers = skill_writers(harnesses, skills_over_mcp);
     hand_over_skills(&mut receipt, &writers);
     let owners = skill_folder_owners(&writers);
+    // The two owner changes the session prefilter wakes on itself: an owner
+    // with no receipt entry yet, or one recorded as reading skills over MCP.
+    // Its copies need bytes even when no digest moved.
+    let owner_starts = owners.iter().any(|h| {
+        receipt
+            .harnesses
+            .get(h.id())
+            .is_none_or(|st| st.skills_over_mcp)
+    });
     let mut out = Vec::new();
     for (domain, skills) in engram_files_by_domain(listing) {
         let recorded = receipt.engram_skills.get(&domain);
@@ -974,7 +1027,8 @@ pub fn engram_skills_to_fetch(
             let recorded_count = recorded.map_or(0, |r| {
                 r.keys().filter(|k| k.starts_with(prefix.as_str())).count()
             });
-            let wanted = recorded_count != files.len()
+            let wanted = owner_starts
+                || recorded_count != files.len()
                 || files.iter().any(|file| {
                     let key = stamp_key(file);
                     recorded.and_then(|r| r.get(&key)) != Some(&file.sha256)
@@ -1667,6 +1721,9 @@ pub fn apply(
         receipt.engram_skills =
             settled_engram_digests(listing, &receipt, &skill_folder_owners(&writers));
         receipt.engram_copies = engram_copy_keys(listing);
+    } else {
+        let owners = skill_folder_owners(&writers);
+        receipt.engram_skills = still_held_engram_digests(&receipt, &owners);
     }
 
     // Every scanned file is stamped, also those the decision leaves out: the
@@ -2364,7 +2421,8 @@ enum SessionWork {
 /// [`HarnessState::skills_over_mcp`] differs from this session's
 /// `skills_over_mcp` (its skill files must go or come back), or a skill
 /// engram listing (`engram_digests`, `None` when no daemon answered) whose
-/// digests differ from [`ProvisionReceipt::engram_skills`]. MCP drift is
+/// digests differ from [`ProvisionReceipt::engram_skills`] or whose keys
+/// differ from [`ProvisionReceipt::engram_copies`]. MCP drift is
 /// judged separately by [`mcp_drift`], since MCP configs carry no source
 /// stamp.
 fn prefilter(
@@ -2379,8 +2437,20 @@ fn prefilter(
         return SessionWork::Advisory;
     };
 
-    if engram_digests.is_some_and(|digests| *digests != receipt.engram_skills) {
-        return SessionWork::Work;
+    if let Some(digests) = engram_digests {
+        // The digests against the settled record, the keys against the copy
+        // marks: a skill that left the listing while it was unsettled is in
+        // the marks alone, and its copies must retire.
+        let keys_moved = digests.len() != receipt.engram_copies.len()
+            || digests.iter().any(|(domain, files)| {
+                receipt
+                    .engram_copies
+                    .get(domain)
+                    .is_none_or(|keys| !files.keys().eq(keys.iter()))
+            });
+        if *digests != receipt.engram_skills || keys_moved {
+            return SessionWork::Work;
+        }
     }
 
     // The decision set (opted-in file domains = the keys of `walked`) must be
