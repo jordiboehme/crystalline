@@ -108,11 +108,10 @@
 //!   a host acting on it.
 
 use crystalline_core::config::{DomainEntry, Provision};
-use crystalline_core::manifest::ArtifactType;
 use crystalline_core::served_skill::{
-    BUILT_IN_SKILL_PREFIX, ServedSkill, SkillOrigin, built_in_skills, contained_skills_root,
-    folder_skills_in, is_valid_skill_name, skill_prefix_for_domain, skills_fingerprint,
-    skills_roots,
+    BUILT_IN_SKILL_PREFIX, ServedSkill, SkillOrigin, SkillReach, built_in_skills,
+    contained_skills_root, folder_skills_in, is_valid_skill_name, skill_prefix_for_domain,
+    skill_reach, skills_fingerprint, skills_roots,
 };
 
 use super::skill_engrams::SkillFileBytes;
@@ -210,10 +209,10 @@ impl Engine {
             let decision = decisions.get(&domain);
             // The decision first: a domain it serves nothing from is never
             // read, and a pick reads only the folders it names.
-            let only = match decision_reach(decision) {
-                Reach::Nothing => continue,
-                Reach::Names(names) => Some(names),
-                Reach::Everything => None,
+            let only = match skill_reach(decision) {
+                SkillReach::Nothing => continue,
+                SkillReach::Names(names) => Some(names),
+                SkillReach::Everything => None,
             };
             let skills = self
                 .domain_skills(
@@ -267,10 +266,10 @@ impl Engine {
             .decisions_among(&holder, [(&domain.to_string(), &entry)])
             .await?
             .remove(domain);
-        match decision_reach(decision.as_ref()) {
-            Reach::Nothing => return Ok(None),
-            Reach::Names(names) if !names.iter().any(|n| n == name) => return Ok(None),
-            Reach::Names(_) | Reach::Everything => {}
+        match skill_reach(decision.as_ref()) {
+            SkillReach::Nothing => return Ok(None),
+            SkillReach::Names(names) if !names.iter().any(|n| n == name) => return Ok(None),
+            SkillReach::Names(_) | SkillReach::Everything => {}
         }
         let skills = self
             .domain_skills(
@@ -923,47 +922,6 @@ impl Reading {
     }
 }
 
-/// How far a domain's decision reaches before anything is read.
-#[derive(Debug, PartialEq, Eq)]
-enum Reach {
-    /// Undecided or denied: no skill, so the folder is not read.
-    Nothing,
-    /// A pick (`only`): at most the skills it names, so only those folders
-    /// are read. Sorted, each name once.
-    Names(Vec<String>),
-    /// Everything but the exceptions: the whole folder is read, and
-    /// [`selected_by`] decides per skill.
-    Everything,
-}
-
-/// What `decision` can serve, decided from the decision alone, so
-/// [`Engine::served_skills`] and [`Engine::served_skill`] read no folder the
-/// decision could not serve from.
-fn decision_reach(decision: Option<&Provision>) -> Reach {
-    match decision {
-        None | Some(Provision::Deny) => Reach::Nothing,
-        Some(Provision::All { .. }) => Reach::Everything,
-        Some(Provision::Only(keys)) => {
-            let mut names: Vec<String> = keys
-                .iter()
-                .filter_map(|key| {
-                    key.strip_prefix(ArtifactType::Skills.id())?
-                        .strip_prefix('/')
-                })
-                .filter(|name| is_valid_skill_name(name))
-                .map(str::to_string)
-                .collect();
-            names.sort();
-            names.dedup();
-            if names.is_empty() {
-                Reach::Nothing
-            } else {
-                Reach::Names(names)
-            }
-        }
-    }
-}
-
 /// The reader `audience` stands for, `None` for the built-ins only. A live
 /// audience is asked once; a source that answers another live one is read
 /// as the built-ins only, the safe side.
@@ -1017,30 +975,5 @@ mod tests {
             Reading::Strict.take("lab", Ok(Vec::new())).unwrap(),
             Vec::new()
         );
-    }
-
-    #[test]
-    fn the_decision_decides_what_is_read_before_any_folder_is_opened() {
-        assert_eq!(decision_reach(None), Reach::Nothing);
-        assert_eq!(decision_reach(Some(&Provision::Deny)), Reach::Nothing);
-        assert_eq!(decision_reach(Some(&Provision::all())), Reach::Everything);
-        let except = Provision::All {
-            except: vec!["skills/a".into()],
-            also: vec![],
-        };
-        assert_eq!(decision_reach(Some(&except)), Reach::Everything);
-        let pick = Provision::Only(vec![
-            "skills/zeta".into(),
-            "commands/deploy".into(),
-            "skills/alpha".into(),
-            "skills/zeta".into(),
-            "skills/../x".into(),
-        ]);
-        assert_eq!(
-            decision_reach(Some(&pick)),
-            Reach::Names(vec!["alpha".into(), "zeta".into()])
-        );
-        let no_skills = Provision::Only(vec!["commands/deploy".into()]);
-        assert_eq!(decision_reach(Some(&no_skills)), Reach::Nothing);
     }
 }

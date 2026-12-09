@@ -9,10 +9,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::{GlobalConfig, Provision};
+use crate::config::GlobalConfig;
 use crate::provision::EngramSkills;
 use crate::served_skill::{
-    SkillOrigin, built_in_skills, folder_skill_heads_skipping, skills_roots,
+    SkillOrigin, SkillReach, built_in_skills, folder_skill_heads_skipping, skill_reach,
+    skills_roots,
 };
 
 /// The most skills a harness may read from one MCP server.
@@ -80,14 +81,18 @@ pub fn served_skill_counts(global: &GlobalConfig, engram_skills: &EngramSkills) 
     let mut unreadable = Vec::new();
     for (domain, entry) in &global.domains {
         let mut names = Vec::new();
-        // A decision that serves no skill reads no folder, as serving
-        // reads none, so nothing there can be unreadable.
-        if let Some(decision) = &entry.provision
-            && may_serve_a_skill(decision)
+        // Read only what serving reads: nothing for a decision that serves
+        // no skill, only the named folders for a pick.
+        let only = match skill_reach(entry.provision.as_ref()) {
+            SkillReach::Nothing => None,
+            SkillReach::Names(names) => Some(Some(names)),
+            SkillReach::Everything => Some(None),
+        };
+        if let (Some(only), Some(decision)) = (only, &entry.provision)
             && !entry.is_virtual()
         {
             let (heads, skipped) =
-                folder_skill_heads_skipping(domain, &skills_roots(domain, entry));
+                folder_skill_heads_skipping(domain, &skills_roots(domain, entry), only.as_deref());
             if !skipped.is_empty() {
                 unreadable.push(domain.clone());
             }
@@ -152,16 +157,6 @@ pub fn served_skill_counts(global: &GlobalConfig, engram_skills: &EngramSkills) 
         engrams_unknown: matches!(engram_skills, EngramSkills::Unknown),
         clashes,
         unreadable,
-    }
-}
-
-/// Whether `decision` can select a skill at all: a deny never does, and a
-/// pick only when it names a `skills/` key.
-fn may_serve_a_skill(decision: &Provision) -> bool {
-    match decision {
-        Provision::Deny => false,
-        Provision::All { .. } => true,
-        Provision::Only(keys) => keys.iter().any(|key| key.starts_with("skills/")),
     }
 }
 
@@ -349,6 +344,30 @@ mod tests {
         }
         assert!(counts.unreadable.is_empty(), "{:?}", counts.unreadable);
         assert!(counts.domains.is_empty());
+    }
+
+    /// A pick reads only the skill folders it names, as serving does, so an
+    /// unreadable skill it does not name names nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_pick_reads_only_the_skills_it_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let one = tmp.path().join("one");
+        file_domain(&one, "one", &["a", "b"]);
+        let locked = one.join("skills/b/SKILL.md");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&locked).is_ok() {
+            return; // root reads it anyway
+        }
+        let global = config(&format!(
+            "domains:\n  one:\n    path: {}\n    provision:\n      only: [skills/a, skills/Not_Valid]\n",
+            one.display()
+        ));
+        let counts = served_skill_counts(&global, &EngramSkills::Unknown);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(counts.unreadable.is_empty(), "{:?}", counts.unreadable);
+        assert_eq!(counts.domains, vec![("one".to_string(), 1)]);
     }
 
     #[test]

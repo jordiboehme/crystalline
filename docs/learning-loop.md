@@ -169,7 +169,7 @@ Some known costs:
 - A run of `crystalline prompt system` typed at a terminal neither counts as a session nor moves files.
 - After a downgrade below 0.38.0, run `crystalline install <harness>` to get the files back.
 
-Installing from a release instead of a clone: download `crystalline-agent-skills-v<version>.zip` from the [latest release](https://github.com/jordiboehme/crystalline/releases/latest) and unpack it into `~/.claude/skills/`. Zip installs are not tracked by the receipt, so re-unpack the zip after upgrading crystalline (or run `crystalline install` once to switch to managed skills). For a harness on MCP the next session start removes copied skill files again: a clean copy goes, a changed one stays as `SKILL.md.bak`. That harness reads its skills over MCP, so nothing is lost. The Claude Desktop upload is on [its setup page](setup/claude-desktop.md).
+Installing from a release instead of a clone: download `crystalline-agent-skills-v<version>.zip` from the [latest release](https://github.com/jordiboehme/crystalline/releases/latest) and unpack it into `~/.claude/skills/`. Zip installs are not tracked by the receipt, so re-unpack the zip after upgrading crystalline (or run `crystalline install` once to switch to managed skills). For a harness on MCP the next session start removes copied built-in skill files again: a clean copy goes, a changed one stays as `SKILL.md.bak`. That harness reads its skills over MCP, so nothing is lost. The Claude Desktop upload is on [its setup page](setup/claude-desktop.md).
 
 Other harnesses that support a similar skill or instruction-file convention can point at the same folders directly; the content only assumes the MCP tools documented in [Teach and learn](#teach-and-learn), never a specific harness.
 
