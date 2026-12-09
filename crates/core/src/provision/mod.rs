@@ -176,6 +176,10 @@ const LIST_RECORD_WAIT: std::time::Duration = std::time::Duration::from_millis(2
 /// A stored `skills_list_seen_at` younger than this is not written again.
 const LIST_RECORD_THROTTLE_SECONDS: i64 = 60;
 
+/// A stored `skills_list_seen_at` more than this far in the future came
+/// from a wrong clock and is written again.
+const LIST_RECORD_FUTURE_SECONDS: i64 = 86_400;
+
 /// How often [`lock_install_receipt`] tries the lock while it waits.
 const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(10);
 
@@ -225,10 +229,17 @@ pub fn lock_install_receipt(
 
 /// The user-scope row of `kind` in a parsed receipt.
 fn user_row(value: &serde_json::Value, kind: HarnessKind) -> Option<&serde_json::Value> {
-    value.get("installs")?.as_array()?.iter().find(|row| {
-        row.get("harness").and_then(|v| v.as_str()) == Some(kind.id())
-            && row.get("scope").and_then(|v| v.as_str()) == Some("user")
-    })
+    value
+        .get("installs")?
+        .as_array()?
+        .iter()
+        .find(|row| is_user_row(row, kind))
+}
+
+/// Whether a receipt row is `kind`'s user-scope row.
+fn is_user_row(row: &serde_json::Value, kind: HarnessKind) -> bool {
+    row.get("harness").and_then(|v| v.as_str()) == Some(kind.id())
+        && row.get("scope").and_then(|v| v.as_str()) == Some("user")
 }
 
 /// The receipt at `path` as raw JSON; `None` when it is missing, unreadable
@@ -253,8 +264,9 @@ fn row_stamp(row: &serde_json::Value, key: &str) -> Option<Stamp> {
 /// Best-effort and quick, since it runs inside the bridge: it waits at most
 /// 200 ms for the receipt lock. `Ok(false)` when nothing was written: no
 /// user row for the harness, a stored value under 60 s old, a busy lock, an
-/// unknown format, or a missing or corrupt file. A stored value in the
-/// future counts as under 60 s old.
+/// unknown format, or a missing or corrupt file. A stored value up to one
+/// day in the future counts as under 60 s old (small clock skew); one
+/// further ahead came from a wrong clock and is overwritten.
 pub fn record_skills_list_seen(
     install_receipt: &Path,
     kind: HarnessKind,
@@ -275,17 +287,13 @@ pub fn record_skills_list_seen(
     let Some(row) = value
         .get_mut("installs")
         .and_then(|v| v.as_array_mut())
-        .and_then(|rows| {
-            rows.iter_mut().find(|row| {
-                row.get("harness").and_then(|v| v.as_str()) == Some(kind.id())
-                    && row.get("scope").and_then(|v| v.as_str()) == Some("user")
-            })
-        })
+        .and_then(|rows| rows.iter_mut().find(|row| is_user_row(row, kind)))
     else {
         return Ok(false);
     };
     if let Some(stored) = row_stamp(row, "skills_list_seen_at")
-        && now.since(stored).num_seconds() < LIST_RECORD_THROTTLE_SECONDS
+        && (-LIST_RECORD_FUTURE_SECONDS..LIST_RECORD_THROTTLE_SECONDS)
+            .contains(&now.since(stored).num_seconds())
     {
         return Ok(false);
     }
@@ -2578,6 +2586,45 @@ mod tests {
             "a project row is never a delivery row"
         );
         assert_eq!(std::fs::read_to_string(&project_only).unwrap(), text);
+    }
+
+    #[test]
+    fn a_list_time_far_in_the_future_is_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        let t = Stamp::from_ymd_hms(2026, 12, 9, 12, 0, 0).unwrap();
+
+        // An hour ahead is small skew: the throttle keeps it.
+        write_receipt(
+            &path,
+            &[delivery_row_json(
+                "claude-code",
+                "user",
+                r#""skills_list_seen_at": "2026-12-09T13:00:00Z""#,
+            )],
+            "",
+        );
+        assert!(!record_skills_list_seen(&path, HarnessKind::ClaudeCode, t).unwrap());
+        assert_eq!(
+            read_json(&path)["installs"][0]["skills_list_seen_at"],
+            "2026-12-09T13:00:00Z"
+        );
+
+        // Two days ahead is a skewed clock: the record heals it.
+        write_receipt(
+            &path,
+            &[delivery_row_json(
+                "claude-code",
+                "user",
+                r#""skills_list_seen_at": "2026-12-11T12:00:00Z""#,
+            )],
+            "",
+        );
+        assert!(record_skills_list_seen(&path, HarnessKind::ClaudeCode, t).unwrap());
+        assert_eq!(
+            read_json(&path)["installs"][0]["skills_list_seen_at"],
+            "2026-12-09T12:00:00Z"
+        );
     }
 
     #[test]
