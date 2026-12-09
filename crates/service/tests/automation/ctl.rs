@@ -320,7 +320,10 @@ async fn automation_prompt_picks_the_skills_line_from_the_setting_and_the_reques
         (Some(SkillsServe::Never), false),
     ] {
         let fx = fixture_with(&[("MANIFEST.md", &manifest(""))], |cfg, _| {
-            cfg.skills = serve.map(|serve| SkillsConfig { serve: Some(serve) });
+            cfg.skills = serve.map(|serve| SkillsConfig {
+                serve: Some(serve),
+                mcp: None,
+            });
         })
         .await;
         for (requested, loaded) in [

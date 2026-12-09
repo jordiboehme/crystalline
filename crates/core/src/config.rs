@@ -336,6 +336,20 @@ impl GlobalConfig {
             .unwrap_or(SkillsServe::Auto)
     }
 
+    /// The override for how a harness's skills are delivered, from
+    /// `skills.mcp.<harness-id>`. An absent block or key means `Auto`.
+    pub fn skill_delivery_override(
+        &self,
+        kind: crate::harness::HarnessKind,
+    ) -> crate::harness::SkillDeliveryOverride {
+        self.skills
+            .as_ref()
+            .and_then(|s| s.mcp.as_ref())
+            .and_then(|m| m.get(kind.id()))
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// Whether a page of a domain may cite another shared domain whatever
     /// its Reflection-only readers read, from `reflection.cite_shared`.
     /// Absent means [`CiteShared::On`].
@@ -1065,6 +1079,12 @@ pub struct SkillsConfig {
     /// means [`SkillsServe::Auto`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub serve: Option<SkillsServe>,
+    /// Per harness, how its skills are delivered: `on` (over MCP), `off` (as
+    /// files) or `auto` (decided from evidence), keyed by harness id such as
+    /// `claude-code`. A key that is no harness id is ignored. Absent means
+    /// `auto`. Edit config.yaml; it is not a `configure` key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp: Option<std::collections::BTreeMap<String, crate::harness::SkillDeliveryOverride>>,
 }
 
 /// How a server decides whether to serve its shipped agent skills over MCP,
@@ -2591,6 +2611,33 @@ mod tests {
         assert!(!yaml.contains("agent_identity"), "{yaml}");
     }
 
+    #[test]
+    fn override_reads_on_off_auto_and_booleans() {
+        use crate::harness::{HarnessKind, SkillDeliveryOverride as O};
+        let config: GlobalConfig = serde_yaml_ng::from_str(
+            "skills:\n  serve: false\n  mcp:\n    claude-code: off\n    cursor: true\n    unknown-harness: on\n",
+        )
+        .unwrap();
+        assert_eq!(
+            config.skill_delivery_override(HarnessKind::ClaudeCode),
+            O::Off
+        );
+        assert_eq!(config.skill_delivery_override(HarnessKind::Cursor), O::On);
+        assert_eq!(config.skill_delivery_override(HarnessKind::Codex), O::Auto);
+        assert_eq!(config.skills_serve(), SkillsServe::Never);
+        let yaml = serde_yaml_ng::to_string(&config).unwrap();
+        let again: GlobalConfig = serde_yaml_ng::from_str(&yaml).unwrap();
+        assert_eq!(again, config, "{yaml}");
+        assert_eq!(
+            GlobalConfig::default().skill_delivery_override(HarnessKind::ClaudeCode),
+            O::Auto
+        );
+        assert!(
+            serde_yaml_ng::from_str::<GlobalConfig>("skills:\n  mcp:\n    codex: sometimes\n")
+                .is_err()
+        );
+    }
+
     /// The tri-state parses from every spelling it can arrive in, and the two
     /// booleans survive a round trip as booleans, so an existing config that
     /// set `skills.serve` before the setting grew its third value is neither
@@ -2632,7 +2679,10 @@ mod tests {
             (SkillsServe::Auto, "serve: auto"),
         ] {
             let config = GlobalConfig {
-                skills: Some(SkillsConfig { serve: Some(value) }),
+                skills: Some(SkillsConfig {
+                    serve: Some(value),
+                    mcp: None,
+                }),
                 ..GlobalConfig::default()
             };
             let yaml = serde_yaml_ng::to_string(&config).unwrap();

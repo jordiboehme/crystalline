@@ -17,8 +17,10 @@ use crate::manifest::ArtifactType;
 
 pub mod pointer;
 pub mod profile;
+pub mod skill_delivery;
 
 pub use profile::HarnessProfile;
+pub use skill_delivery::{DeliveryEvidence, SkillDelivery, SkillDeliveryOverride};
 
 /// Which coding harness is being targeted. [`HarnessKind::id`] produces the
 /// stable spellings `claude-code`, `codex`, `copilot`, `cursor`, `kiro`,

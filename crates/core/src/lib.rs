@@ -89,6 +89,7 @@ pub use harness::profile::{
     CommandSpelling, EntryShape, HookDialect, HostSignal, McpStyle, PathSpec, PointerStyle,
     SessionFormat, TimeoutUnit,
 };
+pub use harness::{DeliveryEvidence, SkillDelivery, SkillDeliveryOverride};
 pub use harness::{HarnessKind, HarnessPaths, HarnessProfile, artifact_base, harness_paths};
 pub use index::{
     INDEX_FILE, IndexEntry, LOG_FILE, OKF_VERSION, is_generated_index, is_index_file,

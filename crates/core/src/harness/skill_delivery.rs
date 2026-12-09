@@ -1,0 +1,378 @@
+//! How a harness gets the shipped skills: over MCP or as copied files.
+//!
+//! The decision is pure. It reads the override from config.yaml, the current
+//! delivery from the install receipt and a small set of evidence, and returns
+//! the delivery with a short reason that doctor and the receipt show to
+//! people. It reads no environment variable and does no IO: the caller passes
+//! `ANTHROPIC_BASE_URL` in as [`DeliveryEvidence::anthropic_base_url_set`].
+
+use serde::{Deserialize, Serialize};
+
+use crate::time::Stamp;
+
+/// A `skills/list` request counts as fresh evidence for this many days, in
+/// both directions.
+pub const FRESH_EVIDENCE_DAYS: i64 = 14;
+
+/// Sessions without a fresh `skills/list` before an MCP harness goes back to
+/// files. One session after a long break does not count, so a holiday does
+/// not move files around.
+pub const SESSIONS_BEFORE_WAY_BACK: u32 = 2;
+
+/// The harness asked for the skill list over MCP.
+pub const WHY_LISTED: &str = "the harness asked for the skill list over MCP";
+/// The override is `on`.
+pub const WHY_OVERRIDE_ON: &str = "skills.mcp is set to on for this harness";
+/// The override is `off`.
+pub const WHY_OVERRIDE_OFF: &str = "skills.mcp is set to off for this harness";
+/// A fresh skill list request, but this session reads no MCP skills.
+pub const WHY_BASE_URL_KEEPS_FILES: &str =
+    "ANTHROPIC_BASE_URL is set, so this session reads no MCP skills";
+/// MCP delivery stays while `ANTHROPIC_BASE_URL` is set.
+pub const WHY_BASE_URL_KEEPS_MCP: &str = "ANTHROPIC_BASE_URL is set, so the skills stay over MCP";
+/// An MCP harness that stopped asking goes back to files.
+pub const WHY_NO_LIST_FOR_14_DAYS: &str = "no skill list request for 14 days";
+/// No evidence and no earlier choice.
+pub const WHY_NO_EVIDENCE: &str = "no skill list request seen yet";
+/// Nothing new, so nothing changes.
+pub const WHY_UNCHANGED: &str = "no new evidence, so nothing changes";
+
+/// How a harness gets its skills.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SkillDelivery {
+    /// Over MCP: the `skills` tool and the `skill://` resources.
+    Mcp,
+    /// As copied skill files in the harness's skills folder.
+    Files,
+}
+
+impl SkillDelivery {
+    /// The stable spelling, `mcp` or `files`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SkillDelivery::Mcp => "mcp",
+            SkillDelivery::Files => "files",
+        }
+    }
+}
+
+/// The config.yaml key `skills.mcp.<harness-id>`: `on`, `off` or `auto`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum SkillDeliveryOverride {
+    /// Always over MCP.
+    On,
+    /// Always as files.
+    Off,
+    /// Decide from evidence.
+    #[default]
+    Auto,
+}
+
+impl SkillDeliveryOverride {
+    /// The canonical spelling, `on`, `off` or `auto`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SkillDeliveryOverride::On => "on",
+            SkillDeliveryOverride::Off => "off",
+            SkillDeliveryOverride::Auto => "auto",
+        }
+    }
+
+    /// Parse `on`, `off`, `auto`, `true` or `false`.
+    pub fn parse(value: &str) -> Option<SkillDeliveryOverride> {
+        match value {
+            "on" | "true" => Some(SkillDeliveryOverride::On),
+            "off" | "false" => Some(SkillDeliveryOverride::Off),
+            "auto" => Some(SkillDeliveryOverride::Auto),
+            _ => None,
+        }
+    }
+}
+
+impl Serialize for SkillDeliveryOverride {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for SkillDeliveryOverride {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<SkillDeliveryOverride, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bool(bool),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Bool(true) => Ok(SkillDeliveryOverride::On),
+            Raw::Bool(false) => Ok(SkillDeliveryOverride::Off),
+            Raw::Text(text) => SkillDeliveryOverride::parse(text.trim()).ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "skills.mcp.<harness> must be on, off or auto, got '{text}'"
+                ))
+            }),
+        }
+    }
+}
+
+/// What the decision knows about one harness.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DeliveryEvidence {
+    /// When the harness's own bridge last answered a `skills/list`.
+    pub skills_list_seen_at: Option<Stamp>,
+    /// Counted session starts since that list was seen.
+    pub sessions_since_seen: u32,
+    /// When the last counted session started.
+    pub last_session_start: Option<Stamp>,
+    /// Whether `ANTHROPIC_BASE_URL` is set in this session.
+    pub anthropic_base_url_set: bool,
+}
+
+/// Whether `seen` is within [`FRESH_EVIDENCE_DAYS`] of `now`.
+fn is_fresh(seen: Option<Stamp>, now: Stamp) -> bool {
+    seen.is_some_and(|at| now.since(at).num_days() < FRESH_EVIDENCE_DAYS)
+}
+
+/// Decide how skills reach a harness, by precedence:
+///
+/// 1. override `off` gives files, `on` gives MCP;
+/// 2. current MCP with `ANTHROPIC_BASE_URL` set stays MCP;
+/// 3. current MCP, no fresh list and at least [`SESSIONS_BEFORE_WAY_BACK`]
+///    sessions since the last one, goes back to files;
+/// 4. a fresh list with `ANTHROPIC_BASE_URL` set gives files;
+/// 5. a fresh list gives MCP;
+/// 6. otherwise the current value, files when there is none.
+///
+/// Fresh evidence counts in both directions, so a harness sent back to files
+/// stays there until a new list arrives.
+pub fn decide(
+    current: Option<SkillDelivery>,
+    ovr: SkillDeliveryOverride,
+    ev: &DeliveryEvidence,
+    now: Stamp,
+) -> (SkillDelivery, &'static str) {
+    match ovr {
+        SkillDeliveryOverride::Off => return (SkillDelivery::Files, WHY_OVERRIDE_OFF),
+        SkillDeliveryOverride::On => return (SkillDelivery::Mcp, WHY_OVERRIDE_ON),
+        SkillDeliveryOverride::Auto => {}
+    }
+    let fresh = is_fresh(ev.skills_list_seen_at, now);
+    if current == Some(SkillDelivery::Mcp) {
+        if ev.anthropic_base_url_set {
+            return (SkillDelivery::Mcp, WHY_BASE_URL_KEEPS_MCP);
+        }
+        if !fresh && ev.sessions_since_seen >= SESSIONS_BEFORE_WAY_BACK {
+            return (SkillDelivery::Files, WHY_NO_LIST_FOR_14_DAYS);
+        }
+    }
+    if fresh {
+        return if ev.anthropic_base_url_set {
+            (SkillDelivery::Files, WHY_BASE_URL_KEEPS_FILES)
+        } else {
+            (SkillDelivery::Mcp, WHY_LISTED)
+        };
+    }
+    match current {
+        Some(kept) => (kept, WHY_UNCHANGED),
+        None => (SkillDelivery::Files, WHY_NO_EVIDENCE),
+    }
+}
+
+/// The evidence after one more counted session start at `now`: when a list
+/// is newer than the last start the count is 1, else it goes up by one; the
+/// last start becomes `now`. The recorder writes only `skills_list_seen_at`.
+pub fn session_counted(ev: &DeliveryEvidence, now: Stamp) -> DeliveryEvidence {
+    let listed_since_last_start = match (ev.skills_list_seen_at, ev.last_session_start) {
+        (Some(seen), Some(start)) => seen > start,
+        (Some(_), None) => true,
+        (None, _) => false,
+    };
+    let sessions_since_seen = if listed_since_last_start {
+        1
+    } else {
+        ev.sessions_since_seen.saturating_add(1)
+    };
+    DeliveryEvidence {
+        sessions_since_seen,
+        last_session_start: Some(now),
+        ..ev.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::time::saturating_seconds;
+    use SkillDelivery::{Files, Mcp};
+    use SkillDeliveryOverride::{Auto, Off, On};
+
+    fn now() -> Stamp {
+        Stamp::from_ymd_hms(2026, 12, 9, 12, 0, 0).unwrap()
+    }
+
+    fn days_ago(n: i64) -> Stamp {
+        now().saturating_sub(saturating_seconds(n * 86_400))
+    }
+
+    #[test]
+    fn decide_follows_the_precedence() {
+        let rows = vec![
+            (None, Off, Some(1), 1, false, Files, WHY_OVERRIDE_OFF),
+            (Some(Mcp), Off, Some(0), 1, true, Files, WHY_OVERRIDE_OFF),
+            (None, On, None, 0, true, Mcp, WHY_OVERRIDE_ON),
+            (Some(Files), On, Some(40), 9, false, Mcp, WHY_OVERRIDE_ON),
+            (None, Auto, None, 0, false, Files, WHY_NO_EVIDENCE),
+            (None, Auto, Some(0), 1, false, Mcp, WHY_LISTED),
+            (Some(Files), Auto, Some(13), 3, false, Mcp, WHY_LISTED),
+            (
+                Some(Files),
+                Auto,
+                Some(0),
+                1,
+                true,
+                Files,
+                WHY_BASE_URL_KEEPS_FILES,
+            ),
+            (
+                None,
+                Auto,
+                Some(0),
+                1,
+                true,
+                Files,
+                WHY_BASE_URL_KEEPS_FILES,
+            ),
+            (
+                Some(Mcp),
+                Auto,
+                Some(30),
+                5,
+                true,
+                Mcp,
+                WHY_BASE_URL_KEEPS_MCP,
+            ),
+            (
+                Some(Mcp),
+                Auto,
+                Some(0),
+                1,
+                true,
+                Mcp,
+                WHY_BASE_URL_KEEPS_MCP,
+            ),
+            (
+                Some(Mcp),
+                Auto,
+                Some(14),
+                2,
+                false,
+                Files,
+                WHY_NO_LIST_FOR_14_DAYS,
+            ),
+            (
+                Some(Mcp),
+                Auto,
+                None,
+                2,
+                false,
+                Files,
+                WHY_NO_LIST_FOR_14_DAYS,
+            ),
+            (Some(Mcp), Auto, Some(30), 1, false, Mcp, WHY_UNCHANGED),
+            (Some(Mcp), Auto, Some(13), 9, false, Mcp, WHY_LISTED),
+            (Some(Files), Auto, Some(15), 1, false, Files, WHY_UNCHANGED),
+            (Some(Files), Auto, Some(15), 9, false, Files, WHY_UNCHANGED),
+        ];
+        for (current, ovr, seen, sessions, base_url, want, why) in rows {
+            let ev = DeliveryEvidence {
+                skills_list_seen_at: seen.map(days_ago),
+                sessions_since_seen: sessions,
+                last_session_start: None,
+                anthropic_base_url_set: base_url,
+            };
+            assert_eq!(
+                decide(current, ovr, &ev, now()),
+                (want, why),
+                "current {current:?}, override {ovr:?}, seen {seen:?}, sessions {sessions}, base url {base_url}"
+            );
+        }
+    }
+
+    #[test]
+    fn sessions_are_counted_since_the_last_list() {
+        let at = now();
+        let empty = DeliveryEvidence::default();
+        let first = session_counted(&empty, at);
+        assert_eq!(first.sessions_since_seen, 1, "no list and no start");
+        assert_eq!(first.last_session_start, Some(at));
+
+        let listed = DeliveryEvidence {
+            skills_list_seen_at: Some(days_ago(1)),
+            sessions_since_seen: 7,
+            last_session_start: Some(days_ago(2)),
+            ..Default::default()
+        };
+        assert_eq!(
+            session_counted(&listed, at).sessions_since_seen,
+            1,
+            "a list newer than the last start"
+        );
+
+        let old_list = DeliveryEvidence {
+            skills_list_seen_at: Some(days_ago(5)),
+            sessions_since_seen: 3,
+            last_session_start: Some(days_ago(2)),
+            ..Default::default()
+        };
+        let counted = session_counted(&old_list, at);
+        assert_eq!(
+            counted.sessions_since_seen, 4,
+            "a list older than the last start"
+        );
+        assert_eq!(counted.last_session_start, Some(at));
+        assert_eq!(counted.skills_list_seen_at, old_list.skills_list_seen_at);
+    }
+
+    #[test]
+    fn the_way_back_then_stays_on_files() {
+        let start = now();
+        let mut ev = DeliveryEvidence {
+            skills_list_seen_at: Some(start),
+            ..Default::default()
+        };
+        let mut current = Some(Mcp);
+        let mut switches = Vec::new();
+        for day in 1..=20 {
+            let at = start.saturating_add(saturating_seconds(day * 86_400));
+            ev = session_counted(&ev, at);
+            let (next, _) = decide(current, Auto, &ev, at);
+            if Some(next) != current {
+                switches.push((day, next));
+            }
+            current = Some(next);
+        }
+        assert_eq!(switches, vec![(14, Files)], "one switch and no way back");
+        assert_eq!(current, Some(Files));
+    }
+
+    #[test]
+    fn the_override_reads_on_off_auto_and_booleans() {
+        for (yaml, want) in [
+            ("on", On),
+            ("off", Off),
+            ("auto", Auto),
+            ("true", On),
+            ("false", Off),
+        ] {
+            let got: SkillDeliveryOverride = serde_yaml_ng::from_str(yaml).unwrap();
+            assert_eq!(got, want, "{yaml}");
+        }
+        assert!(serde_yaml_ng::from_str::<SkillDeliveryOverride>("sometimes").is_err());
+        assert_eq!(serde_yaml_ng::to_string(&Off).unwrap().trim(), "off");
+        assert_eq!(SkillDelivery::Files.as_str(), "files");
+        assert_eq!(serde_yaml_ng::to_string(&Mcp).unwrap().trim(), "mcp");
+    }
+}
