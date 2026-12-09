@@ -440,7 +440,7 @@ impl Engine {
             .await;
         // A capture the manager fallback admitted lands on the MANIFEST, or
         // nowhere: its landing is what this write replaces.
-        crate::manager_write::refuse_unless_manifest(
+        crate::manager_write::refuse_unless_capture_lands_on_manifest(
             &p.domain,
             landing.as_deref().unwrap_or(&rel),
         )?;
@@ -526,6 +526,8 @@ impl Engine {
         let (mut markdown, domain_names_normalized) = self
             .normalize_domain_spellings_for(&crystalline_core::to_lf(&markdown), scope)
             .await?;
+        // A MANIFEST the manager fallback admitted never becomes a skill.
+        crate::manager_write::refuse_skill_manifest(&p.domain, &markdown)?;
         // A skill engram meets its own rules here, ahead of all three arms
         // below, so every one of them lands the prepared text. Any other
         // text pays the one parse `is_skill_text` makes.
@@ -1305,6 +1307,7 @@ impl Engine {
         // A save the manager fallback admitted writes the MANIFEST this view
         // resolved, or nothing.
         crate::manager_write::refuse_unless_manifest(&desc.domain, &desc.path)?;
+        crate::manager_write::refuse_skill_manifest(&desc.domain, &p.content)?;
         if is_manifest_path(&desc.path) {
             self.refuse_policy_changes(&p.domain, &p.content, scope)
                 .await?;

@@ -153,6 +153,9 @@ impl Engine {
         } else {
             None
         };
+        // A MANIFEST that is a skill takes the skill's files with it, which
+        // the manager fallback never covers.
+        crate::manager_write::refuse_skill_manifest_delete(&desc.domain, skill_text.as_deref())?;
         if let Some(expected) = &p.expected_checksum {
             let current = visible.clone().ok_or_else(|| {
                 EngineError::NotFound(format!(

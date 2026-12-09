@@ -9938,6 +9938,7 @@ mod index_files_tests;
 mod schemas;
 mod search;
 mod skill_engrams;
+pub(crate) use skill_engrams::is_skill_text;
 mod skills_catalog;
 mod sources;
 mod sync;

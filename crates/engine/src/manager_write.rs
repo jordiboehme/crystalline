@@ -54,6 +54,53 @@ pub(crate) fn refuse_unless_manifest(domain: &str, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// [`refuse_unless_manifest`] for a capture: it checks where the capture
+/// lands, `landing`, and names no path. The landing can be a file only a
+/// joined owner's draft holds, and the slug path the caller built from its
+/// title is not where an overwrite lands, so neither is shown.
+pub(crate) fn refuse_unless_capture_lands_on_manifest(domain: &str, landing: &str) -> Result<()> {
+    if is_admitted() && !crate::engine::is_manifest_path(landing) {
+        return Err(EngineError::Forbidden(format!(
+            "as a manager of '{domain}' without editor access you may change only its \
+             MANIFEST, and this capture would land on another engram"
+        )));
+    }
+    Ok(())
+}
+
+/// The refusal a write admitted by the manager fallback earns when the
+/// MANIFEST text it would land, `text`, is a skill engram. A skill owns the
+/// files under its folder in `assets/skills/`, and renaming or deleting it
+/// moves or deletes them, so a MANIFEST that is a skill reaches beyond the
+/// MANIFEST.
+pub(crate) fn refuse_skill_manifest(domain: &str, text: &str) -> Result<()> {
+    if is_admitted() && crate::engine::is_skill_text(text) {
+        return Err(skill_manifest_refusal(domain));
+    }
+    Ok(())
+}
+
+/// The sentence [`refuse_skill_manifest`] answers, for a check that read
+/// [`is_admitted`] ahead of a closure.
+pub(crate) fn skill_manifest_refusal(domain: &str) -> EngineError {
+    EngineError::Forbidden(format!(
+        "as a manager of '{domain}' without editor access you may not make its MANIFEST a skill"
+    ))
+}
+
+/// The refusal a delete admitted by the manager fallback earns when the
+/// MANIFEST it would remove, `text`, is a skill engram: the delete would
+/// take the skill's files with it.
+pub(crate) fn refuse_skill_manifest_delete(domain: &str, text: Option<&str>) -> Result<()> {
+    if is_admitted() && text.is_some_and(crate::engine::is_skill_text) {
+        return Err(EngineError::Forbidden(format!(
+            "as a manager of '{domain}' without editor access you may not delete its \
+             MANIFEST while it is a skill"
+        )));
+    }
+    Ok(())
+}
+
 /// The refusal a MANIFEST edit admitted by the manager fallback earns when
 /// it would also rewrite other engrams of `domain`.
 pub(crate) fn refuse_other_engrams(domain: &str) -> Result<()> {

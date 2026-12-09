@@ -5707,7 +5707,11 @@ async fn a_write_the_manager_fallback_admitted_resolves_to_the_manifest_or_nothi
     )
     .await
     .unwrap_err();
-    assert_eq!(captured.to_string(), refusal);
+    assert_eq!(
+        captured.to_string(),
+        "as a manager of 'lab' without editor access you may change only its MANIFEST, and \
+         this capture would land on another engram"
+    );
     assert_eq!(std::fs::read_to_string(&note_path).unwrap(), note);
 
     admitted(
@@ -5781,6 +5785,259 @@ async fn a_capture_after_the_manifest_moved_its_permalink_is_refused() {
             .unwrap_or(true),
         "no new engram"
     );
+}
+
+const SKILL_MANIFEST_REFUSAL: &str =
+    "as a manager of 'lab' without editor access you may not make its MANIFEST a skill";
+
+/// A MANIFEST that is a skill engram owns a folder under `assets/skills/`,
+/// and renaming or deleting it moves or deletes that folder's files. So a
+/// write the manager fallback admitted never makes the MANIFEST a skill: an
+/// edit, a save and a capture that would are refused, and a folder left
+/// behind under the name they ask for stays where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manager_fallback_write_never_makes_the_manifest_a_skill() {
+    use crystalline_engine::manager_write::admitted;
+    use crystalline_service::params::{EditParams, SaveParams};
+    let ctx = mcp_ctx(true).await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let left = ctx.path("lab", "assets/skills/orphan/run.sh");
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    std::fs::write(&left, "echo left behind\n").unwrap();
+    let manifest_path = ctx.path("lab", "MANIFEST.md");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+    let skill = "type: skill\nname: orphan\ndescription: Runs the lab checks.";
+
+    let edited = admitted(
+        true,
+        ctx.engine.edit_engram_as(
+            &EditParams {
+                identifier: "manifest".into(),
+                domain: "lab".into(),
+                operation: "find_replace".into(),
+                find_text: Some("type: manifest".into()),
+                content: Some(skill.into()),
+                ..Default::default()
+            },
+            None,
+            &owner,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(edited.to_string(), SKILL_MANIFEST_REFUSAL);
+    let saved = admitted(
+        true,
+        ctx.engine.save_engram_joined(
+            &SaveParams {
+                domain: "lab".into(),
+                identifier: "manifest".into(),
+                content: manifest.replace("type: manifest", skill),
+                expected_checksum: crate::support::sha256_hex(manifest.as_bytes()),
+            },
+            &owner,
+            None,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(saved.to_string(), SKILL_MANIFEST_REFUSAL);
+    assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), manifest);
+    // A capture over the MANIFEST is a virtual domain's: a file domain
+    // refuses it for everyone.
+    ctx.virtual_scratch().await;
+    let scratch = ctx.scratch_manifest_text().await;
+    let mut skill = scratch_manifest("- Route here for scratch work");
+    skill.engram_type = Some("skill".into());
+    skill.metadata = Some(serde_json::json!({
+        "sharing": "direct",
+        "name": "orphan",
+        "description": "Runs the scratch checks.",
+    }));
+    let captured = admitted(true, ctx.engine.write_engram_as(&skill, None, &owner))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        captured.to_string(),
+        "as a manager of 'scratch' without editor access you may not make its MANIFEST a skill"
+    );
+    assert_eq!(ctx.scratch_manifest_text().await, scratch);
+    assert_eq!(
+        std::fs::read_to_string(&left).unwrap(),
+        "echo left behind\n"
+    );
+}
+
+/// A MANIFEST an admin made a skill engram keeps its folder under a write
+/// the manager fallback admitted: renaming the skill, which would move the
+/// folder, is refused, and so is the delete, which would cascade to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manager_fallback_never_renames_or_deletes_a_skill_manifest() {
+    use crystalline_engine::manager_write::admitted;
+    use crystalline_service::params::{DeleteParams, EditParams};
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let mut skill = scratch_manifest("- Route here for scratch work");
+    skill.engram_type = Some("skill".into());
+    skill.metadata = Some(serde_json::json!({
+        "sharing": "direct",
+        "name": "old",
+        "description": "Runs the scratch checks.",
+    }));
+    ctx.engine
+        .write_engram_as(&skill, None, &owner)
+        .await
+        .expect("the machine owner makes the MANIFEST a skill");
+    ctx.engine
+        .attachment_write_as(
+            "scratch",
+            "assets/skills/old/run.sh",
+            b"echo old\n".to_vec(),
+            &owner,
+        )
+        .await
+        .expect("the machine owner gives the skill a file");
+    let text = ctx.scratch_manifest_text().await;
+    assert!(text.contains("type: skill"), "{text}");
+    assert!(text.contains("name: old"), "{text}");
+
+    let renamed = admitted(
+        true,
+        ctx.engine.edit_engram_as(
+            &EditParams {
+                identifier: "manifest".into(),
+                domain: "scratch".into(),
+                operation: "find_replace".into(),
+                find_text: Some("name: old".into()),
+                content: Some("name: new".into()),
+                ..Default::default()
+            },
+            None,
+            &owner,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        renamed.to_string(),
+        "as a manager of 'scratch' without editor access you may not make its MANIFEST a skill"
+    );
+    let deleted = admitted(
+        true,
+        ctx.engine.delete_engram_as(
+            &DeleteParams {
+                identifier: "manifest".into(),
+                domain: "scratch".into(),
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        deleted.to_string(),
+        "as a manager of 'scratch' without editor access you may not delete its MANIFEST \
+         while it is a skill"
+    );
+    assert_eq!(ctx.scratch_manifest_text().await, text);
+    let (bytes, _) = ctx
+        .engine
+        .attachment_read("scratch", "assets/skills/old/run.sh")
+        .await
+        .expect("the skill's file stays");
+    assert_eq!(bytes, b"echo old\n");
+    assert!(
+        ctx.engine
+            .attachment_read("scratch", "assets/skills/new/run.sh")
+            .await
+            .is_err()
+    );
+}
+
+/// A capture the manager fallback admitted that would land on another
+/// engram than the MANIFEST is refused without naming where it would land:
+/// the landing can come from a draft the caller never saw. In the virtual
+/// `scratch` the owner moves the MANIFEST's permalink away and gives
+/// `manifest` to a note, so a capture titled MANIFEST lands on the note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manager_fallback_capture_that_lands_elsewhere_names_no_landing() {
+    use crystalline_engine::manager_write::admitted;
+    use crystalline_service::params::{EditParams, ReadParams, WriteParams};
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let capture = |title: &str, content: &str| WriteParams {
+        path: None,
+        base64: None,
+        domain: "scratch".into(),
+        title: title.into(),
+        content: Some(content.into()),
+        folder: None,
+        engram_type: None,
+        tags: vec![],
+        status: None,
+        metadata: None,
+        overwrite: true,
+        model: None,
+        share_link: None,
+        expected_checksum: None,
+    };
+    ctx.engine
+        .write_engram_as(&capture("Hidden Page", "- kept as it is"), None, &owner)
+        .await
+        .expect("the machine owner writes a note");
+    for (identifier, from, to) in [
+        ("manifest", "permalink: manifest", "permalink: elsewhere"),
+        ("hidden-page", "permalink: hidden-page", "permalink: manifest"),
+    ] {
+        ctx.engine
+            .edit_engram_as(
+                &EditParams {
+                    identifier: identifier.into(),
+                    domain: "scratch".into(),
+                    operation: "find_replace".into(),
+                    find_text: Some(from.into()),
+                    content: Some(to.into()),
+                    ..Default::default()
+                },
+                None,
+                &owner,
+            )
+            .await
+            .expect("the machine owner moves the permalink");
+    }
+    let read = || async {
+        ctx.engine
+            .read_engram(
+                &ReadParams {
+                    identifier: "manifest".into(),
+                    domain: Some("scratch".into()),
+                    ..Default::default()
+                },
+                &owner,
+            )
+            .await
+            .unwrap()
+            .to_string()
+    };
+    let note = read().await;
+    assert!(note.contains("kept as it is"), "{note}");
+    let refused = admitted(
+        true,
+        ctx.engine
+            .write_engram_as(&capture("MANIFEST", "- replaced"), None, &owner),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "as a manager of 'scratch' without editor access you may change only its MANIFEST, \
+         and this capture would land on another engram"
+    );
+    assert_eq!(read().await, note);
 }
 
 /// A move into or out of another domain is never the manager fallback's:
