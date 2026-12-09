@@ -1395,8 +1395,9 @@ fn delete_manifest(domain: &str) -> crystalline_service::params::DeleteParams {
     }
 }
 
-/// Deleting a virtual domain's MANIFEST sets every policy key back to its
-/// default, so where one is not at its default the delete is a manager's:
+/// Deleting a virtual domain's MANIFEST, or moving it away, sets every
+/// policy key back to its default, so where one is not at its default the
+/// delete is a manager's:
 /// an instance editor who may write the shared domain is refused and the
 /// row stays, an instance admin deletes it. Where every key is at its
 /// default the delete changes no policy, and the editor deletes it.
@@ -1416,7 +1417,7 @@ async fn deleting_a_virtual_manifest_that_holds_a_policy_is_a_managers() {
     assert_eq!(
         refused.to_string(),
         "only a manager of 'scratch', its owner or an instance admin may change `sharing`; \
-         deleting the MANIFEST would set it back to its default"
+         removing the MANIFEST would set it back to its default"
     );
     assert!(
         engine.manifest_markdown("scratch").await.is_ok(),
@@ -1426,6 +1427,26 @@ async fn deleting_a_virtual_manifest_that_holds_a_policy_is_a_managers() {
         .delete_engram_as(&delete_manifest("scratch"), None, &admin("boss"))
         .await
         .expect("an instance admin deletes it");
+
+    // Moving the MANIFEST away resets the keys too, so it meets the same
+    // rule.
+    engine.domain_add_virtual("moved").await.unwrap();
+    write_virtual_manifest(&engine, "moved", Some(("sharing", "direct"))).await;
+    let away = MoveParams {
+        domain: "moved".into(),
+        identifier: "manifest".into(),
+        destination: "old-manifest".into(),
+        destination_domain: None,
+        permalink: None,
+        update_links: None,
+    };
+    let refused = engine.move_engram(&away, &user("out")).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "only a manager of 'moved', its owner or an instance admin may change `sharing`; \
+         removing the MANIFEST would set it back to its default"
+    );
+    assert!(engine.manifest_markdown("moved").await.is_ok());
 
     engine.domain_add_virtual("plain").await.unwrap();
     write_virtual_manifest(&engine, "plain", None).await;

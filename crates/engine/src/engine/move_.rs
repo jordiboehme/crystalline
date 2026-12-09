@@ -356,6 +356,11 @@ impl Engine {
         // the domain needs it. A rename of its permalink in place keeps it.
         if !in_place {
             refuse_manifest_removal(&src_source, &src.path)?;
+            // A virtual MANIFEST may move away, which resets every policy
+            // key as a delete does, so it meets the delete's rule.
+            if matches!(src_source, ContentSource::Virtual) && names_the_manifest(&src.path) {
+                self.refuse_manifest_reset(&p.domain, scope).await?;
+            }
         }
         if in_place && new_permalink == src.permalink {
             return Err(EngineError::Invalid(format!(

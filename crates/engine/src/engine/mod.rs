@@ -6616,10 +6616,11 @@ impl Engine {
         Ok(())
     }
 
-    /// Refuse a delete of `domain`'s MANIFEST that would set a policy key
-    /// back to its default, unless `scope` may change that key: the check
-    /// [`Engine::refuse_policy_changes`] makes against the empty text, which
-    /// reads as every key at its default. The refusal says the delete is why.
+    /// Refuse a delete of `domain`'s MANIFEST, or a move that takes it away,
+    /// when that would set a policy key back to its default, unless `scope`
+    /// may change that key: the check [`Engine::refuse_policy_changes`]
+    /// makes against the empty text, which reads as every key at its
+    /// default. The refusal says the removal is why.
     pub(crate) async fn refuse_manifest_reset(
         &self,
         domain: &str,
@@ -6629,7 +6630,7 @@ impl Engine {
             if let Err(err) = self.require_policy_writer(domain, key, scope).await {
                 return Err(match err {
                     EngineError::Forbidden(sentence) => EngineError::Forbidden(format!(
-                        "{sentence}; deleting the MANIFEST would set it back to its default"
+                        "{sentence}; removing the MANIFEST would set it back to its default"
                     )),
                     other => other,
                 });
