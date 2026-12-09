@@ -1558,3 +1558,43 @@ fn a_counted_session_start_stays_under_500ms() {
         "a session start that moves the skills took {elapsed:?}"
     );
 }
+
+/// Inside an app package the write fence refuses the receipt lock. The
+/// session step then skips without a word, as the auto-update does.
+#[test]
+fn a_fenced_session_start_says_nothing_and_moves_nothing() {
+    let home = claude_code_home();
+    record_skills_list(home.path());
+    let before = claude_row(home.path());
+    let mut cmd = crystalline();
+    isolate(&mut cmd, home.path());
+    let out = cmd
+        .env(
+            "CRYSTALLINE_TEST_PACKAGE",
+            "Claude_1.0.0.0_x64__pzs8sxrjxfjjc",
+        )
+        .current_dir(fixtures_dir().join("prompt-fixture"))
+        .args([
+            "prompt",
+            "system",
+            "--workspace",
+            "workspace",
+            "--config",
+            "config.yaml",
+            "--harness",
+            "claude-code",
+        ])
+        .write_stdin(r#"{"source":"startup","session_id":"s1"}"#)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    // The fixture's own MANIFEST warning is the only stderr line.
+    assert!(
+        !stderr.lines().any(|l| l.starts_with("[crystalline]")),
+        "no notice: {stderr}"
+    );
+    assert_eq!(claude_row(home.path()), before, "the receipt is untouched");
+    assert_eq!(skill_files(home.path()), 6);
+}

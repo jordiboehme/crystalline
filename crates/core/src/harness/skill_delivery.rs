@@ -19,6 +19,11 @@ pub const FRESH_EVIDENCE_DAYS: i64 = 14;
 /// not move files around.
 pub const SESSIONS_BEFORE_WAY_BACK: u32 = 2;
 
+/// A `skills/list` recorded up to this many seconds before a session's start
+/// stamp belongs to that session: the harness opens its MCP connection while
+/// its session hook runs, so the list can land first. Ten minutes.
+pub const LIST_BELONGS_TO_START_SECS: i64 = 10 * 60;
+
 /// The harness asked for the skill list over MCP.
 pub const WHY_LISTED: &str = "the harness asked for the skill list over MCP";
 /// The override is `on`.
@@ -183,11 +188,15 @@ pub fn decide(
 }
 
 /// The evidence after one more counted session start at `now`: when a list
-/// is newer than the last start the count is 1, else it goes up by one; the
-/// last start becomes `now`. The recorder writes only `skills_list_seen_at`.
+/// was recorded after the last start, or less than
+/// [`LIST_BELONGS_TO_START_SECS`] before it (it belongs to that session),
+/// the count is 1, else it goes up by one; the last start becomes `now`.
+/// The recorder writes only `skills_list_seen_at`.
 pub fn session_counted(ev: &DeliveryEvidence, now: Stamp) -> DeliveryEvidence {
     let listed_since_last_start = match (ev.skills_list_seen_at, ev.last_session_start) {
-        (Some(seen), Some(start)) => seen > start,
+        (Some(seen), Some(start)) => {
+            seen > start.saturating_sub(crate::time::saturating_seconds(LIST_BELONGS_TO_START_SECS))
+        }
         (Some(_), None) => true,
         (None, _) => false,
     };
@@ -347,8 +356,8 @@ mod tests {
         };
         assert_eq!(
             session_counted(&same_instant, at).sessions_since_seen,
-            4,
-            "a list at the instant of the last start is not newer"
+            1,
+            "a list at the instant of the last start belongs to that session"
         );
 
         let old_list = DeliveryEvidence {
@@ -364,6 +373,61 @@ mod tests {
         );
         assert_eq!(counted.last_session_start, Some(at));
         assert_eq!(counted.skills_list_seen_at, old_list.skills_list_seen_at);
+    }
+
+    /// A harness opens its MCP connection while its session hook runs, so
+    /// a list recorded shortly before the last start stamp belongs to that
+    /// session.
+    #[test]
+    fn a_list_just_before_the_last_start_belongs_to_it() {
+        let at = now();
+        let start = days_ago(1);
+        let before = |secs: i64| DeliveryEvidence {
+            skills_list_seen_at: Some(start - saturating_seconds(secs)),
+            sessions_since_seen: 3,
+            last_session_start: Some(start),
+            ..Default::default()
+        };
+        assert_eq!(session_counted(&before(0), at).sessions_since_seen, 1);
+        assert_eq!(session_counted(&before(5), at).sessions_since_seen, 1);
+        assert_eq!(
+            session_counted(&before(LIST_BELONGS_TO_START_SECS - 1), at).sessions_since_seen,
+            1
+        );
+        assert_eq!(
+            session_counted(&before(LIST_BELONGS_TO_START_SECS), at).sessions_since_seen,
+            4,
+            "a list from before that window is older than the last start"
+        );
+    }
+
+    /// The holiday: the last list before the break came a few seconds
+    /// before that session's start stamp. The first session back keeps MCP,
+    /// the second goes back to files.
+    #[test]
+    fn a_holiday_with_the_list_before_the_start_keeps_mcp_once() {
+        let last_start = days_ago(20);
+        let mut ev = DeliveryEvidence {
+            skills_list_seen_at: Some(last_start - saturating_seconds(5)),
+            sessions_since_seen: 1,
+            last_session_start: Some(last_start),
+            ..Default::default()
+        };
+        let first = now();
+        ev = session_counted(&ev, first);
+        assert_eq!(ev.sessions_since_seen, 1);
+        assert_eq!(
+            decide(Some(Mcp), Auto, &ev, first),
+            (Mcp, WHY_UNCHANGED),
+            "the first session back"
+        );
+        let second = first + saturating_seconds(3_600);
+        ev = session_counted(&ev, second);
+        assert_eq!(ev.sessions_since_seen, 2);
+        assert_eq!(
+            decide(Some(Mcp), Auto, &ev, second),
+            (Files, WHY_NO_LIST_FOR_14_DAYS)
+        );
     }
 
     #[test]

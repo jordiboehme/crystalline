@@ -124,9 +124,11 @@ pub(crate) fn decide_and_apply(
 /// for `kind` on this user's install receipt, its folders and this
 /// session's environment, under the receipt lock.
 ///
-/// Best-effort: a busy lock (200 ms) or no receipt gives no line, and a
-/// lock or write the write fence refuses (inside an app package) or any
-/// other failure is one notice line. The lines carry the `[crystalline] `
+/// Best-effort and quiet, as `install::auto_reconcile` is: no receipt, a
+/// busy lock (200 ms), a lock the write fence refuses (inside an app
+/// package) and a receipt that is broken or in an unknown format give no
+/// line, only a debug log. A failure after the decision ran (the write of
+/// the receipt) is one notice line. The lines carry the `[crystalline] `
 /// prefix and go to stderr.
 pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<String> {
     let Ok(path) = receipt::receipt_path() else {
@@ -134,7 +136,9 @@ pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<Str
     };
     let base_url_set = anthropic_base_url_set();
     let mut notices = Vec::new();
+    let mut ran = false;
     let saved = receipt::update(&path, |book| {
+        ran = true;
         let (home, copilot_home) = skills_placement::real_roots();
         let folders = Folders {
             home: &home,
@@ -148,6 +152,10 @@ pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<Str
             .into_iter()
             .map(|n| format!("[crystalline] {n}"))
             .collect(),
+        Err(e) if !ran => {
+            tracing::debug!("skill delivery skipped at session start: {e}");
+            Vec::new()
+        }
         Err(e) => vec![format!(
             "[crystalline] Could not record how {} gets its skills: {e}",
             kind.display_name()
@@ -1082,10 +1090,11 @@ mod tests {
         let mut start = user_row("claude-code", Vec::new());
         start.skills_delivery = Some(SkillDelivery::Mcp);
         start.skills_delivery_why = Some(why::WHY_LISTED.to_string());
-        // The list stopped 15 days ago, one day after the last start before
-        // a holiday.
-        start.skills_list_seen_at = Some(days_ago(15));
-        start.last_session_start = Some(days_ago(16));
+        // The last list came 15 days ago, a few seconds before that
+        // session's start stamp (the MCP connection opens while the hook
+        // runs), and then a holiday.
+        start.skills_list_seen_at = Some(days_ago(15) - saturating_seconds(5));
+        start.last_session_start = Some(days_ago(15));
         let mut b = book(vec![start]);
         let global = GlobalConfig::default();
         let run = |b: &mut Receipt, at: Stamp| {
