@@ -41,7 +41,7 @@ use super::auth::Identity;
 use super::{
     ApiError, ApiJson, ApiPath, ApiQuery, ConflictDetail, ProblemDetail, REVALIDATE, RestState,
     csv, if_match, if_none_match_matches, precondition_failed, require_domain_write,
-    versioned_etag,
+    require_domain_write_at, versioned_etag,
 };
 use crate::engine::EngineError;
 use crate::params::{
@@ -871,7 +871,12 @@ pub async fn create(
     ApiPath(domain): ApiPath<String>,
     ApiJson(body): ApiJson<CreateEngramBody>,
 ) -> Result<Response, ApiError> {
-    let caller = require_domain_write(&state, &identity, &domain).await?;
+    // A capture onto a virtual domain's MANIFEST is its manager's too.
+    let target = crate::engine::ManifestTarget::Capture {
+        folder: body.folder.as_deref(),
+        title: &body.title,
+    };
+    let caller = require_domain_write_at(&state, &identity, &domain, target).await?;
     // The provenance the engram records. `human:` rather than a bare name so
     // `generated.by` says what kind of author this was: an MCP client writes
     // its own `clientname/version` there, and the two must not be mistaken for
@@ -1163,7 +1168,8 @@ pub async fn save(
     ApiPath((domain, permalink)): ApiPath<(String, String)>,
     ApiJson(body): ApiJson<SaveEngramBody>,
 ) -> Result<Response, ApiError> {
-    require_domain_write(&state, &identity, &domain).await?;
+    let target = crate::engine::ManifestTarget::Engram(&permalink);
+    require_domain_write_at(&state, &identity, &domain, target).await?;
     // Before the If-Match parse, not after: an instance that refuses writes
     // refuses them whatever headers arrive, so this answers 403 rather than
     // sending a client off to fetch a token for a write that can never land.
@@ -1571,7 +1577,17 @@ pub async fn move_action(
     ApiPath(domain): ApiPath<String>,
     ApiJson(body): ApiJson<MoveBody>,
 ) -> Result<Json<Value>, ApiError> {
-    let caller = require_domain_write(&state, &identity, &domain).await?;
+    // Moving the MANIFEST away, or onto it inside this domain, is its
+    // manager's too.
+    let cross = body
+        .destination_domain
+        .as_deref()
+        .is_some_and(|d| !d.is_empty() && d != domain);
+    let source = crate::engine::ManifestTarget::Move {
+        source: Some(&body.permalink),
+        destination: (!cross).then_some(body.destination.as_str()),
+    };
+    let caller = require_domain_write_at(&state, &identity, &domain, source).await?;
     // Both ends, because a move writes at both: it takes an engram out of the
     // source and puts it into the destination, and a caller who may write only
     // one of the two could otherwise carry knowledge out of a private domain
@@ -1589,7 +1605,11 @@ pub async fn move_action(
         .as_deref()
         .filter(|d| !d.is_empty() && *d != domain)
     {
-        require_domain_write(&state, &identity, destination).await?;
+        let target = crate::engine::ManifestTarget::Move {
+            source: None,
+            destination: Some(&body.destination),
+        };
+        require_domain_write_at(&state, &identity, destination, target).await?;
     }
     let value = state
         .engine
@@ -1958,7 +1978,8 @@ pub async fn remove(
     headers: HeaderMap,
     ApiPath((domain, permalink)): ApiPath<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let caller = require_domain_write(&state, &identity, &domain).await?;
+    let target = crate::engine::ManifestTarget::Engram(&permalink);
+    let caller = require_domain_write_at(&state, &identity, &domain, target).await?;
     // Before the If-Match parse, not after: the same reasoning as `save`'s
     // own read-only check, repeated here rather than shared, since the two
     // handlers are not yet worth abstracting over.

@@ -1110,8 +1110,8 @@ use crate::collab::session::AgentPeer;
 use crate::domain_view::DomainView;
 use crate::engine::{
     ACTOR_MAX_CHARS, AGENT_DECIDES_NOTHING, ConfigureAction, Engine, EngineError, LiveWriteTarget,
-    OVERLAY_NEEDS_IDENTITY, ProvisionAction, ReflectionSearch, SEARCH_DEFAULT_LIMIT, ShareActor,
-    WriteBlock, sanitize_actor,
+    ManifestTarget, OVERLAY_NEEDS_IDENTITY, ProvisionAction, ReflectionSearch,
+    SEARCH_DEFAULT_LIMIT, ShareActor, WriteBlock, sanitize_actor,
 };
 /// The two facts the `crystalline mcp` process resolved about its harness,
 /// re-exported here because [`McpServer::with_harness_gate`] takes one.
@@ -2294,27 +2294,26 @@ impl McpServer {
         }
     }
 
-    /// [`McpServer::refuse_unwritable`] for an edit of `identifier`: the
-    /// MANIFEST is also its manager's. A caller the capped right refuses
-    /// still edits `domain`'s MANIFEST when they may save it whole
-    /// ([`Engine::require_manifest_saver`]: a manager of the domain, its owner
-    /// or an instance admin, read uncapped), as the JSON API's MANIFEST save
-    /// lets them. The write list still refuses: that gate asks it too, so the
-    /// first refusal stands. Every other engram keeps the capped gate.
-    async fn refuse_unwritable_edit(
+    /// [`McpServer::refuse_unwritable`] for a write of `target`: the MANIFEST
+    /// is also its manager's. A caller the capped right refuses still writes
+    /// `domain`'s MANIFEST when they may save it whole
+    /// ([`Engine::writes_manifest_as_manager`]: a manager of the domain, its
+    /// owner or an instance admin, read uncapped), as the JSON API lets them.
+    /// The write list still refuses: that gate asks it too, so the first
+    /// refusal stands. Every other engram keeps the capped gate, and the
+    /// engine still asks the policy keys, the admin keys and the reset rule.
+    async fn refuse_unwritable_at(
         &self,
         domain: &str,
-        identifier: &str,
+        target: ManifestTarget<'_>,
         scope: &Scope,
     ) -> Result<Option<String>, ErrorData> {
         let refusal = self.refuse_unwritable(domain, scope).await?;
         if refusal.is_some()
-            && self.engine.names_manifest(domain, identifier).await
             && self
                 .engine
-                .require_manifest_saver(domain, scope)
+                .writes_manifest_as_manager(domain, target, scope)
                 .await
-                .is_ok()
         {
             return Ok(None);
         }
@@ -2759,7 +2758,19 @@ impl McpServer {
             .map(sanitize_actor)
             .filter(|m| !m.is_empty());
         let scope = &caller.scope;
-        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+        // A capture onto the MANIFEST (a virtual domain's: a file domain
+        // refuses it in the engine) is its manager's too; an upload never is.
+        let refusal = match p.path {
+            Some(_) => self.refuse_unwritable(&p.domain, scope).await?,
+            None => {
+                let target = ManifestTarget::Capture {
+                    folder: p.folder.as_deref(),
+                    title: &p.title,
+                };
+                self.refuse_unwritable_at(&p.domain, target, scope).await?
+            }
+        };
+        if let Some(refusal) = refusal {
             return Ok(Verdict::Refused(refusal));
         }
         // **With `path` this is an upload, a person's upload.** The editor
@@ -3019,7 +3030,7 @@ impl McpServer {
             }
         }
         if let Some(refusal) = self
-            .refuse_unwritable_edit(&p.domain, &p.identifier, scope)
+            .refuse_unwritable_at(&p.domain, ManifestTarget::Engram(&p.identifier), scope)
             .await?
         {
             return Ok(Verdict::Refused(refusal));
@@ -3083,9 +3094,16 @@ impl McpServer {
         // normalizes what the verb does not is gating a different string from
         // the one that gets written to, which is the same disagreement between
         // the gate and the engine that this gate exists to end.
+        //
+        // Each end may be the MANIFEST's (moving it away, or onto the
+        // destination's), which is its manager's write as well.
         let destination = p.destination_domain.as_deref().unwrap_or(&p.domain);
         for end in [p.domain.as_str(), destination] {
-            if let Some(refusal) = self.refuse_unwritable(end, scope).await? {
+            let target = ManifestTarget::Move {
+                source: (end == p.domain).then_some(p.identifier.as_str()),
+                destination: (end == destination).then_some(p.destination.as_str()),
+            };
+            if let Some(refusal) = self.refuse_unwritable_at(end, target, scope).await? {
                 return Ok(Verdict::Refused(refusal));
             }
         }
@@ -3140,7 +3158,10 @@ impl McpServer {
     async fn delete_core(&self, p: DeleteParams, caller: &Caller) -> Result<Verdict, ErrorData> {
         let p = self.localized_in(p, &caller.scope).await?;
         let scope = &caller.scope;
-        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+        if let Some(refusal) = self
+            .refuse_unwritable_at(&p.domain, ManifestTarget::Engram(&p.identifier), scope)
+            .await?
+        {
             return Ok(Verdict::Refused(refusal));
         }
         let receipt = match self

@@ -1254,6 +1254,60 @@ async fn a_stranger_finds_no_manager_route_of_a_private_domain() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
+impl SessionClient {
+    /// Save `lab`'s MANIFEST through the engram route, with the `If-Match`
+    /// its engram read answered.
+    async fn save_manifest_engram(&self, edit: impl Fn(&str) -> String) -> reqwest::Response {
+        let read = self.get("/api/v1/domains/lab/engrams/manifest").await;
+        assert_eq!(read.status(), 200);
+        let etag = read.headers()["etag"].to_str().unwrap().to_string();
+        let body: serde_json::Value = read.json().await.unwrap();
+        let content = edit(body["content"].as_str().unwrap());
+        self.request(reqwest::Method::PUT, "/api/v1/domains/lab/engrams/manifest")
+            .header("if-match", etag)
+            .json(&json!({ "content": content }))
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+/// The engram routes that write the MANIFEST are its manager's too: an
+/// instance viewer who manages `lab` saves its MANIFEST through the engram
+/// save, as through the MANIFEST editor. An instance viewer who is an
+/// editor member is still refused by the instance role, and an instance
+/// editor who is a viewer member by the membership.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_a_domain_saves_its_manifest_as_an_engram() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    ctx.add_member("lab", "mem", MemberLevel::Viewer).await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let add = |text: &str| format!("{text}\n- An outsider's line\n");
+    refused_with(
+        ctx.as_user("vmem").await.save_manifest_engram(add).await,
+        "this account's knowledge level is viewer, and editor access is required",
+    )
+    .await;
+    refused_with(
+        ctx.as_user("mem").await.save_manifest_engram(add).await,
+        "your membership on this domain is viewer, and editor access is required",
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    let saved = ctx
+        .as_user("vmgr")
+        .await
+        .save_manifest_engram(|text| format!("{text}\n- Kept by the manager\n"))
+        .await;
+    assert_eq!(saved.status(), 200, "{:?}", saved.text().await);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Kept by the manager")
+    );
+}
+
 /// An instance editor who is a viewer member of `lab` is refused the same
 /// way: the instance role does not lift a member's level.
 #[tokio::test]

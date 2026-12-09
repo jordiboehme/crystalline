@@ -1710,6 +1710,8 @@ pub(crate) const LINK_GITHUB_TO_WRITE: &str = "You have not linked your GitHub a
 /// gated here either: they need the domain right Manage, read uncapped by
 /// the instance role, which is the engine's gate. So an instance viewer who
 /// manages a private domain does those, and this gate would refuse them.
+/// The engram routes that write, move or delete the MANIFEST ask
+/// [`require_domain_write_at`], which lets that manager through as well.
 ///
 /// `DELETE /domains/{domain}` used to be the third. It is not admin-only any
 /// more: it runs `Identity::require_account` and hands the decision to
@@ -1766,6 +1768,39 @@ pub(crate) async fn require_domain_write(
         )));
     }
     Ok(caller)
+}
+
+/// [`require_domain_write`] for a write of `target`: the MANIFEST is also
+/// its manager's. A caller this gate refuses still writes `domain`'s
+/// MANIFEST when they may save it whole
+/// ([`crate::engine::Engine::writes_manifest_as_manager`]: a manager of the
+/// domain, its owner or an instance admin, read uncapped by the instance
+/// role), as the MANIFEST save and MCP let them. The caller needs an account;
+/// a refusal by the write list stands, since that gate asks it too. The
+/// engine still asks the policy keys, the admin keys and the reset rule.
+pub(crate) async fn require_domain_write_at(
+    state: &RestState,
+    identity: &Identity,
+    domain: &str,
+    target: crate::engine::ManifestTarget<'_>,
+) -> Result<Caller, ApiError> {
+    match require_domain_write(state, identity, domain).await {
+        Err(refused) if refused.status == axum::http::StatusCode::FORBIDDEN => {
+            let Ok(user) = identity.require_account() else {
+                return Err(refused);
+            };
+            if state
+                .engine
+                .writes_manifest_as_manager(domain, target, &identity.scope())
+                .await
+            {
+                Ok(Caller::Account(user))
+            } else {
+                Err(refused)
+            }
+        }
+        answer => answer,
+    }
 }
 
 pub(crate) use crate::scope::member_level_word;
