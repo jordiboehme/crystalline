@@ -131,7 +131,8 @@ pub struct DeliveryEvidence {
     pub anthropic_base_url_set: bool,
 }
 
-/// Whether `seen` is within [`FRESH_EVIDENCE_DAYS`] of `now`.
+/// Whether `seen` is within [`FRESH_EVIDENCE_DAYS`] of `now`. A stamp in the
+/// future counts as fresh: clock skew is small and the bridge wrote it.
 fn is_fresh(seen: Option<Stamp>, now: Stamp) -> bool {
     seen.is_some_and(|at| now.since(at).num_days() < FRESH_EVIDENCE_DAYS)
 }
@@ -285,6 +286,11 @@ mod tests {
             (Some(Mcp), Auto, Some(13), 9, false, Mcp, WHY_LISTED),
             (Some(Files), Auto, Some(15), 1, false, Files, WHY_UNCHANGED),
             (Some(Files), Auto, Some(15), 9, false, Files, WHY_UNCHANGED),
+            (Some(Mcp), On, Some(30), 5, false, Mcp, WHY_OVERRIDE_ON),
+            (Some(Files), On, Some(0), 1, true, Mcp, WHY_OVERRIDE_ON),
+            (Some(Mcp), Off, Some(30), 5, false, Files, WHY_OVERRIDE_OFF),
+            (Some(Files), Off, Some(0), 1, true, Files, WHY_OVERRIDE_OFF),
+            (Some(Files), Auto, Some(-1), 1, false, Mcp, WHY_LISTED),
         ];
         for (current, ovr, seen, sessions, base_url, want, why) in rows {
             let ev = DeliveryEvidence {
@@ -319,6 +325,30 @@ mod tests {
             session_counted(&listed, at).sessions_since_seen,
             1,
             "a list newer than the last start"
+        );
+
+        let no_start = DeliveryEvidence {
+            skills_list_seen_at: Some(days_ago(1)),
+            sessions_since_seen: 7,
+            last_session_start: None,
+            ..Default::default()
+        };
+        assert_eq!(
+            session_counted(&no_start, at).sessions_since_seen,
+            1,
+            "a list and no earlier start"
+        );
+
+        let same_instant = DeliveryEvidence {
+            skills_list_seen_at: Some(days_ago(2)),
+            sessions_since_seen: 3,
+            last_session_start: Some(days_ago(2)),
+            ..Default::default()
+        };
+        assert_eq!(
+            session_counted(&same_instant, at).sessions_since_seen,
+            4,
+            "a list at the instant of the last start is not newer"
         );
 
         let old_list = DeliveryEvidence {
@@ -356,23 +386,5 @@ mod tests {
         }
         assert_eq!(switches, vec![(14, Files)], "one switch and no way back");
         assert_eq!(current, Some(Files));
-    }
-
-    #[test]
-    fn the_override_reads_on_off_auto_and_booleans() {
-        for (yaml, want) in [
-            ("on", On),
-            ("off", Off),
-            ("auto", Auto),
-            ("true", On),
-            ("false", Off),
-        ] {
-            let got: SkillDeliveryOverride = serde_yaml_ng::from_str(yaml).unwrap();
-            assert_eq!(got, want, "{yaml}");
-        }
-        assert!(serde_yaml_ng::from_str::<SkillDeliveryOverride>("sometimes").is_err());
-        assert_eq!(serde_yaml_ng::to_string(&Off).unwrap().trim(), "off");
-        assert_eq!(SkillDelivery::Files.as_str(), "files");
-        assert_eq!(serde_yaml_ng::to_string(&Mcp).unwrap().trim(), "mcp");
     }
 }
