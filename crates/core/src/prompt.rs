@@ -280,7 +280,8 @@ struct RowFacts {
 }
 
 /// The routing facts of one registered domain: a virtual one takes the
-/// bullets it was supplied (and has no hint), a folder one reads its MANIFEST.
+/// bullets it was supplied (and has no hint here), a folder one reads its
+/// MANIFEST.
 fn row_facts(
     name: &str,
     entry: &DomainEntry,
@@ -517,8 +518,11 @@ fn trim_closers<'a>(text: &'a str, closers: &[char]) -> &'a str {
     bare
 }
 
+/// How every placeholder routing line begins.
+const PLACEHOLDER_OPEN: &str = "(routing information unavailable";
+
 fn placeholder(reason: &str) -> String {
-    format!("(routing information unavailable: {reason})")
+    format!("{PLACEHOLDER_OPEN}: {reason})")
 }
 
 /// Render the "CRYSTALLINE KNOWLEDGE ROUTING" onboarding block: an intro
@@ -664,7 +668,7 @@ pub const TENTATIVE_BULLET: &str = "Status draft, proposed, idea, poc or open is
 /// memory or a web search: scoped to "this project's past decisions, its
 /// people, its systems", it let an agent in a client without a session hook
 /// answer those from memory or the web, although Crystalline held an earlier
-/// answer or the person's own preference. They are the two
+/// answer or the person's own preference. These first two rules are the two
 /// lines that must survive a truncating client, so they come first and are
 /// never trimmed; the rules below them absorbed the budget instead, which is
 /// why the narrow and broad routing rule is one line rather than two.
@@ -839,7 +843,10 @@ fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
         .map(|d| {
             d.hint
                 .as_ref()
-                .or(d.bullets.first())
+                .or(d
+                    .bullets
+                    .first()
+                    .filter(|b| !b.starts_with(PLACEHOLDER_OPEN)))
                 .map(|b| b.replace("; ", ", "))
                 .unwrap_or_default()
         })
@@ -2061,6 +2068,18 @@ mod tests {
                 served.len()
             );
         }
+    }
+
+    /// A domain whose only bullet is the unavailable placeholder shows its
+    /// bare name on the compact line, not a cut piece of the placeholder.
+    #[test]
+    fn a_placeholder_bullet_leaves_the_bare_name_on_the_compact_line() {
+        let output = output_of(&[
+            ("a", &["Notes on books"]),
+            ("b", &["(routing information unavailable: no manifest)"]),
+        ]);
+        let line = compact_domain_line(&output, 200).unwrap();
+        assert_eq!(line, "a: Notes on books; b");
     }
 
     /// A cut hint never ends on a filler word or on a colon or comma, and a
