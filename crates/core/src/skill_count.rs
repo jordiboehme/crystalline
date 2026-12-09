@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::config::GlobalConfig;
+use crate::config::{GlobalConfig, Provision};
 use crate::provision::EngramSkills;
 use crate::served_skill::{
     SkillOrigin, built_in_skills, folder_skill_heads_skipping, skills_roots,
@@ -80,7 +80,10 @@ pub fn served_skill_counts(global: &GlobalConfig, engram_skills: &EngramSkills) 
     let mut unreadable = Vec::new();
     for (domain, entry) in &global.domains {
         let mut names = Vec::new();
+        // A decision that serves no skill reads no folder, as serving
+        // reads none, so nothing there can be unreadable.
         if let Some(decision) = &entry.provision
+            && may_serve_a_skill(decision)
             && !entry.is_virtual()
         {
             let (heads, skipped) =
@@ -149,6 +152,16 @@ pub fn served_skill_counts(global: &GlobalConfig, engram_skills: &EngramSkills) 
         engrams_unknown: matches!(engram_skills, EngramSkills::Unknown),
         clashes,
         unreadable,
+    }
+}
+
+/// Whether `decision` can select a skill at all: a deny never does, and a
+/// pick only when it names a `skills/` key.
+fn may_serve_a_skill(decision: &Provision) -> bool {
+    match decision {
+        Provision::Deny => false,
+        Provision::All { .. } => true,
+        Provision::Only(keys) => keys.iter().any(|key| key.starts_with("skills/")),
     }
 }
 
@@ -306,6 +319,36 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert_eq!(counts.domains, vec![("one".to_string(), 1)]);
         assert_eq!(counts.unreadable, vec!["one".to_string()]);
+    }
+
+    /// A domain whose decision serves no skill is not read, so an
+    /// unreadable skill there names nothing.
+    #[cfg(unix)]
+    #[test]
+    fn a_domain_that_serves_no_skill_is_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, two) = (tmp.path().join("one"), tmp.path().join("two"));
+        file_domain(&one, "one", &["a"]);
+        file_domain(&two, "two", &["b"]);
+        let locked = [one.join("skills/a/SKILL.md"), two.join("skills/b/SKILL.md")];
+        for path in &locked {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        if std::fs::read(&locked[0]).is_ok() {
+            return; // root reads it anyway
+        }
+        let global = config(&format!(
+            "domains:\n  one:\n    path: {}\n    provision: false\n  two:\n    path: {}\n    provision:\n      only: [commands/x]\n",
+            one.display(),
+            two.display()
+        ));
+        let counts = served_skill_counts(&global, &EngramSkills::Unknown);
+        for path in &locked {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        assert!(counts.unreadable.is_empty(), "{:?}", counts.unreadable);
+        assert!(counts.domains.is_empty());
     }
 
     #[test]
