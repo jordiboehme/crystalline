@@ -914,6 +914,57 @@ async fn search_engrams_opens_with_when_to_call_it() {
     }
 }
 
+/// The Claude Desktop extension lists its own line for each tool, so those
+/// lines and the server's descriptions have to name the same triggers: each
+/// trigger below appears in the opening sentence of the description and in the
+/// extension line, whatever the wording around it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_desktop_lines_and_the_server_openings_name_the_same_triggers() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let tools = client.peer().list_tools(Default::default()).await.unwrap();
+    let triggers: [(&str, &[&str]); 2] = [
+        (
+            "search_engrams",
+            &[
+                "memory",
+                "guess",
+                "web search",
+                "research, compare, evaluate and recommend",
+            ],
+        ),
+        (
+            "build_context",
+            &["search_engrams", "anchor", "before a task or an answer"],
+        ),
+    ];
+    for (name, words) in triggers {
+        let description = tools
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.description.as_deref())
+            .unwrap_or_else(|| panic!("{name} tool present"))
+            .to_lowercase();
+        let opening = opening_sentence(&description);
+        let line = crystalline_core::desktop_extension::TOOLS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, d)| d.to_lowercase())
+            .unwrap_or_else(|| panic!("{name} in the extension"));
+        for word in words {
+            assert!(
+                opening.contains(word),
+                "{name} server opening lacks {word}: {opening}"
+            );
+            assert!(
+                line.contains(word),
+                "{name} extension line lacks {word}: {line}"
+            );
+        }
+    }
+}
+
 /// How often an acknowledgment stacks is a rule-by-rule fact, and `edit_engram`
 /// is where an agent learns it. The stacking clause has to name `V301` and
 /// `V302`: they are the only rules whose entries are kept per pair. Stated

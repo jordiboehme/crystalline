@@ -470,14 +470,13 @@ pub fn scope_hint(manifest: &Manifest) -> Option<String> {
 /// in any case and also behind an opening bracket or quote (`(e.g. x`).
 /// `None` when nothing is left.
 fn first_sentence(bullet: &str) -> Option<String> {
-    const ABBREVIATIONS: [&str; 4] = ["e.g", "i.e", "etc", "vs"];
     let bullet = bullet.trim();
     let ends_sentence = |at: usize| {
         let word = bullet[..at]
             .rsplit(char::is_whitespace)
             .next()
             .unwrap_or("")
-            .trim_start_matches(['(', '[', '{', '"', '\'']);
+            .trim_start_matches(OPENERS);
         !ABBREVIATIONS.contains(&word.to_lowercase().as_str())
     };
     let end = [". ", "! ", "? "]
@@ -490,8 +489,32 @@ fn first_sentence(bullet: &str) -> Option<String> {
         })
         .min()
         .unwrap_or(bullet.len());
-    let sentence = bullet[..end].trim_end_matches(['.', '!', '?']).trim();
+    let sentence = trim_closers(&bullet[..end], &['.', '!', '?']).trim();
     (!sentence.is_empty()).then(|| sentence.to_string())
+}
+
+/// The abbreviations (without their last full stop) after which a `. ` does
+/// not end a sentence.
+const ABBREVIATIONS: [&str; 4] = ["e.g", "i.e", "etc", "vs"];
+
+/// What may open a word before an abbreviation: `(e.g.`, `"etc.`.
+const OPENERS: [char; 5] = ['(', '[', '{', '"', '\''];
+
+/// `text` without the `closers` at its end, except that the full stop of a
+/// known abbreviation stays: "Tools, etc." keeps its stop, "Tools." loses it.
+fn trim_closers<'a>(text: &'a str, closers: &[char]) -> &'a str {
+    let bare = text.trim_end_matches(closers);
+    if text[bare.len()..].starts_with('.') {
+        let word = bare
+            .rsplit(char::is_whitespace)
+            .next()
+            .unwrap_or("")
+            .trim_start_matches(OPENERS);
+        if ABBREVIATIONS.contains(&word.to_lowercase().as_str()) {
+            return &text[..bare.len() + 1];
+        }
+    }
+    bare
 }
 
 fn placeholder(reason: &str) -> String {
@@ -803,8 +826,8 @@ pub fn render_instructions(output: &PromptOutput) -> String {
 /// `room` is the bytes left for the line and its newline. Every domain keeps
 /// the same number of leading words, the largest number that fits, so words
 /// are dropped before any name is; a cut hint does not end on a filler word
-/// or on punctuation ([`cut_hint`]), an uncut one not on [`HINT_CLOSERS`],
-/// and a `; ` inside a hint becomes `, `.
+/// or on punctuation ([`cut_hint`]), an uncut one not on [`HINT_CLOSERS`]
+/// (the full stop of an abbreviation such as `etc.` stays), and a `; ` inside a hint becomes `, `.
 /// Words are whole, so a multibyte MANIFEST is never cut inside a character.
 /// `None` when even the bare names do not fit, which leaves the count line.
 fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
@@ -835,8 +858,7 @@ fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
                 let hint = if keep < w.len() {
                     cut_hint(&w[..keep])
                 } else {
-                    w.join(" ")
-                        .trim_end_matches(HINT_CLOSERS)
+                    trim_closers(&w.join(" "), &HINT_CLOSERS)
                         .trim_end()
                         .to_string()
                 };
@@ -868,7 +890,7 @@ fn cut_hint(words: &[&str]) -> String {
     ];
     let mut kept: Vec<&str> = words.to_vec();
     while let Some(last) = kept.pop() {
-        let bare = last.trim_end_matches(HINT_CLOSERS);
+        let bare = trim_closers(last, &HINT_CLOSERS);
         if bare.is_empty() || FILLERS.contains(&bare.to_lowercase().as_str()) {
             continue;
         }
@@ -2079,6 +2101,29 @@ mod tests {
         let line = compact_domain_line(&output, 200).unwrap();
         assert_eq!(line, "a: Deploys and rollbacks; b: Vendors; c: Hiring");
         assert!(!line.contains(";;"), "{line}");
+    }
+
+    /// A hint that ends on a known abbreviation keeps that full stop, cut or
+    /// not, and a closing separator behind it still goes.
+    #[test]
+    fn a_hint_ending_on_an_abbreviation_keeps_its_full_stop() {
+        let output = output_of(&[
+            ("a", &["Tools, deploys, etc."]),
+            ("b", &["Vendors vs.,"]),
+            ("c", &["Hiring."]),
+        ]);
+        let line = compact_domain_line(&output, 200).unwrap();
+        assert_eq!(line, "a: Tools, deploys, etc.; b: Vendors vs.; c: Hiring");
+        // Cut after the abbreviation, it keeps the stop as well.
+        assert_eq!(
+            cut_hint(&["Tools,", "etc.", "and", "more"][..2]),
+            "Tools, etc."
+        );
+        assert_eq!(
+            first_sentence("Tools, deploys, etc."),
+            Some("Tools, deploys, etc.".into())
+        );
+        assert_eq!(first_sentence("Notes."), Some("Notes".into()));
     }
 
     /// Only when even the bare names do not fit does the count line stay,

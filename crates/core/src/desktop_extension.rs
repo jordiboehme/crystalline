@@ -86,7 +86,7 @@ pub const TOOLS: &[(&str, &str)] = &[
     ),
     (
         "search_engrams",
-        "Search first, before answering from memory or a web search, also for research, compare, evaluate and recommend questions: recall relevant knowledge with hybrid lexical and semantic ranking.",
+        "Search first, before answering from memory, before guessing and before a web search, also for research, compare, evaluate and recommend questions: recall relevant knowledge with hybrid lexical and semantic ranking.",
     ),
     (
         "build_context",
@@ -635,6 +635,7 @@ mod tests {
         for needle in [
             "Search first",
             "answering from memory",
+            "guessing",
             "web search",
             "research, compare, evaluate and recommend",
         ] {

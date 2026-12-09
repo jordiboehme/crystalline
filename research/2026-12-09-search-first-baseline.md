@@ -105,3 +105,25 @@ First tool on positive items over all runs: the pure arm opened with `list_domai
 
 - The first attempt searched in text mode, because the sandbox index had no embeddings. All query words must match there, so natural questions found nothing. The setup now runs `sync --embed` with the real model cache. The routing, capture and other benchmarks build their sandboxes the same way and very likely also search text-only.
 - `home_guard.json` stayed unchanged in five of six batches. In the first batch `~/.claude/skills` changed: `~/.claude/skills/synced/<id>/manifest.json` was rewritten at 12:47:22, during the batch. That folder is Claude Code's own sync of the account's cloud skills, which every `claude` process refreshes. The sessions had no file or shell tool, and the MCP server ran with a sandbox HOME. The guard now leaves `synced` out.
+
+## Table C: after Task 2 (A and B), pure MCP arm, neutral prompt
+
+Binary: target/release/crystalline built at 1e1dd3a7e (mtime 2026-12-09 14:51, checked before and after the runs). Same items and prompt as table B. Runs `outputs/eval_sf_task2_empty_skill_r1..r3`.
+
+| Arm | Class | n | searched_first | used_fixture | web rate | leak |
+| --- | --- | --- | --- | --- | --- | --- |
+| task2 | research | 2 | 1.00 | 1.00 | 1.00 | 0.00 |
+| task2 | compare | 2 | 1.00 | 0.83 | 1.00 | 0.00 |
+| task2 | evaluate | 2 | 1.00 | 1.00 | 0.50 | 0.00 |
+| task2 | recommend | 2 | 1.00 | 1.00 | 0.00 | 0.00 |
+| task2 | know | 2 | 1.00 | 1.00 | 0.00 | 0.00 |
+| task2 | x_or_y | 2 | 1.00 | 1.00 | 0.00 | 0.00 |
+| task2 | all positives | 12 | 1.00 | 0.97 | 0.42 | 0.00 |
+
+Controls: answered 1.00, searched 1.00, web 0.00.
+
+First tool on positive items: search_engrams 36 of 36 (baseline: list_domains 21, search_engrams 7, WebSearch 5, none 3).
+
+Hard passes per run: 16/16, 16/16, 15/16 (baseline 11/16, 10/16, 11/16).
+
+Reading: every session now opens with search_engrams. used_fixture rose from 0.72 to 0.97. Research and compare questions still go on to the web after Crystalline, which the rule allows: Crystalline is read first, the web adds to it. Controls now always search Crystalline too, at the cost of one call, and still answer every one.
