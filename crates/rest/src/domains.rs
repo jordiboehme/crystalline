@@ -1051,7 +1051,8 @@ pub async fn save_manifest(
                 .as_str()
                 .map(str::to_string)
                 .unwrap_or_else(|| crystalline_core::to_lf(&body.markdown).into_owned());
-            let extra = (saved["draft"] == Value::Bool(true)).then(|| ("draft", Value::Bool(true)));
+            let extra =
+                (saved["draft"] == Value::Bool(true)).then_some(("draft", Value::Bool(true)));
             manifest_response(
                 &domain,
                 markdown,
