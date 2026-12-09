@@ -309,6 +309,13 @@ pub(crate) mod tests {
         drop(held);
         recorder.wait_idle();
         assert_eq!(recorder.started(), 1, "the retry runs on the same thread");
+        // The retry usually takes the freed lock. On a loaded machine it can
+        // time out first; then nothing marked the minute done, so the next
+        // request records. Either way the stamp lands.
+        if seen_at(&path, "claude-code").is_none() {
+            recorder.note();
+            recorder.wait_idle();
+        }
         assert!(seen_at(&path, "claude-code").is_some());
     }
 

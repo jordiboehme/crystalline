@@ -2274,6 +2274,48 @@ async fn an_over_limit_skill_engram_is_not_served() {
     assert!(err.contains(&format!("unknown skill '{uri}'")), "{err}");
 }
 
+/// The variables [`StateEnv`] points at a temp folder.
+const STATE_ENV_VARS: [&str; 2] = ["XDG_STATE_HOME", "APPDATA"];
+
+/// Points the process's state folder at `home` and puts the old values
+/// back on drop, so under `cargo test` the change does not outlive the test.
+struct StateEnv {
+    previous: Vec<(&'static str, Option<std::ffi::OsString>)>,
+}
+
+impl StateEnv {
+    fn new(home: &std::path::Path) -> StateEnv {
+        let previous = STATE_ENV_VARS
+            .iter()
+            .map(|v| (*v, std::env::var_os(v)))
+            .collect();
+        // SAFETY: under nextest the test has its process to itself. Under
+        // `cargo test` other tests of this binary run alongside; none of
+        // them reads these variables (no test under tests/mcp/ resolves the
+        // state folder), std's own reads share the environment lock, and
+        // the values are restored on drop, so nothing outlives the test.
+        unsafe {
+            std::env::set_var("XDG_STATE_HOME", home.join("state"));
+            std::env::set_var("APPDATA", home.join("roaming"));
+        }
+        StateEnv { previous }
+    }
+}
+
+impl Drop for StateEnv {
+    fn drop(&mut self) {
+        for (var, value) in &self.previous {
+            // SAFETY: as in `StateEnv::new`.
+            unsafe {
+                match value {
+                    Some(v) => std::env::set_var(var, v),
+                    None => std::env::remove_var(var),
+                }
+            }
+        }
+    }
+}
+
 /// A receipt with one user row for `harness`, in the shape the cli writes.
 fn write_install_receipt(path: &std::path::Path, harness: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2334,14 +2376,10 @@ async fn an_http_session_records_nothing() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let env_home = tempfile::tempdir().unwrap();
-    // SAFETY: one process per test under nextest, and nothing in this test
-    // reads the environment while it is set. The process's state folder is
-    // the temp folder from here on, so a regression writes there and never
-    // reaches the developer's own receipt.
-    unsafe {
-        std::env::set_var("XDG_STATE_HOME", env_home.path().join("state"));
-        std::env::set_var("APPDATA", env_home.path().join("roaming"));
-    }
+    // The process's state folder is the temp folder until the guard drops,
+    // so a regression writes there and never reaches the developer's own
+    // receipt.
+    let _env = StateEnv::new(env_home.path());
     let env_receipt = crystalline_core::provision::install_receipt_path().unwrap();
     assert!(
         env_receipt.starts_with(env_home.path()),
