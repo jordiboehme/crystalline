@@ -122,6 +122,7 @@ const MAX_ASSET_ENTRY_BYTES: u64 = crystalline_core::MAX_ATTACHMENT_BYTES;
 // the tests and read by a user in the preview dialog.
 use crystalline_core::attachment::{
     ASSET_EXTENSION_REASON, ASSET_MARKDOWN_REASON, ASSET_PATH_REASON, ASSET_SIZE_REASON,
+    ASSET_SKILL_RESERVED_REASON,
 };
 /// Why a linked file is not written: the domain holds the same bytes at the
 /// attachment path it would take.
@@ -498,6 +499,7 @@ fn asset_name_verdict(path: &str) -> Option<Screened> {
                 ASSET_EXTENSION_REASON
             }
         }
+        Err(crystalline_core::AssetPathError::ReservedSkillFile) => ASSET_SKILL_RESERVED_REASON,
         Err(_) => ASSET_PATH_REASON,
     };
     let path = path.to_string();
@@ -1355,6 +1357,14 @@ async fn run_archive(
                 let row = rows.next().ok_or_else(|| {
                     ApiError::internal(format!("the import reported no outcome for '{path}'"))
                 })?;
+                let mut findings = findings;
+                // A skill engram whose name the domain already uses lands,
+                // and the clash is reported as verify reports it: an error.
+                // It is added after the entry was let through, so it does
+                // not withhold it.
+                if let Some(clash) = row["skill_clash"].as_str() {
+                    findings.push(super::engrams::ValidateFinding::error("K006", clash));
+                }
                 entries.push(ArchiveEntryReport {
                     path,
                     status: status_of(row["action"].as_str().unwrap_or("invalid"), dry_run),

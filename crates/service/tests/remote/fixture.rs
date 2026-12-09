@@ -82,6 +82,10 @@ pub struct Options {
     pub prefix: Option<&'static str>,
     /// How the front forwards a prefixed request.
     pub proxy: Proxy,
+    /// `open` ships the folder skill `open-skill`, decided "serve
+    /// everything" before the engine is built, in config.yaml and in every
+    /// non-admin account's own rows.
+    pub open_skill: bool,
 }
 
 impl Options {
@@ -91,6 +95,7 @@ impl Options {
         oauth: false,
         prefix: None,
         proxy: Proxy::PassesThrough,
+        open_skill: false,
     };
     /// Agents authenticate, and OAuth is served.
     pub const OAUTH: Options = Options {
@@ -98,6 +103,7 @@ impl Options {
         oauth: true,
         prefix: None,
         proxy: Proxy::PassesThrough,
+        open_skill: false,
     };
     /// The legacy open tier.
     pub const OPEN: Options = Options {
@@ -105,6 +111,7 @@ impl Options {
         oauth: false,
         prefix: None,
         proxy: Proxy::PassesThrough,
+        open_skill: false,
     };
 
     /// The same doors, under `prefix`, behind a front that forwards `proxy`.
@@ -112,6 +119,15 @@ impl Options {
         Options {
             prefix: Some(prefix),
             proxy,
+            ..self
+        }
+    }
+
+    /// The same doors, with `open` shipping the folder skill `open-skill`,
+    /// and `open` and `lab` decided "serve everything".
+    pub const fn with_open_skill(self) -> Options {
+        Options {
+            open_skill: true,
             ..self
         }
     }
@@ -468,6 +484,22 @@ impl RemoteServer {
             }
             cfg.domains.insert(name.clone(), entry);
         }
+        if options.open_skill {
+            crate::support::write_provisioned_skill(
+                &root.join("open"),
+                "open-skill",
+                &[(
+                    "SKILL.md",
+                    b"---\nname: open-skill\ndescription: Use when a test needs a domain skill in open.\n---\n\n# Open skill\n",
+                )],
+            );
+            // Both shared and private decided, so a skill written into
+            // either later is served at once to whoever may read it.
+            for name in ["open", "lab"] {
+                cfg.domains.get_mut(name).unwrap().provision =
+                    Some(crystalline_core::config::Provision::all());
+            }
+        }
         std::fs::write(
             root.join("open").join("open-note.md"),
             engram(
@@ -548,6 +580,20 @@ impl RemoteServer {
             auth.add_user(name, name, None, role, PASSWORD)
                 .await
                 .unwrap();
+            // A member goes by its own decision, so with the skills on each
+            // non-admin holds the machine's, and the tests stay about the
+            // read gates.
+            if options.open_skill && role != Role::Admin {
+                for domain in ["open", "lab"] {
+                    auth.set_account_provision(
+                        name,
+                        domain,
+                        &crystalline_core::config::Provision::all(),
+                    )
+                    .await
+                    .unwrap();
+                }
+            }
         }
         auth.set_domain_visibility("lab", true, "keeper")
             .await

@@ -192,23 +192,29 @@ struct Lookup<'a> {
 }
 
 impl Lookup<'_> {
-    /// Whether `take` should record `name` in `also`: the listing marks it
-    /// optional, or its kind's root is missing, so the mark cannot be read
-    /// and the taken name is kept in case it is optional. For a required
-    /// artifact an `also` entry changes nothing.
+    /// Whether `take` should record `name` in `also`: a row of the listing
+    /// marks it optional, or its kind's root is missing, so the mark cannot
+    /// be read and the taken name is kept in case it is optional. For a
+    /// required artifact an `also` entry changes nothing, so one optional row
+    /// is enough where two rows share the name (a skill engram and a folder
+    /// skill, of which the decision decides which one is served).
     fn may_be_optional(&self, name: &str) -> bool {
-        match self.shipped.iter().find(|a| a.key == name) {
-            Some(listing) => listing.optional,
-            None => parse_artifact_key(name)
-                .is_some_and(|(kind, _)| !self.present_kinds.contains(&kind)),
+        let mut rows = self.shipped.iter().filter(|a| a.key == name).peekable();
+        if rows.peek().is_none() {
+            return parse_artifact_key(name)
+                .is_some_and(|(kind, _)| !self.present_kinds.contains(&kind));
         }
+        rows.any(|a| a.optional)
     }
 
-    /// Whether the listing marks `name` optional. Unlike
+    /// Whether every row of the listing for `name` marks it optional. Unlike
     /// [`Lookup::may_be_optional`], a name the listing cannot see is not
-    /// optional here: `skip` must record a name that may be required.
+    /// optional here: `skip` must record a name that may be required, and
+    /// where two rows share the name one required row is enough to record
+    /// it, as an `except` entry is harmless for an optional one.
     fn is_optional(&self, name: &str) -> bool {
-        self.shipped.iter().any(|a| a.key == name && a.optional)
+        let mut rows = self.shipped.iter().filter(|a| a.key == name).peekable();
+        rows.peek().is_some() && rows.all(|a| a.optional)
     }
 }
 
@@ -756,6 +762,62 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.starts_with("`skills` is not an artifact name"));
+    }
+
+    /// Two rows of one name, as a skill engram and a folder skill give:
+    /// which one is served depends on the decision, so `take` records the
+    /// name when either row is optional and `skip` when either is required.
+    #[test]
+    fn a_name_with_two_rows_is_taken_and_skipped_as_either_may_need() {
+        for (first, second) in [(false, true), (true, false)] {
+            let shipped = vec![row("skills/knots", first), row("skills/knots", second)];
+            let decide = |change| {
+                change_selection(
+                    DOMAIN,
+                    Some(&Provision::all()),
+                    change,
+                    &names(&["skills/knots"]),
+                    &shipped,
+                    ALL_KINDS,
+                )
+                .expect("the change is accepted")
+                .decision
+            };
+            assert_eq!(
+                decide(SelectionChange::Take),
+                except_also(&[], &["skills/knots"]),
+                "{first} {second}"
+            );
+            assert_eq!(
+                decide(SelectionChange::Skip),
+                except_also(&["skills/knots"], &[]),
+                "{first} {second}"
+            );
+        }
+        // Both optional: skip under allow has nothing to leave out.
+        let shipped = vec![row("skills/knots", true), row("skills/knots", true)];
+        let outcome = change_selection(
+            DOMAIN,
+            Some(&Provision::all()),
+            SelectionChange::Skip,
+            &names(&["skills/knots"]),
+            &shipped,
+            ALL_KINDS,
+        )
+        .unwrap();
+        assert_eq!(outcome.decision, Provision::all());
+        // Both required: take under allow has nothing to add.
+        let shipped = vec![row("skills/knots", false), row("skills/knots", false)];
+        let outcome = change_selection(
+            DOMAIN,
+            Some(&Provision::all()),
+            SelectionChange::Take,
+            &names(&["skills/knots"]),
+            &shipped,
+            ALL_KINDS,
+        )
+        .unwrap();
+        assert_eq!(outcome.decision, Provision::all());
     }
 
     #[test]

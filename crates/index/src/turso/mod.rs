@@ -1272,6 +1272,12 @@ fn automation_run_of(r: &Row) -> Result<AutomationRun> {
         summary: cell_text(r, 8).unwrap_or_default(),
         pr_url: cell_text(r, 9),
         left_items: serde_json::from_str(&cell_text(r, 10).unwrap_or_default())?,
+        // An empty cell reads as no due set, like a row from before it.
+        due_at_start: match cell_text(r, 11).filter(|t| !t.is_empty()) {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Vec::new(),
+        },
+        failure_kind: cell_text(r, 12),
     })
 }
 
@@ -1467,6 +1473,12 @@ pub const CITED_ENGRAM_SQL: &str = "SELECT permalink, title, status, sha256, mti
 #[doc(hidden)]
 pub const HAS_ENGRAM_ROWS_SQL: &str =
     "SELECT 1 FROM engram WHERE domain_id=?1 AND actor = '' LIMIT 1";
+
+/// Whether a domain holds a base engram of one type, behind
+/// [`ReadStore::has_engram_of_type`]: stopped at the first row.
+#[doc(hidden)]
+pub const HAS_ENGRAM_OF_TYPE_SQL: &str = "SELECT 1 FROM engram e JOIN domain d ON d.id=e.domain_id \
+     WHERE d.name=?1 AND e.actor = '' AND e.engram_type=?2 LIMIT 1";
 
 /// The reflection rows without their text, behind
 /// [`ReadStore::list_reflection_stamps`]; the method sorts them by path.
@@ -2042,6 +2054,19 @@ impl ReadStore for TursoStore {
             &self.conn,
             HAS_ENGRAM_ROWS_SQL,
             vec![Value::Integer(domain.0)],
+        )
+        .await?
+        .is_some())
+    }
+
+    async fn has_engram_of_type(&self, domain: &str, engram_type: &str) -> Result<bool> {
+        Ok(query_first(
+            &self.conn,
+            HAS_ENGRAM_OF_TYPE_SQL,
+            vec![
+                Value::Text(domain.to_string()),
+                Value::Text(engram_type.to_string()),
+            ],
         )
         .await?
         .is_some())
@@ -3541,7 +3566,7 @@ impl ReadStore for TursoStore {
         let rows = query_all(
             &self.conn,
             "SELECT started_at, ended_at, runner, account, outcome, done, \"left\", \
-             judgment_waiting, summary, pr_url, left_items FROM automation_run \
+             judgment_waiting, summary, pr_url, left_items, due_at_start, failure_kind FROM automation_run \
              WHERE domain_id=?1 AND loop_kind=?2 ORDER BY id DESC LIMIT ?3",
             vec![
                 Value::Integer(domain.0),
@@ -5137,11 +5162,13 @@ impl Store for TursoStore {
     ) -> Result<()> {
         let count = |n: u64| Value::Integer(i64::try_from(n).unwrap_or(i64::MAX));
         let left_items = serde_json::to_string(&run.left_items)?;
+        let due_at_start = serde_json::to_string(&run.due_at_start)?;
         self.conn
             .execute(
                 "INSERT INTO automation_run(domain_id, loop_kind, started_at, ended_at, runner, \
-                 account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items) \
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items, \
+                 due_at_start, failure_kind) \
+                 VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 vec![
                     Value::Integer(domain.0),
                     Value::Text(loop_kind.to_string()),
@@ -5156,6 +5183,8 @@ impl Store for TursoStore {
                     Value::Text(run.summary.clone()),
                     opt_text(&run.pr_url),
                     Value::Text(left_items),
+                    Value::Text(due_at_start),
+                    opt_text(&run.failure_kind),
                 ],
             )
             .await?;

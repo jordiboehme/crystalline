@@ -17,6 +17,13 @@
 /** The id of the text before the first `##`, the engine's `TOP_SECTION`. */
 export const TOP_SECTION = "_top";
 
+/**
+ * The section key of a thread on the whole page, the engine's
+ * `PAGE_ANCHOR`. It names no section: such a thread has no quote, is always
+ * found and paints nothing in the text.
+ */
+export const PAGE_ANCHOR = "_page";
+
 /** The frontmatter block, as `MarkdownBody` spells it. */
 const FRONTMATTER = /^---\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/;
 

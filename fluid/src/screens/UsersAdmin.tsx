@@ -49,6 +49,7 @@ import {
   usersPageKey,
 } from "../api/users";
 import { useAuth } from "../auth/AuthContext";
+import { PASSWORD_RULE } from "../auth/passwordRule";
 import { focusLeft } from "../focusLeft";
 import { Loading } from "../components/Loading";
 import {
@@ -1267,6 +1268,7 @@ function CreateForm({
   const roleField = useId();
   const reflectionField = useId();
   const passwordField = useId();
+  const passwordHelp = useId();
   const [name, setName] = useState("");
   const [display, setDisplay] = useState("");
   const [role, setRole] = useState<Role>("viewer");
@@ -1399,12 +1401,19 @@ function CreateForm({
             type="password"
             required
             autoComplete="new-password"
+            aria-describedby={passwordHelp}
             value={password}
             onChange={(event) => {
               setPassword(event.target.value);
             }}
             className={FIELD}
           />
+          <p
+            id={passwordHelp}
+            className="text-xs text-slate-500 dark:text-slate-400"
+          >
+            {PASSWORD_RULE}
+          </p>
         </div>
 
         {/*

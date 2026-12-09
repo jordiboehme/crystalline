@@ -516,7 +516,8 @@ pub async fn confirm(
         (
             status = 422,
             description = "A local account needs a login name and a password, \
-                           and one was missing, empty or not a login name.",
+                           and one was missing, empty, not a login name or a \
+                           password shorter than 12 characters.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),

@@ -235,6 +235,7 @@ async fn record_done(fx: &Fixture, lp: Loop, summary: &str) {
                 outcome: RunOutcome::Done,
                 done: 2,
                 summary: summary.to_string(),
+                failure_kind: None,
             },
             &owner,
         )
@@ -265,7 +266,7 @@ async fn a_viewer_sees_the_run_without_its_text_and_nothing_counted() {
     assert_eq!(run["runner"], "n8n", "{body}");
     assert_eq!(run["outcome"], "done", "{body}");
     assert_eq!(run["done"], 2, "{body}");
-    for hidden in ["summary", "pr_url", "account", "left_items"] {
+    for hidden in ["summary", "pr_url", "account", "left_items", "due_at_start"] {
         assert!(
             run.get(hidden).is_none_or(Value::is_null),
             "{hidden}: {body}"
@@ -287,6 +288,7 @@ async fn a_caller_who_may_run_the_loop_gets_the_text_and_the_counts() {
     let evolve = &body["evolve"];
     assert_eq!(evolve["last_run"]["summary"], "fixed two", "{body}");
     assert!(evolve["last_run"].get("left_items").is_none(), "{body}");
+    assert!(evolve["last_run"].get("due_at_start").is_none(), "{body}");
     // The mechanical finding the run did not fix is left for a person.
     assert_eq!(evolve["left_for_person"], 1, "{body}");
     assert!(evolve["judgment_waiting"].as_u64().unwrap() > 0, "{body}");
@@ -424,6 +426,7 @@ async fn a_run_by_an_agent_shows_the_agent_and_its_display_name() {
                 outcome: RunOutcome::Done,
                 done: 1,
                 summary: "fixed one".to_string(),
+                failure_kind: None,
             },
             &nightly,
         )

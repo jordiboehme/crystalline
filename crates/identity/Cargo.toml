@@ -12,8 +12,9 @@ name = "crystalline_identity"
 path = "src/lib.rs"
 
 [features]
-# The test seam another crate's tests read (the argon2 verification counter
-# in auth_store), and nothing else. Off in every released binary.
+# The test seams another crate's tests read (the argon2 verification counter
+# in auth_store) and the cheap argon2 cost test builds hash with, and nothing
+# else. Off in every released binary.
 testing = []
 # The Postgres arm of the auth store (`auth_store/pg.rs`): accounts, sessions,
 # tokens and grants in the configured Postgres database. Off here so a

@@ -14,6 +14,7 @@ pub mod harness_cli;
 #[doc(hidden)]
 pub mod index_files;
 pub mod maintenance;
+pub mod manager_write;
 pub mod nudge;
 #[doc(hidden)]
 pub mod origin;
@@ -58,6 +59,7 @@ pub mod timing;
 pub mod toon;
 #[cfg(feature = "postgres")]
 pub mod vault;
+pub mod warn_once;
 pub mod web_url;
 
 // The identity crate's modules under the names the moved files already use,

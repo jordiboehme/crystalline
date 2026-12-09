@@ -1481,7 +1481,26 @@ async fn break_the_write_list_table(path: &std::path::Path) {
         .unwrap();
 }
 
-/// Which table of the resolver's accounts store [`mcp_ctx_with`] breaks.
+/// Drop the `automation_lease` table of an index that is not open, so every
+/// lease read fails and nothing else does. Sequential, like
+/// [`break_the_visibility_table`].
+async fn break_the_lease_table(path: &std::path::Path) {
+    let name = path.to_string_lossy().to_string();
+    let db = match turso::Builder::new_local(&name)
+        .experimental_multiprocess_wal(true)
+        .build()
+        .await
+    {
+        Ok(db) => db,
+        Err(_) => turso::Builder::new_local(&name).build().await.unwrap(),
+    };
+    let conn = db.connect().unwrap();
+    conn.execute_batch("DROP TABLE automation_lease;")
+        .await
+        .unwrap();
+}
+
+/// Which table [`mcp_ctx_with`] breaks.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
     /// `domain_acl`: what a caller may see is unanswerable.
@@ -1490,6 +1509,9 @@ enum Fault {
     /// The resolver's store holds the same accounts, so only the write list
     /// fails.
     WriteList,
+    /// `automation_lease` in the index: which runs a caller holds is
+    /// unanswerable. The accounts store is healthy.
+    Leases,
 }
 
 async fn mcp_ctx(mcp_auth: bool) -> VisibilityCtx {
@@ -1506,7 +1528,13 @@ async fn mcp_team_ctx() -> VisibilityCtx {
 }
 
 async fn mcp_ctx_with(mcp_auth: bool, fault: Option<Fault>, team: bool) -> VisibilityCtx {
-    mcp_ctx_built(mcp_auth, fault, team, None).await
+    mcp_ctx_built(mcp_auth, fault, team, None, 0).await
+}
+
+/// [`mcp_ctx`] with `extra` more shared domains (`shared-domain-00` and on)
+/// beside `open` and `second`, so the routing block reaches its count tier.
+async fn mcp_ctx_with_many(extra: usize) -> VisibilityCtx {
+    mcp_ctx_built(true, None, false, None, extra).await
 }
 
 /// [`mcp_team_ctx`] with a forge double injected, so a test can assert that a
@@ -1517,6 +1545,7 @@ async fn mcp_team_ctx_with_forge() -> VisibilityCtx {
         None,
         true,
         Some(Arc::new(crate::support::MockProvider::new())),
+        0,
     )
     .await
 }
@@ -1526,10 +1555,22 @@ async fn mcp_ctx_built(
     fault: Option<Fault>,
     team: bool,
     mock: Option<Arc<crate::support::MockProvider>>,
+    extra_shared: usize,
 ) -> VisibilityCtx {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let mut cfg = GlobalConfig::default();
+    for i in 0..extra_shared {
+        let name = format!("shared-domain-{i:02}");
+        let dir = root.join(&name);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("MANIFEST.md"),
+            VIS_SECOND_MANIFEST.replace("second", &name),
+        )
+        .unwrap();
+        cfg.domains.insert(name, DomainEntry::file(dir));
+    }
     for (name, manifest) in [
         ("open", VIS_OPEN_MANIFEST),
         ("second", VIS_SECOND_MANIFEST),
@@ -1581,7 +1622,16 @@ async fn mcp_ctx_built(
     });
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
-    let store = TursoStore::open_in_memory().await.unwrap();
+    let store = if fault == Some(Fault::Leases) {
+        // Migrate a file index, close it, break the lease table, open it
+        // again: the recorded migrations do not put the table back.
+        let path = root.join("index.db");
+        drop(TursoStore::open(&path).await.unwrap());
+        break_the_lease_table(&path).await;
+        TursoStore::open(&path).await.unwrap()
+    } else {
+        TursoStore::open_in_memory().await.unwrap()
+    };
     let mut built = Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
         // An empty temp directory, so nothing here ever reads the developer's
         // real OS keychain looking for a GitHub credential.
@@ -1611,11 +1661,12 @@ async fn mcp_ctx_built(
         .await
         .unwrap();
 
-    if let Some(fault) = fault {
+    if let Some(fault) = fault.filter(|f| *f != Fault::Leases) {
         let broken_path = root.join("broken-auth.db");
         match fault {
             Fault::Visibility => break_the_visibility_table(&broken_path).await,
             Fault::WriteList => break_the_write_list_table(&broken_path).await,
+            Fault::Leases => unreachable!("the index is broken above"),
         }
         let broken = Arc::new(AuthStore::open(&broken_path).await.unwrap());
         if fault == Fault::WriteList {
@@ -2536,8 +2587,8 @@ async fn the_sweep_and_schema_verbs_answer_nothing_for_a_hidden_domain() {
     );
 
     // Deciding about a domain is itself a way of asking whether it exists, so
-    // `provision` answers this non-admin with the role refusal, which does not
-    // depend on the name (see
+    // `provision` answers this member with the declaration refusal (nothing
+    // here declares provisioning), which does not depend on the name (see
     // `provision_answers_a_hidden_and_an_unknown_domain_alike`).
     let decided = session
         .call_tool(
@@ -2546,7 +2597,7 @@ async fn the_sweep_and_schema_verbs_answer_nothing_for_a_hidden_domain() {
         )
         .await;
     assert!(
-        decided.contains("instance admin") && !decided.contains("not registered"),
+        decided.contains("Provisioning") && !decided.contains("not registered"),
         "provision refuses before it looks at the name:\n{decided}"
     );
 }
@@ -2725,22 +2776,23 @@ async fn update_domain_shows_a_reader_the_feedback_and_pulls_only_for_an_admin()
 }
 
 /// **`provision` allow and deny never tell a hidden domain from an unknown
-/// one.** The checks that do not depend on the name (the instance admin gate,
-/// the nothing-declared gate) answer first and the same whatever name was
-/// passed; only then is the name checked, and a hidden name and an unknown one
-/// get the same bytes there.
+/// one.** The checks that do not depend on the name (the instance admin gate
+/// for `apply`, the nothing-declared gate) answer first and the same whatever
+/// name was passed; only then is the name checked, and a hidden name and an
+/// unknown one get the same bytes there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provision_answers_a_hidden_and_an_unknown_domain_alike() {
     let decide = |name: &str| serde_json::json!({ "action": "allow", "domain": name });
 
-    // A signed-in non-admin: the role gate, for every name.
+    // A signed-in member decides for itself, so it passes the role gate and
+    // meets the declaration gate, for every name.
     let ctx = mcp_ctx(true).await;
     let stranger = ctx.token_for("out").await;
     let session = McpTestSession::open(&ctx.addr, Some(&stranger)).await;
     let hidden = session.call_tool("provision", decide("lab")).await;
     let unknown = session.call_tool("provision", decide("nope")).await;
     let visible = session.call_tool("provision", decide("open")).await;
-    assert!(hidden.contains("instance admin"), "{hidden}");
+    assert!(hidden.contains("Provisioning"), "{hidden}");
     assert_eq!(
         without_name(&hidden, "lab"),
         without_name(&unknown, "nope"),
@@ -2775,6 +2827,313 @@ async fn provision_answers_a_hidden_and_an_unknown_domain_alike() {
         without_name(&unknown, "nope"),
         "the open tier answers alike too"
     );
+}
+
+/// The one folder skill `open` ships in [`provisioning_ctx`].
+const TIDE_SKILL: &[u8] =
+    b"---\nname: tide-tables\ndescription: Reads the harbor's tide tables.\n---\n\n# tide-tables\n";
+
+/// [`mcp_ctx`] with `auth.mcp` on, where `open` declares `## Provisioning`
+/// and ships one folder skill, `tide-tables`, and claude-code is onboarded in
+/// the scratch state directory `state` redirects to. A reconcile on this
+/// machine then lands under the scratch home, never in the developer's own,
+/// and a test can see whether one happened.
+async fn provisioning_ctx(state: &crate::support::ScratchStateDir) -> VisibilityCtx {
+    let receipt = crystalline_core::config::state_dir()
+        .unwrap()
+        .join("installs.json");
+    assert!(receipt.starts_with(state.home()), "{}", receipt.display());
+    std::fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+    std::fs::write(
+        &receipt,
+        serde_json::json!({
+            "format": 1,
+            "installs": [{
+                "harness": "claude-code",
+                "scope": "user",
+                "version": "0.0.0",
+                "parts": { "mcp": true, "hooks": true, "skills": true },
+                "skills": []
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let ctx = mcp_ctx(true).await;
+    crate::support::write_provisioned_skill(
+        &ctx.tmp.path().join("open"),
+        "tide-tables",
+        &[("SKILL.md", TIDE_SKILL)],
+    );
+    ctx.engine.sync(None).await.unwrap();
+    ctx
+}
+
+/// Serializes the tests that look into the scratch harness folder. Under
+/// plain `cargo test` the tests of this binary share one scratch home, so an
+/// admin's install would otherwise show up in a member's "nothing is
+/// installed" check. Under nextest each test owns its process and this lock
+/// is free.
+///
+/// The rule: every test in this binary that acquires
+/// [`crate::support::ScratchStateDir`] takes this lock first and holds it to
+/// its end. A test that held a scratch handle without it would keep the
+/// shared home, and an earlier test's install in it, alive across the
+/// others.
+static HARNESS_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The `decision` an answered `provision` `status` reports for `domain`.
+fn status_decision(raw: &str, domain: &str) -> serde_json::Value {
+    let status = answer_of(raw).unwrap_or_else(|e| panic!("status answers: {e}"));
+    status["domains"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["domain"] == domain))
+        .map(|row| row["decision"].clone())
+        .unwrap_or_else(|| panic!("status names {domain}:\n{status}"))
+}
+
+/// **A signed-in member decides for itself over HTTP, and `apply` stays with
+/// the admin.** The member's allow is kept on its own account: `config.yaml`
+/// keeps every byte, nothing is installed on the server's machine, and the
+/// server serves the member the domain's skill from then on. Another member
+/// who decided nothing is served nothing. Hidden and unknown names still get
+/// the same bytes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_decides_for_itself_over_http_and_apply_stays_admin_only() {
+    let _harness = HARNESS_LOCK.lock().await;
+    let state = crate::support::ScratchStateDir::acquire();
+    let ctx = provisioning_ctx(&state).await;
+    let config_path = ctx.tmp.path().join("config.yaml");
+    let config_before = std::fs::read(&config_path).unwrap();
+    let installed = state.home().join(".claude/skills/tide-tables");
+    let token = ctx.token_for("out").await;
+    let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
+
+    let listed = session.request("skills/list", serde_json::json!({})).await;
+    assert!(
+        listed.contains("crystalline-routing") && !listed.contains("tide-tables"),
+        "an undecided domain serves the member no skill:\n{listed}"
+    );
+
+    let decided = session
+        .call_tool(
+            "provision",
+            serde_json::json!({ "action": "allow", "domain": "open" }),
+        )
+        .await;
+    assert!(
+        decided.contains("decided") && decided.contains("kept on your account"),
+        "{decided}"
+    );
+    assert_eq!(
+        std::fs::read(&config_path).unwrap(),
+        config_before,
+        "a member's decision leaves config.yaml as it was"
+    );
+    assert_eq!(
+        ctx.store.account_provision("out", "open").await.unwrap(),
+        Some(crystalline_core::config::Provision::all()),
+        "it is kept on the member's account"
+    );
+    assert!(
+        !installed.exists(),
+        "and nothing is installed on the server's machine"
+    );
+
+    let status = session
+        .call_tool("provision", serde_json::json!({ "action": "status" }))
+        .await;
+    assert_eq!(status_decision(&status, "open"), "allowed", "{status}");
+
+    let listed = session.request("skills/list", serde_json::json!({})).await;
+    assert!(
+        listed.contains("tide-tables"),
+        "the member is served the skill it allowed:\n{listed}"
+    );
+    let other = ctx.token_for("mem").await;
+    let listed = McpTestSession::open(&ctx.addr, Some(&other))
+        .await
+        .request("skills/list", serde_json::json!({}))
+        .await;
+    assert!(
+        !listed.contains("tide-tables"),
+        "another member's decision is its own:\n{listed}"
+    );
+
+    let applied = session
+        .call_tool("provision", serde_json::json!({ "action": "apply" }))
+        .await;
+    assert!(applied.contains("instance admin"), "{applied}");
+    assert!(!installed.exists(), "{applied}");
+
+    let decide = |name: &str| serde_json::json!({ "action": "allow", "domain": name });
+    let hidden = session.call_tool("provision", decide("lab")).await;
+    let unknown = session.call_tool("provision", decide("nope")).await;
+    assert_eq!(
+        without_name(&hidden, "lab"),
+        without_name(&unknown, "nope"),
+        "a hidden name and an unknown one answer alike"
+    );
+    assert!(!hidden.contains("confidential"), "{hidden}");
+    assert_eq!(
+        ctx.store.account_provisions("out").await.unwrap().len(),
+        1,
+        "and neither is recorded"
+    );
+
+    let denied = session
+        .call_tool(
+            "provision",
+            serde_json::json!({ "action": "deny", "domain": "open" }),
+        )
+        .await;
+    assert!(denied.contains("kept on your account"), "{denied}");
+    assert_eq!(
+        ctx.store.account_provision("out", "open").await.unwrap(),
+        Some(crystalline_core::config::Provision::Deny)
+    );
+    let listed = session.request("skills/list", serde_json::json!({})).await;
+    assert!(!listed.contains("tide-tables"), "{listed}");
+    assert_eq!(std::fs::read(&config_path).unwrap(), config_before);
+}
+
+/// **An admin over HTTP decides for this machine, in `config.yaml`, the same
+/// as the terminal.** No account row is written, the admin is served the
+/// skill, the skill is installed into this machine's onboarded harness, and
+/// `apply` is not refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_over_http_decides_in_config_yaml() {
+    let _harness = HARNESS_LOCK.lock().await;
+    let state = crate::support::ScratchStateDir::acquire();
+    let ctx = provisioning_ctx(&state).await;
+    let token = ctx.token_for("boss").await;
+    let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
+
+    let decided = session
+        .call_tool(
+            "provision",
+            serde_json::json!({ "action": "allow", "domain": "open" }),
+        )
+        .await;
+    assert!(
+        decided.contains("decided") && !decided.contains("kept on your account"),
+        "{decided}"
+    );
+    let saved: GlobalConfig =
+        crystalline_core::config::load_yaml(&ctx.tmp.path().join("config.yaml")).unwrap();
+    assert_eq!(
+        saved.domains["open"].provision,
+        Some(crystalline_core::config::Provision::all()),
+        "the admin's decision is the machine's"
+    );
+    assert!(
+        ctx.store
+            .account_provisions("boss")
+            .await
+            .unwrap()
+            .is_empty(),
+        "and no account row is written"
+    );
+    assert!(
+        state.home().join(".claude/skills/tide-tables").exists(),
+        "the skill is installed into this machine's harness"
+    );
+
+    let listed = session.request("skills/list", serde_json::json!({})).await;
+    assert!(
+        listed.contains("tide-tables"),
+        "the admin is served what config.yaml selects:\n{listed}"
+    );
+
+    let applied = session
+        .call_tool("provision", serde_json::json!({ "action": "apply" }))
+        .await;
+    assert!(
+        !applied.contains("instance admin") && answer_of(&applied).is_ok(),
+        "{applied}"
+    );
+}
+
+/// **A `## Provisioning` section in a domain a member may not see offers that
+/// member nothing.** Only `lab`, which `out` cannot see, declares here, so
+/// `out`'s allow meets the nothing-declared refusal for a visible name and an
+/// unknown one alike, and the tool tells it nothing about `lab`. A member of
+/// `lab` and an admin get past that gate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_domains_declaration_offers_a_member_nothing() {
+    let _harness = HARNESS_LOCK.lock().await;
+    // The admin's deny reconciles this machine: keep it in a scratch home.
+    let _state = crate::support::ScratchStateDir::acquire();
+    let ctx = mcp_ctx(true).await;
+    ctx.add_member("lab", "mem", crystalline_service::rest::MemberLevel::Viewer)
+        .await;
+    crate::support::write_provisioned_skill(
+        &ctx.tmp.path().join("lab"),
+        "lab-tool",
+        &[(
+            "SKILL.md",
+            b"---\nname: lab-tool\ndescription: A lab tool.\n---\n\n# lab-tool\n",
+        )],
+    );
+    ctx.engine.sync(None).await.unwrap();
+    let decide = |name: &str| serde_json::json!({ "action": "allow", "domain": name });
+
+    let stranger = ctx.token_for("out").await;
+    let session = McpTestSession::open(&ctx.addr, Some(&stranger)).await;
+    let visible = session.call_tool("provision", decide("open")).await;
+    let hidden = session.call_tool("provision", decide("lab")).await;
+    let unknown = session.call_tool("provision", decide("nope")).await;
+    assert!(visible.contains("## Provisioning"), "{visible}");
+    assert_eq!(
+        without_name(&visible, "open"),
+        without_name(&hidden, "lab"),
+        "{hidden}"
+    );
+    assert_eq!(
+        without_name(&visible, "open"),
+        without_name(&unknown, "nope"),
+        "{unknown}"
+    );
+
+    for who in ["mem", "boss"] {
+        let token = ctx.token_for(who).await;
+        let answer = McpTestSession::open(&ctx.addr, Some(&token))
+            .await
+            .call_tool(
+                "provision",
+                serde_json::json!({ "action": "deny", "domain": "lab" }),
+            )
+            .await;
+        assert!(
+            !answer.contains("## Provisioning") && answer.contains("decided"),
+            "{who} may see lab, so its declaration counts:\n{answer}"
+        );
+    }
+}
+
+/// **When what a member may see cannot be read, nothing is offered.** The
+/// visibility table is broken, so the declaration in `open` cannot be
+/// weighed for this member: the gate fails closed and answers the
+/// nothing-declared refusal instead of letting a declaration it cannot
+/// place count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_is_offered_nothing_when_its_visibility_cannot_be_read() {
+    let ctx = mcp_ctx_with(true, Some(Fault::Visibility), false).await;
+    crate::support::write_provisioned_skill(
+        &ctx.tmp.path().join("open"),
+        "tide-tables",
+        &[("SKILL.md", TIDE_SKILL)],
+    );
+    let token = ctx.token_for("out").await;
+    let answer = McpTestSession::open(&ctx.addr, Some(&token))
+        .await
+        .call_tool(
+            "provision",
+            serde_json::json!({ "action": "allow", "domain": "open" }),
+        )
+        .await;
+    assert!(answer.contains("## Provisioning"), "{answer}");
+    assert_eq!(ctx.store.account_provisions("out").await.unwrap(), vec![]);
 }
 
 /// **An attachment is reachable only inside a domain the caller may see.**
@@ -2893,33 +3252,204 @@ async fn discover_onboards_each_caller_with_the_domains_it_may_see() {
     );
 }
 
-/// **The legacy handshake over HTTP names no domain at all.**
+/// **The legacy handshake over HTTP names the domains the caller may read,
+/// and only those.**
 ///
-/// `get_info` is synchronous and rmcp calls it with no request context, so this
-/// one channel cannot know who is connecting and cannot leave a private
-/// domain's bullets out of a per-caller block. It therefore carries every
-/// behavior rule, the count of the domains that are not private and the
-/// pointer at `list_domains` - which does resolve a caller and does filter -
-/// and no name.
+/// `initialize` carries a request context, so the gate's identity is known
+/// before the block is rendered. Each caller gets the block over its own
+/// scope: a stranger and an instance viewer see the two shared domains, a
+/// member of the private `lab` and an instance admin see `lab` as well. The
+/// positive legs matter as much as the negative ones: a handshake that lost
+/// the identity and fell back to the anonymous scope would hide `lab` from
+/// everybody and pass every negative check.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_http_handshake_carries_the_rules_and_no_domain_name() {
+async fn the_http_handshake_names_exactly_the_domains_the_caller_may_read() {
     let ctx = mcp_ctx(true).await;
-    let token = ctx.token_for("out").await;
-    let handshake = raw_post(&ctx.addr, &initialize_body(), &[], Some(&token)).await;
+    ctx.add_member("lab", "mem", crystalline_service::rest::MemberLevel::Viewer)
+        .await;
 
+    for (who, sees_lab) in [
+        ("out", false),
+        ("looker", false),
+        ("mem", true),
+        ("boss", true),
+    ] {
+        let token = ctx.token_for(who).await;
+        let handshake = raw_post(&ctx.addr, &initialize_body(), &[], Some(&token)).await;
+        assert!(
+            handshake.contains("CRYSTALLINE KNOWLEDGE ROUTING")
+                && handshake.contains("Search before you answer"),
+            "{who} gets the rules:\n{handshake}"
+        );
+        // An instance viewer's rows carry the (read-only) marker.
+        assert!(
+            handshake.contains("- open")
+                && handshake.contains("Route here for shared questions")
+                && handshake.contains("- second")
+                && handshake.contains("Route here for second questions"),
+            "{who} sees both shared domains by name:\n{handshake}"
+        );
+        assert!(
+            !handshake.contains("domains registered"),
+            "{who} gets names, not the count line:\n{handshake}"
+        );
+        if sees_lab {
+            assert!(
+                handshake.contains("- lab")
+                    && handshake.contains("Route here for confidential lab questions"),
+                "{who} may read lab and sees it:\n{handshake}"
+            );
+        } else {
+            assert!(
+                !handshake.contains("- lab")
+                    && !handshake.contains("lab:")
+                    && !handshake.contains("confidential lab questions")
+                    && !handshake.contains("The private domain"),
+                "{who} may not read lab and never sees it:\n{handshake}"
+            );
+        }
+    }
+}
+
+/// **The open tier's handshake names the shared domains only.** With
+/// `auth.mcp` off a session has no identity and reads as anonymous, which
+/// sees no private domain, so its block names `open` and `second` and never
+/// `lab`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_open_tier_handshake_names_only_the_shared_domains() {
+    let ctx = mcp_ctx(false).await;
+    let handshake = raw_post(&ctx.addr, &initialize_body(), &[], None).await;
     assert!(
-        handshake.contains("CRYSTALLINE KNOWLEDGE ROUTING") && handshake.contains("Behavior:"),
-        "the rules still arrive:\n{handshake}"
+        handshake.contains("- open")
+            && handshake.contains("Route here for shared questions")
+            && handshake.contains("- second")
+            && handshake.contains("Route here for second questions"),
+        "the shared domains are named:\n{handshake}"
     );
     assert!(
-        handshake.contains("2 domains registered"),
-        "with the count line, which leaves the private `lab` out:\n{handshake}"
+        !handshake.contains("- lab")
+            && !handshake.contains("lab:")
+            && !handshake.contains("confidential lab questions"),
+        "the private one is not:\n{handshake}"
     );
-    assert!(
-        !handshake.contains("confidential lab questions")
-            && !handshake.contains("Route here for shared questions"),
-        "and no domain's routing bullets:\n{handshake}"
-    );
+}
+
+/// **A handshake whose scope cannot be read names nothing, and still
+/// answers.** The visibility table is broken, so what this caller may read is
+/// unanswerable. `initialize` and `server/discover` both hand out the short
+/// pointer, which names and counts no domain, instead of an error that ends
+/// the session or a block over every domain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handshake_whose_scope_cannot_be_read_names_no_domain() {
+    let ctx = mcp_ctx_with(true, Some(Fault::Visibility), false).await;
+    let token = ctx.token_for("boss").await;
+    let handshake = raw_post(&ctx.addr, &initialize_body(), &[], Some(&token)).await;
+    let discovered = era_post(
+        &ctx.addr,
+        1,
+        "server/discover",
+        serde_json::json!({}),
+        Some(&token),
+    )
+    .await;
+    for (path, text) in [("initialize", &handshake), ("server/discover", &discovered)] {
+        assert!(
+            text.contains("\"result\"") && text.contains("CRYSTALLINE KNOWLEDGE ROUTING"),
+            "{path} still answers with the pointer:\n{text}"
+        );
+        for name in ["open", "second", "lab"] {
+            assert!(
+                !text.contains(&format!("- {name}")) && !text.contains(&format!("{name}:")),
+                "{path} names no domain ({name}):\n{text}"
+            );
+        }
+        assert!(
+            !text.contains("registered"),
+            "{path} counts no domain:\n{text}"
+        );
+    }
+}
+
+/// The sentence the short pointer carries, which names and counts no domain.
+const POINTER: &str = "If the Crystalline knowledge routing block is not already in your context";
+
+/// The `initialize` and the `server/discover` answers for `token`.
+async fn handshakes(ctx: &VisibilityCtx, token: &str) -> [String; 2] {
+    [
+        raw_post(&ctx.addr, &initialize_body(), &[], Some(token)).await,
+        era_post(
+            &ctx.addr,
+            1,
+            "server/discover",
+            serde_json::json!({}),
+            Some(token),
+        )
+        .await,
+    ]
+}
+
+/// **A caller who may read no domain gets the pointer, not an empty
+/// index.** An account whose instance knowledge level is `none` and that is
+/// a member of no private domain may read nothing, so the full block would
+/// say "(no domains are registered yet)", which is false for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_caller_who_may_read_no_domain_gets_the_pointer() {
+    let ctx = mcp_ctx(true).await;
+    ctx.store.set_role("out", Role::None).await.unwrap();
+    let token = ctx.token_for("out").await;
+    for answer in handshakes(&ctx, &token).await {
+        assert!(answer.contains(POINTER), "the pointer:\n{answer}");
+        assert!(
+            !answer.contains("no domains are registered") && !answer.contains("- open"),
+            "no empty index and no name:\n{answer}"
+        );
+    }
+}
+
+/// **A handshake whose leases cannot be read gets the pointer.** Without the
+/// leases the read limit hides every domain, so the full block would say
+/// "(no domains are registered yet)"; the pointer is what an unreadable
+/// scope gets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handshake_whose_leases_cannot_be_read_gets_the_pointer() {
+    let ctx = mcp_ctx_with(true, Some(Fault::Leases), false).await;
+    let token = ctx.token_for("boss").await;
+    for answer in handshakes(&ctx, &token).await {
+        assert!(
+            answer.contains("\"result\"") && answer.contains(POINTER),
+            "the pointer:\n{answer}"
+        );
+        assert!(
+            !answer.contains("no domains are registered") && !answer.contains("- open"),
+            "no empty index and no name:\n{answer}"
+        );
+    }
+}
+
+/// **The count tier counts only what the caller may read.** With 60 more
+/// shared domains not even the bare names fit, so the block ends on the count
+/// line. A stranger's count leaves the private `lab` out and nothing names
+/// it; a member's count has it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_count_tier_leaves_out_a_private_domain_the_caller_may_not_read() {
+    let ctx = mcp_ctx_with_many(60).await;
+    ctx.add_member("lab", "mem", crystalline_service::rest::MemberLevel::Viewer)
+        .await;
+    for (who, count) in [("out", 62), ("mem", 63)] {
+        let token = ctx.token_for(who).await;
+        for answer in handshakes(&ctx, &token).await {
+            assert!(
+                answer.contains(&format!("Domains:\\n{count} domains registered;")),
+                "{who} gets the count tier with {count}:\n{answer}"
+            );
+            assert!(
+                !answer.contains("- lab")
+                    && !answer.contains("lab:")
+                    && !answer.contains("confidential lab questions"),
+                "{who}: the count tier names no domain:\n{answer}"
+            );
+        }
+    }
 }
 
 /// **A resolver that cannot answer refuses; it never widens.**
@@ -3066,37 +3596,47 @@ async fn provision_status_hides_a_private_domain_from_the_open_tier_too() {
     );
 }
 
-/// **`provision` allow, deny and apply change this instance, so they need the
-/// instance admin role.**
+/// **`provision` `apply` changes this instance, so it needs the instance admin
+/// role; allow and deny by a member are that member's own decision.**
 ///
-/// A decision is written into the same `config.yaml` a `configure set` writes,
-/// and `apply` then runs the harness CLIs on the machine the daemon runs on -
-/// installing skills, commands, agents and MCP server entries into whoever's
-/// harnesses live there. That is the class `add_domain` and `configure` are
-/// gated as, and it was gated nowhere until this test existed: an authenticated
-/// viewer's or editor's agent could do on the server what the two named verbs
-/// refuse it.
+/// `apply` runs the harness CLIs on the machine the daemon runs on, installing
+/// skills, commands, agents and MCP server entries into whoever's harnesses
+/// live there. That is the class `add_domain` and `configure` are gated as.
+/// A member's allow, deny, take and skip are kept on that member's account
+/// and change nothing on the machine, so they need no role: an editor and a
+/// viewer alike pass the role gate and meet the declaration gate below it
+/// (nothing here declares provisioning). An admin's decision is written into
+/// `config.yaml`, which the admin role already covers.
 ///
 /// `status` is not in the set: it is a read, and it is scoped rather than
 /// refused (see `provision_status_lists_only_the_domains_a_caller_may_see`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn provision_allow_deny_and_apply_need_the_instance_admin_role() {
+async fn provision_apply_needs_the_instance_admin_role_and_a_member_decides_for_itself() {
     let ctx = mcp_ctx(true).await;
-    let actions = [
+    let decisions = [
         serde_json::json!({ "action": "allow", "domain": "open" }),
         serde_json::json!({ "action": "deny", "domain": "open" }),
-        serde_json::json!({ "action": "apply" }),
     ];
+    let apply = serde_json::json!({ "action": "apply" });
 
     for who in ["looker", "out"] {
         let token = ctx.token_for(who).await;
         let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
-        for action in &actions {
-            let refused = session.call_tool("provision", action.clone()).await;
+        let refused = session.call_tool("provision", apply.clone()).await;
+        assert!(
+            refused.contains("instance admin"),
+            "provision apply is refused for {who}, and the refusal names the \
+             role:\n{refused}"
+        );
+        for action in &decisions {
+            let answer = session.call_tool("provision", action.clone()).await;
             assert!(
-                refused.contains("instance admin"),
-                "provision {action} is refused for {who}, and the refusal names \
-                 the role:\n{refused}"
+                !answer.contains("instance admin"),
+                "{who} decides for itself, so {action} is not role gated:\n{answer}"
+            );
+            assert!(
+                answer.contains("## Provisioning"),
+                "and meets the declaration gate:\n{answer}"
             );
         }
     }
@@ -3106,7 +3646,7 @@ async fn provision_allow_deny_and_apply_need_the_instance_admin_role() {
     // rather than in front of everybody.
     let boss = ctx.token_for("boss").await;
     let session = McpTestSession::open(&ctx.addr, Some(&boss)).await;
-    for action in &actions {
+    for action in decisions.iter().chain([&apply]) {
         let answer = session.call_tool("provision", action.clone()).await;
         assert!(
             !answer.contains("instance admin"),
@@ -3832,7 +4372,7 @@ async fn domain_policies_over_mcp_follow_the_owner_rule() {
     let session = McpTestSession::open(&ctx.addr, Some(&keeper)).await;
     let refused = session.call_tool("configure", set_sharing("open")).await;
     refusal_is_readable(&refused, "a domain policy refusal");
-    assert!(refused.contains("only the owner of 'open'"), "{refused}");
+    assert!(refused.contains("only a manager of 'open'"), "{refused}");
     let open = std::fs::read_to_string(ctx.tmp.path().join("open/MANIFEST.md")).unwrap();
     assert!(
         !open.contains("sharing:"),
@@ -3846,7 +4386,7 @@ async fn domain_policies_over_mcp_follow_the_owner_rule() {
         )
         .await;
     refusal_is_readable(&rule, "a rule override refusal");
-    assert!(rule.contains("only the owner of 'open'"), "{rule}");
+    assert!(rule.contains("only a manager of 'open'"), "{rule}");
     let yaml_path = ctx.tmp.path().join("open/.crystalline.yaml");
     assert!(!yaml_path.exists(), "the refused override wrote no file");
     // The gate comes before the file is read, so a caller who may not change
@@ -3860,7 +4400,7 @@ async fn domain_policies_over_mcp_follow_the_owner_rule() {
         .await;
     refusal_is_readable(&rule, "a rule override refusal over a broken file");
     assert!(
-        rule.contains("only the owner of 'open'") && !rule.contains("does not parse"),
+        rule.contains("only a manager of 'open'") && !rule.contains("does not parse"),
         "{rule}"
     );
     std::fs::remove_file(&yaml_path).unwrap();
@@ -5069,7 +5609,9 @@ async fn an_admin_off_its_write_list_cannot_configure_the_domain() {
         )
         .await;
     assert!(
-        owner_rule.contains("only the owner of 'open' or an instance admin may change `sharing`"),
+        owner_rule.contains(
+            "only a manager of 'open', its owner or an instance admin may change `sharing`"
+        ),
         "{owner_rule}"
     );
     assert!(!owner_rule.contains("write list"), "{owner_rule}");
@@ -5099,6 +5641,1114 @@ async fn an_admin_off_its_write_list_cannot_configure_the_domain() {
         )
         .await;
     assert!(!set.contains("write list"), "{set}");
+}
+
+/// A manager of a private domain manages it whatever their instance role:
+/// an instance viewer who manages `lab` switches its Reflection on over MCP
+/// `configure`, as REST lets them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_viewer_who_manages_a_domain_configures_it_over_mcp() {
+    let ctx = mcp_ctx(true).await;
+    ctx.add_member(
+        "lab",
+        "looker",
+        crystalline_service::rest::MemberLevel::Manager,
+    )
+    .await;
+    let token = ctx.token_for("looker").await;
+    let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
+    let set = session
+        .call_tool(
+            "configure",
+            serde_json::json!({ "domain": "lab", "set": { "reflection": "on" } }),
+        )
+        .await;
+    tool_receipt(&set);
+    assert!(
+        std::fs::read_to_string(ctx.path("lab", "MANIFEST.md"))
+            .unwrap()
+            .contains("reflection: on\n"),
+        "{set}"
+    );
+}
+
+/// The same manager edits the MANIFEST over MCP, its routing and a policy
+/// key, through `edit_engram`. An instance viewer
+/// who is only an editor member of `lab` is still refused with the viewer
+/// sentence, and neither touches any other engram of the domain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_viewer_who_manages_a_domain_edits_its_manifest_over_mcp() {
+    use crystalline_service::rest::MemberLevel;
+    let ctx = mcp_ctx(true).await;
+    ctx.store
+        .add_user("vmem", "vmem", None, Role::Viewer, "pw12345678")
+        .await
+        .unwrap();
+    ctx.add_member("lab", "looker", MemberLevel::Manager).await;
+    ctx.add_member("lab", "vmem", MemberLevel::Editor).await;
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let edited = manager
+        .call_tool(
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "manifest",
+                "operation": "append",
+                "content": "\n- Route here for bench notes too\n",
+            }),
+        )
+        .await;
+    tool_receipt(&edited);
+    let path = ctx.path("lab", "MANIFEST.md");
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    assert!(manifest.contains("bench notes too"), "{edited}");
+    let rewritten = manager
+        .call_tool(
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "manifest",
+                "operation": "find_replace",
+                "find_text": "status: stable\n",
+                "content": "status: stable\nsharing: direct\n",
+            }),
+        )
+        .await;
+    tool_receipt(&rewritten);
+    let manifest = std::fs::read_to_string(&path).unwrap();
+    assert!(manifest.contains("sharing: direct\n"), "{rewritten}");
+    // A manager of `lab` is no editor of anything else in it over MCP
+    // beyond what it was: the MANIFEST is the manager's file.
+    let note = manager
+        .call_tool(
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "lab-note",
+                "operation": "append",
+                "content": "x",
+            }),
+        )
+        .await;
+    assert_eq!(
+        tool_refusal(&note),
+        "your access to 'lab' is viewer, and editor access is required to change it"
+    );
+
+    let member = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("vmem").await)).await;
+    let refused = member
+        .call_tool(
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "manifest",
+                "operation": "append",
+                "content": "\n- An editor member's line\n",
+            }),
+        )
+        .await;
+    assert!(
+        refused
+            .contains("your access to 'lab' is viewer, and editor access is required to change it"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), manifest);
+}
+
+impl VisibilityCtx {
+    /// A virtual domain `scratch`, private under `keeper`, whose MANIFEST
+    /// declares `sharing: direct`, so removing it resets a policy. `looker`
+    /// (instance viewer) manages it, `vmem` (instance viewer) is an editor
+    /// member and `mem` (instance editor) a viewer member.
+    async fn virtual_scratch(&self) {
+        use crystalline_service::rest::MemberLevel;
+        self.engine.domain_add_virtual("scratch").await.unwrap();
+        self.store
+            .set_domain_visibility("scratch", true, "keeper")
+            .await
+            .unwrap();
+        self.store
+            .add_user("vmem", "vmem", None, Role::Viewer, "pw12345678")
+            .await
+            .unwrap();
+        self.add_member("scratch", "looker", MemberLevel::Manager)
+            .await;
+        self.add_member("scratch", "vmem", MemberLevel::Editor)
+            .await;
+        self.add_member("scratch", "mem", MemberLevel::Viewer).await;
+        self.engine
+            .write_engram_as(
+                &scratch_manifest("- Route here for scratch work"),
+                None,
+                &crystalline_service::Scope::Unrestricted,
+            )
+            .await
+            .expect("the machine owner writes the MANIFEST");
+    }
+
+    async fn scratch_manifest_text(&self) -> String {
+        self.engine.manifest_markdown("scratch").await.unwrap()
+    }
+}
+
+/// A capture of `scratch`'s MANIFEST with `routing` as its When to Use
+/// bullet and `sharing: direct`.
+fn scratch_manifest(routing: &str) -> crystalline_service::params::WriteParams {
+    crystalline_service::params::WriteParams {
+        path: None,
+        base64: None,
+        domain: "scratch".into(),
+        title: "MANIFEST".into(),
+        content: Some(format!("## Scope\n\n- x\n\n## When to Use\n\n{routing}\n")),
+        folder: None,
+        engram_type: Some("manifest".into()),
+        tags: vec!["manifest".into()],
+        status: None,
+        metadata: Some(serde_json::json!({ "sharing": "direct" })),
+        overwrite: true,
+        model: None,
+        share_link: None,
+        expected_checksum: None,
+    }
+}
+
+const SCRATCH_VIEWER: &str =
+    "your access to 'scratch' is viewer, and editor access is required to change it";
+
+/// The result of one MCP tool call out of its event-stream answer.
+fn tool_result(raw: &str) -> serde_json::Value {
+    let data = raw
+        .lines()
+        .find_map(|line| line.strip_prefix("data: "))
+        .unwrap_or_else(|| panic!("no data line: {raw}"));
+    let answer: serde_json::Value = serde_json::from_str(data).unwrap();
+    answer["result"].clone()
+}
+
+/// The receipt a successful tool call answered, its first text block read
+/// as JSON. Panics on a refusal or a protocol error.
+fn tool_receipt(raw: &str) -> serde_json::Value {
+    let result = tool_result(raw);
+    assert_ne!(result["isError"], true, "{raw}");
+    let text = result["content"][0]["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no text block: {raw}"));
+    serde_json::from_str(text).unwrap()
+}
+
+/// The sentence a refused tool call answered, exactly.
+fn tool_refusal(raw: &str) -> String {
+    let result = tool_result(raw);
+    assert_eq!(result["isError"], true, "{raw}");
+    result["content"][0]["text"].as_str().unwrap().to_string()
+}
+
+/// The verbs hold a write the manager fallback admitted to the MANIFEST
+/// they resolve themselves, whatever the gate saw: an edit, a save, a
+/// delete and an overwriting capture that resolve to `lab-note` are refused
+/// inside `manager_write::admitted`, and the note stays as it was. The same
+/// edit of the MANIFEST passes. This is the check a title changed between
+/// the gate and the verb meets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_the_manager_fallback_admitted_resolves_to_the_manifest_or_nothing() {
+    use crystalline_engine::manager_write::admitted;
+    use crystalline_service::params::{DeleteParams, EditParams, SaveParams};
+    let ctx = mcp_ctx(true).await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let note_path = ctx.path("lab", "lab-note.md");
+    let note = std::fs::read_to_string(&note_path).unwrap();
+    let refusal = "as a manager of 'lab' without editor access you may change only its \
+                   MANIFEST, and 'lab-note.md' is not it";
+    let append = |identifier: &str| EditParams {
+        identifier: identifier.into(),
+        domain: "lab".into(),
+        operation: "append".into(),
+        content: Some("\n- one more line\n".into()),
+        ..Default::default()
+    };
+    let edited = admitted(
+        true,
+        ctx.engine.edit_engram_as(&append("lab-note"), None, &owner),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(edited.to_string(), refusal);
+    let saved = admitted(
+        true,
+        ctx.engine.save_engram_joined(
+            &SaveParams {
+                domain: "lab".into(),
+                identifier: "lab-note".into(),
+                content: format!("{note}\n- saved\n"),
+                expected_checksum: "any".into(),
+            },
+            &owner,
+            None,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(saved.to_string(), refusal);
+    let deleted = admitted(
+        true,
+        ctx.engine.delete_engram_as(
+            &DeleteParams {
+                identifier: "lab-note".into(),
+                domain: "lab".into(),
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(deleted.to_string(), refusal);
+    let captured = admitted(
+        true,
+        ctx.engine.write_engram_as(
+            &crystalline_service::params::WriteParams {
+                path: None,
+                base64: None,
+                domain: "lab".into(),
+                title: "Lab Note".into(),
+                content: Some("replaced".into()),
+                folder: None,
+                engram_type: None,
+                tags: vec![],
+                status: None,
+                metadata: None,
+                overwrite: true,
+                model: None,
+                share_link: None,
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        captured.to_string(),
+        "as a manager of 'lab' without editor access you may change only its MANIFEST, and \
+         this capture would land on another engram"
+    );
+    assert_eq!(std::fs::read_to_string(&note_path).unwrap(), note);
+
+    admitted(
+        true,
+        ctx.engine.edit_engram_as(&append("manifest"), None, &owner),
+    )
+    .await
+    .expect("the MANIFEST itself passes");
+    assert!(
+        std::fs::read_to_string(ctx.path("lab", "MANIFEST.md"))
+            .unwrap()
+            .contains("one more line")
+    );
+}
+
+/// The MCP `edit_engram` and `delete_engram` handlers run the verb under
+/// the manager fallback's flag. An instance viewer who manages `lab` names
+/// `manifest`; between the handler's gate and the verb the machine owner
+/// gives that permalink to `lab-note`, so the verb resolves `lab-note.md`.
+/// Only the flag refuses it there, so a handler that passed `false` would
+/// write the note and go red here. The `write_engram` capture is the third
+/// handler with the flag, held the same way in
+/// `the_mcp_capture_holds_a_manager_to_the_manifest_it_lands_on`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mcp_edit_and_delete_hold_a_manager_to_the_manifest_the_verb_resolves() {
+    use crystalline_service::rest::MemberLevel;
+    let ctx = mcp_ctx(true).await;
+    ctx.add_member("lab", "looker", MemberLevel::Manager).await;
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let note_path = ctx.path("lab", "lab-note.md");
+    let refusal = "as a manager of 'lab' without editor access you may change only its \
+                   MANIFEST, and 'lab-note.md' is not it";
+    let calls = [
+        (
+            "edit_engram",
+            serde_json::json!({
+                "domain": "lab",
+                "identifier": "manifest",
+                "operation": "append",
+                "content": "\n- one more line\n",
+            }),
+        ),
+        (
+            "delete_engram",
+            serde_json::json!({ "domain": "lab", "identifier": "manifest" }),
+        ),
+    ];
+    for (round, (tool, args)) in calls.into_iter().enumerate() {
+        // Each round starts with the MANIFEST holding `manifest` again.
+        if round > 0 {
+            give_the_lab_manifest_permalink_back(&ctx).await;
+        }
+        let (entered, release) = ctx.engine.hold_next_manager_admission_until();
+        let call = manager.call_tool(tool, args);
+        let swap = async {
+            entered.notified().await;
+            give_the_lab_manifest_permalink_to_the_note(&ctx).await;
+            release.notify_one();
+        };
+        let before = async {
+            swap.await;
+            std::fs::read_to_string(&note_path).unwrap()
+        };
+        let (answer, before) = tokio::join!(call, before);
+        assert!(before.contains("permalink: manifest"), "{tool}: {before}");
+        // A Forbidden from the verb is a JSON-RPC error carrying the sentence.
+        assert!(answer.contains(refusal), "{tool}: {answer}");
+        assert_eq!(
+            std::fs::read_to_string(&note_path).unwrap(),
+            before,
+            "{tool} left the note as it was"
+        );
+    }
+}
+
+/// The MCP `write_engram` capture runs the verb under the manager
+/// fallback's flag. An instance viewer who manages the virtual `scratch`
+/// captures "MANIFEST" with `overwrite`; between the handler's gate and the
+/// verb the machine owner gives the permalink `manifest` to a note, so the
+/// capture would land on the note. Only the flag refuses it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mcp_capture_holds_a_manager_to_the_manifest_it_lands_on() {
+    use crystalline_service::params::{EditParams, ReadParams};
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let mut note = scratch_manifest("- unused");
+    note.title = "Hidden Page".into();
+    note.content = Some("- kept as it is".into());
+    note.engram_type = None;
+    note.tags = vec![];
+    note.metadata = None;
+    ctx.engine
+        .write_engram_as(&note, None, &owner)
+        .await
+        .expect("the machine owner writes a note");
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let (entered, release) = ctx.engine.hold_next_manager_admission_until();
+    let call = manager.call_tool(
+        "write_engram",
+        serde_json::json!({
+            "domain": "scratch",
+            "title": "MANIFEST",
+            "content": "- replaced",
+            "overwrite": true,
+        }),
+    );
+    let swap = async {
+        entered.notified().await;
+        for (identifier, from, to) in [
+            ("manifest", "permalink: manifest", "permalink: elsewhere"),
+            (
+                "hidden-page",
+                "permalink: hidden-page",
+                "permalink: manifest",
+            ),
+        ] {
+            ctx.engine
+                .edit_engram_as(
+                    &EditParams {
+                        identifier: identifier.into(),
+                        domain: "scratch".into(),
+                        operation: "find_replace".into(),
+                        find_text: Some(from.into()),
+                        content: Some(to.into()),
+                        ..Default::default()
+                    },
+                    None,
+                    &owner,
+                )
+                .await
+                .expect("the machine owner moves the permalink");
+        }
+        release.notify_one();
+    };
+    let (answer, ()) = tokio::join!(call, swap);
+    assert!(
+        answer.contains(
+            "as a manager of 'scratch' without editor access you may change only its \
+             MANIFEST, and this capture would land on another engram"
+        ),
+        "{answer}"
+    );
+    let read = ctx
+        .engine
+        .read_engram(
+            &ReadParams {
+                identifier: "manifest".into(),
+                domain: Some("scratch".into()),
+                ..Default::default()
+            },
+            &owner,
+        )
+        .await
+        .unwrap()
+        .to_string();
+    assert!(read.contains("kept as it is"), "{read}");
+    assert!(!read.contains("replaced"), "{read}");
+}
+
+/// Give the permalink `manifest` in `lab` to `lab-note`, as the machine
+/// owner: the MANIFEST answers to `elsewhere` then.
+async fn give_the_lab_manifest_permalink_to_the_note(ctx: &VisibilityCtx) {
+    swap_lab_permalinks(
+        ctx,
+        [
+            ("manifest", "permalink: manifest", "permalink: elsewhere"),
+            ("lab-note", "permalink: lab-note", "permalink: manifest"),
+        ],
+    )
+    .await;
+}
+
+/// Undo [`give_the_lab_manifest_permalink_to_the_note`].
+async fn give_the_lab_manifest_permalink_back(ctx: &VisibilityCtx) {
+    swap_lab_permalinks(
+        ctx,
+        [
+            ("manifest", "permalink: manifest", "permalink: lab-note"),
+            ("elsewhere", "permalink: elsewhere", "permalink: manifest"),
+        ],
+    )
+    .await;
+}
+
+async fn swap_lab_permalinks(ctx: &VisibilityCtx, steps: [(&str, &str, &str); 2]) {
+    for (identifier, from, into) in steps {
+        ctx.engine
+            .edit_engram_as(
+                &crystalline_service::params::EditParams {
+                    identifier: identifier.into(),
+                    domain: "lab".into(),
+                    operation: "find_replace".into(),
+                    find_text: Some(from.into()),
+                    content: Some(into.into()),
+                    ..Default::default()
+                },
+                None,
+                &crystalline_service::Scope::Unrestricted,
+            )
+            .await
+            .expect("the machine owner moves the permalink");
+    }
+}
+
+/// The capture fallback asks what holds the permalink `manifest`, as the
+/// capture's landing does: once the MANIFEST answers to another permalink
+/// (its title still "MANIFEST"), a capture titled MANIFEST would land on a
+/// new engram, so the manager is refused and nothing is created.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_capture_after_the_manifest_moved_its_permalink_is_refused() {
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let text = ctx.scratch_manifest_text().await;
+    assert!(text.contains("title: MANIFEST"), "{text}");
+    ctx.engine
+        .edit_engram_as(
+            &crystalline_service::params::EditParams {
+                identifier: "manifest".into(),
+                domain: "scratch".into(),
+                operation: "find_replace".into(),
+                find_text: Some("permalink: manifest".into()),
+                content: Some("permalink: elsewhere".into()),
+                ..Default::default()
+            },
+            None,
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .expect("the machine owner moves the permalink");
+    assert!(
+        ctx.scratch_manifest_text()
+            .await
+            .contains("permalink: elsewhere")
+    );
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let refused = manager
+        .call_tool(
+            "write_engram",
+            serde_json::json!({
+                "domain": "scratch",
+                "title": "MANIFEST",
+                "content": "- a new engram",
+                "overwrite": true,
+            }),
+        )
+        .await;
+    assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER);
+    assert!(
+        ctx.engine
+            .read_engram(
+                &crystalline_service::params::ReadParams {
+                    identifier: "manifest".into(),
+                    domain: Some("scratch".into()),
+                    ..Default::default()
+                },
+                &crystalline_service::Scope::Unrestricted
+            )
+            .await
+            .map(|v| !v.to_string().contains("a new engram"))
+            .unwrap_or(true),
+        "no new engram"
+    );
+}
+
+const MANIFEST_NO_SKILL: &str = "a MANIFEST cannot be a skill engram: keep `type: manifest` and \
+                                 write the skill as an engram of its own";
+
+/// A MANIFEST that is a skill engram owns a folder under `assets/skills/`,
+/// and renaming or deleting it moves or deletes that folder's files. So no
+/// write makes a MANIFEST a skill, whoever writes it: the machine owner's
+/// edit, save and capture are refused, and a folder left behind under the
+/// name they ask for stays where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_write_makes_the_manifest_a_skill() {
+    use crystalline_service::params::{EditParams, SaveParams};
+    let ctx = mcp_ctx(true).await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let left = ctx.path("lab", "assets/skills/orphan/run.sh");
+    std::fs::create_dir_all(left.parent().unwrap()).unwrap();
+    std::fs::write(&left, "echo left behind\n").unwrap();
+    let manifest_path = ctx.path("lab", "MANIFEST.md");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+    let skill = "type: skill\nname: orphan\ndescription: Runs the lab checks.";
+
+    let edited = ctx
+        .engine
+        .edit_engram_as(
+            &EditParams {
+                identifier: "manifest".into(),
+                domain: "lab".into(),
+                operation: "find_replace".into(),
+                find_text: Some("type: manifest".into()),
+                content: Some(skill.into()),
+                ..Default::default()
+            },
+            None,
+            &owner,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(edited.to_string(), MANIFEST_NO_SKILL);
+    let saved = ctx
+        .engine
+        .save_engram_joined(
+            &SaveParams {
+                domain: "lab".into(),
+                identifier: "manifest".into(),
+                content: manifest.replace("type: manifest", skill),
+                expected_checksum: crate::support::sha256_hex(manifest.as_bytes()),
+            },
+            &owner,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(saved.to_string(), MANIFEST_NO_SKILL);
+    assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), manifest);
+    // A capture over the MANIFEST is a virtual domain's: a file domain
+    // refuses it for everyone.
+    ctx.virtual_scratch().await;
+    let scratch = ctx.scratch_manifest_text().await;
+    let mut skill = scratch_manifest("- Route here for scratch work");
+    skill.engram_type = Some("skill".into());
+    skill.metadata = Some(serde_json::json!({
+        "sharing": "direct",
+        "name": "orphan",
+        "description": "Runs the scratch checks.",
+    }));
+    let captured = ctx
+        .engine
+        .write_engram_as(&skill, None, &owner)
+        .await
+        .unwrap_err();
+    assert_eq!(captured.to_string(), MANIFEST_NO_SKILL);
+    assert_eq!(ctx.scratch_manifest_text().await, scratch);
+    assert_eq!(
+        std::fs::read_to_string(&left).unwrap(),
+        "echo left behind\n"
+    );
+}
+
+/// The other writers of MANIFEST text refuse a skill engram too: a restore
+/// of a skill text at `MANIFEST.md`, a move of a skill engram onto a missing
+/// virtual MANIFEST and an import whose `MANIFEST.md` is a skill, each by
+/// the machine owner, and nothing lands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restore_a_move_and_an_import_never_make_the_manifest_a_skill() {
+    use crystalline_service::params::{DeleteParams, MoveParams, WriteParams};
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let manifest = ctx.scratch_manifest_text().await;
+    let skilled = manifest.replace(
+        "type: manifest",
+        "type: skill\nname: scratch-checks\ndescription: Runs the scratch checks.",
+    );
+    assert_ne!(skilled, manifest);
+
+    let restored = ctx
+        .engine
+        .restore_engram("scratch", "MANIFEST.md", &skilled, &owner)
+        .await
+        .unwrap_err();
+    assert_eq!(restored.to_string(), MANIFEST_NO_SKILL);
+    assert_eq!(ctx.scratch_manifest_text().await, manifest);
+
+    let src = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join("MANIFEST.md"), &skilled).unwrap();
+    let imported = ctx
+        .engine
+        .import_domain("scratch", src.path(), true, false)
+        .await
+        .unwrap_err();
+    assert_eq!(imported.to_string(), MANIFEST_NO_SKILL);
+    assert_eq!(ctx.scratch_manifest_text().await, manifest);
+
+    ctx.engine
+        .write_engram_as(
+            &WriteParams {
+                path: None,
+                base64: None,
+                domain: "scratch".into(),
+                title: "Scratch Checks".into(),
+                content: Some("- run the checks".into()),
+                folder: Some("agent-skills".into()),
+                engram_type: Some("skill".into()),
+                tags: vec![],
+                status: None,
+                metadata: Some(serde_json::json!({
+                    "name": "scratch-checks",
+                    "description": "Runs the scratch checks.",
+                })),
+                overwrite: false,
+                model: None,
+                share_link: None,
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        )
+        .await
+        .expect("the machine owner writes a skill");
+    ctx.engine
+        .delete_engram_as(
+            &DeleteParams {
+                identifier: "manifest".into(),
+                domain: "scratch".into(),
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        )
+        .await
+        .expect("the machine owner deletes the virtual MANIFEST");
+    let moved = ctx
+        .engine
+        .move_engram(
+            &serde_json::from_value::<MoveParams>(serde_json::json!({
+                "identifier": "agent-skills/scratch-checks",
+                "domain": "scratch",
+                "destination": "MANIFEST.md",
+            }))
+            .unwrap(),
+            &owner,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(moved.to_string(), MANIFEST_NO_SKILL);
+    assert!(ctx.engine.manifest_markdown("scratch").await.is_err());
+}
+
+/// A MANIFEST that is a skill engram from before writes refused it keeps
+/// its folder: renaming the skill, which would move the folder, is refused
+/// for everyone, and a delete the manager fallback admitted, which would
+/// cascade to the folder, is refused too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manager_fallback_never_renames_or_deletes_a_skill_manifest() {
+    use crystalline_engine::manager_write::admitted;
+    use crystalline_service::params::{DeleteParams, EditParams};
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    // A MANIFEST that became a skill before any write refused it: stored
+    // straight into the index, as data from an older version would be.
+    let current = ctx.scratch_manifest_text().await;
+    let skilled = current.replace(
+        "type: manifest",
+        "type: skill\nname: old\ndescription: Runs the scratch checks.",
+    );
+    {
+        let store = ctx.engine.store();
+        let store = store.lock().await;
+        let domain = store.domain_id("scratch").await.unwrap().unwrap();
+        let engram = crystalline_core::parse_engram(&skilled).unwrap();
+        let mut record = crystalline_index::EngramRecord::from_engram(
+            &engram,
+            "MANIFEST.md",
+            crystalline_index::FileStamp {
+                mtime: 1_700_000_000,
+                size: skilled.len() as u64,
+                sha256: crate::support::sha256_hex(skilled.as_bytes()),
+            },
+        );
+        record.content = skilled.clone();
+        store.upsert_engram(domain, &record).await.unwrap();
+    }
+    ctx.engine
+        .attachment_write_as(
+            "scratch",
+            "assets/skills/old/run.sh",
+            b"echo old\n".to_vec(),
+            &owner,
+        )
+        .await
+        .expect("the machine owner gives the skill a file");
+    let text = ctx.scratch_manifest_text().await;
+    assert!(text.contains("type: skill"), "{text}");
+    assert!(text.contains("name: old"), "{text}");
+
+    let renamed = admitted(
+        true,
+        ctx.engine.edit_engram_as(
+            &EditParams {
+                identifier: "manifest".into(),
+                domain: "scratch".into(),
+                operation: "find_replace".into(),
+                find_text: Some("name: old".into()),
+                content: Some("name: new".into()),
+                ..Default::default()
+            },
+            None,
+            &owner,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(renamed.to_string(), MANIFEST_NO_SKILL);
+    let deleted = admitted(
+        true,
+        ctx.engine.delete_engram_as(
+            &DeleteParams {
+                identifier: "manifest".into(),
+                domain: "scratch".into(),
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        ),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        deleted.to_string(),
+        "as a manager of 'scratch' without editor access you may not delete its MANIFEST \
+         while it is a skill"
+    );
+    assert_eq!(ctx.scratch_manifest_text().await, text);
+    let (bytes, _) = ctx
+        .engine
+        .attachment_read("scratch", "assets/skills/old/run.sh")
+        .await
+        .expect("the skill's file stays");
+    assert_eq!(bytes, b"echo old\n");
+    assert!(
+        ctx.engine
+            .attachment_read("scratch", "assets/skills/new/run.sh")
+            .await
+            .is_err()
+    );
+}
+
+/// A capture the manager fallback admitted that would land on another
+/// engram than the MANIFEST is refused without naming where it would land:
+/// the landing can come from a draft the caller never saw. In the virtual
+/// `scratch` the owner moves the MANIFEST's permalink away and gives
+/// `manifest` to a note, so a capture titled MANIFEST lands on the note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manager_fallback_capture_that_lands_elsewhere_names_no_landing() {
+    use crystalline_engine::manager_write::admitted;
+    use crystalline_service::params::{EditParams, ReadParams, WriteParams};
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let capture = |title: &str, content: &str| WriteParams {
+        path: None,
+        base64: None,
+        domain: "scratch".into(),
+        title: title.into(),
+        content: Some(content.into()),
+        folder: None,
+        engram_type: None,
+        tags: vec![],
+        status: None,
+        metadata: None,
+        overwrite: true,
+        model: None,
+        share_link: None,
+        expected_checksum: None,
+    };
+    ctx.engine
+        .write_engram_as(&capture("Hidden Page", "- kept as it is"), None, &owner)
+        .await
+        .expect("the machine owner writes a note");
+    for (identifier, from, to) in [
+        ("manifest", "permalink: manifest", "permalink: elsewhere"),
+        (
+            "hidden-page",
+            "permalink: hidden-page",
+            "permalink: manifest",
+        ),
+    ] {
+        ctx.engine
+            .edit_engram_as(
+                &EditParams {
+                    identifier: identifier.into(),
+                    domain: "scratch".into(),
+                    operation: "find_replace".into(),
+                    find_text: Some(from.into()),
+                    content: Some(to.into()),
+                    ..Default::default()
+                },
+                None,
+                &owner,
+            )
+            .await
+            .expect("the machine owner moves the permalink");
+    }
+    let read = || async {
+        ctx.engine
+            .read_engram(
+                &ReadParams {
+                    identifier: "manifest".into(),
+                    domain: Some("scratch".into()),
+                    ..Default::default()
+                },
+                &owner,
+            )
+            .await
+            .unwrap()
+            .to_string()
+    };
+    let note = read().await;
+    assert!(note.contains("kept as it is"), "{note}");
+    let refused = admitted(
+        true,
+        ctx.engine
+            .write_engram_as(&capture("MANIFEST", "- replaced"), None, &owner),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "as a manager of 'scratch' without editor access you may change only its MANIFEST, \
+         and this capture would land on another engram"
+    );
+    assert_eq!(read().await, note);
+}
+
+/// A move into or out of another domain is never the manager fallback's:
+/// an instance viewer who manages `scratch` and `lab` is refused moving the
+/// MANIFEST or a note across, over MCP.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manager_moves_nothing_across_domains_over_mcp() {
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    ctx.add_member(
+        "lab",
+        "looker",
+        crystalline_service::rest::MemberLevel::Manager,
+    )
+    .await;
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    for (from, identifier, to) in [
+        ("scratch", "manifest", "lab"),
+        ("lab", "lab-note", "scratch"),
+        ("lab", "manifest", "scratch"),
+    ] {
+        let refused = manager
+            .call_tool(
+                "move_engram",
+                serde_json::json!({
+                    "domain": from,
+                    "identifier": identifier,
+                    "destination": "moved",
+                    "destination_domain": to,
+                }),
+            )
+            .await;
+        assert_eq!(
+            tool_refusal(&refused),
+            format!(
+                "your access to '{from}' is viewer, and editor access is required to change it"
+            ),
+            "{from}:{identifier} -> {to}"
+        );
+    }
+}
+
+/// A capture over a virtual domain's MANIFEST is its manager's whatever
+/// their instance role: an instance viewer who manages `scratch` replaces
+/// its MANIFEST with `write_engram`. Only the MANIFEST at the root counts:
+/// a capture titled after it in a folder, or one that does not overwrite,
+/// keeps the plain gate. An editor member who is an instance viewer and a
+/// viewer member are refused, and the MANIFEST stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_viewer_who_manages_a_virtual_domain_captures_its_manifest_over_mcp() {
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let args = |routing: &str| {
+        let p = scratch_manifest(routing);
+        serde_json::json!({
+            "domain": p.domain,
+            "title": p.title,
+            "content": p.content,
+            "type": "manifest",
+            "tags": p.tags,
+            "metadata": p.metadata,
+            "overwrite": true,
+        })
+    };
+    let before = ctx.scratch_manifest_text().await;
+    for who in ["vmem", "mem"] {
+        let session = McpTestSession::open(&ctx.addr, Some(&ctx.token_for(who).await)).await;
+        let refused = session
+            .call_tool("write_engram", args("- An outsider's line"))
+            .await;
+        assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER, "{who}");
+        assert_eq!(ctx.scratch_manifest_text().await, before, "{who}");
+    }
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let mut in_folder = args("- In a folder");
+    in_folder["folder"] = serde_json::json!("sub");
+    let mut no_overwrite = args("- Not an overwrite");
+    no_overwrite["overwrite"] = serde_json::json!(false);
+    for (case, call) in [("folder", in_folder), ("no overwrite", no_overwrite)] {
+        let refused = manager.call_tool("write_engram", call).await;
+        assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER, "{case}");
+    }
+    assert_eq!(ctx.scratch_manifest_text().await, before);
+    let written = manager
+        .call_tool("write_engram", args("- Route here for the manager's bench"))
+        .await;
+    let receipt = tool_receipt(&written);
+    assert_eq!(receipt["permalink"], "manifest", "{written}");
+    assert!(
+        ctx.scratch_manifest_text()
+            .await
+            .contains("the manager's bench"),
+        "{written}"
+    );
+}
+
+/// The manager's right covers the MANIFEST in place and its delete, never a
+/// move and never another engram: an instance viewer who manages `scratch`
+/// is refused moving the MANIFEST away, moving an ordinary engram onto it
+/// and editing that engram, and deletes the MANIFEST (which holds a policy,
+/// so the reset rule applies). The editor member and the viewer member are
+/// refused the delete and the move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_viewer_who_manages_a_virtual_domain_deletes_its_manifest_and_moves_nothing() {
+    let ctx = mcp_ctx(true).await;
+    ctx.virtual_scratch().await;
+    let mut note = scratch_manifest("- unused");
+    note.title = "Bench Note".into();
+    note.content = Some("A note in scratch.".into());
+    note.engram_type = Some("engram".into());
+    note.tags = vec![];
+    note.metadata = None;
+    note.overwrite = false;
+    ctx.engine
+        .write_engram_as(&note, None, &crystalline_service::Scope::Unrestricted)
+        .await
+        .expect("the machine owner writes a note");
+    let before = ctx.scratch_manifest_text().await;
+    let delete = serde_json::json!({ "domain": "scratch", "identifier": "manifest" });
+    let away = serde_json::json!({
+        "domain": "scratch",
+        "identifier": "manifest",
+        "destination": "old-manifest",
+    });
+    let onto = serde_json::json!({
+        "domain": "scratch",
+        "identifier": "bench-note",
+        "destination": "MANIFEST",
+        "permalink": "keep",
+    });
+    for who in ["vmem", "mem"] {
+        let session = McpTestSession::open(&ctx.addr, Some(&ctx.token_for(who).await)).await;
+        for (tool, args) in [("delete_engram", &delete), ("move_engram", &away)] {
+            let refused = session.call_tool(tool, args.clone()).await;
+            assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER, "{who} {tool}");
+        }
+        assert_eq!(ctx.scratch_manifest_text().await, before, "{who}");
+    }
+    let manager = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("looker").await)).await;
+    let edit_note = serde_json::json!({
+        "domain": "scratch",
+        "identifier": "bench-note",
+        "operation": "append",
+        "content": "x",
+    });
+    for (case, tool, args) in [
+        ("the MANIFEST away", "move_engram", &away),
+        ("a note onto the MANIFEST", "move_engram", &onto),
+        ("a note's edit", "edit_engram", &edit_note),
+    ] {
+        let refused = manager.call_tool(tool, args.clone()).await;
+        assert_eq!(tool_refusal(&refused), SCRATCH_VIEWER, "{case}");
+    }
+    assert_eq!(ctx.scratch_manifest_text().await, before);
+    let deleted = manager.call_tool("delete_engram", delete).await;
+    let receipt = tool_receipt(&deleted);
+    assert_eq!(receipt["domain"], "scratch", "{deleted}");
+    assert!(
+        ctx.engine.manifest_markdown("scratch").await.is_err(),
+        "the MANIFEST is gone: {deleted}"
+    );
+}
+
+/// Below Manage nobody changes a policy over MCP `configure`: an editor
+/// member and a viewer member of `lab`, whatever their instance role, are
+/// refused with the manager rule as the whole answer, and the MANIFEST stays
+/// as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_editor_member_and_a_viewer_member_cannot_configure_a_domain_over_mcp() {
+    use crystalline_service::rest::MemberLevel;
+    let ctx = mcp_ctx(true).await;
+    ctx.store
+        .add_user("vmem", "vmem", None, Role::Viewer, "pw12345678")
+        .await
+        .unwrap();
+    ctx.add_member("lab", "mem", MemberLevel::Editor).await;
+    ctx.add_member("lab", "vmem", MemberLevel::Editor).await;
+    ctx.add_member("lab", "looker", MemberLevel::Viewer).await;
+    let before = std::fs::read_to_string(ctx.path("lab", "MANIFEST.md")).unwrap();
+    let rule =
+        "\"only a manager of 'lab', its owner or an instance admin may change `reflection`\"";
+    for who in ["mem", "vmem", "looker"] {
+        let token = ctx.token_for(who).await;
+        let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
+        let refused = session
+            .call_tool(
+                "configure",
+                serde_json::json!({ "domain": "lab", "set": { "reflection": "on" } }),
+            )
+            .await;
+        assert!(refused.contains("\"isError\":true"), "{who}: {refused}");
+        assert!(refused.contains(rule), "{who}: {refused}");
+        assert_eq!(
+            std::fs::read_to_string(ctx.path("lab", "MANIFEST.md")).unwrap(),
+            before,
+            "{who}: nothing was written"
+        );
+    }
 }
 
 /// The collaboration verbs that write a domain read the same gate as their
@@ -5270,7 +6920,9 @@ async fn a_non_owner_cannot_restate_read_only_on_a_locked_domain_over_mcp() {
         )
         .await;
     assert!(
-        refused.contains("only the owner of 'lab' or an instance admin may change `read_only`"),
+        refused.contains(
+            "only a manager of 'lab', its owner or an instance admin may change `read_only`"
+        ),
         "{refused}"
     );
     assert_eq!(

@@ -2,14 +2,17 @@
 //! it gets.
 //!
 //! rmcp's stdio transport reads at most [`STDIO_LINE_LIMIT`] bytes per line and
-//! drops a longer line with nothing but a log line of its own
-//! (`AsyncRwTransport::receive`, since rmcp 3.6.0). The client is never told:
-//! it waits for an answer that never comes, so a large `write_engram` from a
-//! local agent hangs the session. Over HTTP the same message meets a `413`
-//! from the body ceiling ([`crate::rest::MAX_TOOL_BODY_BYTES`]); stdio had no
-//! counterpart.
+//! discards a longer one (`AsyncRwTransport::receive`, since rmcp 3.6.0). From
+//! 3.6.0 to 3.12.0 it did so with nothing but a log line of its own, so the
+//! client waited for an answer that never came and a large `write_engram`
+//! from a local agent hung the session. Since rmcp 3.12.1 (#1471) it answers
+//! such a line with a `-32600`, but only when it can read the request's `id`
+//! and `method` from the line's first 8 KiB; a request whose `id` comes later
+//! still gets no answer. Over HTTP the same message meets a `413` from the
+//! body ceiling ([`crate::rest::MAX_TOOL_BODY_BYTES`]).
 //!
-//! [`BoundedLines`] closes that gap. It reads stdin in lines exactly the way
+//! [`BoundedLines`] closes that gap for every line, and it answers before rmcp
+//! ever sees one. It reads stdin in lines exactly the way
 //! rmcp does, with the same limit counted the same way, but a line over the
 //! limit comes back as [`Incoming::Oversized`] instead of vanishing, and
 //! [`Oversized::refusal`] turns it into a JSON-RPC error the client reads. Both
@@ -51,7 +54,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 /// same way in a read. The HTTP counterpart is
 /// [`crate::rest::MAX_TOOL_BODY_BYTES`] (15 MiB). So the limit is
 /// exactly the line rmcp would drop: every message that is served today is
-/// still served, and every message rmcp would drop silently is answered.
+/// still served, and every request rmcp would drop is answered by us.
 ///
 /// The daemon's socket transport is built with the same constant
 /// (`daemon::handle_conn`), so the bridge, which forwards only lines within

@@ -3586,6 +3586,59 @@ async fn remove_v112_takes_the_pair_back_on_every_engram_of_both_folders() {
     assert_eq!(queue[0]["permalink"], "meeting/agenda");
 }
 
+/// A MANIFEST edit the manager fallback admitted never takes a V112 pair
+/// back on other engrams: that rewrites them, and the fallback covers the
+/// MANIFEST alone. The edit is refused in a plain sentence and the holder
+/// keeps its entry. The same edit outside the fallback takes it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manager_fallback_edit_of_the_manifest_takes_no_pair_back_elsewhere() {
+    let (tmp, engine) = folder_fixture(&[
+        "meeting/kickoff.md",
+        "meetings/a.md",
+        "meetings/b.md",
+        "meetings/c.md",
+    ])
+    .await;
+    acknowledge(&engine, "meeting/kickoff", "V112 not the same topic").await;
+    let kickoff_path = tmp.path().join("eng/meeting/kickoff.md");
+    let kickoff = std::fs::read_to_string(&kickoff_path).unwrap();
+    // The pair's entry, as the kickoff holds it, copied into the MANIFEST.
+    let start = kickoff.find("evolve_ack:").expect("an entry");
+    let block = &kickoff[start..kickoff[start..].find("\n---").unwrap() + start];
+    let manifest_path = tmp.path().join("eng/MANIFEST.md");
+    let manifest = std::fs::read_to_string(&manifest_path).unwrap();
+    let closing = manifest[4..].find("\n---").unwrap() + 4;
+    std::fs::write(
+        &manifest_path,
+        format!("{}\n{block}{}", &manifest[..closing], &manifest[closing..]),
+    )
+    .unwrap();
+    engine.sync(None).await.unwrap();
+    let before = std::fs::read_to_string(&manifest_path).unwrap();
+
+    let refused = crystalline_engine::manager_write::admitted(
+        true,
+        ack_edit(&engine, "manifest", "remove V112"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        "this change also rewrites other engrams of 'eng', and that needs editor access to them"
+    );
+    assert_eq!(std::fs::read_to_string(&kickoff_path).unwrap(), kickoff);
+    assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), before);
+
+    let receipt = acknowledge(&engine, "manifest", "remove V112").await;
+    assert_eq!(receipt["evolve_ack_removed"], "V112", "{receipt}");
+    assert!(
+        !std::fs::read_to_string(&kickoff_path)
+            .unwrap()
+            .contains("evolve_ack"),
+        "outside the fallback the pair is taken back"
+    );
+}
+
 /// The anchor itself may hold no entry at all once it moved: `remove V112` on
 /// it still takes back the pair it anchors, from the engram that holds it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3991,4 +4044,66 @@ async fn evolve_leaves_a_read_only_domain_out_and_says_so() {
         .unwrap();
     assert!(back["scope"].get("read_only_left_out").is_none(), "{back}");
     assert!(back["total"].as_u64().unwrap() > 0);
+}
+
+/// A skill engram owns its folder: its files draw no `V108` while the engram
+/// exists, and a folder with no skill engram keeps drawing one per file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn evolve_reports_no_skill_file_while_its_engram_exists() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+    let dir = root.join("sk");
+    std::fs::create_dir_all(dir.join("assets/skills/n")).unwrap();
+    std::fs::create_dir_all(dir.join("assets/skills/ghost")).unwrap();
+    std::fs::write(
+        dir.join("MANIFEST.md"),
+        "---\ntype: manifest\ntitle: sk\npermalink: manifest\ntags:\n  - manifest\nstatus: stable\nrecorded_at: 2026-07-25\n---\n\n# sk\n\n## Scope\n\n- Skills\n\n## When to Use\n\n- Route here for skills\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+    std::fs::write(
+        dir.join("agent-skills/n.md"),
+        "---\ntype: skill\ntitle: Skill n\npermalink: agent-skills/n\nname: n\ndescription: Does the n job.\nversion: 1.0.0\ntags:\n  - skills\nstatus: stable\nrecorded_at: 2026-07-25\n---\n\nRun it.\n",
+    )
+    .unwrap();
+    for f in ["n/run.sh", "n/helper.sh", "ghost/a.sh", "ghost/b.sh"] {
+        std::fs::write(dir.join("assets/skills").join(f), "echo").unwrap();
+    }
+    let mut cfg = GlobalConfig::default();
+    cfg.domains.insert("sk".to_string(), DomainEntry::file(dir));
+    let config_path = root.join("config.yaml");
+    crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let engine = Arc::new(Engine::new(
+        Arc::new(Mutex::new(store)),
+        cfg,
+        None,
+        Some(config_path),
+    ));
+    engine.sync(None).await.unwrap();
+
+    let v = sweep(
+        &engine,
+        "2099-01-01",
+        EvolveParams {
+            domains: vec!["sk".to_string()],
+            rules: vec!["V108".to_string(), "V007".to_string()],
+            limit: Some(100),
+            ..EvolveParams::default()
+        },
+    )
+    .await;
+    let mut titles: Vec<String> = v["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap().to_string())
+        .collect();
+    titles.sort();
+    assert_eq!(
+        titles,
+        vec!["assets/skills/ghost/a.sh", "assets/skills/ghost/b.sh"],
+        "{:?}",
+        rules(&v)
+    );
 }

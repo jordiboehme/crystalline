@@ -13,7 +13,10 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
-use crystalline_core::automation::{Loop, RunOutcome, RunReport, webhook_signature};
+use crystalline_core::automation::{
+    FailureKind, HELD_AFTER_FAILURES_REASON, Loop, NO_SUMMARY_AFTER_WRITES, RunOutcome, RunReport,
+    webhook_signature,
+};
 use crystalline_core::config::{AutomationConfig, GlobalConfig, WebhookConfig};
 use crystalline_service::Scope;
 use crystalline_service::automation_trigger::{
@@ -524,6 +527,7 @@ async fn a_runs_own_writes_send_nothing() {
                 outcome: RunOutcome::Done,
                 done: 1,
                 summary: "Answered one thread.".into(),
+                failure_kind: None,
             },
             &Scope::Unrestricted,
         )
@@ -882,6 +886,81 @@ async fn evolve_sends_again_after_the_count_drops_and_crosses_again() {
     task.stop().await;
 }
 
+/// Two runs wrote without a summary on the same finding and nothing changed
+/// since: nothing is sent while the hold lasts. The work that waits counts
+/// as nothing due, so a new finding crosses the threshold again and is sent.
+#[tokio::test(start_paused = true)]
+async fn evolve_sends_nothing_while_held_and_sends_new_work() {
+    let mut hook = hook();
+    let fx = maintaining(&hook.url, 1).await;
+    let start_at = crystalline_core::time::parse_rfc3339("2026-10-21T10:00:00+00:00").unwrap();
+    fx.engine.set_automation_now(Some(start_at));
+    let task = start(&fx.engine, &hook).await;
+    hook.next(minutes(6)).await.expect("the first crossing");
+
+    // Two runs fail on the same finding.
+    for _ in 0..2 {
+        let token = fx
+            .engine
+            .automation_lease_take(Loop::Evolve, "eng", "n8n", &Scope::Unrestricted)
+            .await
+            .unwrap()["token"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        fx.engine
+            .automation_run_record(
+                Loop::Evolve,
+                "eng",
+                &token,
+                &RunReport {
+                    started_at: String::new(),
+                    outcome: RunOutcome::Failed,
+                    done: 0,
+                    summary: NO_SUMMARY_AFTER_WRITES.to_string(),
+                    failure_kind: Some(FailureKind::Deterministic),
+                },
+                &Scope::Unrestricted,
+            )
+            .await
+            .unwrap();
+    }
+    // The backoff after them is over; the hold is not.
+    fx.engine
+        .set_automation_now(Some(start_at + crystalline_core::time::seconds(3600)));
+    assert!(hook.next(minutes(11)).await.is_none(), "held, nothing sent");
+    let s = fx
+        .engine
+        .automation_status(Loop::Evolve, &["eng".to_string()], &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(s["domains"][0]["reason"], HELD_AFTER_FAILURES_REASON, "{s}");
+
+    // A new finding is a change.
+    std::fs::write(
+        fx.root.join("short-doc.md"),
+        engram(
+            "Short doc",
+            "short-doc",
+            "The short version of the release notes.\n\n- summarizes [[Long doc]]\n- [context] written after the release",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        fx.root.join("long-doc.md"),
+        engram(
+            "Long doc",
+            "long-doc",
+            "The long release notes with every change listed.\n\n- [context] the source of the short version\n- [lesson] keep the change list out of the short one",
+        ),
+    )
+    .unwrap();
+    fx.engine.sync(None).await.unwrap();
+    let hit = hook.next(minutes(6)).await.expect("the new work");
+    assert_eq!(hit.json()["counts"]["mechanical"], 2);
+    task.stop().await;
+}
+
 // --- fix round 1 ------------------------------------------------------------
 
 /// A delivery that fails all four attempts, the first inside `first`: the
@@ -938,6 +1017,7 @@ async fn a_failed_run_waits_out_its_backoff_then_sends() {
                 outcome: RunOutcome::Failed,
                 done: 0,
                 summary: String::new(),
+                failure_kind: None,
             },
             &Scope::Unrestricted,
         )
@@ -1106,6 +1186,7 @@ async fn an_evolve_runs_own_fixes_send_nothing() {
                 outcome: RunOutcome::Done,
                 done: 1,
                 summary: "Wired one relation.".into(),
+                failure_kind: None,
             },
             &Scope::Unrestricted,
         )

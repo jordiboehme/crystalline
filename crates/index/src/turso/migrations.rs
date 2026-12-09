@@ -183,6 +183,16 @@ pub const MIGRATIONS: &[Migration] = &[
         label: "reflection covered engrams",
         sql: SCHEMA_V32,
     },
+    Migration {
+        version: 33,
+        label: "automation run due set at start",
+        sql: SCHEMA_V33,
+    },
+    Migration {
+        version: 34,
+        label: "automation run failure kind",
+        sql: SCHEMA_V34,
+    },
 ];
 
 const SCHEMA_V1: &str = r#"
@@ -1010,6 +1020,26 @@ CREATE TABLE reflection_covered (
     checksum TEXT NOT NULL,
     PRIMARY KEY(domain_id, path, permalink)
 );
+"#;
+
+// The due items a run started with, kept with the run as JSON text (the
+// lease's `due_at_start`), so the status can tell that the two newest runs
+// failed on the same items. A row written before this reads an empty list.
+const SCHEMA_V33: &str = r#"
+ALTER TABLE automation_run ADD COLUMN due_at_start TEXT NOT NULL DEFAULT '[]';
+"#;
+
+// Why a failed run failed (`deterministic` or `transient`), as its recorder
+// judged it; the hold after failed runs reads it instead of the summary
+// text. A failed row from before it is filled in from its summary: one that
+// starts with the marker the recorder wrote then
+// (`NO_SUMMARY_AFTER_WRITES`) was deterministic, any other was transient.
+const SCHEMA_V34: &str = r#"
+ALTER TABLE automation_run ADD COLUMN failure_kind TEXT;
+UPDATE automation_run SET failure_kind = CASE
+    WHEN substr(summary, 1, 50) = 'The agent wrote and ended without a summary block.'
+    THEN 'deterministic' ELSE 'transient' END
+WHERE outcome = 'failed' AND failure_kind IS NULL;
 "#;
 
 const SCHEMA_V9: &str = r#"
@@ -2906,6 +2936,116 @@ mod tests {
             .await,
             1,
             "v28 adds pr_url (null) and written (an empty list)"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_run_due_set_migration_is_v33_and_an_old_run_reads_an_empty_set() {
+        let at_version = |v: i64| {
+            MIGRATIONS
+                .iter()
+                .position(|m| m.version == v)
+                .unwrap_or_else(|| panic!("no migration v{v}"))
+        };
+        assert_eq!(
+            MIGRATIONS[at_version(33)].label,
+            "automation run due set at start"
+        );
+        assert_eq!(at_version(33), at_version(32) + 1, "it follows v32");
+        let db = Builder::new_local(":memory:").build().await.unwrap();
+        let conn = db.connect().unwrap();
+        apply_migrations(&conn, MIGRATIONS).await.unwrap();
+        conn.execute(
+            "INSERT INTO domain(id, name, path, kind) VALUES (1, 'd', '/tmp/d', 'file')",
+            (),
+        )
+        .await
+        .unwrap();
+        // A run row as a build before v33 wrote it: no due set.
+        conn.execute(
+            "INSERT INTO automation_run (domain_id, loop_kind, started_at, ended_at, runner, \
+             outcome, done, \"left\", judgment_waiting, summary, left_items) \
+             VALUES (1, 'reflect', 'a', 'b', 'cli', 'done', 0, 0, 0, '', '[]')",
+            (),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            scalar(
+                &conn,
+                "SELECT COUNT(*) FROM automation_run WHERE due_at_start = '[]'"
+            )
+            .await,
+            1,
+            "v33 adds due_at_start (an empty list)"
+        );
+    }
+
+    /// v34 adds the failure kind and fills it in for the failed rows from
+    /// before it, read off the summary marker the recorder wrote then; a row
+    /// that did not fail keeps none.
+    #[tokio::test]
+    async fn the_run_failure_kind_migration_is_v34_and_reads_old_rows_by_their_marker() {
+        let at_version = |v: i64| {
+            MIGRATIONS
+                .iter()
+                .position(|m| m.version == v)
+                .unwrap_or_else(|| panic!("no migration v{v}"))
+        };
+        assert_eq!(
+            MIGRATIONS[at_version(34)].label,
+            "automation run failure kind"
+        );
+        assert_eq!(at_version(34), at_version(33) + 1, "it follows v33");
+        let db = Builder::new_local(":memory:").build().await.unwrap();
+        let conn = db.connect().unwrap();
+        apply_migrations(&conn, &MIGRATIONS[..at_version(34)])
+            .await
+            .unwrap();
+        conn.execute(
+            "INSERT INTO domain(id, name, path, kind) VALUES (1, 'd', '/tmp/d', 'file')",
+            (),
+        )
+        .await
+        .unwrap();
+        for (outcome, summary) in [
+            (
+                "failed",
+                "The agent wrote and ended without a summary block.",
+            ),
+            ("failed", "The agent exited with code 1."),
+            ("done", "The agent wrote and ended without a summary block."),
+        ] {
+            conn.execute(
+                &format!(
+                    "INSERT INTO automation_run (domain_id, loop_kind, started_at, ended_at, \
+                     runner, outcome, done, \"left\", judgment_waiting, summary, left_items) \
+                     VALUES (1, 'reflect', 'a', 'b', 'cli', '{outcome}', 0, 0, 0, '{summary}', '[]')"
+                ),
+                (),
+            )
+            .await
+            .unwrap();
+        }
+        apply_migrations(&conn, MIGRATIONS).await.unwrap();
+        let count = |kind: &'static str| {
+            let conn = &conn;
+            async move {
+                scalar(
+                    conn,
+                    &format!("SELECT COUNT(*) FROM automation_run WHERE failure_kind {kind}"),
+                )
+                .await
+            }
+        };
+        assert_eq!(count("= 'deterministic'").await, 1);
+        assert_eq!(count("= 'transient'").await, 1);
+        assert_eq!(count("IS NULL").await, 1, "a done row keeps none");
+        assert!(
+            MIGRATIONS[at_version(34)]
+                .sql
+                .contains(crystalline_core::automation::NO_SUMMARY_AFTER_WRITES),
+            "the backfill reads the marker the recorder wrote"
         );
     }
 

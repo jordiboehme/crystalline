@@ -53,7 +53,10 @@ pub mod reflection;
 pub mod relink;
 pub mod schema;
 pub mod secret_env;
+pub mod served_skill;
 pub mod similarity;
+pub mod skill_count;
+pub mod skill_engram;
 pub mod skills;
 pub mod tags;
 pub mod temporal;
@@ -72,9 +75,9 @@ pub use address::{
     permalink_folder, slugify, validate_permalink,
 };
 pub use attachment::{
-    ASSETS_FOLDER, ASSETS_PREFIX, AssetPathError, MAX_ATTACHMENT_BYTES, attachment_mime,
-    canonical_asset_path, find_asset_refs, is_inline_attachment_mime, is_text_attachment_mime,
-    is_under_assets, validate_asset_path,
+    ASSETS_FOLDER, ASSETS_PREFIX, AssetPathError, AssetSkip, MAX_ATTACHMENT_BYTES, asset_mime,
+    attachment_mime, canonical_asset_path, find_asset_refs, indexed_asset_path,
+    is_inline_attachment_mime, is_text_attachment_mime, is_under_assets, validate_asset_path,
 };
 pub use emit::emit_engram;
 pub use engram::{
@@ -87,6 +90,7 @@ pub use harness::profile::{
     CommandSpelling, EntryShape, HookDialect, HostSignal, McpStyle, PathSpec, PointerStyle,
     SessionFormat, TimeoutUnit,
 };
+pub use harness::{DeliveryEvidence, SkillDelivery, SkillDeliveryOverride};
 pub use harness::{HarnessKind, HarnessPaths, HarnessProfile, artifact_base, harness_paths};
 pub use index::{
     INDEX_FILE, IndexEntry, LOG_FILE, OKF_VERSION, is_generated_index, is_index_file,
@@ -103,11 +107,12 @@ pub use manifest::{
     ProvisioningProblem, ProvisioningSection, READ_ONLY_KEY, REFLECT_TRIGGER_KEY,
     REFLECTION_HOME_KEY, REFLECTION_KEY, ReadOnly, ReflectionSwitch, SHARING_KEY, Sharing,
     StarterStanza, TEAM_KEY, TagAliasDecl, TagAliasProblem, TagAliasProblemKind, TagAliasSection,
-    TeamForge, Trigger, append_tag_alias, domain_name_at, domain_name_of_source, evolve_home_at,
-    evolve_home_of_source, generated_indexes_at, in_root_artifact_dirs, manifest_template,
-    policy_registry, read_only_at, read_only_of_source, reflection_at, reflection_home_at,
-    set_team_marker, settle_evolve_home_claim, sharing_at, starter_stanzas, tag_alias_pairs,
-    team_at, team_of_source, validate_evolve_home, validate_reflection_home,
+    TeamForge, Trigger, append_tag_alias, changed_policy_keys, domain_name_at,
+    domain_name_of_source, evolve_home_at, evolve_home_of_source, generated_indexes_at,
+    in_root_artifact_dirs, manifest_template, policy_registry, read_only_at, read_only_of_source,
+    reflection_at, reflection_home_at, set_team_marker, settle_evolve_home_claim, sharing_at,
+    starter_stanzas, tag_alias_pairs, team_at, team_of_source, validate_evolve_home,
+    validate_reflection_home,
 };
 pub use markdown::{
     CALLOUT_KINDS, MarkdownFinding, STATUS_COLOURS, lint_engram_source, lint_markdown,
@@ -119,20 +124,22 @@ pub use parse::{
 };
 pub use path::fold_path_case;
 pub use prompt::{
-    CONNECTOR_SNIPPET, INSTRUCTIONS_BUDGET, PromptDomain, PromptOutput, behavior_bullets,
-    generate_prompt, generate_prompt_unscoped, render_counted_instructions, render_instructions,
-    render_json, render_minimal_instructions, render_text,
+    CONNECTOR_SNIPPET, INSTRUCTIONS_BUDGET, PromptDomain, PromptOutput, TOON_INSTRUCTIONS_NOTE,
+    behavior_bullets, generate_prompt, generate_prompt_unscoped, render_instructions, render_json,
+    render_minimal_instructions, render_text, scope_hint,
 };
 pub use provision::{
-    ActionStatus, Agent, ArtifactAction, ArtifactFile, Command, DeferringMcpRunner, DesiredFile,
-    DesiredMcp, DesiredPayload, DesiredSet, DomainArtifacts, DomainSources, HarnessState,
-    InstalledFile, InstalledMcp, McpArtifact, McpOutcome, McpRunner, ProvisionReceipt, SourceStamp,
-    desired_set, harness_supports, harnesses_with_hooks, is_plain_component, reconcile_harness,
-    resolve_source_roots, scan_domain,
+    ActionStatus, Agent, ArtifactAction, ArtifactFile, Command, DeferringMcpRunner, DeliveryRow,
+    DesiredFile, DesiredMcp, DesiredPayload, DesiredSet, DomainArtifacts, DomainSources,
+    HarnessState, InstalledFile, InstalledMcp, McpArtifact, McpOutcome, McpRunner,
+    ProvisionReceipt, SourceStamp, delivery_row, desired_set, harness_supports,
+    harnesses_with_hooks, harnesses_with_mcp_skills, is_plain_component, lock_install_receipt,
+    reconcile_harness, record_skills_list_seen, resolve_source_roots, scan_domain, skill_delivery,
 };
 pub use schema::{
     FieldDecl, FieldType, ScalarType, Schema, SchemaDrift, SchemaIssue, ValidationMode,
 };
+pub use served_skill::{BUILT_IN_SKILL_PREFIX, ServedSkill, SkillFile, SkillOrigin};
 pub use similarity::{
     WORD_BIGRAM_FLOOR, dice_coefficient, near_duplicate, normalize, word_bigram_dice,
 };

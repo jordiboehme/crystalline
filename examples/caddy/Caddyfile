@@ -1,0 +1,32 @@
+# Caddy as the TLS terminator in front of one Crystalline daemon.
+# See "TLS in front of the daemon" in docs/deployment.md.
+#
+# Crystalline terminates no TLS itself. Caddy gets and renews the certificate
+# for the site name below on its own (ACME), so the host needs ports 80 and
+# 443 reachable from the internet and a DNS name that points to it. Caddy
+# built with Go 1.24 or newer negotiates the hybrid post-quantum key exchange
+# X25519MLKEM768 with every client that offers it, with no setting.
+#
+# The daemon behind it, on the same machine:
+#
+#   crystalline config set service.http 127.0.0.1:7411
+#   crystalline config set service.public_url https://kb.example.com
+#
+# service.public_url puts the site name on the Host allow-list and tells the
+# daemon its pages are on https, so it sends Strict-Transport-Security itself.
+
+{
+	# ECDSA P-256 certificate keys. This is Caddy's default, written out so a
+	# later change of the default does not change the key type silently.
+	key_type p256
+}
+
+kb.example.com {
+	# Caddy forwards the Host header and the Origin header unchanged, sets
+	# X-Forwarded-Proto, passes the WebSocket upgrade of the co-editing
+	# socket (/api/v1/collab/) through and sets no request body limit.
+	reverse_proxy 127.0.0.1:7411 {
+		# Send the event stream of the web UI (/api/v1/events) as it arrives.
+		flush_interval -1
+	}
+}

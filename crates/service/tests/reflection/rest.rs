@@ -420,10 +420,29 @@ async fn the_rights_per_route() {
     assert_eq!(resolved["status"], "resolved");
     assert_eq!(resolved["entries"][1]["kind"], "resolve", "{resolved}");
     assert_eq!(resolved["entries"][1]["text"], "", "{resolved}");
+    // No section: a thread on the whole page; with a quote it is refused.
+    let (status, page) = vera
+        .send(
+            reqwest::Method::POST,
+            "/api/v1/domains/eng/reflection/threads",
+            Some(json!({ "path": "guides/deploying.md", "text": "Who is this page for?" })),
+        )
+        .await;
+    assert_eq!(status, 201, "a thread on the whole page: {page}");
+    assert_eq!(page["anchor"]["section"], "_page", "{page}");
+    assert_eq!(page["anchor"]["state"], "found", "{page}");
+    let (status, err) = vera
+        .send(
+            reqwest::Method::POST,
+            "/api/v1/domains/eng/reflection/threads",
+            Some(json!({ "path": "guides/deploying.md", "quote": "at night", "text": "Hm?" })),
+        )
+        .await;
+    assert_eq!(status, 422, "a page thread takes no quote: {err}");
     let (_, listed) = vera
         .get("/api/v1/domains/eng/reflection/threads?status=all")
         .await;
-    assert_eq!(listed["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["threads"].as_array().unwrap().len(), 2);
 
     let stranger_status = {
         s.auth

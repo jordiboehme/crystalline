@@ -401,6 +401,7 @@ impl SourceSet {
                         bullets: Vec::new(),
                         domain_read_only: false,
                         reflect_open: 0,
+                        hint: None,
                         replaces_local: false,
                     });
                 }
@@ -1059,6 +1060,7 @@ mod tests {
             }),
             domain_read_only: false,
             reflect_open: 0,
+            hint: None,
         }
     }
 

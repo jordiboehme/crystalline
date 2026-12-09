@@ -180,6 +180,21 @@ async fn build_fixture(
     auth: bool,
     origin: bool,
 ) -> Fixture {
+    build_fixture_deciding(manifest, pinned, review, provider, auth, origin, false).await
+}
+
+/// [`build_fixture`], with the team domain decided "serve everything" in the
+/// config before the engine is built when `decided` is set, so its skills
+/// are served (an undecided domain serves none to anyone).
+async fn build_fixture_deciding(
+    manifest: &str,
+    pinned: bool,
+    review: bool,
+    provider: Option<Arc<dyn crystalline_index::EmbeddingProvider>>,
+    auth: bool,
+    origin: bool,
+    decided: bool,
+) -> Fixture {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let dir = root.join("team");
@@ -194,6 +209,9 @@ async fn build_fixture(
     let mut entry = DomainEntry::file(dir);
     if review {
         entry.review = Some(ReviewMode::Overlay);
+    }
+    if decided {
+        entry.provision = Some(crystalline_core::config::Provision::all());
     }
     if origin {
         // A team domain: enabling review mode needs one, because review with
@@ -802,7 +820,7 @@ async fn screened_origin_fixture() -> Fixture {
             name,
             None,
             crystalline_service::rest::Role::Editor,
-            "pw12345678",
+            "pw1234567890",
         )
         .await
         .unwrap();
@@ -2844,7 +2862,7 @@ async fn screened_fixture() -> Fixture {
             name,
             None,
             crystalline_service::rest::Role::Editor,
-            "pw12345678",
+            "pw1234567890",
         )
         .await
         .unwrap();
@@ -3984,7 +4002,7 @@ async fn an_authenticated_search_finds_the_callers_draft_and_nobody_elses() {
     f.engine.sync(None).await.unwrap();
 
     for who in ["alice", "bob"] {
-        auth.add_user(who, who, None, Role::Editor, "pw12345678")
+        auth.add_user(who, who, None, Role::Editor, "pw1234567890")
             .await
             .unwrap();
     }
@@ -8092,6 +8110,12 @@ fn another_actors_view_is_reached_only_by_the_owner_gated_surfaces() {
         // to pin that a room's save into a domain a connected server hides
         // is refused. It answers no reader.
         ("engine.rs", "a_room_save_into_a_hidden_domain_is_refused"),
+        // The same kind of unit test, standing in for a room's draft save
+        // to pin that a MANIFEST never becomes a skill. It answers no reader.
+        (
+            "engine.rs",
+            "a_room_draft_save_never_makes_the_manifest_a_skill",
+        ),
         // A share resolved through `ShareActor`.
         ("engine.rs", "stage_overlay_share"),
         // A write made INSIDE somebody else's draft: the one write-side
@@ -9371,7 +9395,7 @@ async fn the_remote_origin_changes_run_as_the_calling_account() {
         .unwrap();
     });
     for who in ["alice", "bob"] {
-        auth.add_user(who, who, None, Role::Editor, "pw12345678")
+        auth.add_user(who, who, None, Role::Editor, "pw1234567890")
             .await
             .unwrap();
     }
@@ -9441,7 +9465,7 @@ async fn the_remote_origin_status_hides_a_domain_the_account_cannot_see() {
         .unwrap();
     });
     for who in ["alice", "bob"] {
-        auth.add_user(who, who, None, Role::Editor, "pw12345678")
+        auth.add_user(who, who, None, Role::Editor, "pw1234567890")
             .await
             .unwrap();
     }
@@ -10028,7 +10052,7 @@ async fn a_review_read_of_an_engram_whose_file_is_missing_answers_the_body() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_review_read_of_a_missing_file_answers_the_body_over_rest_and_mcp() {
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("alice", "alice", None, Role::Editor, "pw12345678")
+    auth.add_user("alice", "alice", None, Role::Editor, "pw1234567890")
         .await
         .unwrap();
     std::fs::remove_file(f.domain_root("team").join("plan.md")).unwrap();
@@ -10049,7 +10073,7 @@ async fn a_review_read_of_a_missing_file_answers_the_body_over_rest_and_mcp() {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let login = client
         .post(format!("http://{addr}/api/v1/auth/login"))
-        .json(&serde_json::json!({ "name": "alice", "password": "pw12345678" }))
+        .json(&serde_json::json!({ "name": "alice", "password": "pw1234567890" }))
         .send()
         .await
         .unwrap();
@@ -10347,7 +10371,7 @@ async fn sign_in(addr: std::net::SocketAddr, name: &str) -> (String, String) {
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let answer = client
         .post(format!("http://{addr}/api/v1/auth/login"))
-        .json(&serde_json::json!({ "name": name, "password": "pw12345678" }))
+        .json(&serde_json::json!({ "name": name, "password": "pw1234567890" }))
         .send()
         .await
         .unwrap();
@@ -10376,7 +10400,7 @@ async fn a_removed_accounts_drafts_stay_and_only_an_admin_ends_them() {
         ("ada", Role::Editor),
         ("bob", Role::Editor),
     ] {
-        auth.add_user(who, who, None, role, "pw12345678")
+        auth.add_user(who, who, None, role, "pw1234567890")
             .await
             .unwrap();
     }
@@ -10425,7 +10449,7 @@ async fn a_removed_accounts_drafts_stay_and_only_an_admin_ends_them() {
     );
 
     // Refused, and no account stands.
-    let new = serde_json::json!({ "name": "ada", "password": "pw12345678", "role": "editor" });
+    let new = serde_json::json!({ "name": "ada", "password": "pw1234567890", "role": "editor" });
     let (status, answer) = users_call(
         addr,
         &root,
@@ -10442,7 +10466,7 @@ async fn a_removed_accounts_drafts_stay_and_only_an_admin_ends_them() {
     assert_eq!(f.engine.account_drafts("ada").await.unwrap().len(), 1);
 
     // Another name is made as before.
-    let other = serde_json::json!({ "name": "cleo", "password": "pw12345678", "role": "editor" });
+    let other = serde_json::json!({ "name": "cleo", "password": "pw1234567890", "role": "editor" });
     let (status, answer) = users_call(
         addr,
         &root,
@@ -10524,7 +10548,7 @@ async fn new_account(
         admin,
         reqwest::Method::POST,
         "/api/v1/users",
-        Some(serde_json::json!({ "name": name, "password": "pw12345678", "role": "editor" })),
+        Some(serde_json::json!({ "name": name, "password": "pw1234567890", "role": "editor" })),
     )
     .await;
     (status, answer)
@@ -10549,7 +10573,7 @@ async fn remove_account(addr: std::net::SocketAddr, admin: &(String, String), na
 async fn a_kept_text_of_a_removed_account_never_reaches_a_new_one() {
     let (f, addr, auth) = served_review_instance().await;
     for (who, role) in [("root", Role::Admin), ("ada", Role::Editor)] {
-        auth.add_user(who, who, None, role, "pw12345678")
+        auth.add_user(who, who, None, role, "pw1234567890")
             .await
             .unwrap();
     }
@@ -10660,7 +10684,7 @@ async fn a_kept_text_of_a_removed_account_never_reaches_a_new_one() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_machine_owners_drafts_are_not_a_removed_accounts() {
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("root", "root", None, Role::Admin, "pw12345678")
+    auth.add_user("root", "root", None, Role::Admin, "pw1234567890")
         .await
         .unwrap();
     f.draft("team", "owner", "plan.md", ALICE_DRAFT).await;
@@ -10690,7 +10714,7 @@ async fn the_machine_owners_drafts_are_not_a_removed_accounts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_engine_refuses_to_discard_a_live_accounts_drafts() {
     let (f, _addr, auth) = served_review_instance().await;
-    auth.add_user("ada", "ada", None, Role::Editor, "pw12345678")
+    auth.add_user("ada", "ada", None, Role::Editor, "pw1234567890")
         .await
         .unwrap();
     f.draft("team", "ada", "plan.md", ALICE_DRAFT).await;
@@ -10708,7 +10732,7 @@ async fn the_engine_refuses_to_discard_a_live_accounts_drafts() {
 async fn an_unreadable_folder_refuses_only_the_names_it_can_hold() {
     use std::os::unix::fs::PermissionsExt as _;
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("root", "root", None, Role::Admin, "pw12345678")
+    auth.add_user("root", "root", None, Role::Admin, "pw1234567890")
         .await
         .unwrap();
     f.file("team", "bob", "assets/deck.png", DECK_PNG).await;
@@ -10742,7 +10766,7 @@ async fn an_unreadable_folder_refuses_only_the_names_it_can_hold() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_count_sees_the_journal_and_a_domain_that_stopped_reviewing() {
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("root", "root", None, Role::Admin, "pw12345678")
+    auth.add_user("root", "root", None, Role::Admin, "pw1234567890")
         .await
         .unwrap();
     let root = sign_in(addr, "root").await;
@@ -10797,7 +10821,7 @@ async fn the_count_sees_the_journal_and_a_domain_that_stopped_reviewing() {
 async fn a_discard_that_fails_half_way_says_what_went() {
     use std::os::unix::fs::PermissionsExt as _;
     let (f, addr, auth) = served_review_instance().await;
-    auth.add_user("root", "root", None, Role::Admin, "pw12345678")
+    auth.add_user("root", "root", None, Role::Admin, "pw1234567890")
         .await
         .unwrap();
     f.draft("team", "ada", "plan.md", ALICE_DRAFT).await;
@@ -10868,4 +10892,400 @@ async fn a_draft_left_open_keeps_its_files() {
         "{report}"
     );
     assert!(!f.engine.account_drafts("ada").await.unwrap().is_empty());
+}
+
+/// A skill engram `name`, as the file for `agent-skills/<name>.md`.
+fn skill_text(name: &str) -> String {
+    format!(
+        "---\ntype: skill\ntitle: Skill {name}\npermalink: agent-skills/{name}\nname: {name}\ndescription: Does the {name} job.\nversion: 1.0.0\ntags:\n  - team\nstatus: stable\nrecorded_at: 2026-01-03\n---\n\n# Skill {name}\n\nRun it.\n"
+    )
+}
+
+/// The attachment paths `V108` names for one actor of `team`, sorted. An
+/// attachment finding carries its path as the title.
+async fn v108_for(f: &Fixture, scope: &Scope) -> Vec<String> {
+    let v = f
+        .engine
+        .evolve_detect(
+            &crystalline_service::params::EvolveParams {
+                domains: vec!["team".to_string()],
+                rules: vec!["V108".to_string()],
+                limit: Some(50),
+                today: Some("2027-01-01".to_string()),
+                ..Default::default()
+            },
+            scope,
+        )
+        .await
+        .unwrap();
+    let mut out: Vec<String> = v["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["title"].as_str().unwrap().to_string())
+        .collect();
+    out.sort();
+    out
+}
+
+/// A skill engram only the author drafted owns its folder for that author,
+/// so her uploaded files are not orphans in her own sweep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_skill_owns_its_folder_in_the_authors_sweep() {
+    let f = review_fixture().await;
+    f.draft("team", "alice", "agent-skills/n.md", &skill_text("n"))
+        .await;
+    f.file("team", "alice", "assets/skills/n/run.sh", b"echo hi")
+        .await;
+    f.file("team", "alice", "assets/skills/ghost/a.sh", b"echo")
+        .await;
+    assert_eq!(
+        v108_for(&f, &scope_of("alice")).await,
+        vec!["assets/skills/ghost/a.sh".to_string()],
+        "n is owned by her draft, ghost has no owner"
+    );
+}
+
+/// An author whose draft renames a base skill must not be told to delete the
+/// files the team's skill still owns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_that_renames_a_base_skill_keeps_the_base_folder_owned() {
+    let f = review_fixture().await;
+    let dir = f.domain_root("team");
+    std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+    std::fs::create_dir_all(dir.join("assets/skills/n")).unwrap();
+    std::fs::write(dir.join("agent-skills/n.md"), skill_text("n")).unwrap();
+    std::fs::write(dir.join("assets/skills/n/helper.sh"), b"echo").unwrap();
+    f.engine.sync(None).await.unwrap();
+    assert!(v108_for(&f, &scope_of("alice")).await.is_empty());
+
+    // What a room save leaves: the draft names another skill, no file moves.
+    f.draft(
+        "team",
+        "alice",
+        "agent-skills/n.md",
+        &skill_text("n").replace("name: n\n", "name: m\n"),
+    )
+    .await;
+    assert!(
+        v108_for(&f, &scope_of("alice")).await.is_empty(),
+        "the base skill n still owns its folder"
+    );
+}
+
+/// A base skill `n` on disk with two files, synced.
+async fn base_skill_with_files(f: &Fixture) -> PathBuf {
+    let dir = f.domain_root("team");
+    std::fs::create_dir_all(dir.join("agent-skills")).unwrap();
+    std::fs::create_dir_all(dir.join("assets/skills/n")).unwrap();
+    std::fs::write(dir.join("agent-skills/n.md"), skill_text("n")).unwrap();
+    std::fs::write(dir.join("assets/skills/n/run.sh"), b"echo run").unwrap();
+    std::fs::write(dir.join("assets/skills/n/notes.txt"), b"notes").unwrap();
+    f.engine.sync(None).await.unwrap();
+    dir
+}
+
+/// The attachment paths `scope` sees in `team`, sorted.
+async fn attachments_seen(f: &Fixture, scope: &Scope) -> Vec<String> {
+    let mut paths: Vec<String> = f
+        .engine
+        .attachment_list_as("team", scope)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.path)
+        .collect();
+    paths.sort();
+    paths
+}
+
+const BASE_SKILL_FILES: [&str; 2] = ["assets/skills/n/notes.txt", "assets/skills/n/run.sh"];
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_rename_moves_the_folder_for_the_author_only() {
+    let f = review_fixture().await;
+    let dir = base_skill_with_files(&f).await;
+    let receipt = f
+        .engine
+        .edit_engram_as(
+            &EditParams {
+                identifier: "agent-skills/n".to_string(),
+                domain: "team".to_string(),
+                operation: "set_frontmatter".to_string(),
+                key: Some("name".to_string()),
+                value: Some("m".to_string()),
+                ..EditParams::default()
+            },
+            None,
+            &alice(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["draft"], true, "{receipt}");
+    assert_eq!(
+        receipt["skill_files_moved"].as_array().unwrap().len(),
+        2,
+        "{receipt}"
+    );
+    assert_eq!(
+        attachments_seen(&f, &alice()).await,
+        ["assets/skills/m/notes.txt", "assets/skills/m/run.sh"]
+    );
+    assert_eq!(
+        attachments_seen(&f, &scope_of("bob")).await,
+        BASE_SKILL_FILES
+    );
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+    assert!(!dir.join("assets/skills/m").exists());
+    assert!(
+        std::fs::read_to_string(dir.join("agent-skills/n.md"))
+            .unwrap()
+            .contains("\nname: n\n")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_move_within_the_domain_leaves_the_folder() {
+    let f = review_fixture().await;
+    let dir = base_skill_with_files(&f).await;
+    let receipt = f
+        .engine
+        .move_engram(
+            &crystalline_service::params::MoveParams {
+                identifier: "agent-skills/n".to_string(),
+                domain: "team".to_string(),
+                destination: "ops/n.md".to_string(),
+                destination_domain: None,
+                permalink: None,
+                update_links: None,
+            },
+            &alice(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["draft"], true, "{receipt}");
+    assert_eq!(attachments_seen(&f, &alice()).await, BASE_SKILL_FILES);
+    assert!(dir.join("agent-skills/n.md").exists());
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_delete_of_a_skill_tombstones_its_files_for_the_author_only() {
+    let f = review_fixture().await;
+    let dir = base_skill_with_files(&f).await;
+    let receipt = f
+        .engine
+        .delete_engram_as(
+            &DeleteParams {
+                identifier: "agent-skills/n".to_string(),
+                domain: "team".to_string(),
+                expected_checksum: None,
+            },
+            None,
+            &alice(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(receipt["draft"], true, "{receipt}");
+    assert_eq!(
+        receipt["skill_files_deleted"].as_array().unwrap().len(),
+        2,
+        "{receipt}"
+    );
+    assert!(attachments_seen(&f, &alice()).await.is_empty());
+    assert_eq!(
+        attachments_seen(&f, &scope_of("bob")).await,
+        BASE_SKILL_FILES
+    );
+    assert!(dir.join("assets/skills/n/run.sh").exists());
+    assert!(dir.join("assets/skills/n/notes.txt").exists());
+}
+
+// --- skill engrams in review mode -------------------------------------------
+
+/// A finished skill engram named `name` whose body says `body`.
+fn team_skill(name: &str, body: &str) -> String {
+    format!(
+        "---\ntype: skill\ntitle: {name}\npermalink: agent-skills/{name}\ntags:\n  - team\nstatus: stable\nrecorded_at: 2026-12-01\nname: {name}\ndescription: The {name} skill.\nversion: 1.0.0\n---\n\n# {name}\n\n{body}\n"
+    )
+}
+
+/// A `write_engram` of the skill engram `name` into `agent-skills/`.
+fn team_skill_write(name: &str, body: &str) -> WriteParams {
+    WriteParams {
+        path: None,
+        base64: None,
+        domain: "team".to_string(),
+        title: name.to_string(),
+        content: Some(body.to_string()),
+        folder: Some("agent-skills".to_string()),
+        engram_type: Some("skill".to_string()),
+        tags: vec!["team".to_string()],
+        status: Some("stable".to_string()),
+        metadata: Some(serde_json::json!({
+            "name": name,
+            "description": format!("The {name} skill."),
+            "version": "1.0.0"
+        })),
+        overwrite: false,
+        share_link: None,
+        model: None,
+        expected_checksum: None,
+    }
+}
+
+/// The served `SKILL.md` of the team skill `name` for `scope`, or `None`.
+async fn served_skill_md(f: &Fixture, scope: &Scope, name: &str) -> Option<String> {
+    let skill = f
+        .engine
+        .served_skill(scope, "domain/team", name)
+        .await
+        .unwrap()?;
+    Some(String::from_utf8(skill.files[0].bytes.clone()).unwrap())
+}
+
+/// Folding a draft skill engram off review mode moves the skill list of a
+/// subscriber who could not see the draft, and the fold tells it.
+#[tokio::test]
+async fn a_review_fold_of_a_skill_engram_is_announced() {
+    let f = build_fixture_deciding(MANIFEST, true, true, None, false, false, true).await;
+    let sink = Arc::new(crate::support::Recording::default());
+    let _g = f
+        .engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    f.engine
+        .write_engram_as(
+            &team_skill_write("fold-checks", "Check it."),
+            None,
+            &account("alice"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sink.resources(), 0, "her draft is not in the owner's list");
+
+    f.engine
+        .set_review_mode(
+            "team",
+            None,
+            folds(&[("alice", FoldChoice::Fold)]),
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sink.resources(), 1, "the fold put it in the owner's list");
+    assert!(
+        served_skill_md(&f, &Scope::Unrestricted, "fold-checks")
+            .await
+            .is_some()
+    );
+}
+
+/// A draft skill engram, with a draft file, is served to its author and to
+/// nobody else; a draft edit of a skill the team holds is served to its
+/// author, while every other reader keeps the team's text.
+#[tokio::test]
+async fn a_draft_skill_is_served_to_its_author_only() {
+    let f = build_fixture_deciding(MANIFEST, true, true, None, false, false, true).await;
+    // The author is an admin, who keeps the config.yaml decision; the other
+    // reader is a plain account, who goes by his own decision and holds the
+    // machine's, so what he is not served is the draft.
+    let author = Scope::User {
+        account: "alice".to_string(),
+        admin: true,
+    };
+    let other = account("bob");
+    crate::support::accounts_deciding(
+        &f.engine,
+        &f.root.join("web-auth.db"),
+        &["bob"],
+        &[("team", crystalline_core::config::Provision::all())],
+    )
+    .await;
+    assert!(
+        f.engine.hidden_for(&other).await.unwrap().is_empty(),
+        "bob reads the team domain, so what he is not served is the draft"
+    );
+
+    f.engine
+        .write_engram_as(
+            &team_skill_write("draft-checks", "Check the draft."),
+            None,
+            &author,
+        )
+        .await
+        .unwrap();
+    f.engine
+        .attachment_write_as(
+            "team",
+            "assets/skills/draft-checks/run.sh",
+            b"echo draft\n".to_vec(),
+            &author,
+        )
+        .await
+        .unwrap();
+    let theirs = f
+        .engine
+        .served_skill(&author, "domain/team", "draft-checks")
+        .await
+        .unwrap()
+        .expect("the author is served her draft skill");
+    assert_eq!(
+        theirs
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["SKILL.md", "run.sh"]
+    );
+    assert!(
+        String::from_utf8_lossy(&theirs.files[0].bytes).contains("Check the draft."),
+        "with her draft text"
+    );
+    assert!(
+        f.engine
+            .served_skills(&author)
+            .await
+            .unwrap()
+            .iter()
+            .any(|skill| skill.name == "draft-checks")
+    );
+    assert!(served_skill_md(&f, &other, "draft-checks").await.is_none());
+    assert!(
+        !f.engine
+            .served_skills(&other)
+            .await
+            .unwrap()
+            .iter()
+            .any(|skill| skill.name == "draft-checks"),
+        "nor listed for anybody else"
+    );
+
+    let dir = f.domain_root("team").join("agent-skills");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("merged-checks.md"),
+        team_skill("merged-checks", "The team's text."),
+    )
+    .unwrap();
+    f.engine.sync(None).await.unwrap();
+    f.engine
+        .edit_engram_as(
+            &EditParams {
+                identifier: "agent-skills/merged-checks".to_string(),
+                domain: "team".to_string(),
+                operation: "find_replace".to_string(),
+                find_text: Some("The team's text.".to_string()),
+                content: Some("Her draft text.".to_string()),
+                ..EditParams::default()
+            },
+            None,
+            &author,
+        )
+        .await
+        .unwrap();
+    let hers = served_skill_md(&f, &author, "merged-checks").await.unwrap();
+    assert!(hers.contains("Her draft text."), "{hers}");
+    let his = served_skill_md(&f, &other, "merged-checks").await.unwrap();
+    assert!(his.contains("The team's text."), "{his}");
 }

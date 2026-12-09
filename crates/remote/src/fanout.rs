@@ -647,6 +647,24 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
         groups.push(group);
     }
     groups.extend(stale);
+    // A thread on the whole page comes before the other threads of its
+    // page in the same part; no other group moves (the engine's own rule,
+    // `reflect::rank` in crystalline-engine, through the same helper).
+    let same_page = |a: &Group, b: &Group| {
+        a.part == b.part
+            && a.path == b.path
+            && text(&a.rows[0], "domain") == text(&b.rows[0], "domain")
+    };
+    let groups = crystalline_core::threads::page_threads_first(
+        groups,
+        |g: &Group| {
+            g.key
+                .as_ref()
+                .is_some_and(|(_, _, section)| section == crystalline_core::threads::PAGE_ANCHOR)
+        },
+        |g| is(g, "what", "thread"),
+        same_page,
+    );
     let start = (page - 1).saturating_mul(limit);
     let queue: Vec<Value> = groups
         .into_iter()
@@ -710,6 +728,104 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    /// A thread on the whole page in a merged queue: the page's older
+    /// feedback and update groups keep their places, as the engine ranks
+    /// them, since the page has no other thread.
+    #[test]
+    fn a_merged_page_thread_keeps_age_order_on_a_page_without_other_threads() {
+        let row = |kind: &str, what: &str, path: &str, section: &str, age: i64| json!({ "kind": kind, "what": what, "domain": "notes", "path": path, "section": section, "heading": "", "age_secs": age });
+        let local = Part {
+            source: None,
+            answer: json!({ "total": 5, "queue": [
+                row("feedback", "changed", "w.md", "s0", 400),
+                row("update", "link_broken", "w.md", "s1", 300),
+                row("review", "thread", "a.md", "s2", 200),
+                row("review", "thread", "w.md", "_page", 100),
+                row("review", "thread", "w.md", "_page", 50),
+            ] }),
+        };
+        let merged = merge_reflect(vec![local], 1, 10, &[]);
+        let order: Vec<(&str, &str)> = merged["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["path"].as_str().unwrap(), r["section"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("w.md", "s0"),
+                ("w.md", "s1"),
+                ("a.md", "s2"),
+                ("w.md", "_page"),
+                ("w.md", "_page")
+            ]
+        );
+    }
+
+    /// Path and section of each merged row, in queue order.
+    fn merged_places(merged: &Value) -> Vec<(String, String)> {
+        merged["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                (
+                    r["path"].as_str().unwrap().to_string(),
+                    r["section"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    /// One local part with the given `(kind, what, section, age)` rows on
+    /// `w.md`.
+    fn page_part(rows: &[(&str, &str, &str, i64)]) -> Part {
+        let queue: Vec<Value> = rows
+            .iter()
+            .map(|(kind, what, section, age)| json!({ "kind": kind, "what": what, "domain": "notes", "path": "w.md", "section": section, "heading": "", "age_secs": age }))
+            .collect();
+        Part {
+            source: None,
+            answer: json!({ "total": queue.len(), "queue": queue }),
+        }
+    }
+
+    /// A section thread older than the page's feedback, and a newer thread
+    /// on the whole page: the page thread moves up before the section
+    /// thread, and the feedback stays where its age put it.
+    #[test]
+    fn a_merged_page_thread_comes_before_an_older_section_thread() {
+        let part = page_part(&[
+            ("review", "thread", "s1", 300),
+            ("feedback", "changed", "s0", 200),
+            ("review", "thread", "_page", 100),
+        ]);
+        let merged = merge_reflect(vec![part], 1, 10, &[]);
+        let want: Vec<(String, String)> = [("w.md", "_page"), ("w.md", "s1"), ("w.md", "s0")]
+            .iter()
+            .map(|(p, s)| (p.to_string(), s.to_string()))
+            .collect();
+        assert_eq!(merged_places(&merged), want);
+    }
+
+    /// A thread on the whole page older than every other group of its page
+    /// stays first in a merged queue.
+    #[test]
+    fn a_merged_oldest_page_thread_stays_first() {
+        let part = page_part(&[
+            ("review", "thread", "_page", 400),
+            ("review", "thread", "s1", 300),
+            ("feedback", "changed", "s0", 200),
+        ]);
+        let merged = merge_reflect(vec![part], 1, 10, &[]);
+        let want: Vec<(String, String)> = [("w.md", "_page"), ("w.md", "s1"), ("w.md", "s0")]
+            .iter()
+            .map(|(p, s)| (p.to_string(), s.to_string()))
+            .collect();
+        assert_eq!(merged_places(&merged), want);
+    }
 
     /// Within one part a stale group comes before another group of the
     /// same age on the same page, as the engine ranks it

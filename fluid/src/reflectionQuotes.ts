@@ -352,6 +352,9 @@ export function selectionAnchor(
   if (first === null || first !== last) {
     return null;
   }
+  // Known limit: an id-less heading literally named `_page` gives the key
+  // `_page`, which the engine reads as the whole page and so refuses a
+  // quote in it. It goes away once the heading gets its id on the next write.
   const key = first.getAttribute(SECTION_ATTR) ?? "";
   const section = sections.find((s) => (s.id ?? s.heading) === key);
   if (section === undefined) {

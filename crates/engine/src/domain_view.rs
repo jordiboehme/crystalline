@@ -2151,6 +2151,27 @@ impl<'a> DomainView<'a> {
         out
     }
 
+    /// The skill names of the domain's OWN skill engrams at the paths one
+    /// actor's view has replaced or removed: the owners of skill folders the
+    /// caller's drafts would otherwise hide from the sweep. Read from the base
+    /// text, like [`DomainView::shadowed_asset_refs`].
+    pub(crate) async fn shadowed_skill_names(
+        &self,
+        domain_id: DomainId,
+        entries: &[StoredEngram],
+    ) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for entry in entries {
+            let Some(engram) = self.base_engram_at(domain_id, &entry.path).await else {
+                continue;
+            };
+            out.extend(skill_name_of(&engram.frontmatter));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Every reference leaving one engram, judged as this view judges it.
     ///
     /// Two questions in one call and they are both the view's. WHOSE row the
@@ -2554,6 +2575,56 @@ impl<'a> DomainView<'a> {
             return Ok((bytes, row));
         }
         self.engine.attachment_read(&self.domain, path).await
+    }
+
+    /// Whether [`DomainView::attachment_bytes`] would get at one attachment,
+    /// without reading its bytes: this actor's own file opened (not read)
+    /// where they hold one, a miss where they hold a deletion, and the
+    /// folder's probe otherwise ([`Engine::asset_probe_in`]). Answers the
+    /// size of the file the read would return. The skill list's fingerprint
+    /// asks it, so a skill file serving cannot read counts the same way
+    /// there.
+    ///
+    /// `resolved` carries the domain's source from one probe to the next
+    /// ([`Engine::asset_probe_in`]): start with [`None`] and pass the same
+    /// one for every file of a skill.
+    pub(crate) async fn attachment_probe(
+        &self,
+        path: &str,
+        resolved: &mut Option<(crystalline_index::DomainId, crate::engine::ContentSource)>,
+    ) -> Result<u64> {
+        match self.own_held(path)? {
+            None | Some(crate::overlay_files::Held::Nothing) => {
+                self.engine
+                    .asset_probe_in(
+                        crate::engine::AssetHome::Engram,
+                        &self.domain,
+                        path,
+                        resolved,
+                    )
+                    .await
+            }
+            Some(crate::overlay_files::Held::Tombstone) => Err(EngineError::NotFound(
+                crate::engine::missing_attachment(&self.domain, path),
+            )),
+            Some(crate::overlay_files::Held::Bytes) => {
+                let state_dir = self.files_state_dir()?;
+                let actor = self.actor.as_deref().unwrap_or_default();
+                let abs = crate::overlay_files::file(&state_dir, &self.domain, actor, path)
+                    .map_err(|e| self.files_io(path, e))?;
+                // A file gone since `own_held` is the miss serving's read
+                // gives (`overlay_files::read`), not an I/O error.
+                let io = |e: std::io::Error| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        EngineError::NotFound(crate::engine::missing_attachment(&self.domain, path))
+                    } else {
+                        self.files_io(path, e)
+                    }
+                };
+                let file = std::fs::File::open(&abs).map_err(io)?;
+                Ok(file.metadata().map_err(io)?.len())
+            }
+        }
     }
 
     /// What this actor holds at `path` in the files overlay, or [`None`] on the
@@ -3270,6 +3341,20 @@ fn own_entry_named(
         .contains(&wanted);
         answers.then_some((entry, record))
     })
+}
+
+/// The skill name of a `type: skill` engram whose `name` is a non-empty
+/// string, the folder it owns in the sweep.
+pub(crate) fn skill_name_of(fm: &crystalline_core::Frontmatter) -> Option<String> {
+    if fm.engram_type.trim() != crystalline_core::skill_engram::SKILL_TYPE {
+        return None;
+    }
+    fm.extra
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
 }
 
 #[cfg(test)]

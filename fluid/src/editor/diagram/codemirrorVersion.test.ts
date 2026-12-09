@@ -12,7 +12,7 @@ import { afterEach, describe, expect, test } from "vitest";
 
 import { ScrollRequest } from "./widget";
 
-const PINNED = "6.43.15";
+const PINNED = "6.44.2";
 
 const RECHECK = [
   `@codemirror/view is no longer ${PINNED}: re-check in its dist/index.js`,

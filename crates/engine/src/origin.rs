@@ -379,7 +379,9 @@ pub(crate) fn takes_part_in_local_change(path: &str) -> bool {
 /// The `{ permalink, title }` of an engram file, parsed from whichever side
 /// holds it, or `Null` when the path is not an engram or does not parse.
 fn engram_of(path: &str, bytes: Option<&[u8]>) -> Value {
-    if !path.ends_with(".md") {
+    // Nothing under `assets/` is an engram, markdown included (a skill's
+    // markdown file).
+    if !path.ends_with(".md") || crystalline_core::is_under_assets(path) {
         return Value::Null;
     }
     let Some(text) = bytes.and_then(|b| std::str::from_utf8(b).ok()) else {
@@ -1098,6 +1100,20 @@ pub(crate) fn resolution_from<'a>(
 mod tests {
     use super::*;
     use crystalline_core::Sharing;
+
+    /// A file under `assets/` is never an engram, even when it is markdown
+    /// that parses (a skill's `references/guide.md`).
+    #[test]
+    fn a_markdown_file_under_assets_is_no_engram_in_a_change_list() {
+        assert_eq!(
+            engram_of("assets/skills/n/a.md", Some(b"---\ntitle: x\n---\n")),
+            Value::Null
+        );
+        assert_eq!(
+            engram_of("notes/a.md", Some(b"---\ntitle: x\n---\n"))["title"],
+            "x"
+        );
+    }
 
     /// An engram written by `actor`, or one with no provenance block at all
     /// when `actor` is `None`.

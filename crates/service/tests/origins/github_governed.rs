@@ -53,7 +53,7 @@ const DOMAINS: [&str; 5] = [SHARED, PUBLIC, PRIVATE, CLOSED_SHARED, CLOSED_PRIVA
 /// A domain with no origin, which GitHub does not govern.
 const PLAIN: &str = "plain";
 
-pub(crate) const PASSWORD: &str = "pw12345678";
+pub(crate) const PASSWORD: &str = "pw1234567890";
 
 /// A GitHub link: the GitHub id, and the role GitHub lists it with (`None`:
 /// linked, but not listed).

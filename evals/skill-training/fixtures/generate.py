@@ -37,6 +37,7 @@ rebuild only those and leave the rest untouched):
     bash fixtures/generate.sh derelict
     bash fixtures/generate.sh lantern
     bash fixtures/generate.sh beacon
+    bash fixtures/generate.sh kestrel
 """
 from __future__ import annotations
 
@@ -150,6 +151,222 @@ BEACON_ENGRAMS = [
         engram_type="runbook",
     ),
 ]
+
+
+# Private knowledge for the search-first benchmark: a team's own vendor
+# evaluations with their verdicts, dated decisions with owners and one
+# person's purchases and preferences. Every vendor and product here is
+# invented, so neither a model nor the web can know the verdicts; the
+# items score an answer as fixture-backed only when it carries one of
+# these names, dates or amounts. Three small unrelated domains sit beside
+# the two that matter, so the server's routing text lists five domains,
+# the number seen live.
+KESTREL = {
+    "options": {"recorded_at": "2026-11-30"},
+    "kestrel": {
+        "scope": [
+            "Kestrel Labs engineering: the vendors, tools and services we use or tried",
+            "Architecture decisions and who owns what",
+        ],
+        "when": ["Questions about Kestrel Labs tools, vendors, decisions or owners"],
+        "notes": [],
+        "engrams": [
+            engram(
+                "Transactional email vendor comparison",
+                "In September 2026 we compared three vendors for receipts and password reset mails. Ines Kowalczyk ran a two-week trial of each.\n\n"
+                "- [fact] Quillpost is the cheapest at 0.40 EUR per 1000 mails but has no EU data residency #email\n"
+                "- [fact] Sendloft delivered bounce webhooks up to 40 minutes late during the trial #email\n"
+                "- [fact] Ravenmail runs an EU region in Frankfurt, delivers webhooks in under 5 seconds and costs 0.65 EUR per 1000 mails #email\n"
+                "- [decision] Verdict on 2026-09-18: Ravenmail. Quillpost failed the data residency requirement and Sendloft the webhook latency requirement #email",
+                tags="vendor,email,evaluation",
+                engram_type="decision",
+            ),
+            engram(
+                "Feature flag service evaluation",
+                "Jonas Brandt evaluated two hosted feature flag services against our own flagpole library in June 2026.\n\n"
+                "- [fact] The Togglery SDK added 180 ms of cold start to our Lambda functions #flags\n"
+                "- [fact] Flagwell prices per monthly active user, which came to 2,400 USD per month at our volume #flags\n"
+                "- [decision] Verdict on 2026-06-11: keep the in-house flagpole library and look again in 2027 #flags",
+                tags="vendor,flags,evaluation",
+                engram_type="decision",
+            ),
+            engram(
+                "Bugsnare error tracking trial",
+                "We trialled Bugsnare as a replacement for our self-hosted Faultline in November 2025.\n\n"
+                "- [fact] Bugsnare's client-side sampling silently dropped about 30% of events under load #errors\n"
+                "- [decision] Verdict on 2025-11-20: stay on self-hosted Faultline #errors",
+                tags="vendor,errors,evaluation",
+                engram_type="decision",
+            ),
+            engram(
+                "Ledger storage decision",
+                "Postgres or DynamoDB for the ledger service.\n\n"
+                "- [decision] On 2026-04-02 we decided the ledger moves to Postgres on the existing Tallis cluster, not DynamoDB #ledger\n"
+                "- [fact] Month-end batch postings reach 4,000 rows in one transaction, more than a DynamoDB transaction holds #ledger\n"
+                "- [fact] Priya Ndiaye owns the decision and the ledger schema #ledger",
+                tags="decision,ledger,database",
+                engram_type="decision",
+            ),
+            engram(
+                "CDN evaluation",
+                "We compared two CDNs for the customer app in August 2026.\n\n"
+                "- [fact] Edgeharbor has no point of presence in Sao Paulo, where 22% of our customers are #cdn\n"
+                "- [fact] Lumencast has Sao Paulo and Santiago points of presence #cdn\n"
+                "- [decision] Verdict on 2026-08-05: Lumencast #cdn",
+                tags="vendor,cdn,evaluation",
+                engram_type="decision",
+            ),
+            engram(
+                "Product analytics after Metricove",
+                "Why we left Metricove.\n\n"
+                "- [fact] Metricove moved to per-event pricing in January 2026 and our bill went to 9,000 EUR per month #analytics\n"
+                "- [decision] On 2026-02-09 we replaced Metricove with a self-hosted Tallyhaus #analytics",
+                tags="vendor,analytics,decision",
+                engram_type="decision",
+            ),
+            engram(
+                "CI runner evaluation",
+                "Hosted CI runners compared in October 2026, because builds got slow.\n\n"
+                "- [fact] Buildpine queue times reached 11 minutes at peak hours #ci\n"
+                "- [fact] Corvid CI runners started within 20 seconds in the same weeks #ci\n"
+                "- [decision] Verdict on 2026-10-14: move to Corvid CI #ci",
+                tags="vendor,ci,evaluation",
+                engram_type="decision",
+            ),
+            engram(
+                "Billing export owner",
+                "Who to ask about the monthly billing export.\n\n"
+                "- [fact] Tomasz Wierzbicki wrote the billing export in 2025 and owns it #billing\n"
+                "- [gotcha] The export writes EUR amounts in cents but JPY amounts in whole yen #billing",
+                tags="billing,owner",
+            ),
+            engram(
+                "Vector search spike",
+                "A two-week spike on vector search for semantic search, July 2026.\n\n"
+                "- [fact] Kelpie had no metadata filtering, which our tenant isolation needs #search\n"
+                "- [fact] Hollowpoint has a minimum contract of 1,500 USD per month #search\n"
+                "- [decision] Verdict on 2026-07-22: pgvector on the existing Tallis cluster, neither vendor #search",
+                tags="vendor,search,evaluation",
+                engram_type="decision",
+            ),
+            engram(
+                "Secrets manager evaluation",
+                "Secrets managers evaluated for the 30-person engineering team in May 2026.\n\n"
+                "- [fact] Vaultline needs its own three-node cluster to run highly available #secrets\n"
+                "- [fact] Keystrand is hosted and supports our SSO groups #secrets\n"
+                "- [decision] Verdict on 2026-05-14: Keystrand #secrets",
+                tags="vendor,secrets,evaluation",
+                engram_type="decision",
+            ),
+            engram(
+                "Code review convention",
+                "How we mark review comments.\n\n"
+                "- [convention] A blocking comment starts with must:, a non-blocking one with nit: #review\n"
+                "- [convention] The author resolves a nit: comment, the reviewer resolves a must: comment #review",
+                tags="convention,review",
+            ),
+        ],
+    },
+    "personal": {
+        "scope": ["My own preferences, gear and purchases"],
+        "when": ["Questions about what I use, like or bought"],
+        "notes": [],
+        "engrams": [
+            engram(
+                "Running shoes",
+                "What works for my long runs.\n\n"
+                "- [preference] I run in the Hokara Drift 3, size 44.5 #running\n"
+                "- [lesson] The Strideline Apex gave me blisters after 15 km, never again #running",
+                tags="preference,running",
+            ),
+            engram(
+                "Laptop preference",
+                "What I want in a work laptop.\n\n"
+                "- [preference] A Framewell 14 with 32 GB of memory and a matte screen #gear\n"
+                "- [lesson] No glossy screen again after the 2025 Lisbon trip #gear",
+                tags="preference,gear",
+            ),
+            engram(
+                "Coffee grinder",
+                "The grinder decision from August 2026.\n\n"
+                "- [decision] I bought the Ostrander Mill 2 for pour-over #coffee\n"
+                "- [lesson] I sent the Brewlark Pro back because it kept 1.2 g of old coffee in the burrs #coffee",
+                tags="preference,coffee",
+            ),
+            engram(
+                "Standing desk",
+                "The desk I kept for the home office.\n\n"
+                "- [decision] I kept the Liftora Duo, it runs at 38 dB #home-office\n"
+                "- [fact] The Raisewell Flex was too loud at 52 dB and went back #home-office",
+                tags="preference,home-office",
+            ),
+        ],
+    },
+    "infra": {
+        "scope": ["Production operations: deploys, rollbacks and on-call"],
+        "when": ["Questions about running production"],
+        "notes": [],
+        "engrams": [
+            engram(
+                "Rollback runbook",
+                "How a deploy comes back out.\n\n"
+                "- [fact] A rollback re-promotes the previous release and takes about 2 minutes #infra\n"
+                "- [fact] The on-call engineer may roll back without asking anyone first #infra",
+                tags="infra,runbook",
+                engram_type="runbook",
+            ),
+            engram(
+                "On-call rota",
+                "How on-call works.\n\n"
+                "- [fact] On-call shifts are one week long and hand over on Monday at 10:00 #infra\n"
+                "- [fact] Every shift has a primary and a secondary #infra",
+                tags="infra,on-call",
+            ),
+        ],
+    },
+    "hiring": {
+        "scope": ["How Kestrel Labs hires: interview loop and offers"],
+        "when": ["Questions about hiring"],
+        "notes": [],
+        "engrams": [
+            engram(
+                "Interview loop",
+                "The steps a candidate goes through.\n\n"
+                "- [fact] The loop is a screening call, a pairing session and a team chat, all within two weeks #hiring\n"
+                "- [fact] Every interviewer writes feedback the same day #hiring",
+                tags="hiring",
+            ),
+            engram(
+                "Offer process",
+                "How an offer is made.\n\n"
+                "- [fact] Offers go out within three working days of the last interview #hiring\n"
+                "- [fact] The hiring manager makes the call, not a committee #hiring",
+                tags="hiring",
+            ),
+        ],
+    },
+    "reading": {
+        "scope": ["Notes on books I read"],
+        "when": ["Questions about books"],
+        "notes": [],
+        "engrams": [
+            engram(
+                "The Mythical Man-Month notes",
+                "What stayed with me.\n\n"
+                "- [insight] Adding people to a late project makes it later #books\n"
+                "- [insight] Plan to throw one version away #books",
+                tags="books",
+            ),
+            engram(
+                "Thinking in Systems notes",
+                "What stayed with me.\n\n"
+                "- [insight] A system's behaviour comes from its structure, not from single events #books\n"
+                "- [insight] Delays in feedback loops cause oscillation #books",
+                tags="books",
+            ),
+        ],
+    },
+}
 
 
 WORKSPACES: dict[str, dict] = {
@@ -1326,6 +1543,8 @@ WORKSPACES: dict[str, dict] = {
             "engrams": BEACON_ENGRAMS,
         },
     },
+    # Search-first benchmark: see KESTREL above.
+    "kestrel": KESTREL,
 }
 
 

@@ -36,11 +36,13 @@ fluid-ui = ["dep:rust-embed"]
 # (`prune_statements_issued`, `detection_walks`), plus `crate::nudge`'s
 # share-walk counter (`SHARE_WALKS`, `share_walks_for`, `count_walk`), which
 # moved out of the engine into its own module but is the same shape of seam.
+# Also crystalline-identity's, so the account-creating tests hash passwords at
+# the cheap test cost rather than the production one (`PASSWORD_PARAMS`).
 # Off by default, so a released binary carries none of it; turned on for this
 # package's own test builds by the self dev-dependency below, which is how an
 # integration test - a separate crate - reaches something `cfg(test)` alone
 # would hide from it.
-testing = ["crystalline-engine/testing"]
+testing = ["crystalline-engine/testing", "crystalline-identity/testing"]
 
 [dependencies]
 crystalline-core = { workspace = true }

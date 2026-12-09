@@ -94,8 +94,8 @@ use walkdir::WalkDir;
 use crystalline_core::reflection::ReflectionFile;
 use crystalline_core::time::{self, Delta, Stamp};
 use crystalline_core::{
-    DomainLayout, MAX_ATTACHMENT_BYTES, PARSE_GENERATION, PathClass, ReflectionMode,
-    attachment_mime, parse_engram, slash_rel, validate_asset_path,
+    AssetSkip, DomainLayout, MAX_ATTACHMENT_BYTES, PARSE_GENERATION, PathClass, ReflectionMode,
+    asset_mime, indexed_asset_path, parse_engram, slash_rel,
 };
 
 use crate::embed::{ChunkParams, chunk_engram};
@@ -359,8 +359,7 @@ impl FileRows {
                     tracing::debug!(path = %c.rel, size, "sync: skipping an attachment over the size cap");
                     return Ok(None);
                 }
-                let name = c.rel.rsplit('/').next().unwrap_or(&c.rel);
-                let Some(mime) = attachment_mime(name) else {
+                let Some(mime) = asset_mime(&c.rel) else {
                     return Ok(None);
                 };
                 Ok(Some(FileRow::Asset(AttachmentRow {
@@ -611,12 +610,10 @@ pub fn reflection_files_on_disk(root: &Path) -> bool {
                 ) => read_page(item.path()).is_ok(),
                 PathClass::Reflection(ReflectionFile::Asset(_)) => {
                     item.metadata().is_ok_and(|meta| {
-                        let fname = item.file_name().to_string_lossy();
                         reflection_asset_candidate(
                             root,
                             &rel,
                             item.path(),
-                            &fname,
                             file_mtime(&meta),
                             meta.len(),
                         )
@@ -647,12 +644,11 @@ fn reflection_asset_candidate(
     root: &Path,
     rel: &str,
     abs: &Path,
-    fname: &str,
     mtime: i64,
     size: u64,
 ) -> Option<FileCandidate> {
     let (folder, inner) = rel.split_once('/').unwrap_or((rel, ""));
-    asset_candidate(&root.join(folder), inner, abs, fname, mtime, size)
+    asset_candidate(&root.join(folder), inner, abs, mtime, size)
 }
 
 /// Whether the domain at `root` has a Reflection in effect.
@@ -1125,7 +1121,6 @@ fn walk_domain(name: &str, root: &Path, stamps: HashMap<String, FileStamp>) -> R
         if !entry.file_type().is_file() {
             continue;
         }
-        let fname = entry.file_name().to_string_lossy();
         let rel = slash_rel(root, entry.path());
         match layout.classify(&rel) {
             // The `assets/` folder is reserved for attachments: nothing under
@@ -1139,7 +1134,7 @@ fn walk_domain(name: &str, root: &Path, stamps: HashMap<String, FileStamp>) -> R
                 let Ok(meta) = entry.metadata() else { continue };
                 let mtime = file_mtime(&meta);
                 if let Some(candidate) =
-                    asset_candidate(root, &rel, entry.path(), &fname, mtime, meta.len())
+                    asset_candidate(root, &rel, entry.path(), mtime, meta.len())
                 {
                     assets.push(candidate);
                 }
@@ -1205,7 +1200,6 @@ fn walk_domain(name: &str, root: &Path, stamps: HashMap<String, FileStamp>) -> R
                     root,
                     &rel,
                     entry.path(),
-                    &fname,
                     file_mtime(&meta),
                     meta.len(),
                 ) {
@@ -1315,14 +1309,12 @@ pub async fn scan_paths(
             // is a different file that is still there.
             if let ReflectionFile::Asset(canonical) = file {
                 let (folder, inner) = rel.split_once('/').unwrap_or((rel.as_str(), ""));
-                let fname = inner.rsplit('/').next().unwrap_or(inner);
                 match std::fs::symlink_metadata(&abs) {
                     Ok(meta) if meta.is_file() => {
                         if let Some(candidate) = asset_candidate(
                             &root.join(folder),
                             inner,
                             &abs,
-                            fname,
                             file_mtime(&meta),
                             meta.len(),
                         ) {
@@ -1410,11 +1402,8 @@ pub async fn scan_paths(
             // `Ok(_)` arm and is left alone.
             match std::fs::symlink_metadata(&abs) {
                 Ok(meta) if meta.is_file() && class == PathClass::EngramAsset => {
-                    let fname = rel.rsplit('/').next().unwrap_or(rel.as_str());
                     let mtime = file_mtime(&meta);
-                    if let Some(candidate) =
-                        asset_candidate(root, &rel, &abs, fname, mtime, meta.len())
-                    {
+                    if let Some(candidate) = asset_candidate(root, &rel, &abs, mtime, meta.len()) {
                         assets.push(candidate);
                     }
                 }
@@ -2905,7 +2894,6 @@ fn asset_candidate(
     root: &Path,
     rel: &str,
     abs: &Path,
-    fname: &str,
     mtime: i64,
     size: u64,
 ) -> Option<FileCandidate> {
@@ -2916,37 +2904,36 @@ fn asset_candidate(
     // scan would otherwise see no `assets/x.png` on disk and delete the row the
     // upload just wrote, and the next read would mint it again.
     //
-    // The `exists` probe is what keeps that fold honest on a case-sensitive
-    // filesystem, where `Assets` and `assets` really are different directories:
-    // the canonical path does not resolve there, so the oddly cased folder is
-    // left unindexed - reserved, exactly as the engram side already treats it.
-    let rel = match crystalline_core::canonical_asset_path(rel) {
-        Some(canonical) if canonical != rel => {
-            if !root.join(&canonical).exists() {
-                tracing::debug!(
-                    path = %rel,
-                    "sync: skipping a file under a reserved folder spelled in another case"
-                );
-                return None;
-            }
-            canonical
+    // The `exists` probe in `indexed_asset_path` is what keeps that fold
+    // honest on a case-sensitive filesystem, where `Assets` and `assets`
+    // really are different directories: the canonical path does not resolve
+    // there, so the oddly cased folder is left unindexed - reserved, exactly
+    // as the engram side already treats it. Verify counts a skill's files by
+    // the same rule.
+    let rel = match indexed_asset_path(root, rel, size) {
+        Ok(rel) => rel,
+        Err(AssetSkip::OtherCase) => {
+            tracing::debug!(
+                path = %rel,
+                "sync: skipping a file under a reserved folder spelled in another case"
+            );
+            return None;
         }
-        _ => rel.to_string(),
+        Err(AssetSkip::Path(e)) => {
+            tracing::debug!(path = %rel, reason = %e, "sync: skipping a file under assets/");
+            return None;
+        }
+        Err(AssetSkip::Extension) => {
+            tracing::debug!(path = %rel, "sync: skipping a file whose extension is not allowed");
+            return None;
+        }
+        Err(AssetSkip::OverCap) => {
+            tracing::debug!(path = %rel, size, "sync: skipping an attachment over the size cap");
+            return None;
+        }
     };
-    let rel = rel.as_str();
-    if let Err(e) = validate_asset_path(rel) {
-        tracing::debug!(path = %rel, reason = %e, "sync: skipping a file under assets/");
-        return None;
-    }
-    // Validation already refused an extension off the allowlist; the mime is
-    // resolved again from the name when the row is built.
-    attachment_mime(fname)?;
-    if size > MAX_ATTACHMENT_BYTES {
-        tracing::debug!(path = %rel, size, "sync: skipping an attachment over the size cap");
-        return None;
-    }
     Some(FileCandidate {
-        rel: rel.to_string(),
+        rel,
         abs: abs.to_path_buf(),
         mtime,
         size,

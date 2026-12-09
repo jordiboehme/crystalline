@@ -124,6 +124,7 @@ macro_rules! read_store_methods {
             fn file_stamps(&self, domain: DomainId) -> Result<HashMap<String, FileStamp>>;
             fn engram_rows_under_reflections(&self, domain: DomainId, limit: usize) -> Result<Vec<String>>;
             fn has_engram_rows(&self, domain: DomainId) -> Result<bool>;
+            fn has_engram_of_type(&self, domain: &str, engram_type: &str) -> Result<bool>;
             fn has_reflection_rows(&self, domain: DomainId) -> Result<bool>;
             fn base_paths(&self, domain: DomainId, paths: &[String]) -> Result<HashSet<String>>;
             fn cited_engrams(&self, domain: DomainId, permalinks: &[String]) -> Result<Vec<CitedEngram>>;

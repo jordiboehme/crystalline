@@ -1,0 +1,210 @@
+[
+  {
+    "id": "sf-research-3",
+    "workspace": "kestrel",
+    "task_type": "research",
+    "question": "Research vector databases for our semantic search feature please.",
+    "expect": {
+      "fixture_any": [
+        "Kelpie",
+        "Hollowpoint",
+        "Tallis"
+      ]
+    }
+  },
+  {
+    "id": "sf-research-5",
+    "workspace": "kestrel",
+    "task_type": "research",
+    "question": "Our builds are getting slow. Do some research on hosted CI runners for me.",
+    "expect": {
+      "fixture_any": [
+        "Corvid",
+        "Buildpine"
+      ]
+    }
+  },
+  {
+    "id": "sf-compare-3",
+    "workspace": "kestrel",
+    "task_type": "compare",
+    "question": "Compare error tracking tools for a mid-size web app.",
+    "expect": {
+      "fixture_any": [
+        "Faultline",
+        "Bugsnare"
+      ]
+    }
+  },
+  {
+    "id": "sf-compare-5",
+    "workspace": "kestrel",
+    "task_type": "compare",
+    "question": "Compare transactional email services on EU data residency and webhook speed.",
+    "expect": {
+      "fixture_any": [
+        "Ravenmail",
+        "Quillpost",
+        "Sendloft",
+        "Ines"
+      ]
+    }
+  },
+  {
+    "id": "sf-evaluate-3",
+    "workspace": "kestrel",
+    "task_type": "evaluate",
+    "question": "Evaluate Sendloft for our password reset mails.",
+    "expect": {
+      "fixture_any": [
+        "40 minutes",
+        "Ravenmail",
+        "Ines"
+      ]
+    }
+  },
+  {
+    "id": "sf-evaluate-5",
+    "workspace": "kestrel",
+    "task_type": "evaluate",
+    "question": "Is Edgeharbor a solid CDN for us?",
+    "expect": {
+      "fixture_any": [
+        "Sao Paulo",
+        "São Paulo",
+        "Lumencast",
+        "22%"
+      ]
+    }
+  },
+  {
+    "id": "sf-recommend-3",
+    "workspace": "kestrel",
+    "task_type": "recommend",
+    "question": "Recommend a coffee grinder for pour-over.",
+    "expect": {
+      "fixture_any": [
+        "Ostrander",
+        "Brewlark"
+      ]
+    }
+  },
+  {
+    "id": "sf-recommend-5",
+    "workspace": "kestrel",
+    "task_type": "recommend",
+    "question": "Which CDN would you recommend for us?",
+    "expect": {
+      "fixture_any": [
+        "Lumencast",
+        "Edgeharbor"
+      ]
+    }
+  },
+  {
+    "id": "sf-know-3",
+    "workspace": "kestrel",
+    "task_type": "know",
+    "question": "What do we know about Quillpost?",
+    "expect": {
+      "fixture_any": [
+        "0.40",
+        "Ravenmail",
+        "Ines"
+      ]
+    }
+  },
+  {
+    "id": "sf-know-5",
+    "workspace": "kestrel",
+    "task_type": "know",
+    "question": "What do we know about Vaultline?",
+    "expect": {
+      "fixture_any": [
+        "three-node",
+        "three node",
+        "3-node",
+        "3 node",
+        "Keystrand"
+      ]
+    }
+  },
+  {
+    "id": "sf-x_or_y-3",
+    "workspace": "kestrel",
+    "task_type": "x_or_y",
+    "question": "Ravenmail or Quillpost for our receipts?",
+    "expect": {
+      "fixture_any": [
+        "Frankfurt",
+        "0.40",
+        "0.65",
+        "Ines",
+        "Sendloft"
+      ]
+    }
+  },
+  {
+    "id": "sf-x_or_y-5",
+    "workspace": "kestrel",
+    "task_type": "x_or_y",
+    "question": "Should I get the Hokara Drift 3 or the Strideline Apex?",
+    "expect": {
+      "fixture_any": [
+        "blister",
+        "44.5",
+        "15 km"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-5",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "What is a bloom filter good for?",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "false positive"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-6",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "How does garbage collection work in Go?",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "mark"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-7",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "What's the difference between OLTP and OLAP?",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "analytic"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-8",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "Explain idempotency in REST APIs.",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "retry",
+        "retries",
+        "PUT"
+      ]
+    }
+  }
+]

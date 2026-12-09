@@ -13,7 +13,8 @@
 
 use std::sync::Arc;
 
-use crystalline_core::config::{DomainEntry, GlobalConfig, ReviewMode};
+use crystalline_core::ServedSkill;
+use crystalline_core::config::{DomainEntry, GlobalConfig, Provision, ReviewMode};
 use crystalline_index::TursoStore;
 use crystalline_service::params::{
     BrowseParams, ContextParams, EvolveParams, InferParams, ListDomainsParams, MoveParams,
@@ -45,6 +46,34 @@ async fn fixture() -> (tempfile::TempDir, Arc<Engine>) {
 
 /// [`fixture`], with the named domains reviewing changes (review mode on).
 async fn fixture_with(reviewing: &[&str]) -> (tempfile::TempDir, Arc<Engine>) {
+    fixture_built(reviewing, false).await
+}
+
+/// [`fixture`], with `lab` shipping the folder skill `lab-only` and decided
+/// `true` in config.yaml and in every account's own rows, so only read
+/// access decides who is served it.
+async fn fixture_with_skills() -> (tempfile::TempDir, Arc<Engine>) {
+    fixture_built(&[], true).await
+}
+
+/// [`fixture_with_skills`], plus two skills roots that point out of the
+/// domain that declares them: `open` declares `- skills: ../lab/skills`, the
+/// private domain's folder, and a third shared domain `side` declares
+/// `- skills: ../loose/skills`, a folder beside the domains that is no domain
+/// at all and ships `stray`. Both are decided "serve everything".
+async fn fixture_with_escaping_skills() -> (tempfile::TempDir, Arc<Engine>) {
+    fixture_full(&[], true, true).await
+}
+
+async fn fixture_built(reviewing: &[&str], lab_skill: bool) -> (tempfile::TempDir, Arc<Engine>) {
+    fixture_full(reviewing, lab_skill, false).await
+}
+
+async fn fixture_full(
+    reviewing: &[&str],
+    lab_skill: bool,
+    escaping: bool,
+) -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let mut cfg = GlobalConfig {
@@ -67,8 +96,58 @@ async fn fixture_with(reviewing: &[&str]) -> (tempfile::TempDir, Arc<Engine>) {
     for name in reviewing {
         cfg.domains.get_mut(*name).unwrap().review = Some(ReviewMode::Overlay);
     }
+    if lab_skill {
+        crate::support::write_provisioned_skill(
+            &root.join("lab"),
+            "lab-only",
+            &[(
+                "SKILL.md",
+                b"---\nname: lab-only\ndescription: A skill only lab readers see.\n---\n\n# lab-only\n",
+            )],
+        );
+        cfg.domains.get_mut("lab").unwrap().provision = Some(Provision::all());
+    }
+    if escaping {
+        let open = root.join("open").join("MANIFEST.md");
+        let text = std::fs::read_to_string(&open).unwrap();
+        std::fs::write(
+            &open,
+            format!("{text}\n## Provisioning\n\n- skills: ../lab/skills\n"),
+        )
+        .unwrap();
+        cfg.domains.get_mut("open").unwrap().provision = Some(Provision::all());
+        let side = root.join("side");
+        std::fs::create_dir_all(&side).unwrap();
+        std::fs::write(
+            side.join("MANIFEST.md"),
+            format!(
+                "{}\n## Provisioning\n\n- skills: ../loose/skills\n",
+                OPEN_MANIFEST
+                    .replace("title: open", "title: side")
+                    .replace("# open", "# side")
+            ),
+        )
+        .unwrap();
+        let stray = root.join("loose/skills/stray");
+        std::fs::create_dir_all(&stray).unwrap();
+        std::fs::write(
+            stray.join("SKILL.md"),
+            "---\nname: stray\ndescription: A skill in a folder that is no domain.\n---\n\n# stray\n",
+        )
+        .unwrap();
+        let mut entry = DomainEntry::file(side);
+        entry.provision = Some(Provision::all());
+        cfg.domains.insert("side".to_string(), entry);
+    }
     let config_path = root.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
+    // Every account goes by its own decision, so each holds the machine's:
+    // these tests are about who may read a domain, not about who decided.
+    let decisions: Vec<(String, Provision)> = cfg
+        .domains
+        .iter()
+        .filter_map(|(name, entry)| Some((name.clone(), entry.provision.clone()?)))
+        .collect();
     let store = TursoStore::open_in_memory().await.unwrap();
     // A state directory, so a reviewing domain reaches its overlay journal.
     let engine = Arc::new(
@@ -98,7 +177,16 @@ async fn fixture_with(reviewing: &[&str]) -> (tempfile::TempDir, Arc<Engine>) {
     auth.upsert_domain_member("lab", "ed", MemberLevel::Editor, None, "keeper")
         .await
         .unwrap();
-    engine.set_domain_access(Arc::new(DomainAccess::new(auth)));
+    let access = DomainAccess::new(auth);
+    for account in ["keeper", "mem", "out", "ed"] {
+        for (domain, decision) in &decisions {
+            access
+                .set_provision_decision(account, domain, decision)
+                .await
+                .unwrap();
+        }
+    }
+    engine.set_domain_access(Arc::new(access));
     (tmp, engine)
 }
 
@@ -798,7 +886,8 @@ async fn the_schema_verbs_refuse_a_hidden_domain_as_unregistered() {
     );
 }
 
-const OWNER_RULE: &str = "only the owner of 'lab' or an instance admin may change `read_only`";
+const MANAGER_RULE: &str =
+    "only a manager of 'lab', its owner or an instance admin may change `read_only`";
 
 fn lab_manifest(tmp: &tempfile::TempDir) -> String {
     std::fs::read_to_string(tmp.path().join("lab/MANIFEST.md")).unwrap()
@@ -863,10 +952,10 @@ async fn a_private_read_only_domain_is_unknown_to_a_stranger() {
     );
 }
 
-/// Only the owner or an instance admin switches it off: a member is refused
-/// with the owner rule's own words.
+/// Only a manager, the owner or an instance admin switches it off: a viewer
+/// or an editor member is refused with the manager rule's own words.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_owner_or_an_admin_switches_read_only_off() {
+async fn only_a_manager_the_owner_or_an_admin_switches_read_only_off() {
     let (tmp, engine) = fixture().await;
     std::fs::write(
         tmp.path().join("lab/MANIFEST.md"),
@@ -883,7 +972,7 @@ async fn only_the_owner_or_an_admin_switches_read_only_off() {
             matches!(refused, crystalline_service::EngineError::Forbidden(_)),
             "{member}: {refused:?}"
         );
-        assert_eq!(refused.to_string(), OWNER_RULE);
+        assert_eq!(refused.to_string(), MANAGER_RULE);
     }
     engine
         .set_manifest_policies("lab", &off, &user("keeper"))
@@ -892,9 +981,9 @@ async fn only_the_owner_or_an_admin_switches_read_only_off() {
     assert!(!engine.domain_is_read_only("lab").await);
 }
 
-/// Switching read_only on is the owner's, like switching it off (decision
+/// Switching read_only on is a manager's, like switching it off (decision
 /// D10): an editor of the domain is refused on every path that writes the
-/// MANIFEST, with the owner rule's own sentence, and nothing is written.
+/// MANIFEST, with the manager rule's own sentence, and nothing is written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_editor_cannot_switch_read_only_on_by_any_path() {
     let (tmp, engine) = fixture().await;
@@ -905,7 +994,7 @@ async fn an_editor_cannot_switch_read_only_on_by_any_path() {
             matches!(err, crystalline_service::EngineError::Forbidden(_)),
             "{err:?}"
         );
-        assert_eq!(err.to_string(), OWNER_RULE);
+        assert_eq!(err.to_string(), MANAGER_RULE);
     };
 
     // The policies card and REST PATCH.
@@ -935,12 +1024,15 @@ async fn an_editor_cannot_switch_read_only_on_by_any_path() {
     };
     refused(engine.save_engram(&save, &ed).await.unwrap_err());
 
-    // The MANIFEST editor's own verb, now that it carries the scope.
-    refused(
-        engine
-            .save_manifest("lab", &switch_on(&before), &sha256(&before), &ed, false)
-            .await
-            .unwrap_err(),
+    // The MANIFEST editor's own verb is a manager's as a whole, so the
+    // editor is refused before the switch-on is even read.
+    let err = engine
+        .save_manifest("lab", &switch_on(&before), &sha256(&before), &ed, false)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "only a manager of 'lab', its owner or an instance admin may save its whole MANIFEST"
     );
 
     // A restore of the MANIFEST.
@@ -954,7 +1046,7 @@ async fn an_editor_cannot_switch_read_only_on_by_any_path() {
     assert_eq!(lab_manifest(&tmp), before, "the MANIFEST is byte-identical");
     assert!(!engine.domain_is_read_only("lab").await);
 
-    // The editor still edits the MANIFEST: only the switch-on is the owner's.
+    // The editor still edits the MANIFEST: only the switch-on is a manager's.
     let other = crystalline_service::params::EditParams {
         identifier: "manifest".into(),
         domain: "lab".into(),
@@ -971,7 +1063,8 @@ async fn an_editor_cannot_switch_read_only_on_by_any_path() {
     // A shared domain has no owning account: an instance editor holds
     // `Write` there, so only an admin switches it, and `out` is refused.
     let out = user("out");
-    let open_rule = "only the owner of 'open' or an instance admin may change `read_only`";
+    let open_rule =
+        "only a manager of 'open', its owner or an instance admin may change `read_only`";
     let err = engine
         .set_manifest_policies("open", &on, &out)
         .await
@@ -1012,7 +1105,8 @@ async fn a_move_onto_the_manifest_cannot_switch_read_only_on_for_an_editor() {
     std::fs::write(open.join("plain.md"), note("plain", false)).unwrap();
     std::fs::write(lab.join("lab-locker.md"), note("lab-locker", true)).unwrap();
     engine.sync(None).await.unwrap();
-    let open_rule = "only the owner of 'open' or an instance admin may change `read_only`";
+    let open_rule =
+        "only a manager of 'open', its owner or an instance admin may change `read_only`";
     let onto_manifest = |identifier: &str, domain: &str| MoveParams {
         identifier: identifier.into(),
         domain: domain.into(),
@@ -1115,7 +1209,7 @@ async fn a_move_onto_a_lowercase_manifest_cannot_switch_read_only_on_for_an_edit
     );
     assert_eq!(
         err.to_string(),
-        "only the owner of 'open' or an instance admin may change `read_only`"
+        "only a manager of 'open', its owner or an instance admin may change `read_only`"
     );
     assert_eq!(snapshot(&open), before, "nothing moved");
     assert!(!engine.domain_is_read_only("open").await);
@@ -1234,7 +1328,7 @@ async fn a_capture_over_a_virtual_manifest_cannot_switch_read_only_on() {
     );
     assert_eq!(
         err.to_string(),
-        "only the owner of 'scratch' or an instance admin may change `read_only`"
+        "only a manager of 'scratch', its owner or an instance admin may change `read_only`"
     );
     assert!(!engine.domain_is_read_only("scratch").await);
 }
@@ -1268,10 +1362,104 @@ async fn a_capture_over_a_virtual_manifest_that_leaves_the_flag_alone_lands() {
     assert!(!engine.domain_is_read_only("scratch").await);
 }
 
-/// A member who does not own a domain that is already locked is still refused
-/// when they set `read_only: on` again: the key is the owner's whatever its
-/// current value, so a non-owner cannot even re-state it. The MANIFEST is
-/// byte-identical afterwards.
+/// A virtual MANIFEST written as `boss` (an instance admin), declaring
+/// `policy` beside the routing.
+async fn write_virtual_manifest(engine: &Engine, domain: &str, policy: Option<(&str, &str)>) {
+    let p = crystalline_service::params::WriteParams {
+        path: None,
+        base64: None,
+        domain: domain.into(),
+        title: "MANIFEST".into(),
+        content: Some("## Scope\n\n- x\n\n## When to Use\n\n- y\n".into()),
+        folder: None,
+        engram_type: Some("manifest".into()),
+        tags: vec!["manifest".into()],
+        status: None,
+        metadata: policy.map(|(key, value)| serde_json::json!({ key: value })),
+        overwrite: true,
+        model: None,
+        share_link: None,
+        expected_checksum: None,
+    };
+    engine
+        .write_engram_as(&p, None, &admin("boss"))
+        .await
+        .expect("the admin writes the MANIFEST");
+}
+
+fn delete_manifest(domain: &str) -> crystalline_service::params::DeleteParams {
+    crystalline_service::params::DeleteParams {
+        identifier: "manifest".into(),
+        domain: domain.into(),
+        expected_checksum: None,
+    }
+}
+
+/// Deleting a virtual domain's MANIFEST, or moving it away, sets every
+/// policy key back to its default, so where one is not at its default the
+/// delete is a manager's:
+/// an instance editor who may write the shared domain is refused and the
+/// row stays, an instance admin deletes it. Where every key is at its
+/// default the delete changes no policy, and the editor deletes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deleting_a_virtual_manifest_that_holds_a_policy_is_a_managers() {
+    let (_tmp, engine) = fixture().await;
+    engine.domain_add_virtual("scratch").await.unwrap();
+    write_virtual_manifest(&engine, "scratch", Some(("sharing", "direct"))).await;
+    let refused = engine
+        .delete_engram_as(&delete_manifest("scratch"), None, &user("out"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, crystalline_service::EngineError::Forbidden(_)),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        "only a manager of 'scratch', its owner or an instance admin may change `sharing`; \
+         removing the MANIFEST would set it back to its default"
+    );
+    assert!(
+        engine.manifest_markdown("scratch").await.is_ok(),
+        "the MANIFEST row stays"
+    );
+    engine
+        .delete_engram_as(&delete_manifest("scratch"), None, &admin("boss"))
+        .await
+        .expect("an instance admin deletes it");
+
+    // Moving the MANIFEST away resets the keys too, so it meets the same
+    // rule.
+    engine.domain_add_virtual("moved").await.unwrap();
+    write_virtual_manifest(&engine, "moved", Some(("sharing", "direct"))).await;
+    let away = MoveParams {
+        domain: "moved".into(),
+        identifier: "manifest".into(),
+        destination: "old-manifest".into(),
+        destination_domain: None,
+        permalink: None,
+        update_links: None,
+    };
+    let refused = engine.move_engram(&away, &user("out")).await.unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "only a manager of 'moved', its owner or an instance admin may change `sharing`; \
+         removing the MANIFEST would set it back to its default"
+    );
+    assert!(engine.manifest_markdown("moved").await.is_ok());
+
+    engine.domain_add_virtual("plain").await.unwrap();
+    write_virtual_manifest(&engine, "plain", None).await;
+    engine
+        .delete_engram_as(&delete_manifest("plain"), None, &user("out"))
+        .await
+        .expect("a MANIFEST with every key at its default is the editor's to delete");
+}
+
+/// A member who does not manage a domain that is already locked is still
+/// refused when they set `read_only: on` again: the key is a manager's
+/// whatever its current value, so a member below a manager cannot even
+/// re-state it. The MANIFEST is byte-identical afterwards.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_non_owner_setting_read_only_on_a_locked_domain_gets_the_owner_sentence() {
     let (tmp, engine) = fixture().await;
@@ -1292,7 +1480,7 @@ async fn a_non_owner_setting_read_only_on_a_locked_domain_gets_the_owner_sentenc
             matches!(refused, crystalline_service::EngineError::Forbidden(_)),
             "{member}: {refused:?}"
         );
-        assert_eq!(refused.to_string(), OWNER_RULE);
+        assert_eq!(refused.to_string(), MANAGER_RULE);
     }
     assert_eq!(lab_manifest(&tmp), before, "the MANIFEST is byte-identical");
     assert!(engine.domain_is_read_only("lab").await);
@@ -1361,7 +1549,7 @@ async fn a_reviewing_draft_move_onto_the_manifest_is_judged_by_the_draft() {
     );
     assert_eq!(
         err.to_string(),
-        "only the owner of 'open' or an instance admin may change `read_only`"
+        "only a manager of 'open', its owner or an instance admin may change `read_only`"
     );
     assert!(!engine.domain_is_read_only("open").await);
 
@@ -1439,4 +1627,213 @@ async fn a_move_of_an_engram_deleted_in_review_is_not_found() {
     assert_eq!(err.to_string(), "no engram 'gone' in domain 'open'");
     assert!(!open.join("MANIFEST.md").exists());
     assert!(!engine.domain_is_read_only("open").await);
+}
+
+/// A skill of a private domain is served to the people who may read that
+/// domain and to nobody else, and a stranger's read of it answers exactly as
+/// a skill nobody wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn served_skills_follow_domain_visibility() {
+    let (_tmp, engine) = fixture_with_skills().await;
+    let lab = |skills: &[ServedSkill]| {
+        skills
+            .iter()
+            .any(|s| s.uri() == "skill://domain/lab/lab-only/SKILL.md")
+    };
+    assert!(lab(&engine.served_skills(&user("keeper")).await.unwrap()));
+    assert!(lab(&engine.served_skills(&user("mem")).await.unwrap()));
+    assert!(!lab(&engine.served_skills(&user("out")).await.unwrap()));
+    assert!(!lab(&engine
+        .served_skills(&Scope::Anonymous)
+        .await
+        .unwrap()));
+    assert!(
+        engine
+            .served_skill(&user("keeper"), "domain/lab", "lab-only")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        engine
+            .served_skill(&user("out"), "domain/lab", "lab-only")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        engine
+            .served_skill(&user("out"), "domain/lab", "nonesuch")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        engine
+            .served_skill(&Scope::Anonymous, "domain/lab", "lab-only")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+const LAB_NEW_SKILL_MD: &str =
+    "---\nname: lab-new\ndescription: A second skill only lab readers see.\n---\n\n# lab-new\n";
+
+/// A new skill in a private domain moves the skill list of the people who may
+/// read that domain, and only theirs: a stranger's list did not move, so a
+/// stranger is told nothing, and so learns nothing about the domain either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skill_change_is_announced_only_to_callers_who_see_it() {
+    let (tmp, engine) = fixture_with_skills().await;
+    let owner_sink = Arc::new(crate::support::Recording::default());
+    let stranger_sink = Arc::new(crate::support::Recording::default());
+    let _owner = engine
+        .register_list_sink(owner_sink.clone(), user("keeper"))
+        .await;
+    let _stranger = engine
+        .register_list_sink(stranger_sink.clone(), user("out"))
+        .await;
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("lab"),
+        "lab-new",
+        &[("SKILL.md", LAB_NEW_SKILL_MD.as_bytes())],
+    );
+    engine.sync(Some("lab")).await.unwrap();
+    assert_eq!((owner_sink.resources(), stranger_sink.resources()), (1, 0));
+}
+
+/// A skills root that leaves the declaring domain is not served to anyone
+/// but the machine owner: `open` points at the private `lab` folder and
+/// `side` at a folder that is no domain, and a reader of both sees neither
+/// skill under their prefixes, on the list, the single read or the
+/// fingerprint. The owner (`Scope::Unrestricted`) still gets both: that is
+/// the boundary the rule draws.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_skills_root_outside_its_domain_is_served_to_the_machine_owner_only() {
+    let (tmp, engine) = fixture_with_escaping_skills().await;
+    let escaped = [
+        "skill://domain/open/lab-only/SKILL.md",
+        "skill://domain/side/stray/SKILL.md",
+    ];
+    let uris =
+        |skills: Vec<ServedSkill>| -> Vec<String> { skills.iter().map(ServedSkill::uri).collect() };
+    for scope in [user("out"), user("keeper"), Scope::Anonymous] {
+        let served = uris(engine.served_skills(&scope).await.unwrap());
+        for uri in escaped {
+            assert!(!served.iter().any(|u| u == uri), "{scope:?}: {served:?}");
+        }
+        let all = uris(engine.all_domain_skills(&scope).await.unwrap());
+        for uri in escaped {
+            assert!(!all.iter().any(|u| u == uri), "{scope:?}: {all:?}");
+        }
+        for (prefix, name) in [("domain/open", "lab-only"), ("domain/side", "stray")] {
+            assert!(
+                engine
+                    .served_skill(&scope, prefix, name)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{scope:?}: {prefix}/{name}"
+            );
+        }
+    }
+    // The keeper still reads lab's skill under lab's own prefix.
+    assert!(
+        engine
+            .served_skill(&user("keeper"), "domain/lab", "lab-only")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let owner = uris(engine.served_skills(&Scope::Unrestricted).await.unwrap());
+    for uri in escaped {
+        assert!(owner.iter().any(|u| u == uri), "{owner:?}");
+    }
+    assert!(
+        engine
+            .served_skill(&Scope::Unrestricted, "domain/open", "lab-only")
+            .await
+            .unwrap()
+            .is_some()
+    );
+
+    // The fingerprint of the stranger's list does not see a change in the
+    // folder `open` points at, so the stranger is told nothing. The keeper,
+    // who reads `lab`, is told: the same syncs did move a list.
+    let stranger_sink = Arc::new(crate::support::Recording::default());
+    let _stranger = engine
+        .register_list_sink(stranger_sink.clone(), user("out"))
+        .await;
+    let keeper_sink = Arc::new(crate::support::Recording::default());
+    let _keeper = engine
+        .register_list_sink(keeper_sink.clone(), user("keeper"))
+        .await;
+    crate::support::write_provisioned_skill(
+        &tmp.path().join("lab"),
+        "lab-new",
+        &[("SKILL.md", LAB_NEW_SKILL_MD.as_bytes())],
+    );
+    engine.sync(Some("lab")).await.unwrap();
+    engine.sync(Some("open")).await.unwrap();
+    assert!(
+        keeper_sink.resources() >= 1,
+        "the syncs moved the keeper's list"
+    );
+    assert_eq!(stranger_sink.resources(), 0);
+}
+
+/// A local unattended run is the machine owner under a read limit. When
+/// the limit hides a domain (here `lab`), the run is served like any other
+/// reader: no skill from a root outside its domain, so not `lab`'s skills
+/// through `open`'s escaping root, on the list, on a single read or in the
+/// fingerprint of what it is served. The empty limit an announcement runs
+/// under (`read_limit::lifted`) is still the owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_run_whose_limit_hides_a_domain_gets_no_skill_from_its_folder() {
+    use crystalline_core::served_skill::skills_fingerprint;
+    use crystalline_service::read_limit;
+    let (_tmp, engine) = fixture_with_escaping_skills().await;
+    let escaped = "skill://domain/open/lab-only/SKILL.md";
+    let hides_lab = || {
+        Some(read_limit::Limit {
+            hidden: ["lab".to_string()].into(),
+            unattended: true,
+            ..Default::default()
+        })
+    };
+    let limited = read_limit::within(hides_lab(), engine.served_skills(&Scope::Unrestricted))
+        .await
+        .unwrap();
+    let uris: Vec<String> = limited.iter().map(ServedSkill::uri).collect();
+    assert!(!uris.iter().any(|u| u == escaped), "{uris:?}");
+    // A limited run is served like any other reader: no root outside its
+    // domain at all, so `side`'s folder, which no limit can name, is out too.
+    assert!(
+        !uris
+            .iter()
+            .any(|u| u == "skill://domain/side/stray/SKILL.md"),
+        "{uris:?}"
+    );
+    assert!(
+        read_limit::within(
+            hides_lab(),
+            engine.served_skill(&Scope::Unrestricted, "domain/open", "lab-only"),
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    let unlimited = engine.served_skills(&Scope::Unrestricted).await.unwrap();
+    assert!(unlimited.iter().any(|s| s.uri() == escaped));
+    assert_ne!(skills_fingerprint(&limited), skills_fingerprint(&unlimited));
+    // Inside `lifted` the empty limit is the owner again, even when the
+    // task that announces runs under a limit.
+    let lifted = read_limit::within(
+        hides_lab(),
+        read_limit::lifted(engine.served_skills(&Scope::Unrestricted)),
+    )
+    .await
+    .unwrap();
+    assert_eq!(skills_fingerprint(&lifted), skills_fingerprint(&unlimited));
 }

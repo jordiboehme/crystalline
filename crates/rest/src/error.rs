@@ -710,7 +710,13 @@ impl From<EngineError> for ApiError {
         // This answer is worded before anybody knows who asked, so a sentence with
         // a command line, a setting or a host goes to the log. An admin reads it on
         // the GitHub settings screen too.
-        let full = e.to_string();
+        // A read-only instance answers the one sentence every REST route
+        // refuses a write with there (`crate::READ_ONLY_INSTANCE`), not the
+        // engine's own spelling.
+        let full = match e {
+            EngineError::ReadOnly => crate::READ_ONLY_INSTANCE.to_string(),
+            _ => e.to_string(),
+        };
         let detail = match crate::engine::neutral_refusal_text(&full) {
             Some(plain) => {
                 tracing::warn!("a request was refused: {full}");
@@ -989,7 +995,7 @@ mod tests {
     fn read_only_is_forbidden_on_this_surface() {
         let api = ApiError::from(EngineError::ReadOnly);
         assert_eq!(api.status, StatusCode::FORBIDDEN);
-        assert!(api.detail.contains("read-only"), "{}", api.detail);
+        assert_eq!(api.detail, crate::READ_ONLY_INSTANCE);
     }
 
     /// If-Match parsing: 428 without the header, the unquoted checksum with it,

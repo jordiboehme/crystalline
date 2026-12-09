@@ -55,7 +55,13 @@ use crate::yaml::YamlValue;
 ///   path, not a wikilink (0.29.1).
 /// - 10: a `#heading` after a wikilink target is a fragment, not part of the
 ///   target (0.31.0).
-pub const PARSE_GENERATION: u32 = 10;
+/// - 11: a relative link to a `.md` file under `assets/` (a skill's markdown
+///   file) is no note link (0.38.0).
+/// - 12: only a link written from the root into `assets/` is left out here;
+///   one that climbs (`../assets/x.md`) is a note link that the index and
+///   verify drop once it lands under `assets/`, so a climb into a folder
+///   named `assets` further down keeps its edge (0.38.0).
+pub const PARSE_GENERATION: u32 = 12;
 
 /// An error encountered while parsing an Engram.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -633,13 +639,18 @@ fn names_a_reserved_file(path: &str) -> bool {
 
 /// The byte offset of the `[` that opens a link to another engram's file,
 /// whose text closes at `close_text` and whose decoded destination is `path`:
-/// a relative path ending in `.md` in any case, and not an image. `None` for
-/// any other link. Whether the link sits in inline code is the caller's
-/// question.
+/// a relative path ending in `.md` in any case, not written from the root
+/// into `assets/` (an engram never lives there, so that is a skill's
+/// markdown file), and not an image. `None` for any other link. A link that
+/// climbs into `assets/` (`../assets/x.md`) is a note link here: only the
+/// engram's path says where it lands, and the index and verify drop it when
+/// that is under `assets/` ([`crate::attachment::link_lands_in_assets`]).
+/// Whether the link sits in inline code is the caller's question.
 pub(crate) fn note_link_start(line: &str, close_text: usize, path: &str) -> Option<usize> {
     let start = link_text_start(line, close_text)?;
     let image = line[..start].ends_with('!');
-    let note = path.to_ascii_lowercase().ends_with(".md");
+    let note = path.to_ascii_lowercase().ends_with(".md")
+        && !crate::attachment::root_relative_into_assets(path);
     (!image && note && crate::reflection::links::is_relative(path)).then_some(start)
 }
 
@@ -1409,7 +1420,7 @@ mod tests {
 
     #[test]
     fn the_parse_generation_moved_for_relative_links() {
-        assert_eq!(PARSE_GENERATION, 10);
+        assert_eq!(PARSE_GENERATION, 12);
     }
 
     /// `index.md` and `log.md` are the files Crystalline keeps in every
@@ -1444,6 +1455,27 @@ mod tests {
         assert!(relations.is_empty(), "{relations:?}");
         let targets: Vec<&str> = links.iter().map(|l| l.target.target.as_str()).collect();
         assert_eq!(targets, vec!["p.md"]);
+    }
+
+    /// An engram never lives under `assets/`, so a markdown file a link
+    /// names there (a skill's `references/guide.md`) is a file, never a
+    /// note: the link is no edge.
+    #[test]
+    fn a_markdown_link_into_assets_is_no_note_link() {
+        let body = "See [guide](assets/skills/n/references/guide.md), \
+                    [up](../assets/skills/n/references/guide.md), \
+                    [cased](./Assets/skills/n/a.md) and [other](notes/other.md).\n\
+                    - part_of [guide](assets/skills/n/references/guide.md)\n";
+        let (_, relations, links, _) = scan_body(body, 1);
+        assert!(relations.is_empty(), "{relations:?}");
+        let targets: Vec<&str> = links.iter().map(|l| l.target.target.as_str()).collect();
+        // A climbing link stays: only the engram's path says whether it
+        // lands under `assets/` (the index and verify decide).
+        assert_eq!(
+            targets,
+            vec!["../assets/skills/n/references/guide.md", "notes/other.md"]
+        );
+        assert!(links.iter().all(|l| l.target.form == LinkForm::Relative));
     }
 
     #[test]

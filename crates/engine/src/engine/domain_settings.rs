@@ -55,7 +55,7 @@ impl PolicyEdit {
     }
 }
 
-/// Whether `edits` is exactly the owner's switch-off: `read_only` set to
+/// Whether `edits` is exactly a manager's switch-off: `read_only` set to
 /// `off`, or `read_only` removed so its default (`off`) applies, and nothing
 /// else in the same call (decision D4, spec A-1).
 pub(crate) fn is_switch_off(edits: &[PolicyEdit]) -> bool {
@@ -133,16 +133,21 @@ fn checked_policy(domain: &str, edit: &PolicyEdit) -> Result<&'static crystallin
 }
 
 impl Engine {
-    /// Who may change a domain's policy keys and rule overrides: the
-    /// domain's owner or an instance admin, and on the open tier (anonymous
-    /// with `auth.mcp` off) whoever may see the domain, which is exactly
-    /// where `edit_engram` writes the same frontmatter (`refuse_unwritable`
-    /// in the MCP server). A reviewing domain still refuses the open tier
-    /// further in, in `DomainView::for_write`, as it refuses its edits.
-    /// Except `read_only`, which only the owner or an instance admin
-    /// switches, on every tier.
+    /// Who may change a domain's policy keys and rule overrides: a manager
+    /// of the domain, its owner or an instance admin (the domain right
+    /// Manage, read uncapped by the instance role, so an instance viewer who
+    /// manages a private domain changes its policies), and on the open tier
+    /// (anonymous with `auth.mcp` off) whoever may see the domain, which is
+    /// exactly where `edit_engram` writes the same frontmatter
+    /// (`refuse_unwritable` in the MCP server). A reviewing domain still
+    /// refuses the open tier further in, in `DomainView::for_write`, as it
+    /// refuses its edits. Except `read_only`, which only a manager, the owner
+    /// or an instance admin switches, on every tier. A key only an instance
+    /// admin changes ([`crystalline_core::PolicyRole::Admin`]) needs one on
+    /// every tier, and then still the domain right, so the admin's write list
+    /// is read for it as for every other key.
     ///
-    /// Its own gate rather than a looser `require_domain_owner_refusing`:
+    /// Its own gate rather than a looser `require_domain_manager_refusing`:
     /// ending a domain and reading who drafts in it refuse an anonymous
     /// caller outright, and they keep doing so. REST never reaches the open
     /// branch, because it asks for an account first.
@@ -152,7 +157,14 @@ impl Engine {
         key: &str,
         scope: &crate::scope::Scope,
     ) -> Result<()> {
-        // `read_only` is the owner's on every tier (spec A-1): the open tier
+        // An admin key is an instance admin's before it is anybody's domain
+        // right: after the not-found, so a stranger learns nothing, and
+        // before the open tier's carve-out, which is no admin.
+        if let Some(refusal) = super::admin_key_refusal(key, scope) {
+            self.require_domain(domain, scope).await?;
+            return Err(refusal);
+        }
+        // `read_only` is a manager's on every tier (spec A-1): the open tier
         // keeps the other keys where edit_engram writes, never this one.
         // Not on a domain GitHub governs, where the open tier is decided as
         // `github.agent_identity` (or as anonymous without one).
@@ -161,7 +173,7 @@ impl Engine {
         }
         self.require_domain(domain, scope).await?;
         let scope = &self.scope_on(scope, domain);
-        self.require_domain_owner_refusing(domain, scope, Self::owner_key_refusal(domain, key))
+        self.require_domain_manager_refusing(domain, scope, Self::policy_key_refusal(domain, key))
             .await
     }
 
@@ -183,19 +195,19 @@ impl Engine {
                     .to_string(),
             ));
         }
+        // Every key, an admin key included: the gate asks the instance role
+        // for that one and the domain right with its write list for all.
         for edit in edits {
-            let spec = checked_policy(domain, edit)?;
-            if spec.changed_by == crystalline_core::PolicyRole::Owner {
-                self.require_policy_writer(domain, edit.key(), scope)
-                    .await?;
-            }
+            checked_policy(domain, edit)?;
+            self.require_policy_writer(domain, edit.key(), scope)
+                .await?;
         }
-        // A read-only domain takes one change: its owner switching the flag
+        // A read-only domain takes one change: its manager switching the flag
         // off, alone (`read_only: off`, or removing the key). Anything else is
         // the refusal every write gets. Over MCP even the switch-off is
         // refused, by the MCP handlers and not here: Fluid's policies card and
         // REST PATCH reach this function with the same scope, and a person
-        // must be able to switch it off there (spec A-1). The owner check for
+        // must be able to switch it off there (spec A-1). The manager check for
         // `read_only` ran in the loop above.
         let unlocking = self.domain_is_read_only(domain).await;
         if unlocking && !is_switch_off(edits) {
@@ -272,6 +284,7 @@ impl Engine {
         let overlay = view.actor().map(str::to_string);
         let actor = self.actor_for(None, overlay.as_deref());
         let (desc, source) = view.resolve("manifest").await?;
+        super::refuse_unless_manifest_row(domain, &desc.path)?;
         // The pact is seeded before the switch is written: a seed that fails
         // leaves the switch off, so sending the switch again seeds it. A
         // draft seeds nothing, since the switch is not in effect yet.
@@ -366,6 +379,7 @@ impl Engine {
         let overlay = view.actor().map(str::to_string);
         let actor = self.actor_for(None, overlay.as_deref());
         let (desc, source) = view.resolve("manifest").await?;
+        super::refuse_unless_manifest_row(domain, &desc.path)?;
         self.apply_source_edit(
             &desc,
             &source,
@@ -450,8 +464,8 @@ impl Engine {
     /// become unshared local changes.
     ///
     /// A key only an instance admin may change ([`crystalline_core::PolicyRole::Admin`])
-    /// is not checked here, since a scope cannot say whether it administers
-    /// the instance on every surface: the surface checks it, as REST and MCP do.
+    /// needs one here too (`Engine::require_policy_writer`), read from the
+    /// scope the surface resolved; REST and MCP also ask it before they call.
     pub async fn change_domain_settings(
         &self,
         domain: &str,
@@ -539,7 +553,7 @@ impl Engine {
             return Ok(view);
         }
         // A read-only domain is decided for the whole call before anything is
-        // compared, read or written (spec A-2): the owner's switch-off alone
+        // compared, read or written (spec A-2): a manager's switch-off alone
         // passes, and a call that mixes it with anything else, a rule
         // override or another policy key, writes nothing at all.
         if self.domain_is_read_only(domain).await
@@ -786,10 +800,10 @@ impl Engine {
     }
 
     /// Whether `scope` may change `domain`'s policy keys through configure:
-    /// the domain's owner or an instance admin; the open tier (anonymous with
-    /// `auth.mcp` off) wherever `edit_engram` writes, which is never a
-    /// reviewing domain, since a draft needs an identity; nobody on a
-    /// read-only instance.
+    /// a manager of the domain, its owner or an instance admin; the open
+    /// tier (anonymous with `auth.mcp` off) wherever `edit_engram` writes,
+    /// which is never a reviewing domain, since a draft needs an identity;
+    /// nobody on a read-only instance.
     pub(crate) async fn may_change_domain(
         &self,
         domain: &str,
@@ -808,7 +822,7 @@ impl Engine {
             crate::scope::Scope::Anonymous => false,
             _ => matches!(
                 self.domain_right(scope, domain).await,
-                Ok(right) if right >= crate::scope::DomainRight::Own
+                Ok(right) if right >= crate::scope::DomainRight::Manage
             ),
         }
     }
@@ -831,14 +845,14 @@ impl Engine {
             policy_rows(None, domain)
         };
         // On a read-only domain only `read_only` itself can change, and only
-        // the owner's switch-off; `read_only` is never the open tier's.
+        // a manager's switch-off; `read_only` is never the open tier's.
         let locked = self.domain_is_read_only(domain).await;
-        let may_own = may_change && !matches!(scope, crate::scope::Scope::Anonymous);
+        let may_manage = may_change && !matches!(scope, crate::scope::Scope::Anonymous);
         let policies: Vec<Value> = rows
             .iter()
             .map(|row| {
                 let may = if row.key == crystalline_core::READ_ONLY_KEY {
-                    may_own
+                    may_manage
                 } else {
                     may_change && !locked
                 };

@@ -1189,9 +1189,12 @@ test("a read-only domain shows its lock and offers no edit until the owner switc
   // Exact: the policies card's sr-only reasons hold the same words inside
   // the longer sentence, one per disabled select.
   await expect(
-    page.getByText("its owner switches read_only off in the domain policies", {
-      exact: true,
-    }),
+    page.getByText(
+      "its owner or a manager switches read_only off in the domain policies",
+      {
+        exact: true,
+      },
+    ),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "New engram" })).toHaveCount(0);
 

@@ -1,5 +1,17 @@
 use super::*;
 
+/// Whether an attachment write or delete is one file on its own or one of a
+/// whole skill folder that moves or goes together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileOf {
+    /// One file: the skill limits apply and a skill file tells the skill
+    /// list subscribers.
+    One,
+    /// One file of a whole skill folder: no limit check and no announcement;
+    /// the caller announces once for the folder.
+    WholeSkill,
+}
+
 impl Engine {
     // --- attachments ---------------------------------------------------------
     //
@@ -170,6 +182,12 @@ impl Engine {
     /// says `unchanged`, and no file, row, change or pending mark follows. A
     /// retry after a timeout is safe that way. `draft` then says where those
     /// bytes are: this actor's own file, or the folder's reviewed one.
+    ///
+    /// A file under `assets/skills/<name>/` is refused when it would take
+    /// that skill past its file or byte limit, as this view counts them
+    /// ([`Engine::refuse_over_skill_limits`]); a landed one tells the skill
+    /// list subscribers ([`Engine::announce_skills_changed`]), and so does a
+    /// landed delete of one.
     pub(crate) async fn attachment_write_in(
         &self,
         view: &DomainView<'_>,
@@ -177,6 +195,24 @@ impl Engine {
         bytes: Vec<u8>,
         create_only: bool,
         actor_label: Option<String>,
+    ) -> Result<WrittenAttachment> {
+        self.attachment_write_in_as(view, path, bytes, create_only, actor_label, FileOf::One)
+            .await
+    }
+
+    /// [`Engine::attachment_write_in`], told whether the file is one of a
+    /// whole skill folder being moved ([`FileOf::WholeSkill`]): such a write
+    /// skips the skill limits (the folder came in whole, and a move must not
+    /// split it halfway) and tells no skill list subscriber, since the mover
+    /// does that once when the folder is done.
+    pub(crate) async fn attachment_write_in_as(
+        &self,
+        view: &DomainView<'_>,
+        path: &str,
+        bytes: Vec<u8>,
+        create_only: bool,
+        actor_label: Option<String>,
+        of: FileOf,
     ) -> Result<WrittenAttachment> {
         if self.read_only {
             return Err(EngineError::ReadOnly);
@@ -190,16 +226,37 @@ impl Engine {
                 bytes.len() as u64,
             )));
         }
+        let skill_file = of == FileOf::One
+            && crystalline_core::skill_engram::skill_name_of_asset(path).is_some();
+        // The limit check and the write hold the domain's skill name lock,
+        // so two uploads cannot both find the skill under its limits. A
+        // whole folder being moved holds it already, through its mover.
+        let name_guard = if skill_file {
+            Some(self.skill_name_guard(view.domain()).await)
+        } else {
+            None
+        };
+        if of == FileOf::One {
+            self.refuse_over_skill_limits(view, path, bytes.len() as u64)
+                .await?;
+        }
+        if name_guard.is_some() {
+            self.take_skill_check_hold().await;
+        }
         if view.actor().is_some() {
             let put = if create_only {
                 view.put_file_if_absent(path, &bytes).await?
             } else {
                 view.put_file(path, &bytes).await?
             };
+            drop(name_guard);
             // An upload settles no conflict: the record keeps where the file
             // started, and only her choice in `origin_resolve` moves it.
             if !put.unchanged {
                 crate::maintenance::record_pending(view.domain());
+                if skill_file {
+                    self.announce_skills_changed().await;
+                }
             }
             return Ok(WrittenAttachment {
                 row: put.row,
@@ -220,6 +277,7 @@ impl Engine {
         } = self
             .asset_write_in(AssetHome::Engram, view.domain(), path, bytes, replace)
             .await?;
+        drop(name_guard);
         if !unchanged {
             self.announce_attachment(
                 view.domain(),
@@ -227,6 +285,9 @@ impl Engine {
                 Some(row.sha256.clone()),
                 actor_label,
             );
+            if skill_file {
+                self.announce_skills_changed().await;
+            }
         }
         Ok(WrittenAttachment {
             row,
@@ -319,20 +380,41 @@ impl Engine {
         path: &str,
         actor_label: Option<String>,
     ) -> Result<bool> {
+        self.attachment_delete_in_as(view, path, actor_label, FileOf::One)
+            .await
+    }
+
+    /// [`Engine::attachment_delete_in`], told whether the file is one of a
+    /// whole skill folder going ([`FileOf::WholeSkill`]): such a delete tells
+    /// no skill list subscriber, since the caller does that once.
+    pub(crate) async fn attachment_delete_in_as(
+        &self,
+        view: &DomainView<'_>,
+        path: &str,
+        actor_label: Option<String>,
+        of: FileOf,
+    ) -> Result<bool> {
         if self.read_only {
             return Err(EngineError::ReadOnly);
         }
         self.refuse_read_only_domain(view.domain(), &crate::scope::Scope::Unrestricted)
             .await?;
         validate_attachment_path(path)?;
-        if view.actor().is_some() {
+        let skill_file = of == FileOf::One
+            && crystalline_core::skill_engram::skill_name_of_asset(path).is_some();
+        let draft = if view.actor().is_some() {
             view.tombstone_file(path).await?;
             crate::maintenance::record_pending(view.domain());
-            return Ok(true);
+            true
+        } else {
+            self.attachment_delete(view.domain(), path).await?;
+            self.announce_attachment(view.domain(), path, None, actor_label);
+            false
+        };
+        if skill_file {
+            self.announce_skills_changed().await;
         }
-        self.attachment_delete(view.domain(), path).await?;
-        self.announce_attachment(view.domain(), path, None, actor_label);
-        Ok(false)
+        Ok(draft)
     }
 
     /// The view-taking delete above under the acting scope.
@@ -442,15 +524,35 @@ impl Engine {
     /// daemon's trace.
     pub(super) async fn plan_attachment_carry(
         &self,
+        view: &DomainView<'_>,
         src: &EngramDescriptor,
         dest_domain: &str,
         content: &str,
+        scope: &crate::scope::Scope,
     ) -> (Vec<AttachmentCarry>, Vec<String>) {
-        let candidates = referenced_asset_paths(content);
-        if candidates.is_empty() {
-            return (Vec::new(), Vec::new());
-        }
+        let mut candidates = referenced_asset_paths(content);
         let mut warnings: Vec<String> = Vec::new();
+        // A skill engram owns its whole folder, so every file in it travels,
+        // linked or not, and each keeps its exact path: the skill's links and
+        // its served files name them there. A folder the engram does not own
+        // (another skill keeps it, or the name is not a skill name) stays
+        // whole, even the files the engram links.
+        let skill_files = match self.skill_files_to_carry(view, src, content, scope).await {
+            SkillCarry::Folder(files) => files,
+            SkillCarry::Kept { folder, warning } => {
+                candidates.retain(|path| {
+                    crystalline_core::skill_engram::skill_name_of_asset(path).as_deref()
+                        != Some(folder.as_str())
+                });
+                warnings.push(warning);
+                Vec::new()
+            }
+        };
+        candidates.retain(|path| !skill_files.contains(path));
+        candidates.extend(skill_files.iter().cloned());
+        if candidates.is_empty() {
+            return (Vec::new(), warnings);
+        }
 
         // The bytes are read and dropped here: what the plan needs is the
         // sha256, and the read is what makes the row's sha describe the file
@@ -482,10 +584,13 @@ impl Engine {
         let mut claimed: HashSet<String> = HashSet::new();
         let mut plan = Vec::new();
         for (from, sha) in present {
-            let Some((to, reuse)) = self
-                .free_asset_destination(dest_domain, &from, &sha, &claimed)
-                .await
-            else {
+            let settled = if skill_files.contains(&from) {
+                self.exact_asset_destination(dest_domain, &from, &sha).await
+            } else {
+                self.free_asset_destination(dest_domain, &from, &sha, &claimed)
+                    .await
+            };
+            let Some((to, reuse)) = settled else {
                 // The file is whole and still in the source domain, which is
                 // the part that matters; what the caller cannot see without
                 // being told is that the reference travelling with the engram
@@ -503,6 +608,97 @@ impl Engine {
             });
         }
         (plan, warnings)
+    }
+
+    /// Every file under the folder of the skill engram whose text is
+    /// `content`, as the source domain holds them: empty for an engram that
+    /// is not a named skill. A cross-domain move is refused in review mode,
+    /// so the folder is read as the domain holds it. The folder stays
+    /// ([`SkillCarry::Kept`]) when it is not the engram's: its name is not a
+    /// skill name (`Foo` would read the folder of skill `foo`), or another
+    /// skill in `view` keeps it ([`Engine::skill_folder_keeper`]), or that
+    /// could not be read.
+    async fn skill_files_to_carry(
+        &self,
+        view: &DomainView<'_>,
+        src: &EngramDescriptor,
+        content: &str,
+        scope: &crate::scope::Scope,
+    ) -> SkillCarry {
+        let Some(name) =
+            crystalline_core::skill_engram::SkillEngram::from_source(&src.path, content)
+                .and_then(|skill| skill.name)
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty())
+        else {
+            return SkillCarry::Folder(Vec::new());
+        };
+        let rows = match self.attachment_list(&src.domain).await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(
+                    "the files of skill '{name}' in '{}' could not be listed for the move: {e}",
+                    src.domain
+                );
+                return SkillCarry::Folder(Vec::new());
+            }
+        };
+        let folder = name.to_ascii_lowercase();
+        let files: Vec<String> = rows
+            .into_iter()
+            .filter(|row| {
+                crystalline_core::skill_engram::skill_name_of_asset(&row.path).as_deref()
+                    == Some(folder.as_str())
+            })
+            .map(|row| row.path)
+            .collect();
+        if files.is_empty() {
+            return SkillCarry::Folder(files);
+        }
+        let dir = crystalline_core::skill_engram::skill_asset_dir(&folder);
+        let kept = |why: String| SkillCarry::Kept {
+            warning: format!(
+                "the files under {dir} stay in domain '{}': {why}",
+                src.domain
+            ),
+            folder: folder.clone(),
+        };
+        if !crystalline_core::served_skill::is_valid_skill_name(&name) {
+            return kept(format!(
+                "`{name}` is not a valid skill name, so the folder is not this skill's"
+            ));
+        }
+        match self
+            .skill_folder_keeper(view, &src.path, &name, scope)
+            .await
+        {
+            Ok(None) => SkillCarry::Folder(files),
+            Ok(Some(keeper)) => kept(format!("{keeper} still has the name `{name}`")),
+            Err(e) => kept(format!("who else keeps the folder could not be read ({e})")),
+        }
+    }
+
+    /// The destination of a skill file: its own path, and whether exactly
+    /// these bytes are there already. `None` when other bytes hold it or the
+    /// destination could not be asked, so the file stays where it is; the
+    /// move refused a destination with files in the skill's folder up front,
+    /// so this answers `None` only after a race.
+    async fn exact_asset_destination(
+        &self,
+        dest_domain: &str,
+        path: &str,
+        sha: &str,
+    ) -> Option<(String, bool)> {
+        match self.attachment_read(dest_domain, path).await {
+            Ok((_, row)) => (row.sha256 == sha).then(|| (path.to_string(), true)),
+            Err(EngineError::NotFound(_)) => Some((path.to_string(), false)),
+            Err(e) => {
+                tracing::debug!(
+                    "'{path}' in '{dest_domain}' could not be inspected ({e}); it stays where it is"
+                );
+                None
+            }
+        }
     }
 
     /// The attachment paths another engram in the source domain still
@@ -717,13 +913,22 @@ impl Engine {
     /// consolidation sweep reports as a dangling attachment rather than
     /// something a move should have refused over. Both domains are marked
     /// pending by the writes and deletes themselves.
+    ///
+    /// Returns what changed, for the receipt's `files_carried` (so a run's
+    /// pull request carries the files too): one entry per file written at
+    /// the destination or removed at the source, `{from: {domain, path}, to:
+    /// {domain, path}, written, removed}`. And a warning for each file that
+    /// could not be carried, for `attachment_warnings`.
     pub(super) async fn carry_attachments(
         &self,
         src_domain: &str,
         dest_domain: &str,
         plan: &[AttachmentCarry],
-    ) {
+    ) -> (Vec<Value>, Vec<String>) {
+        let mut carried = Vec::new();
+        let mut warnings = Vec::new();
         for carry in plan {
+            let mut written = false;
             if !carry.reuse {
                 let bytes = match self.attachment_read(src_domain, &carry.from).await {
                     Ok((bytes, _)) => bytes,
@@ -732,6 +937,10 @@ impl Engine {
                             "attachment '{}' could not be read out of '{src_domain}' for the move: {e}",
                             carry.from
                         );
+                        warnings.push(format!(
+                            "{} was not carried: it could not be read ({e})",
+                            carry.from
+                        ));
                         continue;
                     }
                 };
@@ -741,20 +950,42 @@ impl Engine {
                         carry.from,
                         carry.to
                     );
+                    warnings.push(format!(
+                        "{} was not carried: it could not be written as {} ({e})",
+                        carry.from, carry.to
+                    ));
                     continue;
                 }
+                written = true;
             }
             // Only now, with the bytes proven to be at the destination, does
             // the source copy go - and only when nothing there still uses it.
-            if !carry.shared
-                && let Err(e) = self.attachment_delete(src_domain, &carry.from).await
-            {
-                tracing::warn!(
-                    "attachment '{}' was carried into '{dest_domain}' but could not be removed from '{src_domain}': {e}",
-                    carry.from
-                );
+            let mut removed = false;
+            if !carry.shared {
+                match self.attachment_delete(src_domain, &carry.from).await {
+                    Ok(_) => removed = true,
+                    Err(e) => {
+                        tracing::warn!(
+                            "attachment '{}' was carried into '{dest_domain}' but could not be removed from '{src_domain}': {e}",
+                            carry.from
+                        );
+                        warnings.push(format!(
+                            "{} was carried but stays in {src_domain} too: it could not be removed ({e})",
+                            carry.from
+                        ));
+                    }
+                }
+            }
+            if written || removed {
+                carried.push(json!({
+                    "from": { "domain": src_domain, "path": carry.from },
+                    "to": { "domain": dest_domain, "path": carry.to },
+                    "written": written,
+                    "removed": removed,
+                }));
             }
         }
+        (carried, warnings)
     }
 
     /// The retirement statuses [`Engine::retire_engram`] accepts. Any other
@@ -1215,7 +1446,12 @@ impl Engine {
                     title: title.clone(),
                     content: Some(body),
                     folder: p.folder.clone(),
-                    engram_type: Some(engram.frontmatter.engram_type.clone()),
+                    // The part split off a skill is knowledge about it, not a
+                    // second skill: it has no name or description of its
+                    // own, and a new skill engram without them is refused.
+                    engram_type: (engram.frontmatter.engram_type.trim()
+                        != crystalline_core::skill_engram::SKILL_TYPE)
+                        .then(|| engram.frontmatter.engram_type.clone()),
                     tags: engram.frontmatter.tags.clone(),
                     status: Some("stable".to_string()),
                     metadata: None,

@@ -51,7 +51,7 @@ import {
   SIDE,
 } from "../components/primitives";
 import { useDomainWritable } from "../domainWritable";
-import { isMissing, useDomainRights } from "../domainRights";
+import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
 import { engramsRoute, manifestEditRoute } from "../paths";
 import { MissingOrReflection } from "./DomainMissing";
 
@@ -80,10 +80,10 @@ function Settings({
   treeAnswered: boolean;
 }) {
   const { user, capabilities } = useAuth();
-  const { canWrite, canShare } = useDomainWritable(domain);
+  const { canWrite, canShare, domainLocked } = useDomainWritable(domain);
   const navigate = useNavigate();
   const location = useLocation();
-  const { summary, listing, members, own, isRenaming } =
+  const { summary, listing, members, own, manage, isRenaming } =
     useDomainRights(domain);
   // The front page's palette row "Unregister domain" lands here armed: the
   // question is asked by the card that owns it, never skipped. The arming is
@@ -124,7 +124,9 @@ function Settings({
   const manifestEditable =
     manifest.data !== undefined || isMissing(manifest.error);
   const onStart =
-    capabilities.canAdminister && canWrite && manifestEditable && !isRenaming
+    manifestEditable &&
+    mayEditManifestIn(manage, canWrite, capabilities, domainLocked) &&
+    !isRenaming
       ? (section: string) => {
           void navigate(manifestEditRoute(domain), {
             state: { seedSection: section },

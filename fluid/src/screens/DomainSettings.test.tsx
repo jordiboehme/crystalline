@@ -586,6 +586,32 @@ describe("the domain settings screen", () => {
     ).toBeNull();
   });
 
+  it("offers the Add actions to a manager who is an instance viewer", async () => {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "viewer" }) }),
+      "/domains/eng/members": () => ({
+        owner: "grace",
+        visibility: "private",
+        members: [
+          {
+            principal: "ada",
+            level: "manager",
+            reflection: "default",
+            added_by: "grace",
+            added_at: "2026-09-01T00:00:00Z",
+          },
+        ],
+      }),
+    });
+
+    renderApp("/d/eng/settings");
+
+    const aliases = await screen.findByRole("region", { name: "Tag aliases" });
+    expect(
+      await within(aliases).findByRole("button", { name: "Add Tag Aliases" }),
+    ).toBeVisible();
+  });
+
   it("shows the explanation but no action to a reader who cannot edit", async () => {
     serve({}, "editor");
 

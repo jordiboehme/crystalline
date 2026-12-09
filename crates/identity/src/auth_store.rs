@@ -53,9 +53,10 @@
 //! the other. If turso's multi-process behavior ever proves unreliable, the
 //! layer 1 test is where it will show up first.
 //!
-//! Two secrets are stored, neither in the clear. Passwords are argon2id at the
-//! [`argon2`] crate's own recommended defaults, so the cost parameters follow
-//! the crate rather than a number frozen here. Session tokens are 32 random
+//! Two secrets are stored, neither in the clear. Passwords are argon2id at
+//! [`PASSWORD_PARAMS`] (64 MiB, three passes, one lane: the second
+//! recommendation of RFC 9106), and a hash stored at weaker parameters is
+//! hashed again the next time its password signs in. Session tokens are 32 random
 //! bytes, handed to the client as hex and kept only as their sha256: a stolen
 //! copy of this file cannot be replayed as a live session. The CSRF token is
 //! not a bearer credential (it is checked against the value the session
@@ -64,9 +65,9 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
-use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use argon2::{Algorithm, Argon2, Params, Version};
 use crystalline_core::time::{self, Stamp};
 use sha2::{Digest, Sha256};
 use turso::{Builder, Connection, Database, Value};
@@ -80,13 +81,14 @@ mod lint;
 mod pg;
 #[cfg(feature = "postgres")]
 mod pg_migrations;
+mod provision;
 #[cfg(test)]
 mod tests;
 
 pub use agents::{
     AGENT_LIVE_TOKENS_MAX, AGENT_TOKEN_DEFAULT_TTL_SECS, AGENT_TOKEN_MAX_TTL_SECS,
     AGENT_TOKEN_MIN_TTL_SECS, AGENT_TOKEN_PREFIX, AGENT_TOKEN_WARN_SECS, AGENTS_NEED_AUTH_MCP,
-    Agent, AgentLoops, AgentSession, AgentToken, AgentTokenState, IssuedAgentToken,
+    Agent, AgentLoops, AgentSession, AgentToken, AgentTokenState, CREATED_BY_CLI, IssuedAgentToken,
     agent_token_secs_left, check_agent_token_ttl,
 };
 use db::{AuthDb, AuthRow};
@@ -294,9 +296,13 @@ pub fn normalize_account_name(name: &str) -> Result<String> {
 }
 
 /// [`normalize_account_name`] for a name that is about to become an ACCOUNT,
-/// which is where one name is reserved: [`crate::OWNER_IDENTITY_NAME`],
+/// which is where names are reserved: [`crate::OWNER_IDENTITY_NAME`],
 /// the key the machine owner's own private drafts are written under in every
-/// domain that reviews changes.
+/// domain that reviews changes, [`CREATED_BY_CLI`], the creator an agent made
+/// on the command line names (such an agent goes by this machine's
+/// provisioning decision, so an account under that name would hand its own
+/// agents the machine's decision), and every name starting with
+/// [`crate::scope::AGENT_KEY_PREFIX`].
 ///
 /// An account keyed on it would act inside those drafts - read them, edit them,
 /// share them, fold them - in every reviewing domain at once, and the machine
@@ -322,6 +328,15 @@ pub fn normalize_new_account_name(name: &str) -> Result<String> {
             ),
         ));
     }
+    if folded == CREATED_BY_CLI {
+        return Err(refuse(
+            RefusalKind::InvalidName,
+            format!(
+                "'{CREATED_BY_CLI}' is how an agent made on this machine's command line names \
+                 its creator, so it is not a name anybody can hold: pick another name"
+            ),
+        ));
+    }
     if folded.starts_with(crate::scope::AGENT_KEY_PREFIX) {
         return Err(refuse(
             RefusalKind::InvalidName,
@@ -333,6 +348,25 @@ pub fn normalize_new_account_name(name: &str) -> Result<String> {
         ));
     }
     Ok(folded)
+}
+
+/// Whether `folded`, a folded account name, is one of the names no account
+/// may hold ([`crate::OWNER_IDENTITY_NAME`] and [`CREATED_BY_CLI`]).
+fn is_reserved_account_name(folded: &str) -> bool {
+    folded == crate::scope::OWNER_IDENTITY_NAME || folded == CREATED_BY_CLI
+}
+
+/// [`normalize_new_account_name`] for the base of a name derived from a
+/// sign-in (a provider's claims, a proxy header, a linked invite), which is
+/// numbered until it is free: a reserved name is a taken name there, so the
+/// person gets `cli-2` instead of a refused sign-in. A name with the agent
+/// prefix is still refused, since every number of it would carry the prefix.
+pub(crate) fn normalize_derived_account_base(name: &str) -> Result<String> {
+    let folded = normalize_account_name(name)?;
+    if is_reserved_account_name(&folded) {
+        return Ok(folded);
+    }
+    normalize_new_account_name(&folded)
 }
 
 /// The longest display name an account may carry, in characters (not bytes).
@@ -1472,6 +1506,8 @@ pub struct AuthStore {
 /// `agents` and `agent_tokens` (0.35.0) hold the agents of the loops and their
 /// tokens, apart from `users` so no sign-in path can reach an agent
 /// (see the `agents` module); an older binary never reads them.
+/// `account_provision` (0.38.0) holds each account's provisioning decision per
+/// domain (see the `provision` module); an older binary never reads it.
 const SCHEMA: &str = "\
 CREATE TABLE IF NOT EXISTS users (
     name TEXT PRIMARY KEY,
@@ -1642,6 +1678,12 @@ CREATE TABLE IF NOT EXISTS invites (
     revoked_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS invites_created_by ON invites (created_by);
+CREATE TABLE IF NOT EXISTS account_provision (
+    account TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    decision TEXT NOT NULL,
+    PRIMARY KEY (account, domain)
+);
 ";
 
 /// The error [`AuthStore::register_oauth_client_within`] fails with when it
@@ -2390,10 +2432,45 @@ impl AuthStore {
         let Some(hash) = cell_text(&row, 7) else {
             return Ok(PasswordCheck::NoHash);
         };
-        if verify_hash(hash, password.to_string()).await? {
-            Ok(PasswordCheck::Verified(user))
-        } else {
-            Ok(PasswordCheck::Mismatch)
+        let stored = hash.to_string();
+        if !verify_hash(stored.clone(), password.to_string()).await? {
+            return Ok(PasswordCheck::Mismatch);
+        }
+        if needs_rehash(&stored, &active_params()) {
+            self.rehash(&user.name, &stored, password).await;
+        }
+        Ok(PasswordCheck::Verified(user))
+    }
+
+    /// Store `password` again at the current [`PASSWORD_PARAMS`], after it
+    /// just verified against `stored`, a hash at weaker parameters.
+    ///
+    /// This is how the cost goes up without a reset: every account moves to
+    /// the new parameters the next time its owner signs in. The write only
+    /// replaces the exact hash that was verified, so a password change that
+    /// landed in the meantime wins, and nothing else about the account
+    /// changes: no session, token or grant is revoked, because the password is
+    /// the same one. A failure is logged and the sign-in goes on: the old hash
+    /// still works, and the next sign-in tries again.
+    async fn rehash(&self, name: &str, stored: &str, password: &str) {
+        let result = async {
+            let fresh = hash_password(password).await?;
+            let _guard = self.lock().await;
+            self.db
+                .execute(
+                    "UPDATE users SET pass_hash = ?3 WHERE name = ?1 AND pass_hash = ?2",
+                    vec![
+                        Value::Text(name.to_string()),
+                        Value::Text(stored.to_string()),
+                        Value::Text(fresh),
+                    ],
+                )
+                .await
+                .with_context(|| format!("storing the new password hash of '{name}'"))
+        }
+        .await;
+        if let Err(e) = result {
+            tracing::warn!("the password of '{name}' was not hashed again at the new cost: {e:#}");
         }
     }
 
@@ -2444,6 +2521,34 @@ impl AuthStore {
         }
         .await;
         self.db.finish(result).await
+    }
+
+    /// Store `password` for `name` hashed at [`PASSWORD_PARAMS`], the cost a
+    /// released binary hashes with, rather than the cheap test cost.
+    ///
+    /// For a test that compares a round trip which verifies a password with
+    /// one that must not: at the test cost a verification takes about as long
+    /// as the HTTP noise around it, so the comparison would measure the noise.
+    /// Nothing else about the account changes and nothing is revoked. Only in
+    /// test builds and under the `testing` feature.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub async fn set_password_at_production_cost(&self, name: &str, password: &str) -> Result<()> {
+        let name = normalize_account_name(name)?;
+        let hash = hash_password_with(password, PASSWORD_PARAMS).await?;
+        let _guard = self.lock().await;
+        let changed = self
+            .db
+            .execute(
+                "UPDATE users SET pass_hash = ?2 WHERE name = ?1",
+                vec![Value::Text(name.clone()), Value::Text(hash)],
+            )
+            .await
+            .with_context(|| format!("updating user '{name}'"))?;
+        if changed == 0 {
+            bail!("no such user: '{name}'");
+        }
+        Ok(())
     }
 
     /// Change an account's role. Demoting the last enabled admin is refused
@@ -2650,6 +2755,7 @@ impl AuthStore {
             self.delete_github_link_of(&name).await?;
             self.delete_oauth_grants_of(&name).await?;
             self.delete_write_list_of(&name).await?;
+            self.delete_account_provisions_of(&name).await?;
             self.delete_overlay_grants_held_by(&name).await?;
             self.delete_invites_of(&name).await?;
             self.disown_domains_of(&name).await?;
@@ -2701,6 +2807,7 @@ impl AuthStore {
             self.delete_github_link_of(&name).await?;
             self.delete_oauth_grants_of(&name).await?;
             self.delete_write_list_of(&name).await?;
+            self.delete_account_provisions_of(&name).await?;
             self.delete_overlay_grants_held_by(&name).await?;
             self.delete_invites_of(&name).await?;
             self.disown_domains_of(&name).await?;
@@ -2799,7 +2906,7 @@ impl AuthStore {
     /// The name [`AuthStore::provision_linked_user`] would give a new account
     /// wanting `desired` right now.
     pub async fn free_name_from(&self, desired: &str) -> Result<String> {
-        let base = normalize_new_account_name(desired)?;
+        let base = normalize_derived_account_base(desired)?;
         let _guard = self.lock().await;
         self.free_account_name(&base).await
     }
@@ -3449,7 +3556,7 @@ impl AuthStore {
     ) -> Result<User> {
         let issuer = identity_value(issuer, "issuer")?;
         let subject = identity_value(subject, "subject")?;
-        let base = normalize_new_account_name(desired_name)?;
+        let base = normalize_derived_account_base(desired_name)?;
         let email = email
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -6256,7 +6363,8 @@ impl AuthStore {
     /// domain's absence of them.
     ///
     /// Its Reflection collaborators go too, in the same transaction, and its
-    /// pending invite links are revoked.
+    /// pending invite links are revoked. So do the accounts' provisioning
+    /// decisions on it (`account_provision`).
     ///
     /// Write-list entries naming the domain are left alone: they match nothing
     /// until a domain of that name exists again.
@@ -6274,6 +6382,13 @@ impl AuthStore {
             self.db
                 .execute(
                     "DELETE FROM domain_reflection_grant WHERE domain = ?1",
+                    vec![Value::Text(domain.clone())],
+                )
+                .await
+                .with_context(|| format!("forgetting the records of domain '{domain}'"))?;
+            self.db
+                .execute(
+                    "DELETE FROM account_provision WHERE domain = ?1",
                     vec![Value::Text(domain.clone())],
                 )
                 .await
@@ -6309,6 +6424,10 @@ impl AuthStore {
     /// Idempotent, for a rename completed again after a crash: with nothing
     /// under `old` the call changes nothing, and in particular leaves the rows
     /// under `new` alone, since those are the ones an earlier run moved.
+    ///
+    /// The accounts' provisioning decisions (`account_provision`) follow the
+    /// same way, on a shared domain too: a decision under `new` is replaced by
+    /// the one under `old`.
     ///
     /// Exact write-list entries naming `old` are rewritten to `new` as well;
     /// `*` entries are left alone (a prefix names a family of domains, not
@@ -6371,6 +6490,38 @@ impl AuthStore {
                     ]
                 };
                 self.db.execute(sql, params).await.with_context(context)?;
+            }
+            // The provisioning decisions move the same way, also before the
+            // early return: a shared domain keeps nothing else here. The
+            // renamed row wins over a stale one under `new`. Both statements
+            // need an ephemeral table in the embedded engine (a subquery, an
+            // update of a key column), which Windows now and then refuses, so
+            // a domain with no decision rows (the common rename) runs neither.
+            let has_decisions = self
+                .db
+                .query_first(
+                    "SELECT 1 FROM account_provision WHERE domain = ?1 LIMIT 1",
+                    vec![Value::Text(old.clone())],
+                )
+                .await
+                .with_context(context)?
+                .is_some();
+            if has_decisions {
+                self.db
+                    .execute(
+                        "DELETE FROM account_provision WHERE domain = ?2 AND account IN \
+                         (SELECT account FROM account_provision WHERE domain = ?1)",
+                        names.clone(),
+                    )
+                    .await
+                    .with_context(context)?;
+                self.db
+                    .execute(
+                        "UPDATE account_provision SET domain = ?2 WHERE domain = ?1",
+                        names.clone(),
+                    )
+                    .await
+                    .with_context(context)?;
             }
             let mut old_has_records = false;
             for sql in [
@@ -7263,8 +7414,9 @@ impl AuthStore {
 
     /// The first free account name from `base`, `base-2`, `base-3` and so on.
     /// A name an agent holds is not free: accounts and agents share one
-    /// namespace. Called inside a transaction, so the name it found is still
-    /// free when the insert beside it runs.
+    /// namespace. A reserved name is never free either. Called inside a
+    /// transaction, so the name it found is still free when the insert beside
+    /// it runs.
     async fn free_account_name(&self, base: &str) -> Result<String> {
         for attempt in 1..=MAX_NAME_ATTEMPTS {
             let candidate = if attempt == 1 {
@@ -7272,6 +7424,10 @@ impl AuthStore {
             } else {
                 format!("{base}-{attempt}")
             };
+            // A reserved name is taken by nobody and free for nobody.
+            if is_reserved_account_name(&candidate) {
+                continue;
+            }
             if self
                 .db
                 .query_first(
@@ -7608,16 +7764,111 @@ fn token_hash(token: &str) -> String {
     crystalline_index::hex_lower(&hasher.finalize())
 }
 
-/// Hash a password with argon2id at the crate's recommended defaults. Argon2
-/// is deliberately expensive in both time and memory, so it runs on the
+/// The shortest password a person may set, in characters (Unicode scalar
+/// values, so an accented letter or an emoji counts once).
+///
+/// Checked where a password is chosen: first-run setup, an invite, an admin
+/// creating an account or setting a password, and `crystalline users`. The
+/// store itself does not check it, so a password set before the rule existed
+/// keeps signing in, and `crystalline users passwd --allow-short` can still
+/// set a short one on the machine that holds the accounts.
+pub const MIN_PASSWORD_CHARS: usize = 12;
+
+/// Why `password` cannot be chosen as a new password, or `None` when it can.
+/// The one wording of [`MIN_PASSWORD_CHARS`] every surface answers with.
+pub fn new_password_problem(password: &str) -> Option<String> {
+    if password.is_empty() {
+        return Some(format!(
+            "the password is empty; use at least {MIN_PASSWORD_CHARS} characters"
+        ));
+    }
+    let length = password.chars().count();
+    (length < MIN_PASSWORD_CHARS).then(|| {
+        format!(
+            "the password is too short ({length} characters); use at least \
+             {MIN_PASSWORD_CHARS} characters"
+        )
+    })
+}
+
+/// The argon2id cost every new password hash is made with: 64 MiB of memory,
+/// three passes, one lane, a 32 byte output. This is the second
+/// recommendation of RFC 9106 (section 4), for machines that cannot spend
+/// 2 GiB on one hash. Raising it later needs no reset: a hash at weaker
+/// parameters is made again at a successful sign-in (see
+/// [`AuthStore::check_password`]).
+pub const PASSWORD_PARAMS: Params = match Params::new(64 * 1024, 3, 1, Some(32)) {
+    Ok(params) => params,
+    Err(_) => panic!("the argon2 parameters are out of range"),
+};
+
+/// The cost the tests hash with: the smallest that is still argon2id with
+/// the production shape, so a suite that creates thousands of accounts does
+/// not spend minutes in argon2. Only in test builds and under the `testing`
+/// feature, which no released binary carries; `PASSWORD_PARAMS` itself is
+/// pinned and exercised by its own test.
+#[cfg(any(test, feature = "testing"))]
+const TEST_PASSWORD_PARAMS: Params = match Params::new(1024, 1, 1, Some(32)) {
+    Ok(params) => params,
+    Err(_) => panic!("the argon2 test parameters are out of range"),
+};
+
+/// The parameters this build hashes with: [`PASSWORD_PARAMS`], or the cheap
+/// test cost in a test build.
+fn active_params() -> Params {
+    #[cfg(any(test, feature = "testing"))]
+    {
+        TEST_PASSWORD_PARAMS
+    }
+    #[cfg(not(any(test, feature = "testing")))]
+    {
+        PASSWORD_PARAMS
+    }
+}
+
+/// The hasher for `params`: argon2id, version 0x13.
+fn hasher(params: Params) -> Argon2<'static> {
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+}
+
+/// Whether a stored PHC string should be made again at `target`: another
+/// algorithm or version, less memory, fewer passes or a shorter output. A
+/// stronger hash is left alone (lowering the cost is never a reason to
+/// rewrite one), and a string this cannot read is left alone too, since it
+/// did not verify anything.
+pub(crate) fn needs_rehash(stored: &str, target: &Params) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored) else {
+        return false;
+    };
+    if parsed.algorithm.as_str() != Algorithm::Argon2id.ident().as_str()
+        || parsed.version != Some(Version::V0x13.into())
+    {
+        return true;
+    }
+    let Ok(params) = Params::try_from(&parsed) else {
+        return true;
+    };
+    params.m_cost() < target.m_cost()
+        || params.t_cost() < target.t_cost()
+        || params.output_len().unwrap_or(Params::DEFAULT_OUTPUT_LEN)
+            < target.output_len().unwrap_or(Params::DEFAULT_OUTPUT_LEN)
+}
+
+/// Hash a password with argon2id at [`PASSWORD_PARAMS`]. Argon2 is
+/// deliberately expensive in both time and memory, so it runs on the
 /// blocking pool: a login must not stall the runtime worker that other
 /// requests are sharing. The salt is generated internally, under argon2's
 /// `getrandom` feature, rather than passed in: 0.6's `hash_password` no
 /// longer takes one.
 async fn hash_password(password: &str) -> Result<String> {
+    hash_password_with(password, active_params()).await
+}
+
+/// [`hash_password`] at explicit parameters.
+async fn hash_password_with(password: &str, params: Params) -> Result<String> {
     let password = password.to_string();
     tokio::task::spawn_blocking(move || {
-        Argon2::default()
+        hasher(params)
             .hash_password(password.as_bytes())
             .map(|h| h.to_string())
             .map_err(|e| anyhow!("hashing a password failed: {e}"))
@@ -7661,8 +7912,9 @@ tokio::task_local! {
 /// owes it.
 ///
 /// The hash is derived once per process from random bytes, so it is a real
-/// hash at the crate's current cost parameters (a frozen constant here would
-/// drift from them) and no password can match it.
+/// hash at the cost every new hash is made with ([`PASSWORD_PARAMS`]) and no
+/// password can match it. An account whose hash is still at an older, cheaper
+/// cost verifies a little faster than this until its next sign-in rehashes it.
 #[doc(hidden)]
 pub async fn dummy_verify(password: &str) -> Result<bool> {
     static DUMMY: tokio::sync::OnceCell<String> = tokio::sync::OnceCell::const_new();
@@ -7678,6 +7930,8 @@ pub async fn dummy_verify(password: &str) -> Result<bool> {
 async fn verify_hash(hash: String, password: String) -> Result<bool> {
     #[cfg(any(test, feature = "testing"))]
     let _ = VERIFICATIONS.try_with(|count| count.set(count.get() + 1));
+    // The parameters, algorithm and version come from the stored string;
+    // the hasher's own are not used to verify.
     tokio::task::spawn_blocking(move || match PasswordHash::new(&hash) {
         Ok(parsed) => Argon2::default()
             .verify_password(password.as_bytes(), &parsed)

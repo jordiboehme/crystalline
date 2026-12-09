@@ -103,7 +103,8 @@ impl Engine {
     /// finished by [`Engine::recover_rename_journal`] before the next serve.
     ///
     /// Refused, before any step: on a read-only instance; for a caller who
-    /// does not own the domain; for a domain an environment variable defines;
+    /// does not manage the domain (a manager of it, its owner or an instance
+    /// admin); for a domain an environment variable defines;
     /// for an invalid name or one another domain registers here; while
     /// another rename is running; while another live instance serves the same
     /// index; and when state a removed domain left under the new name is in
@@ -162,7 +163,7 @@ impl Engine {
         let table = self.name_table_now().await;
         let old = names::localize_in(&table, old, &hidden);
         let old = old.as_str();
-        self.require_domain_owner_refusing(old, scope, Engine::rename_refusal(old))
+        self.require_domain_manager_refusing(old, scope, Engine::rename_refusal(old))
             .await?;
         if let Some(env) = self.overlay.env_domain(old) {
             return Err(EngineError::Conflict(format!(
@@ -1082,6 +1083,9 @@ impl Engine {
             let overlay = view.actor().map(str::to_string);
             let actor = self.actor_for(None, overlay.as_deref());
             let (desc, source) = view.resolve("manifest").await?;
+            // The precheck asked this already; the permalink may have moved
+            // since, and the name goes into the MANIFEST or nowhere.
+            super::refuse_unless_manifest_row(&journal.old, &desc.path)?;
             let new = journal.new.clone();
             self.apply_source_edit(
                 &desc,
@@ -1549,6 +1553,9 @@ impl Engine {
             }
             Err(e) => return Err(e),
         };
+        // The name goes into the MANIFEST or nowhere: refused here, before
+        // the rename's journal starts.
+        super::refuse_unless_manifest_row(old, &desc.path)?;
         Ok(match view.text_at(&source, &desc).await? {
             Some(text) => crystalline_core::manifest::can_declare_name(&text),
             // A draft that deletes the MANIFEST: nothing to judge here, and
@@ -1846,6 +1853,12 @@ impl Engine {
             }
         }
         {
+            let mut hints = self.routing_virtual_hints.write().unwrap();
+            if let Some(hint) = hints.remove(old) {
+                hints.insert(new.to_string(), hint);
+            }
+        }
+        {
             let mut declared = self.virtual_domain_names.write().unwrap();
             if let Some(name) = declared.remove(old) {
                 declared.insert(new.to_string(), name);
@@ -1945,8 +1958,8 @@ impl Engine {
     /// otherwise stop the rename halfway or hand the old state to it.
     ///
     /// The state-folder refusal names a path on this server's filesystem,
-    /// which is server-layout information a non-admin owner of a private
-    /// domain (the other caller who reaches this rename) has no other way to
+    /// which is server-layout information a non-admin owner or manager of a
+    /// private domain (the other callers who reach this rename) have no way to
     /// learn; `scope` decides whether the message may say it, never whether
     /// the rename is refused - the status is the same 409 either way.
     async fn refuse_leftovers(
@@ -2049,11 +2062,10 @@ impl Engine {
         entry.file_path().and_then(|root| domain_name_at(&root))
     }
 
-    /// The refusal for a caller who may see the domain and does not own it.
+    /// The refusal for a caller who may see the domain and does not manage it.
     pub(super) fn rename_refusal(name: &str) -> EngineError {
         EngineError::Forbidden(format!(
-            "renaming domain '{name}' is for an instance admin, or for the owner of a private \
-             domain; ask an admin to rename it"
+            "renaming domain '{name}' is for a manager of it, its owner or an instance admin"
         ))
     }
 }
@@ -2099,9 +2111,10 @@ pub(super) fn io_error(e: std::io::Error) -> EngineError {
 /// Whether `scope` may already learn a path on this server's filesystem: the
 /// machine owner (the CLI, the control socket, a local stdio MCP session)
 /// always can, and so can an instance admin, who administers every domain. A
-/// private domain's own non-admin owner reaches a rename too - the same
-/// `require_domain_owner_refusing` gate that admits an admin admits them -
-/// and a refusal built for them carries none of the server's own layout.
+/// private domain's non-admin owner or manager reaches a rename too - the
+/// same `require_domain_manager_refusing` gate that admits an admin admits
+/// them - and a refusal built for them carries none of the server's own
+/// layout.
 pub(super) fn may_see_server_paths(scope: &crate::scope::Scope) -> bool {
     matches!(
         scope,

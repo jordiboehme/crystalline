@@ -1,4 +1,6 @@
 use super::*;
+use crate::scope::DecisionHolder;
+use crystalline_core::provision::EngramSkills;
 
 impl Engine {
     // --- configure -------------------------------------------------------------
@@ -541,24 +543,6 @@ impl Engine {
 
     // --- provision ---------------------------------------------------------
 
-    /// Whether any registered domain currently declares a `## Provisioning`
-    /// section in its MANIFEST, the gate on the `provision` MCP tool's
-    /// mutating actions: with no such domain, `allow`, `deny` and `apply`
-    /// refuse rather than report a reconcile that touched nothing. It used to
-    /// gate the tool's visibility instead, which MCP 2026-07-28 forbids
-    /// (SEP-2567: a tool list must not vary as a side effect of other requests
-    /// on the connection, and `add_domain` and `update_domain` can create a
-    /// declaration mid-session). Wraps
-    /// [`crystalline_core::provision::any_domain_declares`] against the live
-    /// effective config, read fresh off the config lock on every call rather
-    /// than cached - the same cost class as `routing_text`, since a domain's
-    /// MANIFEST can gain or lose a `Provisioning` section between calls (a
-    /// freshly added domain, or an `update_domain` pull) and the very next
-    /// `provision` call must reflect that.
-    pub fn provisioning_declared(&self) -> bool {
-        crystalline_core::provision::any_domain_declares(&self.config.read().unwrap())
-    }
-
     /// The artifacts `domain` ships, for the REST manifest answer: what
     /// [`crystalline_core::provision::list_artifacts`] reports for a file
     /// domain, and nothing for a virtual domain or a name that is not
@@ -596,6 +580,17 @@ impl Engine {
     /// receipt (`crystalline install`'s own memory of which harnesses are
     /// onboarded), never a caller-supplied list: provisioning targets every
     /// harness this machine has actually wired up.
+    ///
+    /// The decision goes to the store of whoever holds it
+    /// ([`Engine::decision_holder`]). The machine's own callers, the open tier
+    /// and an admin write `config.yaml` and reconcile as described above. A
+    /// member's decision is kept on their own account and nothing is written
+    /// to `config.yaml` or installed on this machine; their `Status` reports
+    /// their own decisions and no harness. A member may also decide on a
+    /// domain defined by an environment variable, which the machine cannot,
+    /// because `config.yaml` cannot keep that decision and an account row
+    /// can. An agent never changes a decision (`EngineError::Forbidden`),
+    /// and neither does a caller no decision applies to.
     pub async fn provision(
         &self,
         action: &ProvisionAction,
@@ -643,6 +638,10 @@ impl Engine {
         let install_receipt = crystalline_core::provision::install_receipt_path()
             .map_err(|e| EngineError::Internal(e.to_string()))?;
         let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
+        // Without it a `provision` call would copy the skills back to a
+        // harness that reads them over MCP.
+        let skills_over_mcp =
+            crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
         let receipt_path = crystalline_core::provision::receipt_path()
             .map_err(|e| EngineError::Internal(e.to_string()))?;
 
@@ -654,6 +653,14 @@ impl Engine {
 
         match action {
             ProvisionAction::Status => {
+                // Whose decisions the report shows: the machine's
+                // `config.yaml`, an account's own rows, or nobody's.
+                let holder = self.decision_holder(scope).await?;
+                if holder != DecisionHolder::Machine {
+                    return self
+                        .provision_status_for(scope, &holder, &hidden, &receipt_path, &env_domains)
+                        .await;
+                }
                 let mut config = self.config.read().unwrap().clone();
                 // The whole of the scoping for this arm: `provision::status`
                 // walks `config.domains` and pushes one entry per registered
@@ -663,24 +670,62 @@ impl Engine {
                 // `virtual_with_decision` at once, and out of the counts that
                 // are derived from them.
                 config.domains.retain(|name, _| !hidden.contains(name));
-                let report = crystalline_core::provision::status(
+                // Digests are enough to count drift. Narrowed like `config`
+                // above: a hidden domain's skill engrams are not counted.
+                let engram_skills = match self.engram_skill_digests().await {
+                    EngramSkills::Known(mut listing) => {
+                        listing.retain(|skill| match &skill.origin {
+                            crystalline_core::served_skill::SkillOrigin::Engram {
+                                domain, ..
+                            } => !hidden.contains(domain),
+                            _ => false,
+                        });
+                        EngramSkills::Known(listing)
+                    }
+                    EngramSkills::Unknown => EngramSkills::Unknown,
+                };
+                let mut report = crystalline_core::provision::status(
                     &config,
                     &receipt_path,
                     &harnesses,
+                    &skills_over_mcp,
+                    &engram_skills,
                     &env_domains,
                 )
                 .map_err(|e| EngineError::Internal(e.to_string()))?;
+                self.keep_skill_engrams_fresh(&mut report, scope, &hidden)
+                    .await;
                 Ok(status_report_json(&report))
             }
             ProvisionAction::Allow { .. }
             | ProvisionAction::Deny { .. }
             | ProvisionAction::Take { .. }
             | ProvisionAction::Skip { .. } => {
+                // An agent never changes a decision, not even one an admin
+                // made and that goes by `config.yaml`: refused by its scope
+                // before its holder is looked at, so a store error never
+                // hides that answer.
+                if matches!(scope, crate::scope::Scope::Agent { .. }) {
+                    return Err(Self::agent_decision_refusal());
+                }
+                // Whose decision this is: the machine's `config.yaml`, an
+                // account's own rows, or nobody's.
+                let holder = self.decision_holder(scope).await?;
+                if holder == DecisionHolder::Nobody {
+                    return Err(Self::nobody_decision_refusal());
+                }
                 let (domain, change, names) = action
                     .decision()
                     .expect("every decision arm names a domain");
                 if frozen {
                     return Err(EngineError::ReadOnly);
+                }
+                // A member's decision goes to their own rows: no
+                // `config.yaml` write and nothing installed on this machine.
+                if let DecisionHolder::Account(account) = &holder {
+                    return self
+                        .provision_for_account(action, scope, account, &hidden)
+                        .await;
                 }
                 // Deciding about a domain is a way of asking whether it exists,
                 // so the name is checked before anything can describe the
@@ -707,7 +752,10 @@ impl Engine {
                 // file-config lock below is one every reader waits on. Only
                 // after the scope and env checks, so a domain this caller may
                 // not see is never listed.
-                let listing = decision_listing(domain, Some(&entry), change);
+                // Skill engrams included, so a take or skip can name one.
+                let listing = self
+                    .decision_listing_with_engrams(domain, &entry, change, scope, &hidden)
+                    .await?;
                 // Take the file-config write lock first, the same discipline
                 // `configure`'s Set uses: serialize against a concurrent
                 // decision, mutate a clone, persist, then swap both configs
@@ -729,7 +777,12 @@ impl Engine {
                     self.commit_config(&mut file_guard, file)?;
                     outcome
                 };
-                let mut value = self.run_provision_apply(&receipt_path, &harnesses, &hidden)?;
+                // The decision is written, so the skills this domain serves
+                // moved, even when the reconcile below fails.
+                self.announce_skills_changed().await;
+                let mut value = self
+                    .run_provision_apply(&receipt_path, &harnesses, &skills_over_mcp, &hidden)
+                    .await?;
                 // After the hidden-domain filter: the domain passed the scope
                 // check above, so what the decision says about it is the
                 // caller's to read.
@@ -740,20 +793,74 @@ impl Engine {
                 if frozen {
                     return Err(EngineError::ReadOnly);
                 }
-                self.run_provision_apply(&receipt_path, &harnesses, &hidden)
+                self.run_provision_apply(&receipt_path, &harnesses, &skills_over_mcp, &hidden)
+                    .await
             }
         }
     }
 
-    /// Reconcile every opted-in domain's declared artifacts into `harnesses`
-    /// through the real system MCP runner - the shared tail of
-    /// `provision`'s decision arms and its `Apply` arm.
-    fn run_provision_apply(
+    /// This machine's skill engrams by their digests alone, for a count;
+    /// [`EngramSkills::Unknown`] when they cannot be read (logged).
+    async fn engram_skill_digests(&self) -> EngramSkills {
+        match self.served_skill_files(&[]).await {
+            Ok(listing) => EngramSkills::Known(listing),
+            Err(e) => {
+                tracing::warn!("listing the skill engrams to copy failed: {e}");
+                EngramSkills::Unknown
+            }
+        }
+    }
+
+    /// This machine's skill engrams for an apply: the digests, with the bytes
+    /// of every skill a copy needs ([`engram_skills_to_fetch`]). A copy
+    /// someone edited while the skill stayed the same is kept as it is.
+    /// [`EngramSkills::Unknown`] when they cannot be read (logged), which
+    /// keeps every copy.
+    ///
+    /// [`engram_skills_to_fetch`]: crystalline_core::provision::engram_skills_to_fetch
+    async fn engram_skills_for_apply(
         &self,
         receipt_path: &Path,
         harnesses: &[HarnessKind],
+        skills_over_mcp: &[HarnessKind],
+    ) -> EngramSkills {
+        let EngramSkills::Known(listing) = self.engram_skill_digests().await else {
+            return EngramSkills::Unknown;
+        };
+        // An explicit apply writes a deleted copy again, as for folder skills.
+        let wanted = crystalline_core::provision::engram_skills_to_fetch(
+            receipt_path,
+            harnesses,
+            skills_over_mcp,
+            &listing,
+            true,
+        );
+        if wanted.is_empty() {
+            return EngramSkills::Known(listing);
+        }
+        match self.served_skill_files(&wanted).await {
+            Ok(listing) => EngramSkills::Known(listing),
+            Err(e) => {
+                tracing::warn!("reading the skill engrams to copy failed: {e}");
+                EngramSkills::Unknown
+            }
+        }
+    }
+
+    /// Reconcile every opted-in domain's declared artifacts, and this
+    /// machine's skill engrams, into `harnesses` through the real system MCP
+    /// runner - the shared tail of `provision`'s decision arms and its
+    /// `Apply` arm.
+    async fn run_provision_apply(
+        &self,
+        receipt_path: &Path,
+        harnesses: &[HarnessKind],
+        skills_over_mcp: &[HarnessKind],
         hidden: &HashSet<String>,
     ) -> Result<Value> {
+        let engram_skills = self
+            .engram_skills_for_apply(receipt_path, harnesses, skills_over_mcp)
+            .await;
         let config = self.config.read().unwrap().clone();
         let mut mcp = crate::harness_cli::SystemMcpRunner;
         let env_domains: HashSet<&str> = self
@@ -765,16 +872,22 @@ impl Engine {
             &config,
             receipt_path,
             harnesses,
+            skills_over_mcp,
+            &engram_skills,
             &mut mcp,
             &env_domains,
         )
         .map_err(|e| EngineError::Internal(e.to_string()))?;
-        let mut value = apply_report_json(&report);
         // The reconcile ran over the whole machine, as it must; the report goes
         // back to one caller, so it names only the domains that caller may see.
-        // Two of the three arrays carry a domain name and both are narrowed
-        // here. `harnesses[].actions[].target` is the third and carries none -
-        // its keys are `{kind}/{rel}` built from the artifact's own filename.
+        // An action carries its domain, so an action of a hidden domain (a
+        // skill engram copied from it, a folder skill of it) leaves the
+        // report here; `pending` and `notices` are narrowed below.
+        let mut report = report;
+        for (_, actions) in &mut report.harnesses {
+            actions.retain(|action| !hidden.contains(&action.domain));
+        }
+        let mut value = apply_report_json(&report);
         if let Some(pending) = value["pending"].as_array_mut() {
             pending.retain(|entry| {
                 entry["domain"]

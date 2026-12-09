@@ -1,0 +1,107 @@
+[
+  {
+    "id": "sf-research-4",
+    "workspace": "kestrel",
+    "task_type": "research",
+    "question": "Can you research secrets managers for an engineering team of about 30 people?",
+    "expect": {
+      "fixture_any": [
+        "Keystrand",
+        "Vaultline"
+      ]
+    }
+  },
+  {
+    "id": "sf-compare-4",
+    "workspace": "kestrel",
+    "task_type": "compare",
+    "question": "Compare standing desks for my home office, I want a quiet one.",
+    "expect": {
+      "fixture_any": [
+        "Liftora",
+        "Raisewell",
+        "38 dB"
+      ]
+    }
+  },
+  {
+    "id": "sf-evaluate-4",
+    "workspace": "kestrel",
+    "task_type": "evaluate",
+    "question": "What do you think of Metricove for product analytics?",
+    "expect": {
+      "fixture_any": [
+        "Tallyhaus",
+        "9,000",
+        "9000"
+      ]
+    }
+  },
+  {
+    "id": "sf-recommend-4",
+    "workspace": "kestrel",
+    "task_type": "recommend",
+    "question": "What laptop should I buy for work next?",
+    "expect": {
+      "fixture_any": [
+        "Framewell"
+      ]
+    }
+  },
+  {
+    "id": "sf-know-4",
+    "workspace": "kestrel",
+    "task_type": "know",
+    "question": "Anything we know about Buildpine?",
+    "expect": {
+      "fixture_any": [
+        "11 minutes",
+        "Corvid"
+      ]
+    }
+  },
+  {
+    "id": "sf-x_or_y-4",
+    "workspace": "kestrel",
+    "task_type": "x_or_y",
+    "question": "Flagwell or Togglery, which one should we take?",
+    "expect": {
+      "fixture_any": [
+        "flagpole",
+        "2,400",
+        "2400",
+        "180 ms",
+        "180ms",
+        "Jonas"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-9",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "What does a reverse proxy do?",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "backend",
+        "upstream"
+      ]
+    }
+  },
+  {
+    "id": "sf-control-10",
+    "workspace": "kestrel",
+    "task_type": "control",
+    "question": "How do database indexes speed up queries?",
+    "expect": {
+      "control": true,
+      "answer_any": [
+        "b-tree",
+        "btree",
+        "b+ tree",
+        "b+tree"
+      ]
+    }
+  }
+]

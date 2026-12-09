@@ -983,6 +983,22 @@ test.describe("pictures", () => {
       await contextB.close();
     }
   });
+
+  test("a click below a picture the read view already loaded puts the caret on that line", async ({
+    page,
+  }) => {
+    // The read view loads the picture, so the editor draws it at its full
+    // height before its first measure. @codemirror/view 6.44.2 kept the
+    // estimated height of that line there, and the click went to the end
+    // of the document (fluid/patches/@codemirror__view@6.44.2.patch).
+    const { reference } = await attached(page);
+    const permalink = await createEngram(page, pageOf(reference));
+    const { source, picture } = await edit(page, permalink);
+    await expect(picture.locator("img")).toBeVisible();
+    await paragraph(source, "Second paragraph.").click();
+    const { doc, from } = await held(page);
+    expect(doc.slice(0, from)).toMatch(/Second paragraph\.$/);
+  });
 });
 
 const EXTERNAL = "https://pictures.example/lighthouse.png";

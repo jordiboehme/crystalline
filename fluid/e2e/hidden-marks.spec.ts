@@ -254,7 +254,7 @@ interface Held {
  * `EditorView.findFromDOM` is the public way, but the page does not expose the
  * `EditorView` class, so this reads the field `findFromDOM` itself reads: the
  * content element's `cmTile`, whose `root.view` is the view. Checked against
- * @codemirror/view 6.43.15; a bump that renames it fails every `held` call at
+ * @codemirror/view 6.44.2; a bump that renames it fails every `held` call at
  * once with "no editor view". Installed on every context this file uses,
  * as `window.fluidView(label)`.
  */

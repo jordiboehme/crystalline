@@ -1023,7 +1023,7 @@ describe("the Reflection home, fix round 1", () => {
     renderApp("/d/eng/reflection");
     expect(
       await screen.findByText(
-        "The Reflection is off for this domain. Its owner switches it on in the domain policies.",
+        "The Reflection is off for this domain. Its owner or a manager switches it on in the domain policies.",
       ),
     ).toBeVisible();
     expect(

@@ -22,16 +22,13 @@ fn bin() -> Command {
     crate::common::crystalline()
 }
 
-/// Redirect `HOME` and the XDG base directories into `home` and point `PATH`
-/// at `bin_dir` alone, the same isolation `install.rs`'s `install_cmd` uses.
+/// Isolate into `home` (`crate::common::isolate`: `HOME`, the XDG base
+/// directories under it, no `ANTHROPIC_BASE_URL` or `COPILOT_HOME`) and
+/// point `PATH` at `bin_dir` alone.
 fn provision_cmd(home: &Path, bin_dir: &Path) -> Command {
     let mut cmd = bin();
-    cmd.env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("COPILOT_HOME")
-        .env("PATH", bin_dir);
+    crate::common::isolate(&mut cmd, home);
+    cmd.env("PATH", bin_dir);
     cmd
 }
 
@@ -1050,6 +1047,30 @@ fn prompt_survives_corrupt_receipt_with_one_advisory() {
     );
 }
 
+/// The new-skill notice needs a running daemon's listing. Without one, a
+/// session start with a harness says nothing about new skills and records
+/// nothing as seen, so a later session with a daemon seeds the list.
+#[test]
+fn prompt_without_a_daemon_says_nothing_about_new_skills_and_records_nothing() {
+    let (work, home, bin_dir, harbor_dir) = setup("prompt-seen");
+    let log = work.path().join("claude.log");
+    write_shim(&bin_dir, "claude", &log);
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["prompt", "system", "--harness", "claude-code"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "prompt system must succeed: {stderr}");
+    assert!(!stderr.contains("New skill"), "{stderr}");
+    assert!(
+        !home.join("state/crystalline/skills-seen.json").exists(),
+        "no seen list without a daemon's listing"
+    );
+}
+
 #[test]
 fn prompt_json_format_stays_notice_free() {
     let (work, home, bin_dir, harbor_dir) = setup("prompt-json");
@@ -1299,6 +1320,181 @@ fn doctor_prints_covered_by_for_a_harness_that_shares_the_folder() {
     let human = String::from_utf8_lossy(&out.stdout);
     assert!(human.contains("  gemini: covered by codex"), "{human}");
     assert!(human.contains("  codex: "), "{human}");
+}
+
+#[test]
+fn status_and_doctor_mark_a_harness_that_reads_skills_over_mcp() {
+    let work = tempfile::tempdir().unwrap();
+    let home = work.path().join("home-over-mcp");
+    let bin_dir = work.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let harbor_dir = work.path().join("kb-harbor");
+    write_install_receipt_for(&home, &["claude-code", "cursor"]);
+    // Claude Code reads its skills over MCP, as the session step records it.
+    let receipt = home.join("state").join("crystalline").join("installs.json");
+    let mut installs: Value =
+        serde_json::from_str(&std::fs::read_to_string(&receipt).unwrap()).unwrap();
+    installs["installs"][0]["skills_delivery"] = json!("mcp");
+    std::fs::write(&receipt, serde_json::to_string_pretty(&installs).unwrap()).unwrap();
+    write_harbor(&harbor_dir);
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+
+    assert!(
+        !home.join(".claude/skills/tide-tables").exists(),
+        "no skill files for a harness that reads skills over MCP"
+    );
+    assert!(
+        home.join(".agents/skills/tide-tables/SKILL.md").is_file(),
+        "Cursor is no longer covered and writes its own copy"
+    );
+
+    let data = status_json(&home, &bin_dir);
+    assert_eq!(
+        status_of(&data, "claude-code")["skills_over_mcp"],
+        true,
+        "{data}"
+    );
+    assert_eq!(
+        status_of(&data, "cursor")["skills_over_mcp"],
+        false,
+        "{data}"
+    );
+    assert!(status_of(&data, "cursor")["covered_by"].is_null(), "{data}");
+
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["--json", "doctor", "--db"])
+        .arg(work.path().join("index.db"))
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let harness = |id: &str| {
+        report["provisioning"]["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["harness"] == id)
+            .unwrap_or_else(|| panic!("{id}: {report}"))
+            .clone()
+    };
+    assert_eq!(harness("claude-code")["skills_over_mcp"], true, "{report}");
+    assert!(
+        harness("cursor").get("skills_over_mcp").is_none(),
+        "left out when false: {report}"
+    );
+}
+
+/// Stamp Claude Code's `skills/list` `secs_ago` seconds back, as its bridge
+/// records one.
+fn record_claude_list(home: &Path, secs_ago: i64) {
+    let at = crystalline_core::time::now()
+        .saturating_sub(crystalline_core::time::saturating_seconds(secs_ago));
+    assert!(
+        crystalline_core::provision::record_skills_list_seen(
+            &home.join("state/crystalline/installs.json"),
+            crystalline_core::HarnessKind::ClaudeCode,
+            at,
+        )
+        .unwrap()
+    );
+}
+
+/// One counted Claude Code session start, with `ANTHROPIC_BASE_URL` set
+/// when `base_url` is given. Returns stderr.
+fn claude_start(home: &Path, bin_dir: &Path, base_url: Option<&str>) -> String {
+    let mut cmd = provision_cmd(home, bin_dir);
+    if let Some(url) = base_url {
+        cmd.env("ANTHROPIC_BASE_URL", url);
+    }
+    let out = cmd
+        .args(["prompt", "system", "--harness", "claude-code"])
+        .write_stdin(r#"{"source":"startup","session_id":"s1"}"#)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy_owned(out.stderr);
+    assert!(out.status.success(), "prompt system must succeed: {stderr}");
+    stderr
+}
+
+/// How Claude Code's user row gets its skills.
+fn claude_delivery(home: &Path) -> Value {
+    let path = home.join("state/crystalline/installs.json");
+    let book: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    book["installs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["harness"] == "claude-code" && r["scope"] == "user")
+        .map(|r| r["skills_delivery"].clone())
+        .unwrap()
+}
+
+/// A start whose list came while it was starting keeps the built-in files
+/// for one more start. Its bridge hid the skill surface, so the domain skill
+/// files stay too: the session must not end up with no skills at all. The
+/// next start removes both.
+#[test]
+fn a_deferred_move_to_mcp_keeps_the_domain_skill_files_for_that_start() {
+    let (work, home, bin_dir, harbor_dir) = setup("deferred-move");
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    let skill = home.join(".claude/skills/tide-tables/SKILL.md");
+    assert!(skill.is_file(), "harbor's skill is provisioned");
+
+    record_claude_list(&home, 30);
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(skill.is_file(), "the file stays for this start: {err}");
+
+    // The list is still under two minutes old, but the row is on MCP now.
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "the next start removes it: {err}");
+}
+
+/// A move to MCP in a session with `ANTHROPIC_BASE_URL` set leaves every
+/// file: that session reads no MCP skills. The first start without it
+/// removes them.
+#[test]
+fn a_move_to_mcp_under_a_custom_endpoint_keeps_the_domain_skill_files() {
+    let (work, home, bin_dir, harbor_dir) = setup("endpoint-move");
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    let mut config = std::fs::read_to_string(config_file(&home)).unwrap();
+    assert!(!config.contains("skills:"), "{config}");
+    config.push_str("skills:\n  mcp:\n    claude-code: on\n");
+    std::fs::write(config_file(&home), config).unwrap();
+    let skill = home.join(".claude/skills/tide-tables/SKILL.md");
+    assert!(skill.is_file(), "harbor's skill is provisioned");
+
+    let err = claude_start(&home, &bin_dir, Some("https://gateway.invalid"));
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(skill.is_file(), "the file stays for this start: {err}");
+
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "the next start removes it: {err}");
+}
+
+/// A harness already on MCP whose files are gone gets none back in a
+/// session with `ANTHROPIC_BASE_URL` set: it stays on MCP.
+#[test]
+fn a_custom_endpoint_brings_no_domain_skill_file_back_to_an_mcp_harness() {
+    let (work, home, bin_dir, harbor_dir) = setup("endpoint-stays");
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    let skill = home.join(".claude/skills/tide-tables/SKILL.md");
+    record_claude_list(&home, 300);
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "the move removed it: {err}");
+
+    let err = claude_start(&home, &bin_dir, Some("https://gateway.invalid"));
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "nothing comes back: {err}");
 }
 
 /// The number in doctor's closing "N problems remaining" line.
@@ -1651,6 +1847,35 @@ fn status_text_lists_each_artifact_on_or_off_with_optional_marks() {
     );
 }
 
+/// Write a provisioning receipt that records the given skills of `domain`
+/// as installed into claude-code, as an earlier `apply` left them.
+fn write_installed_skills(home: &Path, domain: &str, skills: &[&str]) {
+    let files: serde_json::Map<String, Value> = skills
+        .iter()
+        .map(|name| {
+            (
+                format!("skills/{name}/SKILL.md"),
+                serde_json::json!({"domain": domain, "sha256": "00"}),
+            )
+        })
+        .collect();
+    let path = home.join("state/crystalline/provisions.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        path,
+        serde_json::to_string_pretty(&serde_json::json!({
+            "format": 1,
+            "harnesses": {"claude-code": {"files": files}},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+/// With no daemon nothing reads the index, so a `skills/` name the folders
+/// do not ship may be a skill engram and is not called stale, unless the
+/// provisioning receipt shows it installed from the domain: only a folder
+/// skill is ever installed.
 #[test]
 fn status_text_names_a_stale_name_with_the_command_to_drop_it() {
     let (work, home, bin_dir, harbor_dir) = setup("status-stale");
@@ -1659,8 +1884,9 @@ fn status_text_names_a_stale_name_with_the_command_to_drop_it() {
     write_config(
         &home,
         &harbor_dir,
-        "    provision:\n      except:\n      - skills/old-charts\n      - skills\n      also:\n      - skills/gone-lookout\n",
+        "    provision:\n      except:\n      - skills/old-charts\n      - skills\n      also:\n      - skills/gone-lookout\n      - skills/knot-tying\n",
     );
+    write_installed_skills(&home, "harbor", &["old-charts", "gone-lookout"]);
 
     let out = provision_ok(&home, &bin_dir, &["status"]);
     assert!(
@@ -1675,6 +1901,7 @@ fn status_text_names_a_stale_name_with_the_command_to_drop_it() {
         ),
         "an also name is dropped with skip: {out}"
     );
+    assert!(!out.contains("stale: skills/knot-tying"), "{out}");
     assert!(
         out.contains("  malformed: skills is not an artifact name; edit `config.yaml` to fix it."),
         "{out}"
@@ -1873,4 +2100,251 @@ fn take_and_skip_go_through_a_running_daemon() {
     assert_eq!(std::fs::read(&config).unwrap(), before);
 
     env.shutdown();
+}
+
+/// With no daemon, a take that names a skill engram is checked against the
+/// index: the folder listing alone does not ship it, so the command asks a
+/// standalone engine, and a name that is neither is refused naming the
+/// skill engram among what harbor ships.
+#[test]
+fn the_fallback_takes_a_skill_engram_the_index_knows() {
+    let (work, home, bin_dir, harbor_dir) = setup("take-engram");
+    write(
+        &harbor_dir,
+        "agent-skills/knot-tying.md",
+        "---\ntype: skill\ntitle: Knot tying\npermalink: agent-skills/knot-tying\ntags:\n- harbor\nstatus: stable\nrecorded_at: 2026-12-01\nname: knot-tying\ndescription: Ties the harbor's knots.\nversion: 1.0.0\nmetadata:\n  provision: optional\n---\n\nTie the knot.\n",
+    );
+    let log = work.path().join("claude.log");
+    write_shim(&bin_dir, "claude", &log);
+    provision_cmd(&home, &bin_dir)
+        .args(["domain", "add", "harbor"])
+        .arg(&harbor_dir)
+        .assert()
+        .success();
+
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["provision", "take", "harbor", "skills/knot-tyng"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("does not ship `skills/knot-tyng`"), "{err}");
+    assert!(err.contains("`skills/knot-tying`"), "{err}");
+
+    provision_ok(&home, &bin_dir, &["take", "harbor", "skills/knot-tying"]);
+    let yaml = std::fs::read_to_string(config_file(&home)).unwrap();
+    assert!(yaml.contains("- skills/knot-tying"), "{yaml}");
+}
+
+/// When the index cannot be asked (here: its path is a folder, so it does
+/// not open), a misspelt skill name is still refused with what the folders
+/// ship, not with an index error.
+#[test]
+fn a_misspelt_skill_is_refused_by_name_when_the_index_cannot_be_asked() {
+    let (work, home, bin_dir, harbor_dir) = setup("take-no-index");
+    let log = work.path().join("claude.log");
+    write_shim(&bin_dir, "claude", &log);
+    register_harbor(&home, &bin_dir, &harbor_dir);
+    let index = home.join("state/crystalline/index.db");
+    let _ = std::fs::remove_file(&index);
+    std::fs::create_dir_all(&index).unwrap();
+
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["provision", "take", "harbor", "skills/tide-tabels"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("does not ship `skills/tide-tabels`"), "{err}");
+    assert!(err.contains("`skills/tide-tables`"), "{err}");
+    assert!(
+        err.contains("The index could not be opened (")
+            && err.contains("so only the skills in the domain's folders were checked."),
+        "the answer says the index was not asked: {err}"
+    );
+}
+
+/// `prompt system --harness <id>` with a running daemon: the first session
+/// seeds the seen list silently, a skill that appears later in an allowed
+/// domain is named once on stderr, an optional one nobody took is never
+/// named, and stdout (what the agent reads) never carries the notice.
+#[test]
+fn a_new_skill_is_named_once_at_session_start_through_a_running_daemon() {
+    let mut env = crate::daemon_env::DaemonEnv::new("seen");
+    let harbor_dir = env.dir.join("kb-harbor");
+    write_manifest(&harbor_dir, "- skills: skills\n");
+    let skill = |name: &str, mark: &str| {
+        write(
+            &harbor_dir,
+            &format!("skills/{name}/SKILL.md"),
+            &format!("---\nname: {name}\ndescription: The {name} skill.\n{mark}---\n\nUse it.\n"),
+        );
+    };
+    skill("tide-tables", "");
+    write_install_receipt(&env.dir);
+    let config = env.config_path();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  harbor:\n    path: {}\n    provision: true\nembeddings:\n  provider: openai-compatible\n  model: stub-model\n",
+            harbor_dir.display()
+        ),
+    )
+    .unwrap();
+    env.serve();
+    let prompt = || {
+        let mut cmd = crate::common::crystalline_std();
+        env.apply(&mut cmd);
+        let out = cmd
+            .args(["prompt", "system", "--harness", "claude-code"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy_owned(out.stderr);
+        assert!(out.status.success(), "{stderr}");
+        (String::from_utf8_lossy_owned(out.stdout), stderr)
+    };
+    let seen_path = env.state_dir().join("skills-seen.json");
+
+    // A prompt that fails after the routing is built (an unknown domain
+    // filter) records nothing, so no notice is lost to it.
+    let mut cmd = crate::common::crystalline_std();
+    env.apply(&mut cmd);
+    let failed = cmd
+        .args([
+            "prompt",
+            "system",
+            "--harness",
+            "claude-code",
+            "--domain",
+            "nope",
+        ])
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    assert!(!seen_path.exists(), "a failed prompt records nothing");
+
+    let (_, first) = prompt();
+    assert!(
+        !first.contains("New skill"),
+        "the first session seeds silently: {first}"
+    );
+    let seen: Value = serde_json::from_slice(&std::fs::read(&seen_path).unwrap()).unwrap();
+    assert_eq!(
+        seen["harnesses"]["claude-code"],
+        json!({ "domains": ["harbor"], "skills": ["harbor/tide-tables"] }),
+        "{seen}"
+    );
+
+    skill("knot-tying", "");
+    skill("storm-charts", "metadata:\n  provision: optional\n");
+    let (out, second) = prompt();
+    let named: Vec<&str> = second.lines().filter(|l| l.contains("New skill")).collect();
+    assert_eq!(named, ["New skill `knot-tying` in `harbor`."], "{second}");
+    assert!(!out.contains("New skill"), "never on stdout: {out}");
+
+    let (_, third) = prompt();
+    assert!(!third.contains("New skill"), "said once: {third}");
+
+    // Taking the optional skill later raises no notice: it was seen.
+    let (ok, out) = env.run(&["provision", "take", "harbor", "skills/storm-charts"]);
+    assert!(ok, "{out}");
+    let (_, fourth) = prompt();
+    assert!(!fourth.contains("New skill"), "{fourth}");
+
+    // A domain added and allowed brings its skills in silently: the person
+    // knows what they just added. A skill that appears in it later is new.
+    let team_dir = env.dir.join("kb-team");
+    write_manifest(&team_dir, "- skills: skills\n");
+    let team_skill = |name: &str| {
+        write(
+            &team_dir,
+            &format!("skills/{name}/SKILL.md"),
+            &format!("---\nname: {name}\ndescription: The {name} skill.\n---\n\nUse it.\n"),
+        );
+    };
+    team_skill("release-checks");
+    team_skill("deploy");
+    let (ok, out) = env.run(&["domain", "add", "team", team_dir.to_str().unwrap()]);
+    assert!(ok, "{out}");
+    let (ok, out) = env.run(&["provision", "allow", "team"]);
+    assert!(ok, "{out}");
+    let (_, fifth) = prompt();
+    assert!(
+        !fifth.contains("New skill"),
+        "a new domain is seeded silently: {fifth}"
+    );
+    team_skill("rollback");
+    let (_, sixth) = prompt();
+    let named: Vec<&str> = sixth.lines().filter(|l| l.contains("New skill")).collect();
+    assert_eq!(named, ["New skill `rollback` in `team`."], "{sixth}");
+
+    env.shutdown();
+}
+
+/// A daemon that takes the connection and never answers (hung) holds no
+/// session start up: the new-skill notice asks it passively, waits a
+/// bounded time, says nothing, records nothing and never starts a daemon
+/// of its own.
+#[test]
+fn a_hung_daemon_never_holds_up_the_new_skill_notice_and_none_is_started() {
+    // A short base, so the socket path stays inside the platform limit. The
+    // folder goes with the guard, also when an assertion fails.
+    let guard = tempfile::Builder::new()
+        .prefix("cqp-hung-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let dir = guard.path().to_path_buf();
+    let home = dir.join("home");
+    let bin_dir = dir.join("bin");
+    let harbor_dir = dir.join("kb-harbor");
+    write_install_receipt(&home);
+    write_harbor(&harbor_dir);
+    write_shim(&bin_dir, "claude", &dir.join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+
+    let state = home.join("state/crystalline");
+    std::fs::create_dir_all(&state).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(state.join("service.sock")).unwrap();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            // Taken, never answered.
+            held.push(stream);
+        }
+    });
+
+    // Its own bound, far below the runner's: a regression that waits on the
+    // hung daemon has the child killed and fails here with a message
+    // instead of hanging.
+    let bound = std::time::Duration::from_secs(15);
+    let start = std::time::Instant::now();
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["prompt", "system", "--harness", "claude-code"])
+        .timeout(bound)
+        .output()
+        .unwrap();
+    let elapsed = start.elapsed();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        elapsed < bound,
+        "prompt system still waited on a hung daemon after {bound:?}: {stderr}"
+    );
+    assert!(out.status.success(), "{stderr}");
+    assert!(!stderr.contains("New skill"), "{stderr}");
+    assert!(
+        !state.join("skills-seen.json").exists(),
+        "nothing is recorded without an answer"
+    );
+    assert!(
+        elapsed < std::time::Duration::from_secs(6),
+        "a hung daemon must not make the person wait: {elapsed:?}"
+    );
+    assert!(
+        !state.join("service.json").exists(),
+        "no daemon was started"
+    );
+    let started = crate::common::processes_under(&dir).expect("the process scan runs");
+    assert!(started.is_empty(), "no daemon was started: {started:?}");
 }

@@ -89,7 +89,7 @@ pub use owner::{
 };
 pub use session::{
     OwnerFence, PgRole, PgSessionOptions, PgTarget, application_name, connect_one, lock_key,
-    owner_key,
+    owner_key, stays_on_this_machine, weak_tls_warning,
 };
 
 /// The search statements the plan registry (`tests/it/plans.rs`) reads, reachable
@@ -1049,6 +1049,12 @@ fn automation_run_of(r: &PgRow) -> Result<AutomationRun> {
         summary: cell_text(r, 8).unwrap_or_default(),
         pr_url: cell_text(r, 9),
         left_items: serde_json::from_str(&cell_text(r, 10).unwrap_or_default())?,
+        // An empty cell reads as no due set, like a row from before it.
+        due_at_start: match cell_text(r, 11).filter(|t| !t.is_empty()) {
+            Some(text) => serde_json::from_str(&text)?,
+            None => Vec::new(),
+        },
+        failure_kind: cell_text(r, 12),
     })
 }
 
@@ -1622,6 +1628,12 @@ pub const CITED_ENGRAM_SQL: &str = "SELECT permalink, title, status, sha256, mti
 pub const HAS_ENGRAM_ROWS_SQL: &str =
     "SELECT 1 FROM engram WHERE domain_id=$1 AND actor = '' LIMIT 1";
 
+/// Whether a domain holds a base engram of one type, behind
+/// [`ReadStore::has_engram_of_type`]: stopped at the first row.
+#[doc(hidden)]
+pub const HAS_ENGRAM_OF_TYPE_SQL: &str = "SELECT 1 FROM engram e JOIN domain d ON d.id=e.domain_id \
+     WHERE d.name=$1 AND e.actor = '' AND e.engram_type=$2 LIMIT 1";
+
 /// The reflection rows without their text, behind
 /// [`ReadStore::list_reflection_stamps`]; the method sorts them by path.
 #[doc(hidden)]
@@ -2141,6 +2153,20 @@ impl ReadStore for PostgresStore {
             conn.as_mut(),
             HAS_ENGRAM_ROWS_SQL,
             vec![Param::Int(domain.0)],
+        )
+        .await?;
+        Ok(!rows.is_empty())
+    }
+
+    async fn has_engram_of_type(&self, domain: &str, engram_type: &str) -> Result<bool> {
+        let mut conn = self.acquire().await?;
+        let rows = query_all(
+            conn.as_mut(),
+            HAS_ENGRAM_OF_TYPE_SQL,
+            vec![
+                Param::Text(domain.to_string()),
+                Param::Text(engram_type.to_string()),
+            ],
         )
         .await?;
         Ok(!rows.is_empty())
@@ -3715,7 +3741,7 @@ impl ReadStore for PostgresStore {
         let mut conn = self.acquire().await?;
         let rows = sqlx::query(
             "SELECT started_at, ended_at, runner, account, outcome, done, \"left\", \
-             judgment_waiting, summary, pr_url, left_items FROM automation_run \
+             judgment_waiting, summary, pr_url, left_items, due_at_start, failure_kind FROM automation_run \
              WHERE domain_id=$1 AND loop_kind=$2 ORDER BY id DESC LIMIT $3",
         )
         .bind(domain.0)
@@ -5372,8 +5398,9 @@ impl Store for PostgresStore {
         let c = conn.as_mut();
         sqlx::query(
             "INSERT INTO automation_run(domain_id, loop_kind, started_at, ended_at, runner, \
-             account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items) \
-             VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+             account, outcome, done, \"left\", judgment_waiting, summary, pr_url, left_items, \
+                 due_at_start, failure_kind) \
+             VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         )
         .bind(domain.0)
         .bind(loop_kind)
@@ -5388,6 +5415,8 @@ impl Store for PostgresStore {
         .bind(&run.summary)
         .bind(run.pr_url.as_deref())
         .bind(serde_json::to_string(&run.left_items)?)
+        .bind(serde_json::to_string(&run.due_at_start)?)
+        .bind(run.failure_kind.as_deref())
         .execute(&mut *c)
         .await
         .map_err(IndexError::from)?;

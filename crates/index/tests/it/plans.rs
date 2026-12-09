@@ -391,6 +391,23 @@ pub fn registry() -> Vec<HotStatement> {
             postgres_must_seek: &[],
         },
         HotStatement {
+            // Whether a domain holds a skill engram at all, asked per domain
+            // by the `provision` tool's gate: stopped at the first row.
+            issued_by: "Store::has_engram_of_type",
+            turso: || crystalline_index::turso::HAS_ENGRAM_OF_TYPE_SQL.to_string(),
+            #[cfg(feature = "postgres")]
+            postgres: || crystalline_index::postgres::HAS_ENGRAM_OF_TYPE_SQL.to_string(),
+            literals: &["'d'", "'skill'"],
+            #[cfg(feature = "postgres")]
+            literals_pg: None,
+            scan_expected: &[],
+            #[cfg(feature = "postgres")]
+            scan_expected_pg: None,
+            turso_must_seek: &[],
+            #[cfg(feature = "postgres")]
+            postgres_must_seek: &[],
+        },
+        HotStatement {
             // Asked after every change under `reflections/`, by the check
             // that the rows follow the Reflection's mode: one seek of the
             // domain's reflection rows, stopped at the first.

@@ -91,7 +91,8 @@ pub(crate) fn from_env(
     let password_text = password.resolve(&read)?;
     if password_text.is_empty() {
         return Err(format!(
-            "the admin password from {password_var} is empty; pick one with at least one character"
+            "the admin password from {password_var} is empty; use at least {} characters",
+            crystalline_identity::auth_store::MIN_PASSWORD_CHARS
         ));
     }
     Ok(Some(AdminSeed {
@@ -160,6 +161,15 @@ fn created_line(name: &str) -> String {
     format!("created the first admin '{name}' from the environment")
 }
 
+/// The warning said when the admin from the environment was created with a
+/// password shorter than every other surface accepts.
+fn short_password_line(var: &str) -> String {
+    format!(
+        "the admin password from {var} is shorter than {} characters; change it with crystalline users passwd",
+        crystalline_identity::auth_store::MIN_PASSWORD_CHARS
+    )
+}
+
 /// The warning said once per start when an account exists and a password
 /// variable is still set. A name alone is ignored silently.
 fn ignored_line(var: &str) -> String {
@@ -220,6 +230,14 @@ pub(crate) async fn seed_from_environment_in(
         .unwrap_or_default();
     // Something is set, so `from_env` answered a seed or a refusal, never `None`.
     let outcome = outcome.and_then(|s| s.ok_or_else(|| "no admin is configured".to_string()));
+    // A short password from the environment is a warning, not a refusal: the
+    // variables are a deployment script's, and a container that will not
+    // start over them is a worse outcome than an admin who is told to change
+    // the password. See `short_password_line`.
+    let short = outcome.as_ref().ok().and_then(|seed| {
+        crystalline_identity::auth_store::new_password_problem(&seed.password)
+            .map(|_| seed.password_var)
+    });
     let accounts_exist = store.user_count().await.map(|n| n > 0).unwrap_or(false);
     if !accounts_exist
         && outcome.is_ok()
@@ -244,9 +262,14 @@ pub(crate) async fn seed_from_environment_in(
         }
     }
     match seed(store, outcome).await.map_err(anyhow::Error::msg)? {
-        Seeded::Created => Ok(Some(CreatedAdmin {
-            line: created_line(&name),
-        })),
+        Seeded::Created => {
+            if let Some(var) = short {
+                tracing::warn!("{}", short_password_line(var));
+            }
+            Ok(Some(CreatedAdmin {
+                line: created_line(&name),
+            }))
+        }
         Seeded::Ignored => {
             if let Some(v) = password_variable(&var) {
                 tracing::warn!("{}", ignored_line(v));
@@ -415,7 +438,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            "the admin password from CRYSTALLINE_ADMIN_PASSWORD_FILE is empty; pick one with at least one character"
+            "the admin password from CRYSTALLINE_ADMIN_PASSWORD_FILE is empty; use at least 12 characters"
         );
     }
 
@@ -431,6 +454,20 @@ mod tests {
         assert!(shown.contains("ada"), "{shown}");
         assert!(shown.contains("(redacted)"), "{shown}");
         assert!(!shown.contains("very-secret-value"), "{shown}");
+    }
+
+    /// A short password from the environment is accepted (the admin is still
+    /// made), and the warning names the variable, never the value.
+    #[test]
+    fn a_short_environment_password_is_a_warning_not_a_refusal() {
+        let seed = from_env(vars(&[(NAME, "ada"), (PASSWORD, "short")]), files(&[]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(seed.password, "short");
+        assert_eq!(
+            short_password_line(PASSWORD),
+            "the admin password from CRYSTALLINE_ADMIN_PASSWORD is shorter than 12 characters; change it with crystalline users passwd"
+        );
     }
 
     #[test]

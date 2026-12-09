@@ -94,6 +94,24 @@ describe("printNotes", () => {
     expect(notes[1]?.quote).toBe("no longer here");
   });
 
+  it("numbers a thread on the whole page first, found, with no quote or heading", () => {
+    const notes = printNotes(
+      [
+        thread("t-intro", "_top", "Read this"),
+        thread("t-page", "_page", null),
+        thread("t-gone", "zz", "old words"),
+      ],
+      SECTIONS,
+    );
+    expect(notes.map((note) => [note.n, note.thread.id, note.state])).toEqual([
+      [1, "t-page", "found"],
+      [2, "t-intro", "found"],
+      [3, "t-gone", "section_gone"],
+    ]);
+    expect(notes[0]?.quote).toBeNull();
+    expect(notes[0]?.heading).toBeNull();
+  });
+
   it("shows a quote cleaned of markup it cut", () => {
     const sections: SectionText[] = [
       {

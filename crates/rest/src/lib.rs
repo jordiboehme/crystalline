@@ -60,6 +60,7 @@ mod members;
 mod oauth;
 mod oauth_grants;
 mod oidc;
+pub mod transport_security;
 use crystalline_engine::pending;
 mod reflection_pages;
 mod reflections;
@@ -976,9 +977,10 @@ fn routes(state: RestState) -> Router {
         // here. Registered before the domain sub-paths for readability only;
         // axum's router is order-independent.
         .route("/domains/{domain}", delete(domains_admin::remove))
-        // The domain's write gate, then the engine's own owner-or-admin
-        // rule: see [`domains_admin::rename`]. Refused on a read-only
-        // instance like every other mutation here.
+        // An account and the domain's 404, then the engine's own rule (a
+        // manager of the domain, its owner or an instance admin): see
+        // [`domains_admin::rename`]. Refused on a read-only instance like
+        // every other mutation here.
         .route("/domains/{domain}/rename", post(domains_admin::rename))
         // A rename the MANIFEST made, finished or kept: the same gates as
         // the rename itself.
@@ -1159,7 +1161,8 @@ fn routes(state: RestState) -> Router {
             get(files::read).put(files::write).delete(files::remove),
         )
         .route("/domains/{domain}/tree", get(domains::tree))
-        // The PATCH is the owner's: see `set_domain_policies`.
+        // The PUT and the PATCH are a manager's: see `save_manifest` and
+        // `set_domain_policies`.
         .route(
             "/domains/{domain}/manifest",
             get(domains::manifest)
@@ -1593,13 +1596,16 @@ pub(crate) fn readers_changed(state: &RestState) {
 
 pub(crate) fn refuse_read_only(state: &RestState) -> Result<(), ApiError> {
     if state.engine.read_only() {
-        return Err(ApiError::forbidden(
-            "this instance is read-only; changes are disabled here - use the \
-             `crystalline` CLI on the server that holds the data",
-        ));
+        return Err(ApiError::forbidden(READ_ONLY_INSTANCE));
     }
     Ok(())
 }
+
+/// The one sentence a read-only instance refuses a write with on this
+/// surface: from [`refuse_read_only`] on every route that asks it, and from
+/// the engine's own read-only error, which the problem mapping rewords.
+pub(crate) const READ_ONLY_INSTANCE: &str = "this instance is read-only; changes are disabled here - \
+                                             use the `crystalline` CLI on the server that holds the data";
 
 /// Refuse a request that names a domain this caller may not see, in the words
 /// a domain nobody registered is refused with.
@@ -1639,8 +1645,8 @@ pub(crate) async fn require_domain_read(
 /// The cap itself is in the rights resolver, so every gate that reads
 /// `right` or `write_right` already refuses; this is the sentence for those
 /// gates, and the whole gate for the admin-only routes that read neither
-/// (the MANIFEST save, privatizing, the archive import). A resolver that
-/// cannot answer refuses, never a fallback.
+/// (privatizing, the archive import). A resolver that cannot answer
+/// refuses, never a fallback.
 pub(crate) async fn refuse_off_write_list(
     state: &RestState,
     identity: &Identity,
@@ -1698,11 +1704,18 @@ pub(crate) const LINK_GITHUB_TO_WRITE: &str = "You have not linked your GitHub a
 /// `crate::scope`), so a caller past step 2 holds `Write` or better by
 /// construction.
 ///
-/// Saving a domain's MANIFEST, privatizing a domain and the archive import are
-/// `require_admin` and carry no membership gate, since an admin resolves to
-/// [`DomainRight::Own`] everywhere; the write list narrows that, so each of
-/// them calls `refuse_off_write_list`. The origin pull is a pull and is not
-/// affected.
+/// Privatizing a domain and the archive import are `require_admin` and carry
+/// no membership gate, since an admin resolves to [`DomainRight::Own`]
+/// everywhere; the write list narrows that, so each of them calls
+/// `refuse_off_write_list`. The origin pull is a pull and is not affected.
+///
+/// Saving a domain's MANIFEST, setting its policies and renaming it are not
+/// gated here either: they need the domain right Manage, read uncapped by
+/// the instance role, which is the engine's gate. So an instance viewer who
+/// manages a private domain does those, and this gate would refuse them.
+/// The engram routes that save, create over or delete the MANIFEST ask
+/// [`require_domain_write_at`], which lets that manager through as well; a
+/// move keeps this gate.
 ///
 /// `DELETE /domains/{domain}` used to be the third. It is not admin-only any
 /// more: it runs `Identity::require_account` and hands the decision to
@@ -1716,14 +1729,73 @@ pub(crate) async fn require_domain_write(
     identity: &Identity,
     domain: &str,
 ) -> Result<Caller, ApiError> {
+    require_domain_write_for(state, identity, domain, None)
+        .await
+        .map(|(caller, _)| caller)
+}
+
+/// [`require_domain_write`] for a write of `target`: the MANIFEST is also
+/// its manager's. A caller refused for the instance role or the membership
+/// still edits, captures over or deletes `domain`'s own MANIFEST when they
+/// may save it whole ([`crate::engine::Engine::writes_manifest_as_manager`]:
+/// a manager of the domain, its owner or an instance admin, read uncapped by
+/// the instance role), as the MANIFEST save and MCP let them. A move never
+/// comes here. The other refusals stand: the not-found, the sign-in, the
+/// write list and the GitHub link of a governed domain. The engine still
+/// asks the policy keys, the admin keys and the reset rule.
+///
+/// The `bool` says the fallback let the caller through; the route then runs
+/// the verb inside `crystalline_engine::manager_write::admitted`, so the
+/// verb holds it to the MANIFEST it resolves itself.
+pub(crate) async fn require_domain_write_at(
+    state: &RestState,
+    identity: &Identity,
+    domain: &str,
+    target: crate::engine::ManifestTarget<'_>,
+) -> Result<(Caller, bool), ApiError> {
+    require_domain_write_for(state, identity, domain, Some(target)).await
+}
+
+/// The gate both answer through; `manifest` is the target that may lift the
+/// instance role's and the membership's refusal.
+async fn require_domain_write_for(
+    state: &RestState,
+    identity: &Identity,
+    domain: &str,
+    manifest: Option<crate::engine::ManifestTarget<'_>>,
+) -> Result<(Caller, bool), ApiError> {
     let scope = identity.scope();
     state.engine.require_domain(domain, &scope).await?;
+    // Whether this caller writes `manifest` as the domain's manager, asked
+    // only once a refusal it could lift is in hand.
+    let manager = || async {
+        match manifest {
+            Some(target) => {
+                state
+                    .engine
+                    .writes_manifest_as_manager(domain, target, &scope)
+                    .await
+            }
+            None => false,
+        }
+    };
     // A signed-in account is still required on a governed domain, so the
     // anonymous visitor gets the 401 every other write gives it.
     let caller = if state.access.governs(domain) {
         Caller::Account(identity.require_account()?)
     } else {
-        identity.require_editor()?
+        match identity.require_editor() {
+            Ok(caller) => caller,
+            // The instance role's refusal is the one a manager of the
+            // domain passes for its MANIFEST.
+            Err(refused) if refused.status == axum::http::StatusCode::FORBIDDEN => {
+                return match identity.require_account() {
+                    Ok(user) if manager().await => Ok((Caller::Account(user), true)),
+                    _ => Err(refused),
+                };
+            }
+            Err(refused) => return Err(refused),
+        }
     };
     // The capped right rather than the bare domain answer, so this gate and the
     // MCP one are one rule with one spelling (`DomainAccess::write_right`). It
@@ -1753,19 +1825,25 @@ pub(crate) async fn require_domain_write(
             }
             return Err(ApiError::forbidden(LINK_GITHUB_TO_WRITE));
         }
+        // The membership's refusal, which a manager passes for its MANIFEST.
+        if manager().await {
+            return Ok((caller, true));
+        }
         return Err(ApiError::forbidden(format!(
             "your membership on this domain is {}, and editor access is required",
             member_level_word(right)
         )));
     }
-    Ok(caller)
+    Ok((caller, false))
 }
 
 pub(crate) use crate::scope::member_level_word;
 
-/// Refuse an empty password before it is hashed into an account nobody can log
-/// in as. The store would accept it; `crystalline users` refuses it, and this
-/// surface matches.
+/// Refuse a new password shorter than
+/// [`crystalline_identity::auth_store::MIN_PASSWORD_CHARS`] before it is
+/// hashed. The store would accept it; `crystalline users` refuses it too, and
+/// both answer with the same sentence. Only a password being chosen is
+/// checked: a shorter one set before the rule existed keeps signing in.
 ///
 /// Here rather than in [`users_api`], which is where it started, because the
 /// first-run [`auth::setup`] creates an account too and a second spelling of
@@ -1773,12 +1851,10 @@ pub(crate) use crate::scope::member_level_word;
 /// very first admin was allowed a password no later account could have is
 /// exactly the wrong place to discover that.
 pub(crate) fn check_password(password: &str) -> Result<(), ApiError> {
-    if password.is_empty() {
-        return Err(ApiError::unprocessable(
-            "the password is empty; pick one with at least one character",
-        ));
+    match crystalline_identity::auth_store::new_password_problem(password) {
+        Some(problem) => Err(ApiError::unprocessable(problem)),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Split a comma-separated query parameter into the `Vec<String>` the engine's

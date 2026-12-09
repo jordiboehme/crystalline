@@ -897,9 +897,16 @@ impl EngramRecord {
                 context: o.context.clone(),
             })
             .collect();
+        // A relative link that lands under `assets/` names a file, never an
+        // engram: it is no edge.
+        let edge = |t: &crystalline_core::LinkTarget| {
+            t.form != crystalline_core::LinkForm::Relative
+                || !crystalline_core::attachment::link_lands_in_assets(path, &t.target)
+        };
         let relations = engram
             .relations
             .iter()
+            .filter(|r| edge(&r.target))
             .map(|r| RelationRecord {
                 line: r.line,
                 rel_type: r.rel_type.clone(),
@@ -913,6 +920,7 @@ impl EngramRecord {
         let links = engram
             .links
             .iter()
+            .filter(|l| edge(&l.target))
             .map(|l| LinkRecord {
                 line: l.line,
                 to_target: l.target.stored_target(path),
@@ -2459,8 +2467,20 @@ pub struct AutomationRun {
     pub summary: String,
     /// The pull request the run shared its changes in, when it shared.
     pub pr_url: Option<String>,
-    /// The items left for a person, recorded only for a `done` run.
+    /// The items left for a person. A `done` run adds the items it started
+    /// with that are still due; every run carries what the run before it
+    /// left, so the newest run alone says what is left.
     pub left_items: Vec<DueKey>,
+    /// The loop's due items when the run took its lease, as the lease kept
+    /// them ([`LeaseHolder::due_at_start`]). A row written before 0.38.0
+    /// has none.
+    #[serde(default)]
+    pub due_at_start: Vec<DueKey>,
+    /// Why a `failed` run failed (`deterministic` or `transient`), as its
+    /// recorder judged it; `None` for any other outcome and for a failed
+    /// run recorded without one, which counts as transient.
+    #[serde(default)]
+    pub failure_kind: Option<String>,
 }
 
 /// The rows of a file domain that the last complete walk did not see on
@@ -2969,6 +2989,11 @@ pub trait ReadStore: Send + Sync {
     /// records its `MANIFEST.md`, so `false` means the index holds no row of
     /// it and the files on disk decide what is pending.
     async fn has_engram_rows(&self, domain: DomainId) -> Result<bool>;
+
+    /// Whether the domain named `domain` has a base engram row of type
+    /// `engram_type`. One `LIMIT 1` probe that stops at the first row, for a
+    /// caller that only asks whether a domain holds such an engram at all.
+    async fn has_engram_of_type(&self, domain: &str, engram_type: &str) -> Result<bool>;
 
     /// Whether the domain's Reflection has any row: a page, the pact or a
     /// file under `reflections/assets/`. Two `LIMIT 1` seeks, never a
@@ -4633,6 +4658,34 @@ mod meta_value_tests {
 #[cfg(test)]
 mod tests {
     use super::{ChunkModelCount, ChunkTable, CoverageGroup, EmbeddingCoverage};
+
+    /// A relative link lands where the engram's folder puts it: one that
+    /// lands under the domain's `assets/` names a file and is no edge, one
+    /// that climbs into a folder named `assets` further down is an edge to
+    /// the engram there.
+    #[test]
+    fn a_relative_link_into_assets_is_no_edge_but_one_into_a_nested_assets_folder_is() {
+        let engram = crystalline_core::parse_engram(
+            "---\ntype: engram\ntitle: A\n---\n\nSee [g](../assets/skills/n/g.md), \
+             [x](../assets/x.md) and [r](assets/skills/n/r.md).\n\n\
+             - part_of [up](../assets/up.md)\n",
+        )
+        .unwrap();
+        let stamp = super::FileStamp {
+            mtime: 0,
+            size: 0,
+            sha256: String::new(),
+        };
+        let in_skills =
+            super::EngramRecord::from_engram(&engram, "agent-skills/a.md", stamp.clone());
+        assert!(in_skills.links.is_empty(), "{:?}", in_skills.links);
+        assert!(in_skills.relations.is_empty(), "{:?}", in_skills.relations);
+
+        let nested = super::EngramRecord::from_engram(&engram, "notes/sub/a.md", stamp);
+        let targets: Vec<&str> = nested.links.iter().map(|l| l.to_target.as_str()).collect();
+        assert_eq!(targets, ["notes/assets/skills/n/g.md", "notes/assets/x.md"]);
+        assert_eq!(nested.relations[0].to_target, "notes/assets/up.md");
+    }
 
     /// Whatever holds the writer can hand it to code that only reads: the
     /// split costs no call site a second store.

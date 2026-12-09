@@ -95,6 +95,9 @@ fn crystalline(home: &Path, packaged: bool, task: &str) -> Command {
         .env_remove("CRYSTALLINE_LAUNCHER_VERSION")
         .env("CRYSTALLINE_SERVICE_HTTP", "false")
         .env("CRYSTALLINE_TEST_DAEMON_TASK", task);
+    for name in crate::common::SHELL_ONLY_VARS {
+        cmd.env_remove(name);
+    }
     if packaged {
         cmd.env("CRYSTALLINE_TEST_PACKAGE", PACKAGE);
     } else {

@@ -54,16 +54,23 @@ use crystalline_service::mcp::McpServer;
 use crystalline_service::{DegradedServer, StubStatus};
 use rmcp::ServerHandler;
 use rmcp::model::{
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, RequestId, RequestMetaObject,
+    GetSkillRequestParams, ProtocolVersion, ReadResourceDirectoryRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, RequestId, RequestMetaObject,
 };
 use rmcp::service::RequestContext;
 use rmcp::{RoleServer, service::Peer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 /// One engram-less domain is enough: nothing here reads content, only the
-/// shapes of the five results.
+/// shapes of the six results.
 async fn build_engine() -> (tempfile::TempDir, Arc<Engine>) {
+    build_engine_with(false).await
+}
+
+/// [`build_engine`], with `eng` shipping the folder skill `tide` and decided
+/// "serve everything" when `skill` is set.
+async fn build_engine_with(skill: bool) -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().to_path_buf();
     let mut cfg = GlobalConfig::default();
@@ -74,8 +81,21 @@ async fn build_engine() -> (tempfile::TempDir, Arc<Engine>) {
         "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n",
     )
     .unwrap();
-    cfg.domains
-        .insert("eng".to_string(), DomainEntry::file(dir));
+    if skill {
+        crate::support::write_provisioned_skill(
+            &dir,
+            "tide",
+            &[(
+                "SKILL.md",
+                b"---\nname: tide\ndescription: Use when a test needs a domain skill.\n---\n\n# Tide\n",
+            )],
+        );
+    }
+    let mut entry = DomainEntry::file(dir);
+    if skill {
+        entry.provision = Some(crystalline_core::config::Provision::all());
+    }
+    cfg.domains.insert("eng".to_string(), entry);
     cfg.service = Some(ServiceConfig {
         response_format: Some(ResponseFormat::Json),
         ..ServiceConfig::default()
@@ -132,7 +152,7 @@ fn context_at(lease: &PeerLease, version: &str) -> RequestContext<RoleServer> {
     context
 }
 
-/// The five results `McpServer` answers with, as JSON, so the assertions read
+/// The six results `McpServer` answers with, as JSON, so the assertions read
 /// the wire spelling (`ttlMs`, `cacheScope`) rather than the Rust field names.
 async fn mcp_results(
     engine: Arc<Engine>,
@@ -166,6 +186,13 @@ async fn mcp_results(
     let ReadResourceResponse::Complete(read) = read else {
         panic!("a skill read completes rather than asking for input");
     };
+    let directory = server
+        .read_resource_directory(
+            ReadResourceDirectoryRequestParams::new("skill://builtin/crystalline-routing"),
+            context_at(lease, version),
+        )
+        .await
+        .unwrap();
     vec![
         ("tools/list", serde_json::to_value(&tools).unwrap()),
         ("prompts/list", serde_json::to_value(&prompts).unwrap()),
@@ -175,6 +202,10 @@ async fn mcp_results(
             serde_json::to_value(&templates).unwrap(),
         ),
         ("resources/read", serde_json::to_value(&read).unwrap()),
+        (
+            "resources/directory/read",
+            serde_json::to_value(&directory).unwrap(),
+        ),
     ]
 }
 
@@ -251,9 +282,9 @@ fn assert_unhinted(label: &str, result: &Value) {
     }
 }
 
-/// **The MUST, on the five operations `McpServer` answers itself.**
+/// **The MUST, on the six operations `McpServer` answers itself.**
 ///
-/// `server/discover` is the sixth and is rmcp's own construction; it has its
+/// `server/discover` is the seventh and is rmcp's own construction; it has its
 /// own test below because it is asserted rather than built.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_modern_peer_gets_cache_hints_on_every_operation_the_specification_names() {
@@ -340,4 +371,82 @@ async fn the_degraded_server_hints_every_operation_it_answers() {
     for (label, result) in degraded_results(&lease, "2025-06-18").await {
         assert_unhinted(label, &result);
     }
+}
+
+/// `skills/list` and `skills/get` answer per caller, so they are private for
+/// a modern peer even when the answer holds only built-ins: a shared cache
+/// must never hand one caller's list to another. Neither joins
+/// `mcp_results`, which pins `public`. A legacy peer gets no hints.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skills_list_and_get_are_private_even_with_only_built_ins() {
+    let (_tmp, engine) = build_engine().await;
+    let lease = peer_lease(engine.clone()).await;
+    let server = McpServer::new(engine);
+    let get = || GetSkillRequestParams::new("skill://builtin/crystalline-routing/SKILL.md");
+    let list = serde_json::to_value(
+        server
+            .list_skills(None, context_at(&lease, "2026-07-28"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let got = serde_json::to_value(
+        server
+            .get_skill(get(), context_at(&lease, "2026-07-28"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    for (what, v) in [("skills/list", &list), ("skills/get", &got)] {
+        assert_eq!(
+            (v["ttlMs"].clone(), v["cacheScope"].clone()),
+            (json!(0), json!("private")),
+            "{what}: {v}"
+        );
+    }
+    for legacy in ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"] {
+        let old = serde_json::to_value(
+            server
+                .list_skills(None, context_at(&lease, legacy))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            old.get("ttlMs").is_none() && old.get("cacheScope").is_none(),
+            "{legacy}: {old}"
+        );
+        let old = serde_json::to_value(
+            server
+                .get_skill(get(), context_at(&lease, legacy))
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(
+            old.get("ttlMs").is_none() && old.get("cacheScope").is_none(),
+            "{legacy}: {old}"
+        );
+    }
+}
+
+/// A domain skill's directory read answers per caller (what the caller may
+/// read decides whether the skill exists for it), so it is private for a
+/// modern peer, where a built-in's is public.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_domain_skills_directory_read_is_private() {
+    let (_tmp, engine) = build_engine_with(true).await;
+    let lease = peer_lease(engine.clone()).await;
+    let server = McpServer::new(engine);
+    let read = |uri: &'static str| {
+        server.read_resource_directory(
+            ReadResourceDirectoryRequestParams::new(uri),
+            context_at(&lease, "2026-07-28"),
+        )
+    };
+    let domain = serde_json::to_value(read("skill://domain/eng/tide").await.unwrap()).unwrap();
+    assert_eq!(domain["cacheScope"], json!("private"), "{domain}");
+    let built_in =
+        serde_json::to_value(read("skill://builtin/crystalline-routing").await.unwrap()).unwrap();
+    assert_eq!(built_in["cacheScope"], json!("public"), "{built_in}");
 }

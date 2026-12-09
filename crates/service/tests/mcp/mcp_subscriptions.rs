@@ -48,14 +48,20 @@
 //! is why the announcement lives on `Engine::configure` and why one test here
 //! drives that seam directly. So a subscriber gets
 //! `notifications/tools/list_changed` on the flip whoever made it, a peer that
-//! opened no stream gets nothing whichever era it speaks, and the resources and
-//! prompts categories are accepted and then stay quiet, because the settings
-//! behind those two lists are frozen at engine construction.
+//! opened no stream gets nothing whichever era it speaks, and the prompts
+//! category is accepted and then stays quiet, because the settings behind that
+//! list are frozen at engine construction. The resources category carries a
+//! moved skill list: a skill change sends
+//! `notifications/resources/list_changed` to each subscriber whose own skill
+//! list moved, and to nobody else.
 
 use std::sync::Arc;
 
 use crate::support::mcp_session::ServedSession;
-use crystalline_core::config::{DomainEntry, GlobalConfig, ResponseFormat, ServiceConfig};
+use crate::support::write_provisioned_skill;
+use crystalline_core::config::{
+    DomainEntry, GlobalConfig, Provision, ResponseFormat, ServiceConfig,
+};
 use crystalline_index::TursoStore;
 use crystalline_service::Engine;
 use crystalline_service::engine::ConfigureAction;
@@ -118,18 +124,27 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Harness {
+        Harness::with_domains(&["eng"]).await
+    }
+
+    /// A harness whose file domains are `names`, each decided "serve
+    /// everything", so a skill written into one later is served at once.
+    async fn with_domains(names: &[&str]) -> Harness {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         let mut cfg = GlobalConfig::default();
-        let dir = root.join("eng");
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("MANIFEST.md"),
-            "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n",
-        )
-        .unwrap();
-        cfg.domains
-            .insert("eng".to_string(), DomainEntry::file(dir));
+        for name in names {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(
+                dir.join("MANIFEST.md"),
+                format!("---\ntype: manifest\ntitle: {name}\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# {name}\n\n## Scope\n\n- Everything about {name}\n\n## When to Use\n\n- Route here for {name} questions\n"),
+            )
+            .unwrap();
+            let mut entry = DomainEntry::file(dir);
+            entry.provision = Some(Provision::all());
+            cfg.domains.insert(name.to_string(), entry);
+        }
         cfg.service = Some(ServiceConfig {
             response_format: Some(ResponseFormat::Json),
             ..ServiceConfig::default()
@@ -143,10 +158,43 @@ impl Harness {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
             Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
-                .with_token_store_dir(token_store),
+                .with_token_store_dir(token_store)
+                .with_state_dir(root.join("state")),
         );
         engine.sync(None).await.unwrap();
         Harness { _tmp: tmp, engine }
+    }
+
+    /// [`Harness::new`] with a second domain `lab`, decided "serve
+    /// everything" like `eng` and private to the account `keeper`, so an
+    /// unattended session's read limit hides it.
+    async fn with_private_lab() -> Harness {
+        let h = Harness::with_domains(&["eng", "lab"]).await;
+        let auth = Arc::new(
+            crystalline_service::rest::AuthStore::open(&h.root().join("web-auth.db"))
+                .await
+                .unwrap(),
+        );
+        auth.add_user(
+            "keeper",
+            "keeper",
+            None,
+            crystalline_service::rest::Role::Editor,
+            "pw12345678",
+        )
+        .await
+        .unwrap();
+        auth.set_domain_visibility("lab", true, "keeper")
+            .await
+            .unwrap();
+        h.engine
+            .set_domain_access(Arc::new(crystalline_service::DomainAccess::new(auth)));
+        h
+    }
+
+    /// The folder the domains of this harness live in.
+    fn root(&self) -> &std::path::Path {
+        self._tmp.path()
     }
 
     /// A connection on the modern lifecycle: the client opens with
@@ -161,8 +209,22 @@ impl Harness {
         ServedSession<McpServer>,
         Recorder,
     ) {
+        self.connect_modern_to(McpServer::new(self.engine.clone()))
+            .await
+    }
+
+    /// [`Harness::connect_modern`] to `server`, a server this harness's
+    /// engine was given with settings of its own.
+    async fn connect_modern_to(
+        &self,
+        server: McpServer,
+    ) -> (
+        RunningService<RoleClient, Recorder>,
+        ServedSession<McpServer>,
+        Recorder,
+    ) {
         let (client_io, server_io) = tokio::io::duplex(1 << 16);
-        let server = ServedSession::spawn(McpServer::new(self.engine.clone()), server_io);
+        let server = ServedSession::spawn(server, server_io);
         let recorder = Recorder::default();
         let client = recorder
             .clone()
@@ -386,6 +448,9 @@ async fn the_acknowledgment_is_the_first_message_and_names_the_subscription() {
         "the accepted filter names what this stream will carry: {first}"
     );
 
+    // The acknowledgment goes out before `listen` runs, so the flip waits
+    // until the stream is registered.
+    wait_for_subscribers(&h, 1, "the stream").await;
     // What follows it is the announcement, and it names this subscription in
     // the same `_meta` slot the acknowledgment used - `SubscriptionSink::send`
     // re-attaches the id to everything it carries (`:184-257`).
@@ -653,7 +718,11 @@ async fn a_modern_client_that_never_subscribed_is_told_nothing() {
 /// of trusting a window.
 async fn wait_for_subscribers(h: &Harness, expected: usize, what: &str) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while h.engine.list_subscribers().len() != expected {
+    // Seeded too: a skill changed while a registration reads its first list
+    // is in that list, so a test waits for it before it changes one.
+    while h.engine.list_subscribers().len() != expected
+        || h.engine.list_subscribers().seeded_len() != expected
+    {
         assert!(
             std::time::Instant::now() < deadline,
             "{what}: expected {expected} registered sink(s) after 5s, found {}",
@@ -845,13 +914,15 @@ async fn the_advertised_list_changed_capabilities_match_what_a_subscription_acce
     );
 }
 
-/// Of the three lists, only the tool list moves, and only on the one setting
-/// that gates it.
+/// Of the three lists, only the tool list moves on `configure`, and only on
+/// the one setting that gates it.
 ///
-/// The resources and prompts lists read `skills.serve` and `harness_onboarded`,
-/// both fixed before the first request arrives, so they are accepted on a
-/// subscription and then never carry anything. That is the premise behind
-/// sending exactly one notification per flip rather than three.
+/// The prompts list reads `skills.serve` and `harness_onboarded`, both fixed
+/// before the first request arrives. The resources list moves only with the
+/// skills a caller is served (see
+/// `a_subscriber_is_told_when_a_domain_skill_appears`), which neither a flip
+/// nor a new virtual domain touches. That is the premise behind sending
+/// exactly one notification per flip rather than three.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_tool_list_moves_and_only_on_the_setting_that_gates_it() {
     let h = Harness::new().await;
@@ -944,4 +1015,402 @@ async fn the_modern_lifecycle_is_what_these_tests_actually_drive() {
         ClientConfig::default().protocol_version >= ProtocolVersion::V_2025_03_26,
         "sanity: the rmcp client default is a real revision"
     );
+}
+
+// --- the skill list, announced per subscriber --------------------------------
+
+const TIDE_TABLES_MD: &[u8] =
+    b"---\nname: tide-tables\ndescription: Reads the tide tables.\n---\n\n# tide-tables\n";
+
+/// A new skill in a decided domain moves a subscriber's skill list, so it is
+/// told on its stream, and a sync that moved nothing tells it nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscriber_is_told_when_a_domain_skill_appears() {
+    let h = Harness::new().await;
+    let (client, _server, recorder) = h.connect_modern().await;
+    let mut sub = client
+        .peer()
+        .listen(
+            SubscriptionFilter::builder()
+                .resources_list_changed()
+                .build(),
+        )
+        .await
+        .unwrap();
+    wait_for_subscribers(&h, 1, "the stream").await;
+    write_provisioned_skill(
+        &h.root().join("eng"),
+        "tide-tables",
+        &[("SKILL.md", TIDE_TABLES_MD)],
+    );
+    h.engine.sync(Some("eng")).await.unwrap();
+    let announced = next_within(&mut sub).await.expect("one notification");
+    assert!(
+        matches!(
+            announced,
+            ServerNotification::ResourceListChangedNotification(_)
+        ),
+        "what is announced is the resource list: {announced:?}"
+    );
+    h.engine.sync(Some("eng")).await.unwrap();
+    assert!(
+        next_within(&mut sub).await.is_none(),
+        "an unchanged set is not announced"
+    );
+    assert!(recorder.seen().is_empty(), "{:?}", recorder.seen());
+}
+
+/// A legacy peer cannot subscribe, so a skill change pushes it nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_peer_is_never_pushed_a_skill_change() {
+    let h = Harness::new().await;
+    let (_client, _server, recorder) = h.connect_legacy().await;
+    write_provisioned_skill(
+        &h.root().join("eng"),
+        "tide-tables",
+        &[("SKILL.md", TIDE_TABLES_MD)],
+    );
+    h.engine.sync(Some("eng")).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(recorder.unsolicited.lock().unwrap().is_empty());
+}
+
+// --- skill engrams, announced the same way -----------------------------------
+
+/// A finished skill engram named `name` whose body says `body`.
+fn skill_engram(name: &str, body: &str) -> String {
+    format!(
+        "---\ntype: skill\ntitle: {name}\npermalink: agent-skills/{name}\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-12-01\nname: {name}\ndescription: The {name} skill.\nversion: 1.0.0\n---\n\n# {name}\n\n{body}\n"
+    )
+}
+
+/// A plain engram at `plain.md` whose body says `body`.
+fn plain_engram(body: &str) -> String {
+    format!(
+        "---\ntype: engram\ntitle: Plain\npermalink: plain\ntags:\n  - eng\nstatus: stable\nrecorded_at: 2026-12-01\n---\n\n# Plain\n\n{body}\n"
+    )
+}
+
+/// Open a resources subscription on a fresh modern connection and wait until
+/// its sink is registered.
+async fn subscribe_resources(
+    h: &Harness,
+) -> (
+    RunningService<RoleClient, Recorder>,
+    ServedSession<McpServer>,
+    Subscription,
+) {
+    let (client, server, _recorder) = h.connect_modern().await;
+    let sub = client
+        .peer()
+        .listen(
+            SubscriptionFilter::builder()
+                .resources_list_changed()
+                .build(),
+        )
+        .await
+        .unwrap();
+    wait_for_subscribers(h, 1, "the stream").await;
+    (client, server, sub)
+}
+
+/// `notifications/resources/list_changed` arrives on `sub`, else panic with
+/// `what`.
+async fn expect_list_changed(sub: &mut Subscription, what: &str) {
+    let announced = next_within(sub)
+        .await
+        .unwrap_or_else(|| panic!("{what}: one notification"));
+    assert!(
+        matches!(
+            announced,
+            ServerNotification::ResourceListChangedNotification(_)
+        ),
+        "{what}: {announced:?}"
+    );
+}
+
+/// A skill engram written, edited, given a file and overwritten with a plain
+/// engram through the engine moves a subscriber's skill list each time, and
+/// it is told each time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_engram_change_sends_list_changed_to_a_subscriber() {
+    let h = Harness::new().await;
+    let (_client, _server, mut sub) = subscribe_resources(&h).await;
+
+    h.engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: "eng".to_string(),
+            title: "Release checks".to_string(),
+            content: Some("## Steps\n\nRun the checks.".to_string()),
+            folder: Some("agent-skills".to_string()),
+            engram_type: Some("skill".to_string()),
+            tags: vec!["eng".to_string()],
+            status: None,
+            metadata: Some(json!({
+                "name": "release-checks",
+                "description": "Runs the release checks.",
+                "version": "1.0.0"
+            })),
+            overwrite: false,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "a new skill engram").await;
+
+    h.engine
+        .edit_engram(&crystalline_service::params::EditParams {
+            identifier: "Release checks".to_string(),
+            domain: "eng".to_string(),
+            operation: "find_replace".to_string(),
+            find_text: Some("Run the checks.".to_string()),
+            content: Some("Run every check.".to_string()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "a body edit").await;
+
+    h.engine
+        .attachment_write_as(
+            "eng",
+            "assets/skills/release-checks/check.sh",
+            b"echo check\n".to_vec(),
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "a skill file upload").await;
+
+    h.engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: "eng".to_string(),
+            title: "Release checks".to_string(),
+            content: Some("Not a skill any more.".to_string()),
+            folder: Some("agent-skills".to_string()),
+            engram_type: Some("engram".to_string()),
+            tags: vec!["eng".to_string()],
+            status: None,
+            metadata: None,
+            overwrite: true,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "an overwrite that unmakes the skill").await;
+    assert!(next_within(&mut sub).await.is_none(), "one each");
+}
+
+/// A skill engram edited by hand on disk is announced by the targeted pass
+/// that picks it up, and so is a plain engram turned into a skill by hand; a
+/// plain engram edited by hand is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_edit_of_a_skill_engram_is_announced() {
+    let h = Harness::new().await;
+    let eng = h.root().join("eng");
+    std::fs::create_dir_all(eng.join("agent-skills")).unwrap();
+    std::fs::write(
+        eng.join("agent-skills/tide.md"),
+        skill_engram("tide", "Read the table."),
+    )
+    .unwrap();
+    std::fs::write(eng.join("plain.md"), plain_engram("Nothing.")).unwrap();
+    h.engine.sync(Some("eng")).await.unwrap();
+    let (_client, _server, mut sub) = subscribe_resources(&h).await;
+
+    std::fs::write(
+        eng.join("agent-skills/tide.md"),
+        skill_engram("tide", "Read the table twice."),
+    )
+    .unwrap();
+    h.engine
+        .sync_paths("eng", vec!["agent-skills/tide.md".to_string()])
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "a hand edit of a skill engram").await;
+
+    std::fs::write(eng.join("plain.md"), plain_engram("Still nothing.")).unwrap();
+    h.engine
+        .sync_paths("eng", vec!["plain.md".to_string()])
+        .await
+        .unwrap();
+    assert!(
+        next_within(&mut sub).await.is_none(),
+        "a plain engram edited by hand moves no skill"
+    );
+
+    std::fs::write(
+        eng.join("plain.md"),
+        skill_engram("plain", "Now a skill.").replace("agent-skills/plain", "plain"),
+    )
+    .unwrap();
+    h.engine
+        .sync_paths("eng", vec!["plain.md".to_string()])
+        .await
+        .unwrap();
+    expect_list_changed(&mut sub, "an engram made a skill by hand").await;
+}
+
+/// A skill engram named `name` written into `domain` through the engine.
+async fn write_skill(h: &Harness, domain: &str, name: &str) {
+    h.engine
+        .write_engram(&crystalline_service::params::WriteParams {
+            path: None,
+            base64: None,
+            domain: domain.to_string(),
+            title: name.to_string(),
+            content: Some("## Steps\n\nRun the checks.".to_string()),
+            folder: Some("agent-skills".to_string()),
+            engram_type: Some("skill".to_string()),
+            tags: vec![domain.to_string()],
+            status: None,
+            metadata: Some(json!({
+                "name": name,
+                "description": format!("The {name} skill."),
+                "version": "1.0.0"
+            })),
+            overwrite: false,
+            share_link: None,
+            model: None,
+            expected_checksum: None,
+        })
+        .await
+        .unwrap();
+}
+
+/// An unattended stdio session subscribes with the read limit it is
+/// answered by, so a skill that appears in a domain its limit hides tells
+/// it nothing, while the owner's interactive session, the control, is told;
+/// a skill in a domain it may read tells it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unattended_session_is_never_told_about_a_domain_its_limit_hides() {
+    let h = Harness::with_private_lab().await;
+    let (_owner_client, _owner_server, mut owner) = subscribe_resources(&h).await;
+    let (run_client, _run_server, _recorder) = h
+        .connect_modern_to(McpServer::new(h.engine.clone()).with_unattended(true))
+        .await;
+    let mut run = run_client
+        .peer()
+        .listen(
+            SubscriptionFilter::builder()
+                .resources_list_changed()
+                .build(),
+        )
+        .await
+        .unwrap();
+    wait_for_subscribers(&h, 2, "both streams").await;
+
+    write_skill(&h, "lab", "lab-checks").await;
+    expect_list_changed(&mut owner, "the owner reads lab").await;
+    assert!(
+        next_within(&mut run).await.is_none(),
+        "lab is hidden from the unattended session"
+    );
+
+    write_skill(&h, "eng", "eng-checks").await;
+    expect_list_changed(&mut run, "the unattended session reads eng").await;
+    expect_list_changed(&mut owner, "and so does the owner").await;
+    assert!(next_within(&mut run).await.is_none(), "once");
+}
+
+/// The stdio twin of the HTTP `a_run_that_ends_while_listening_falls_back_to_the_built_ins`:
+/// a listening session's audience is derived again at every compute. The
+/// owner's interactive session reads like the owner's run while a lease is
+/// live, so a skill in lab (hidden from a run on eng) tells it nothing; once
+/// the lease is given back, the next change in lab tells it, as its list now
+/// holds lab again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_ends_while_a_stdio_session_listens_takes_effect_at_the_next_announce() {
+    use crystalline_core::automation::Loop;
+    let h = Harness::with_private_lab().await;
+    let (_client, _server, mut sub) = subscribe_resources(&h).await;
+    wait_for_subscribers(&h, 1, "the owner's stream").await;
+
+    let taken = h
+        .engine
+        .automation_lease_take(
+            Loop::Evolve,
+            "eng",
+            "cli",
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    let token = taken["token"].as_str().expect("a lease token").to_string();
+    write_skill(&h, "lab", "during-run").await;
+    assert!(
+        next_within(&mut sub).await.is_none(),
+        "during the run on eng, lab is hidden from the session"
+    );
+    write_skill(&h, "eng", "eng-checks").await;
+    expect_list_changed(&mut sub, "the run reads eng").await;
+
+    h.engine
+        .automation_lease_release(
+            Loop::Evolve,
+            "eng",
+            &token,
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    write_skill(&h, "lab", "after-run").await;
+    expect_list_changed(&mut sub, "after the run its list holds lab again").await;
+    assert!(next_within(&mut sub).await.is_none(), "once");
+}
+
+/// A domain renamed while an unattended stdio session listens stays hidden
+/// from it on the live path: its audience is derived again from the
+/// session, and the renamed domain keeps its readers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hidden_domain_renamed_while_a_stdio_run_listens_stays_hidden() {
+    let h = Harness::with_private_lab().await;
+    let (_owner_client, _owner_server, mut owner) = subscribe_resources(&h).await;
+    let (run_client, _run_server, _recorder) = h
+        .connect_modern_to(McpServer::new(h.engine.clone()).with_unattended(true))
+        .await;
+    let mut run = run_client
+        .peer()
+        .listen(
+            SubscriptionFilter::builder()
+                .resources_list_changed()
+                .build(),
+        )
+        .await
+        .unwrap();
+    wait_for_subscribers(&h, 2, "both streams").await;
+
+    h.engine
+        .rename_domain(
+            "lab",
+            "lab2",
+            true,
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    // The rename itself may move the owner's list; drain it. The run is
+    // told nothing: lab was hidden from it, and lab2 is too.
+    while next_within(&mut owner).await.is_some() {}
+    assert!(
+        next_within(&mut run).await.is_none(),
+        "the rename of a hidden domain tells the run nothing"
+    );
+
+    write_skill(&h, "lab2", "lab-checks").await;
+    expect_list_changed(&mut owner, "the owner reads lab2").await;
+    assert!(
+        next_within(&mut run).await.is_none(),
+        "lab2 is lab, hidden from the unattended session"
+    );
+    write_skill(&h, "eng", "eng-checks").await;
+    expect_list_changed(&mut run, "the unattended session reads eng").await;
 }

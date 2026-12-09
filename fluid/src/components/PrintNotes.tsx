@@ -8,6 +8,7 @@ import type { ReactElement } from "react";
 
 import { formatDayLong } from "../format";
 import type { PrintNote } from "../printNotes";
+import { PAGE_ANCHOR } from "../reflectionText";
 import { PersonName } from "./PersonName";
 
 /** What a thread entry says, as the thread card words it. */
@@ -23,6 +24,9 @@ function entryText(entry: PrintNote["thread"]["entries"][number]): string {
 
 /** Where a note sits, in a few words. */
 function placeOf(note: PrintNote): string | null {
+  if (note.thread.anchor.section === PAGE_ANCHOR) {
+    return "On the page.";
+  }
   if (note.state === "section_gone") {
     return "Its section is gone.";
   }

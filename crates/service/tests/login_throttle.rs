@@ -155,6 +155,17 @@ async fn past_the_ceiling_the_answer_is_a_refusal() {
     // the ceiling, so it refuses.
     let ctx = LoginCtx::start_with_throttle(1, 1).await;
     ctx.create_account("ada", "correct horse").await;
+    // At the production cost, not the cheap one test builds hash with: at
+    // 1 MiB and one pass a verification costs about a millisecond, the same as
+    // the HTTP noise around it, and one stall during the refusal on a busy
+    // machine outlasts the gap. At 64 MiB and three passes the verification
+    // is tens of milliseconds while the refusal stays well under one. Every
+    // attempt here is a wrong password, so nothing rehashes it to the cheap
+    // cost on the way.
+    ctx.auth
+        .set_password_at_production_cost("ada", "correct horse")
+        .await
+        .unwrap();
     // The first failure is free, and timing it gives the cost of a round trip
     // that DOES verify a password. The refusal below must come in under that,
     // because the whole claim is that it verifies nothing.

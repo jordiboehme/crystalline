@@ -1101,4 +1101,41 @@ test.describe.serial("the Reflection journeys", () => {
       page.getByRole("combobox", { name: `Reflection for ${USER}` }),
     ).toHaveCount(0);
   });
+
+  test("a reader comments on the whole page without selecting anything", async ({
+    page,
+  }) => {
+    await signIn(page, USER, PASSWORD);
+    await page.goto(WELCOME);
+    await expect(
+      page.getByText("Deploys run at night, after the batch window."),
+    ).toBeVisible();
+    await page.evaluate(() => {
+      window.getSelection()?.removeAllRanges();
+    });
+    const threads = page.getByRole("complementary", { name: "Threads" });
+    // No selection: only the page button, never the passage button.
+    await expect(
+      threads.getByRole("button", { name: "Comment", exact: true }),
+    ).toHaveCount(0);
+    await threads
+      .getByRole("button", { name: "Comment on the page", exact: true })
+      .click();
+    const form = page.getByRole("form", { name: "New comment" });
+    await expect(form).toContainText("On the page");
+    await form
+      .getByRole("textbox", { name: "Your comment" })
+      .fill("Who is this page for?");
+    await form.getByRole("button", { name: "Comment", exact: true }).click();
+    // "Thread on the page" names only a thread on the whole page: a thread
+    // on the intro is "Thread on the introduction".
+    const card = threads
+      .getByRole("article", { name: "Thread on the page", exact: true })
+      .filter({ hasText: "Who is this page for?" });
+    await expect(card).toContainText("On the page");
+    // It is listed before the threads on the page's sections.
+    const first = threads.getByRole("article").first();
+    await expect(first).toHaveAccessibleName("Thread on the page");
+    await expect(first).toContainText("Who is this page for?");
+  });
 });

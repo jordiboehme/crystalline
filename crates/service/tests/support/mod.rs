@@ -268,6 +268,109 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "POST /api/v1/draft-links/leave",
 ];
 
+/// Install an accounts store at `db` on `engine` in which each of `accounts`
+/// is an editor holding `decisions` as its own provisioning rows. A member
+/// goes by its own decision, never config.yaml's, so a test about what else
+/// decides a member's skills (read access, review mode, the root rule)
+/// gives the member the machine's decision first.
+pub async fn accounts_deciding(
+    engine: &crystalline_service::Engine,
+    db: &std::path::Path,
+    accounts: &[&str],
+    decisions: &[(&str, crystalline_core::config::Provision)],
+) -> Arc<crystalline_service::rest::AuthStore> {
+    let auth = Arc::new(
+        crystalline_service::rest::AuthStore::open(db)
+            .await
+            .unwrap(),
+    );
+    for account in accounts {
+        auth.add_user(
+            account,
+            account,
+            None,
+            crystalline_service::rest::Role::Editor,
+            "pw12345678",
+        )
+        .await
+        .unwrap();
+        for (domain, decision) in decisions {
+            auth.set_account_provision(account, domain, decision)
+                .await
+                .unwrap();
+        }
+    }
+    engine.set_domain_access(Arc::new(crystalline_service::DomainAccess::new(
+        auth.clone(),
+    )));
+    auth
+}
+
+/// Write the folder skill `name` into the domain at `domain_root`: each
+/// `(path, bytes)` lands at `skills/<name>/<path>`, and the domain's
+/// MANIFEST gains a `## Provisioning` section declaring `- skills: skills`
+/// when it has none yet. Every test that needs a folder skill writes it
+/// through here, so the declaration and the layout stay in one place.
+pub fn write_provisioned_skill(domain_root: &std::path::Path, name: &str, files: &[(&str, &[u8])]) {
+    let manifest = domain_root.join("MANIFEST.md");
+    let text = std::fs::read_to_string(&manifest).unwrap_or_default();
+    if !text.contains("## Provisioning") {
+        let sep = if text.is_empty() || text.ends_with("\n\n") {
+            ""
+        } else if text.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        std::fs::write(
+            &manifest,
+            format!("{text}{sep}## Provisioning\n\n- skills: skills\n"),
+        )
+        .unwrap();
+    }
+    let skill_dir = domain_root.join("skills").join(name);
+    for (path, bytes) in files {
+        let target = skill_dir.join(path);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(target, bytes).unwrap();
+    }
+}
+
+/// A subscription sink that counts what it is told, for the engine-level
+/// tests of the list-changed announcements: every notification is
+/// [`crystalline_service::subscribers::SinkDelivery::Delivered`].
+#[derive(Debug, Default)]
+pub struct Recording {
+    tools: std::sync::atomic::AtomicUsize,
+    resources: std::sync::atomic::AtomicUsize,
+}
+
+impl Recording {
+    /// How many `notifications/tools/list_changed` it was sent.
+    pub fn tools(&self) -> usize {
+        self.tools.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many `notifications/resources/list_changed` it was sent.
+    pub fn resources(&self) -> usize {
+        self.resources.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl crystalline_service::subscribers::ToolListSink for Recording {
+    async fn notify_tool_list_changed(&self) -> crystalline_service::subscribers::SinkDelivery {
+        self.tools.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crystalline_service::subscribers::SinkDelivery::Delivered
+    }
+
+    async fn notify_resource_list_changed(&self) -> crystalline_service::subscribers::SinkDelivery {
+        self.resources
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        crystalline_service::subscribers::SinkDelivery::Delivered
+    }
+}
+
 /// The lowercase hex SHA-256 digest of `bytes`.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
@@ -2281,6 +2384,103 @@ pub async fn raw_post(
         }
     }
     String::from_utf8_lossy_owned(buf)
+}
+
+/// One `subscriptions/listen` stream over HTTP, read as it arrives: the POST
+/// is sent with the era's `_meta` and standard headers, and the stream stays
+/// open for [`ListenStream::next_within`] to read notifications off.
+pub struct ListenStream {
+    stream: tokio::net::TcpStream,
+    seen: String,
+}
+
+impl ListenStream {
+    /// Open a resources subscription at `addr` with `token` and `headers`
+    /// beside the standard ones, and wait for its acknowledgment.
+    pub async fn open(
+        addr: &std::net::SocketAddr,
+        token: &str,
+        headers: &[(&str, &str)],
+    ) -> ListenStream {
+        use tokio::io::AsyncWriteExt;
+        let era = "2026-07-28";
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "subscriptions/listen",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": era,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": { "name": "listen-test", "version": "0.0.0" },
+                },
+                "notifications": { "resourcesListChanged": true },
+            },
+        })
+        .to_string();
+        let mut request = format!(
+            "POST / HTTP/1.1\r\n\
+             Host: 127.0.0.1\r\n\
+             Content-Type: application/json\r\n\
+             Accept: application/json, text/event-stream\r\n\
+             Authorization: Bearer {token}\r\n\
+             MCP-Protocol-Version: {era}\r\n\
+             Mcp-Method: subscriptions/listen\r\n"
+        );
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        stream.flush().await.unwrap();
+        let mut listen = ListenStream {
+            stream,
+            seen: String::new(),
+        };
+        let ack = listen
+            .next_within(std::time::Duration::from_secs(5))
+            .await
+            .unwrap_or_else(|| panic!("no acknowledgment:\n{}", listen.seen));
+        assert_eq!(ack, "notifications/subscriptions/acknowledged");
+        listen
+    }
+
+    /// The method of the next message on the stream, or `None` when nothing
+    /// came within `wait`.
+    pub async fn next_within(&mut self, wait: std::time::Duration) -> Option<String> {
+        use tokio::io::AsyncReadExt;
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if let Some(method) = self.take_message() {
+                return Some(method);
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            let mut chunk = [0u8; 8192];
+            match tokio::time::timeout(remaining, self.stream.read(&mut chunk)).await {
+                Ok(Ok(0)) | Ok(Err(_)) | Err(_) => return None,
+                Ok(Ok(n)) => self.seen.push_str(&String::from_utf8_lossy(&chunk[..n])),
+            }
+        }
+    }
+
+    /// The method of the first whole `data:` line read so far, taken off.
+    fn take_message(&mut self) -> Option<String> {
+        loop {
+            let start = self.seen.find("data: ")?;
+            let end = start + self.seen[start..].find('\n')?;
+            let line = self.seen[start + "data: ".len()..end].trim().to_string();
+            self.seen.drain(..end);
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line)
+                && let Some(method) = value["method"].as_str()
+            {
+                return Some(method.to_string());
+            }
+        }
+    }
 }
 
 /// The `mcp-session-id` header out of a raw response head, case-insensitively.

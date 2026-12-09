@@ -45,6 +45,49 @@ pub fn backoff_secs(failed: u32) -> i64 {
 /// failed runs from the other reasons a loop is not due.
 pub const BACKOFF_REASON_PREFIX: &str = "backing off after ";
 
+/// The status reason while a loop is held: the two newest runs both failed
+/// the deterministic way ([`FailureKind::Deterministic`]) and started with
+/// the same items, and every item due now is one of them at the same
+/// version. The loop is not due until something changes.
+pub const HELD_AFTER_FAILURES_REASON: &str =
+    "the last two runs wrote without finishing on the same items; nothing changed since";
+
+/// How the summary of a failed run starts when the agent's session ended in
+/// success and the agent wrote and ended without a summary block, one of the
+/// two deterministic failures ([`FailureKind::Deterministic`]). A run row
+/// from before the failure kind was recorded is read by this text once,
+/// when the index migration fills in its kind.
+pub const NO_SUMMARY_AFTER_WRITES: &str = "The agent wrote and ended without a summary block.";
+
+/// How the summary of a failed run starts when the agent wrote and then
+/// reached its turn limit (`--max-turns`), the other deterministic failure.
+pub const MAX_TURNS_AFTER_WRITES: &str = "The agent wrote and reached its turn limit.";
+
+/// Why a failed run failed, as its recorder judged it. Only a deterministic
+/// failure counts toward a hold: it would happen again on the same items
+/// (the agent wrote and ended without a summary block, or wrote and reached
+/// its turn limit). Every other failure is transient (a broken session, an
+/// exit code that is not 0, a signal, a lost lease) and keeps the backoff
+/// with its retries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// It would fail the same way again on the same items.
+    Deterministic,
+    /// A retry may work.
+    Transient,
+}
+
+impl FailureKind {
+    /// The wire word, as serde writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FailureKind::Deterministic => "deterministic",
+            FailureKind::Transient => "transient",
+        }
+    }
+}
+
 /// The status reason while a loop waits after `failed` failed runs in a row.
 pub fn backoff_reason(failed: u32) -> String {
     match failed {
@@ -145,6 +188,10 @@ pub struct RunReport {
     pub done: u64,
     /// The run summary; kept up to [`SUMMARY_MAX_BYTES`].
     pub summary: String,
+    /// Why a `failed` run failed. Absent is transient, and so is any kind
+    /// sent with another outcome, which is not kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<FailureKind>,
 }
 
 /// `text` cut to at most `max` bytes, at a char boundary.
@@ -187,6 +234,27 @@ const REFLECT_PROMPT: &str = include_str!("automation/reflect-prompt.md");
 /// The evolve loop's shipped prompt, with `{skills}`, `{domain}` and
 /// `{max_items}` to fill in.
 const EVOLVE_PROMPT: &str = include_str!("automation/evolve-prompt.md");
+
+/// The MCP tools that only read, by name. A headless run that called none
+/// but these wrote nothing, so an agent that ends without a summary after
+/// only these looked and found nothing to do. Any other tool counts as a
+/// write, a tool added later included.
+pub const HEADLESS_READ_TOOLS: &[&str] = &[
+    "skills",
+    "search_engrams",
+    "read_engram",
+    "build_context",
+    "recent_activity",
+    "list_domains",
+    "browse_domain",
+    "validate_engrams",
+    "infer_schema",
+    "vocabulary",
+    "evolve_engrams",
+    "reflect",
+    "read_reflection",
+    "origin_status",
+];
 
 /// The MCP tools a headless run may never call, by name: each needs a yes,
 /// or shares, pulls or throws away work a person owns. Both prompts name
@@ -781,6 +849,22 @@ mod tests {
     /// 3.5): the chain run, the readable domains searched, only what new
     /// information requires changed, every source named, owned pages created
     /// with `owner`, retired and never deleted, and `reconciled` recorded
+    /// Step 1 asks `reflect` for stale pages itself. The due count always
+    /// includes stale pages, but the tool hands them out by default only to a
+    /// session the server recognises as a run, so a custom runner on an
+    /// account token without the run headers never got them (an incident on
+    /// 2026-12-01).
+    #[test]
+    fn the_reflect_prompt_asks_for_stale_items_itself() {
+        let prompt = headless_prompt(Loop::Reflect, "work", 7, false);
+        let step = prompt
+            .lines()
+            .find(|line| line.starts_with("1. Call `reflect`"))
+            .expect("step 1 calls reflect");
+        assert!(step.contains("stale: true"), "{step}");
+        assert!(step.contains("\"work\""), "{step}");
+    }
+
     /// with the item's version, owned pages first and the owner last, each
     /// page one item toward the cap.
     #[test]

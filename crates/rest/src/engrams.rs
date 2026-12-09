@@ -41,7 +41,7 @@ use super::auth::Identity;
 use super::{
     ApiError, ApiJson, ApiPath, ApiQuery, ConflictDetail, ProblemDetail, REVALIDATE, RestState,
     csv, if_match, if_none_match_matches, precondition_failed, require_domain_write,
-    versioned_etag,
+    require_domain_write_at, versioned_etag,
 };
 use crate::engine::EngineError;
 use crate::params::{
@@ -871,6 +871,9 @@ pub async fn create(
     ApiPath(domain): ApiPath<String>,
     ApiJson(body): ApiJson<CreateEngramBody>,
 ) -> Result<Response, ApiError> {
+    // Never a manager's write over the capped gate, even onto the MANIFEST:
+    // this route never overwrites, so it never writes the MANIFEST in place
+    // (`Engine::writes_manifest_as_manager`).
     let caller = require_domain_write(&state, &identity, &domain).await?;
     // The provenance the engram records. `human:` rather than a bare name so
     // `generated.by` says what kind of author this was: an MCP client writes
@@ -1163,16 +1166,13 @@ pub async fn save(
     ApiPath((domain, permalink)): ApiPath<(String, String)>,
     ApiJson(body): ApiJson<SaveEngramBody>,
 ) -> Result<Response, ApiError> {
-    require_domain_write(&state, &identity, &domain).await?;
+    let target = crate::engine::ManifestTarget::Engram(&permalink);
+    let (_, admitted) = require_domain_write_at(&state, &identity, &domain, target).await?;
     // Before the If-Match parse, not after: an instance that refuses writes
     // refuses them whatever headers arrive, so this answers 403 rather than
     // sending a client off to fetch a token for a write that can never land.
     // The engine refuses too, but only once `if_match` has already answered.
-    if state.engine.read_only() {
-        return Err(ApiError::forbidden(
-            "this instance is read-only; content mutations are disabled",
-        ));
-    }
+    crate::refuse_read_only(&state)?;
     // The reserved OKF names are generated or reserved rather than authored, so
     // they are refused here as well as inside the engine: this catches the URL
     // shape without a database round trip, and the engine catches whatever
@@ -1200,10 +1200,15 @@ pub async fn save(
     // every ordinary save, which is nearly all of them; see
     // `super::draft_links::join_of` and `crate::join`.
     let join = super::draft_links::join_of(&state, &identity, &headers)?;
-    match state
-        .engine
-        .save_engram_joined(&params, &scope, join.as_ref())
-        .await
+    // A save the manager fallback admitted is held to the MANIFEST the
+    // engine resolves (`crate::engine::Engine::writes_manifest_as_manager`).
+    match crystalline_engine::manager_write::admitted(
+        admitted,
+        state
+            .engine
+            .save_engram_joined(&params, &scope, join.as_ref()),
+    )
+    .await
     {
         // Read back from the receipt rather than reusing the URL's permalink:
         // the text landed verbatim, so an author who edited the `permalink`
@@ -1778,11 +1783,7 @@ pub async fn validate(
     // the same reason `save` and `remove` answer it before their own
     // preconditions: an instance that refuses writes refuses them whatever
     // the request otherwise looks like.
-    if state.engine.read_only() {
-        return Err(ApiError::forbidden(
-            "this instance is read-only; content mutations are disabled",
-        ));
-    }
+    crate::refuse_read_only(&state)?;
     let rel = body.path.as_deref().unwrap_or("draft.md");
     // The named domain's own overrides, the same ones `crystalline verify`
     // and `validate_engrams` apply. A domain nobody registered, or one this
@@ -1824,6 +1825,19 @@ pub(super) fn findings_of(issues: Vec<crystalline_core::verify::Issue>) -> Vec<V
 }
 
 impl ValidateFinding {
+    /// An error of `rule` with no line and no fix: a finding a surface adds
+    /// beside the verify pass, such as an import's skill name clash (verify's
+    /// K006 is an error too).
+    pub(super) fn error(rule: &str, message: &str) -> ValidateFinding {
+        ValidateFinding {
+            rule: rule.to_string(),
+            severity: "error".to_string(),
+            message: message.to_string(),
+            line: None,
+            fix: None,
+        }
+    }
+
     /// Whether this is a hard error - the severity that withholds a document
     /// from a write. A method rather than a comparison at every call site, so
     /// nothing has to know how the severity is spelled on the wire.
@@ -1945,19 +1959,18 @@ pub async fn remove(
     headers: HeaderMap,
     ApiPath((domain, permalink)): ApiPath<(String, String)>,
 ) -> Result<Response, ApiError> {
-    let caller = require_domain_write(&state, &identity, &domain).await?;
+    let target = crate::engine::ManifestTarget::Engram(&permalink);
+    let (caller, admitted) = require_domain_write_at(&state, &identity, &domain, target).await?;
     // Before the If-Match parse, not after: the same reasoning as `save`'s
-    // own read-only check, repeated here rather than shared, since the two
-    // handlers are not yet worth abstracting over.
-    if state.engine.read_only() {
-        return Err(ApiError::forbidden(
-            "this instance is read-only; content mutations are disabled",
-        ));
-    }
+    // own read-only check.
+    crate::refuse_read_only(&state)?;
     let token = if_match(&headers)?;
-    match state
-        .engine
-        .delete_engram_as(
+    let actor = format!("human:{}", caller.name());
+    // A delete the manager fallback admitted is held to the MANIFEST the
+    // engine resolves.
+    match crystalline_engine::manager_write::admitted(
+        admitted,
+        state.engine.delete_engram_as(
             &DeleteParams {
                 identifier: permalink.clone(),
                 domain: domain.clone(),
@@ -1966,10 +1979,11 @@ pub async fn remove(
             // The same `human:` provenance the create and the retire stamp,
             // for the same reason: whose removal this is, in the spelling
             // those two write into `generated.by`.
-            Some(&format!("human:{}", caller.name())),
+            Some(&actor),
             &identity.scope(),
-        )
-        .await
+        ),
+    )
+    .await
     {
         Ok(_) => Ok(StatusCode::NO_CONTENT.into_response()),
         // The same stale-edit translation `save` makes, repeated rather than

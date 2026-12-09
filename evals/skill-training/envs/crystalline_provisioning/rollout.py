@@ -32,7 +32,6 @@ that; ``team`` connects ``fieldops``.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import shutil
@@ -214,18 +213,7 @@ def stop_sandbox_daemon(sandbox: Path) -> None:
 
 def guard_digest(home: Path | None = None) -> dict[str, str]:
     """Checksums of the real harness folders provisioning could write to."""
-    home = home or Path.home()
-    out = {}
-    for rel in GUARDED:
-        root = home / rel
-        h = hashlib.sha256()
-        if root.exists():
-            for p in sorted(root.rglob("*")):
-                h.update(p.relative_to(root).as_posix().encode())
-                if p.is_file() and not p.is_symlink():
-                    h.update(hashlib.sha256(p.read_bytes()).digest())
-        out[rel] = h.hexdigest()
-    return out
+    return common.guard_digest(home or Path.home(), GUARDED)
 
 
 def session_env(sandbox: Path) -> dict:

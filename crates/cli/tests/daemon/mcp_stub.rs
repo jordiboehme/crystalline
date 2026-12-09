@@ -370,8 +370,10 @@ fn daemon_path_falls_through_to_the_stub_after_the_spawn_budget() {
 }
 
 /// The degraded status server leaves at once when rmcp ends its session on
-/// its own (a modern `server/discover` followed by a notification, which the
-/// start-up loop refuses), stdin still open: the bounded reader reads stdin on
+/// its own (a modern `server/discover` followed by a stray error response,
+/// which the start-up loop refuses with `ExpectedInitializeRequest`; since
+/// rmcp 3.12.1 a notification no longer does, the loop drops it), stdin still
+/// open: the bounded reader reads stdin on
 /// a thread of its own, so the runtime has no stuck read to wait for.
 #[test]
 fn the_stub_exits_when_rmcp_ends_the_session_with_stdin_open() {
@@ -387,7 +389,10 @@ fn the_stub_exits_when_rmcp_ends_the_session_with_stdin_open() {
     }));
     let answer = mcp.read();
     assert!(answer.get("result").is_some(), "discover: {answer}");
-    mcp.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    mcp.send(&json!({
+        "jsonrpc": "2.0", "id": 99,
+        "error": { "code": -32603, "message": "stray" },
+    }));
     let start = Instant::now();
     loop {
         if mcp.child.try_wait().unwrap().is_some() {

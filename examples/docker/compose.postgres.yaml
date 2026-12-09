@@ -83,6 +83,11 @@ services:
       #     crystalline users add agent-build --role editor --mcp-token build
       CRYSTALLINE_AUTH_MCP: "true"
       CRYSTALLINE_DATABASE_BACKEND: postgres
+      # The start warns that this connection is not verify-full: here it runs
+      # between two containers on the compose network, which this file
+      # creates. For a database on another host, add
+      # ?sslmode=verify-full&sslrootcert=/run/secrets/pg-ca.pem (the CA as a
+      # Docker secret); see "TLS to the database" in docs/deployment.md.
       CRYSTALLINE_DATABASE_URL: postgres://crystalline:crystalline@db:5432/crystalline
       # Required on Postgres. Prefer CRYSTALLINE_SECRET_KEY_FILE with a Docker
       # secret where you can.

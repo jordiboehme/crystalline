@@ -704,7 +704,7 @@ async fn a_read_only_domain_freezes_its_reflection() {
         );
         assert_eq!(
             err.to_string(),
-            "'eng' is read-only; its owner switches read_only off in the domain policies"
+            "'eng' is read-only; its owner or a manager switches read_only off in the domain policies"
         );
     };
     frozen(
@@ -817,7 +817,7 @@ async fn a_read_only_domain_answers_a_knowledge_none_contributor_with_its_senten
         .unwrap_err();
     assert_eq!(
         err.to_string(),
-        "'eng' is read-only; its owner switches read_only off in the domain policies"
+        "'eng' is read-only; its owner or a manager switches read_only off in the domain policies"
     );
 }
 
@@ -973,6 +973,71 @@ async fn a_shared_heading_names_the_sections_without_an_id() {
     assert!(!err.contains("none of them"), "{err}");
     assert!(
         err.contains("for the others, open it by the section's id"),
+        "{err}"
+    );
+}
+
+/// A thread on the whole page: no section (or `_page`) opens it, its anchor
+/// is always found, a quote or `answers_feedback` with it is refused, and
+/// the thread file names it as the section `_page`.
+#[tokio::test]
+async fn a_thread_on_the_whole_page_needs_no_section() {
+    let fx = crate::docs::reflecting().await;
+    fx.engine
+        .write_reflection(&write("d.md", PAGE), &person())
+        .await
+        .unwrap();
+    let mut whole = open("", None, "Who is this page for?");
+    whole.section = None;
+    whole.occurrence = Some(3);
+    let opened = fx.engine.discuss(&whole, &person()).await.unwrap();
+    assert_eq!(opened["anchor"]["section"], "_page", "{opened}");
+    assert_eq!(opened["anchor"]["state"], "found", "{opened}");
+    assert!(opened["anchor"]["quote"].is_null(), "{opened}");
+    assert_eq!(opened["anchor"]["occurrence"], 1, "{opened}");
+    let threads = std::fs::read_to_string(fx.root.join("reflections/d.threads.md")).unwrap();
+    assert!(threads.contains("section: _page"), "{threads}");
+    let by_key = fx
+        .engine
+        .discuss(&open("_page", None, "And this one?"), &person())
+        .await
+        .unwrap();
+    assert_eq!(by_key["anchor"]["section"], "_page", "{by_key}");
+
+    // The page changes completely: a page thread never goes stale.
+    fx.engine
+        .write_reflection(&write("d.md", "# D\n\n## Other\n\nAll new.\n"), &person())
+        .await
+        .unwrap();
+    let listed = fx
+        .engine
+        .list_reflection_threads("eng", Some("d.md"), "open", &person())
+        .await
+        .unwrap();
+    for thread in listed["threads"].as_array().unwrap() {
+        assert_eq!(thread["anchor"]["state"], "found", "{listed}");
+    }
+
+    let mut quoted = open("_page", Some("Deploys"), "Hm?");
+    let err = fx.engine.discuss(&quoted, &person()).await.unwrap_err();
+    assert!(
+        matches!(err, crystalline_service::EngineError::Invalid(_)),
+        "{err:?}"
+    );
+    assert!(err.to_string().contains("no quote"), "{err}");
+    quoted.section = None;
+    let err = fx.engine.discuss(&quoted, &person()).await.unwrap_err();
+    assert!(err.to_string().contains("no quote"), "{err}");
+    let mut feedback = open("_page", None, "I read your change.");
+    feedback.answers_feedback = true;
+    let err = fx.engine.discuss(&feedback, &agent()).await.unwrap_err();
+    assert!(
+        matches!(err, crystalline_service::EngineError::Invalid(_)),
+        "{err:?}"
+    );
+    assert!(
+        err.to_string()
+            .contains("feedback item belongs to a section"),
         "{err}"
     );
 }

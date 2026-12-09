@@ -162,7 +162,7 @@ describe("the manifest policies", () => {
     default: "proposal",
     meaning:
       "Whether a share opens a proposal for review or commits straight to the branch.",
-    changed_by: "owner",
+    changed_by: "manager",
   };
 
   it("reads provisioning artifacts, and none from an older server", () => {
@@ -206,6 +206,25 @@ describe("the manifest policies", () => {
     expect(older?.provisioning?.artifacts).toEqual([]);
   });
 
+  it("reads the wire word manager as a manager's key and admin as an admin's", () => {
+    const sections = readManifestSections({
+      scope: [],
+      when_to_use: [],
+      routing: "none",
+      missing: [],
+      provisioning: null,
+      tag_aliases: null,
+      policies: [
+        { ...row, key: "sharing", changed_by: "manager" },
+        { ...row, key: "other", changed_by: "admin" },
+      ],
+    });
+    expect(sections?.policies.map((p) => p.changedBy)).toEqual([
+      "manager",
+      "admin",
+    ]);
+  });
+
   it("reads every registry row and drops one without a key or an effective value", () => {
     const sections = readManifestSections({
       scope: [],
@@ -238,7 +257,7 @@ describe("the manifest policies", () => {
         values: ["proposal", "direct"],
         default: "proposal",
         meaning: row.meaning,
-        changedBy: "owner",
+        changedBy: "manager",
       },
       {
         key: "generated_indexes",
@@ -253,7 +272,7 @@ describe("the manifest policies", () => {
         // is true of every key nobody declared.
         default: "local",
         meaning: "",
-        changedBy: "owner",
+        changedBy: "manager",
       },
       {
         key: "reflection_home",
@@ -263,7 +282,7 @@ describe("the manifest policies", () => {
         values: [],
         default: "",
         meaning: "",
-        changedBy: "owner",
+        changedBy: "manager",
       },
     ]);
     expect(sections).not.toHaveProperty("generatedIndexes");

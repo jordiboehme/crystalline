@@ -4388,3 +4388,117 @@ fn an_open_engram_is_no_contradiction_candidate() {
     assert!(!crate::nli::candidates::eligible("open", None, today()));
     assert!(crate::nli::candidates::eligible("stable", None, today()));
 }
+
+/// A skill engram `name` that links `assets/skills/<name>/run.sh`.
+fn skill_fact(id: i64, name: &str) -> EngramFacts {
+    let mut f = fact(id, &format!("agent-skills/{name}"));
+    f.engram_type = "skill".to_string();
+    f.skill_name = Some(name.to_string());
+    f.asset_refs = vec![format!("assets/skills/{name}/run.sh")];
+    f
+}
+
+#[test]
+fn files_in_an_owned_skill_folder_are_neither_orphans_nor_unanalyzed() {
+    let mut sweep = input(vec![skill_fact(1, "n")]);
+    sweep.attachments = vec![
+        attachment("assets/skills/n/run.sh", YESTERDAY),
+        attachment("assets/skills/n/helper.sh", YESTERDAY),
+        attachment("assets/skills/ghost/a.sh", YESTERDAY),
+    ];
+    let report = detect(&sweep);
+    let named: Vec<(&str, &str)> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "V108" || f.rule == "V007")
+        .map(|f| (f.rule, f.title.as_str()))
+        .collect();
+    assert_eq!(named, vec![("V108", "assets/skills/ghost/a.sh")]);
+}
+
+#[test]
+fn a_retired_skill_engram_still_owns_its_folder() {
+    let mut skill = skill_fact(1, "n");
+    skill.status = "retired".to_string();
+    skill.asset_refs.clear();
+    let mut sweep = input(vec![skill]);
+    sweep.attachments = vec![attachment("assets/skills/n/helper.sh", YESTERDAY)];
+    assert!(!fired(&detect(&sweep)).contains(&"V108"));
+}
+
+#[test]
+fn a_shadowed_base_skill_keeps_its_folder_owned() {
+    let mut sweep = input(vec![fact(1, "unrelated")]);
+    sweep.attachments = vec![attachment("assets/skills/n/helper.sh", YESTERDAY)];
+    assert_eq!(fired(&detect(&sweep)), vec!["V108"]);
+    sweep.shadowed_skill_names = vec!["n".to_string()];
+    assert!(!fired(&detect(&sweep)).contains(&"V108"));
+}
+
+#[test]
+fn a_dangling_link_into_a_skill_folder_is_still_v107() {
+    let mut sweep = input(vec![skill_fact(1, "n")]);
+    sweep.attachments = vec![attachment("assets/skills/n/helper.sh", YESTERDAY)];
+    let report = detect(&sweep);
+    assert!(fired(&report).contains(&"V107"), "{:?}", fired(&report));
+    assert!(!fired(&report).contains(&"V108"));
+}
+
+/// The V007 skip on its own: the skill engram links its file and no engram
+/// analyzes it. The same fact without its skill name draws V007, so the
+/// ownership is what holds it back.
+#[test]
+fn a_linked_skill_file_no_engram_analyzes_draws_no_v007() {
+    let mut plain = skill_fact(1, "n");
+    plain.skill_name = None;
+    let mut sweep = input(vec![plain]);
+    sweep.attachments = vec![attachment("assets/skills/n/run.sh", YESTERDAY)];
+    assert!(
+        fired(&detect(&sweep)).contains(&"V007"),
+        "{:?}",
+        fired(&detect(&sweep))
+    );
+
+    let mut sweep = input(vec![skill_fact(1, "n")]);
+    sweep.attachments = vec![attachment("assets/skills/n/run.sh", YESTERDAY)];
+    let report = detect(&sweep);
+    let rules = fired(&report);
+    assert!(!rules.contains(&"V007"), "{rules:?}");
+    assert!(!rules.contains(&"V108"), "{rules:?}");
+}
+
+/// Skill `a` owns `assets/skills/a/`, never `assets/skills/ab/`.
+#[test]
+fn a_skill_does_not_own_a_folder_its_name_is_a_prefix_of() {
+    let mut skill = skill_fact(1, "a");
+    skill.asset_refs.clear();
+    let mut sweep = input(vec![skill]);
+    sweep.attachments = vec![
+        attachment("assets/skills/a/run.sh", YESTERDAY),
+        attachment("assets/skills/ab/run.sh", YESTERDAY),
+    ];
+    let report = detect(&sweep);
+    let v108: Vec<&str> = report
+        .findings
+        .iter()
+        .filter(|f| f.rule == "V108")
+        .map(|f| f.title.as_str())
+        .collect();
+    assert_eq!(v108, vec!["assets/skills/ab/run.sh"]);
+}
+
+/// The folder is matched in any letter case of `assets`, `skills` and the
+/// name, as a skill path is read everywhere else.
+#[test]
+fn a_skill_owns_its_folder_in_any_letter_case() {
+    let mut skill = skill_fact(1, "n");
+    skill.asset_refs.clear();
+    let mut sweep = input(vec![skill]);
+    sweep.attachments = vec![
+        attachment("Assets/Skills/N/run.sh", YESTERDAY),
+        attachment("assets/SKILLS/n/helper.sh", YESTERDAY),
+    ];
+    let report = detect(&sweep);
+    let rules = fired(&report);
+    assert!(!rules.contains(&"V108"), "{rules:?}");
+}

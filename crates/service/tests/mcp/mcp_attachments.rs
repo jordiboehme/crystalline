@@ -473,7 +473,7 @@ async fn an_unknown_attachment_or_domain_is_refused_with_invalid_params() {
         .unwrap_err()
         .to_string();
     assert!(
-        neither.contains("skill://crystalline-routing/SKILL.md")
+        neither.contains("skill://builtin/crystalline-routing/SKILL.md")
             && neither.contains("crystalline://{domain}/assets/{+path}"),
         "the refusal names what this server does serve: {neither}"
     );

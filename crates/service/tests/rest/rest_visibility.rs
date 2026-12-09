@@ -126,6 +126,7 @@ impl SessionClient {
 struct RestCtx {
     addr: std::net::SocketAddr,
     auth: Arc<AuthStore>,
+    engine: Arc<Engine>,
     _tmp: tempfile::TempDir,
 }
 
@@ -167,14 +168,25 @@ impl RestCtx {
         RestCtx::build(true, false, true).await
     }
 
+    /// The two domains with `lab` in review mode and no GitHub origin, so
+    /// a local manager's write joins their own draft.
+    async fn a_reviewing_local_domain() -> RestCtx {
+        RestCtx::build(false, false, true).await
+    }
+
     /// The two domains over an accounts store whose write-list table has the
     /// wrong shape, so every write-list read fails and nothing else does.
     async fn with_a_broken_write_list() -> RestCtx {
-        RestCtx::build_with(false, false, false, true).await
+        RestCtx::build_with(false, false, false, true, false).await
+    }
+
+    /// The two domains on a read-only instance.
+    async fn read_only_instance() -> RestCtx {
+        RestCtx::build_with(false, false, false, false, true).await
     }
 
     async fn build(team: bool, anonymous: bool, review: bool) -> RestCtx {
-        RestCtx::build_with(team, anonymous, review, false).await
+        RestCtx::build_with(team, anonymous, review, false, false).await
     }
 
     async fn build_with(
@@ -182,6 +194,7 @@ impl RestCtx {
         anonymous: bool,
         review: bool,
         break_write_list: bool,
+        read_only: bool,
     ) -> RestCtx {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
@@ -254,7 +267,11 @@ impl RestCtx {
                     ..DomainEntry::file(dir)
                 }
             } else {
-                DomainEntry::file(dir)
+                DomainEntry {
+                    review: (review && name == "lab")
+                        .then_some(crystalline_core::config::ReviewMode::Overlay),
+                    ..DomainEntry::file(dir)
+                }
             };
             cfg.domains.insert(name.to_string(), entry);
         }
@@ -277,6 +294,7 @@ impl RestCtx {
         let store = TursoStore::open_in_memory().await.unwrap();
         let engine = Arc::new(
             Engine::new(Arc::new(Mutex::new(store)), cfg, None, Some(config_path))
+                .with_read_only(read_only)
                 // Pinned inside the temp directory: nothing in this suite may
                 // reach the developer's own state directory or credentials.
                 .with_origins_dir(root.join("origins"))
@@ -306,10 +324,11 @@ impl RestCtx {
         } else {
             auth
         };
-        let addr = serve(engine, auth.clone());
+        let addr = serve(engine.clone(), auth.clone());
         RestCtx {
             addr,
             auth,
+            engine,
             _tmp: tmp,
         }
     }
@@ -321,6 +340,15 @@ impl RestCtx {
     async fn make_private(&self, domain: &str, owner: &str) {
         self.auth
             .set_domain_visibility(domain, true, owner)
+            .await
+            .unwrap();
+    }
+
+    /// One more account, with the instance role `role`, for the tests that
+    /// need an instance viewer.
+    async fn add_account(&self, name: &str, role: Role) {
+        self.auth
+            .add_user(name, name, None, role, "s3cret")
             .await
             .unwrap();
     }
@@ -966,21 +994,30 @@ async fn the_owner_re_shares_and_only_an_admin_closes_a_domain() {
     );
 }
 
-/// A private domain's owner changes its policies without administering the
-/// instance; a manager in the same domain, who may write, may not.
+/// A private domain's owner and its manager change its policies without
+/// administering the instance; an editor member, who may write, may not.
 #[tokio::test]
-async fn a_private_domains_owner_sets_its_policies_and_a_manager_does_not() {
+async fn a_private_domains_owner_and_manager_set_its_policies_and_an_editor_does_not() {
     let ctx = RestCtx::two_domains().await;
     ctx.make_private("lab", "keeper").await;
     ctx.add_member("lab", "mgr", MemberLevel::Manager).await;
-    let mgr = ctx.as_user("mgr").await;
-    let refused = mgr
+    ctx.add_member("lab", "mem", MemberLevel::Editor).await;
+    let editor = ctx.as_user("mem").await;
+    let refused = editor
         .patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
         .await;
     assert_eq!(refused.status(), 403, "{:?}", refused.text().await);
+    let mgr = ctx.as_user("mgr").await;
+    let set = mgr
+        .patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+        .await;
+    assert_eq!(set.status(), 200, "{:?}", set.text().await);
     let owner = ctx.as_user("keeper").await;
     let set = owner
-        .patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+        .patch_json(
+            "/api/v1/domains/lab/manifest",
+            json!({"sharing": "proposal"}),
+        )
         .await;
     assert_eq!(set.status(), 200, "{:?}", set.text().await);
     let stranger = ctx.as_user("out").await;
@@ -995,6 +1032,852 @@ async fn a_private_domains_owner_sets_its_policies_and_a_manager_does_not() {
         404,
         "a domain the caller may not see is one nobody registered"
     );
+}
+
+/// The R5 sentence for `key` on `lab`.
+fn lab_policy_rule(key: &str) -> String {
+    format!("only a manager of 'lab', its owner or an instance admin may change `{key}`")
+}
+
+const LAB_MANIFEST_RULE: &str =
+    "only a manager of 'lab', its owner or an instance admin may save its whole MANIFEST";
+
+const LAB_RENAME_RULE: &str =
+    "renaming domain 'lab' is for a manager of it, its owner or an instance admin";
+
+impl RestCtx {
+    /// `lab` private under `keeper`, with `vmgr` (instance viewer) its
+    /// manager and `vmem` (instance viewer) an editor member.
+    async fn lab_with_viewer_members() -> RestCtx {
+        let ctx = RestCtx::two_domains().await;
+        ctx.make_private("lab", "keeper").await;
+        ctx.add_account("vmgr", Role::Viewer).await;
+        ctx.add_account("vmem", Role::Viewer).await;
+        ctx.add_member("lab", "vmgr", MemberLevel::Manager).await;
+        ctx.add_member("lab", "vmem", MemberLevel::Editor).await;
+        ctx
+    }
+}
+
+impl SessionClient {
+    /// Save `lab`'s whole MANIFEST with the `If-Match` its read answered.
+    async fn put_manifest(&self, domain: &str, edit: impl Fn(&str) -> String) -> reqwest::Response {
+        let read = self
+            .get(&format!("/api/v1/domains/{domain}/manifest"))
+            .await;
+        assert_eq!(read.status(), 200);
+        let etag = read.headers()["etag"].to_str().unwrap().to_string();
+        let body: serde_json::Value = read.json().await.unwrap();
+        let markdown = edit(body["markdown"].as_str().unwrap());
+        self.request(
+            reqwest::Method::PUT,
+            &format!("/api/v1/domains/{domain}/manifest"),
+        )
+        .header("if-match", etag)
+        .json(&json!({ "markdown": markdown }))
+        .send()
+        .await
+        .unwrap()
+    }
+}
+
+/// A 403 whose problem detail is `sentence`, exactly.
+async fn refused_with(resp: reqwest::Response, sentence: &str) {
+    let status = resp.status();
+    let body = resp.text().await.unwrap();
+    assert_eq!(status, 403, "{body}");
+    let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(problem["detail"], sentence, "{body}");
+}
+
+/// A manager of a private domain manages it whatever their instance role:
+/// an instance viewer who manages `lab` sets its policies and saves its
+/// whole MANIFEST over REST.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_a_domain_sets_its_policies_and_saves_its_manifest() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let mgr = ctx.as_user("vmgr").await;
+    let set = mgr
+        .patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+        .await;
+    assert_eq!(set.status(), 200, "{:?}", set.text().await);
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("sharing: direct")
+    );
+    let saved = mgr
+        .put_manifest("lab", |text| {
+            format!(
+                "{text}
+## Notes for Agents
+
+- Kept by the manager
+"
+            )
+        })
+        .await;
+    assert_eq!(saved.status(), 200, "{:?}", saved.text().await);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Kept by the manager")
+    );
+}
+
+/// In a domain that reviews changes the manager's whole-MANIFEST save is
+/// their draft, as their policies PATCH is: the folder keeps its text, the
+/// answer says `draft: true`, the editor reads the draft back and its next
+/// save is guarded by the draft's tag.
+#[tokio::test]
+async fn a_managers_manifest_save_in_a_reviewing_domain_is_a_draft() {
+    let ctx = RestCtx::a_reviewing_local_domain().await;
+    ctx.make_private("lab", "keeper").await;
+    ctx.add_account("vmgr", Role::Viewer).await;
+    ctx.add_member("lab", "vmgr", MemberLevel::Manager).await;
+    let mgr = ctx.as_user("vmgr").await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let saved = mgr
+        .put_manifest("lab", |text| format!("{text}\n- Kept by the manager\n"))
+        .await;
+    assert_eq!(saved.status(), 200);
+    let body: serde_json::Value = saved.json().await.unwrap();
+    assert_eq!(body["draft"], true, "{body}");
+    assert!(
+        body["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Kept by the manager"),
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    // The read is the manager's draft, and a save from it lands again.
+    let again = mgr
+        .put_manifest("lab", |text| {
+            assert!(text.contains("Kept by the manager"), "{text}");
+            format!("{text}- And once more\n")
+        })
+        .await;
+    assert_eq!(again.status(), 200, "{:?}", again.text().await);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    // The owner still reads the folder.
+    let owner = ctx.as_user("keeper").await;
+    let read: serde_json::Value = owner.get_json("/api/v1/domains/lab/manifest").await;
+    assert_eq!(read["markdown"], before.as_str());
+}
+
+/// The same manager renames the domain, everywhere.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_a_domain_renames_it() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let mgr = ctx.as_user("vmgr").await;
+    let renamed = mgr
+        .post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
+        .await;
+    assert_eq!(renamed.status(), 200, "{:?}", renamed.text().await);
+    let report: serde_json::Value = renamed.json().await.unwrap();
+    assert_eq!(report["domain"], "bench", "{report}");
+    assert_eq!(report["manifest_written"], true, "{report}");
+}
+
+/// A rename writes the new name into the MANIFEST and nothing else: once an
+/// editor gave the permalink `manifest` to `secret`, the manager's rename is
+/// refused before it starts, and `secret.md` keeps its text.
+#[tokio::test]
+async fn a_rename_never_writes_the_engram_that_took_the_manifest_permalink() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let mgr = ctx.as_user("vmgr").await;
+    give_the_manifest_permalink_away(&ctx, "lab", "secret").await;
+    let secret = ctx._tmp.path().join("lab/secret.md");
+    let before = std::fs::read_to_string(&secret).unwrap();
+    // The rename routes answer a conflict as 409, not 422.
+    let refused = mgr
+        .post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
+        .await;
+    let status = refused.status();
+    let body = refused.text().await.unwrap();
+    assert_eq!(status, 409, "{body}");
+    let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        problem["detail"],
+        "the permalink 'manifest' in 'lab' names another engram than its MANIFEST; give the \
+         MANIFEST its permalink back first",
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&secret).unwrap(), before);
+    assert_eq!(
+        mgr.get("/api/v1/domains/lab/engrams/secret").await.status(),
+        200
+    );
+}
+
+/// The two answers to a rename question reach the engine's rename rule:
+/// the manager passes it and learns there is no question open, an editor
+/// member is refused by it.
+#[tokio::test]
+async fn the_rename_answers_are_a_managers() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let mgr = ctx.as_user("vmgr").await;
+    let editor = ctx.as_user("vmem").await;
+    for route in ["finish", "keep"] {
+        let path = format!("/api/v1/domains/lab/rename/{route}");
+        let answer = mgr.post_json(&path, json!({})).await;
+        let status = answer.status();
+        let body = answer.text().await.unwrap();
+        assert_eq!(status, 409, "{route}: {body}");
+        assert!(body.contains("no rename from its MANIFEST"), "{body}");
+        refused_with(editor.post_json(&path, json!({})).await, LAB_RENAME_RULE).await;
+    }
+}
+
+/// An instance viewer who is only an editor member of `lab` is refused by
+/// the manager rule on every route, in that rule's words.
+#[tokio::test]
+async fn an_instance_viewer_who_is_an_editor_member_manages_nothing() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let editor = ctx.as_user("vmem").await;
+    refused_with(
+        editor
+            .patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+            .await,
+        &lab_policy_rule("sharing"),
+    )
+    .await;
+    refused_with(
+        editor
+            .put_manifest("lab", |text| {
+                format!(
+                    "{text}
+- more
+"
+                )
+            })
+            .await,
+        LAB_MANIFEST_RULE,
+    )
+    .await;
+    // Without If-Match too: the rule answers before the precondition, so a
+    // caller who may not save is told why and never asked for a 428 first.
+    refused_with(
+        editor
+            .request(reqwest::Method::PUT, "/api/v1/domains/lab/manifest")
+            .json(&json!({ "markdown": before.clone() }))
+            .send()
+            .await
+            .unwrap(),
+        LAB_MANIFEST_RULE,
+    )
+    .await;
+    refused_with(
+        editor
+            .post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
+            .await,
+        LAB_RENAME_RULE,
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// A private domain is unregistered to an account that is no member of it,
+/// on every route a manager uses: the MANIFEST save, with or without
+/// If-Match, and the rename with its two answers are a 404, never a 403
+/// that would say the domain is there.
+#[tokio::test]
+async fn a_stranger_finds_no_manager_route_of_a_private_domain() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let stranger = ctx.as_user("out").await;
+    let answers = [
+        (
+            "PUT manifest with If-Match",
+            stranger
+                .request(reqwest::Method::PUT, "/api/v1/domains/lab/manifest")
+                .header("if-match", "\"sha256:0\"")
+                .json(&json!({ "markdown": before.clone() }))
+                .send()
+                .await
+                .unwrap(),
+        ),
+        (
+            "PUT manifest",
+            stranger
+                .request(reqwest::Method::PUT, "/api/v1/domains/lab/manifest")
+                .json(&json!({ "markdown": before.clone() }))
+                .send()
+                .await
+                .unwrap(),
+        ),
+        (
+            "rename",
+            stranger
+                .post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
+                .await,
+        ),
+        (
+            "rename finish",
+            stranger
+                .post_json("/api/v1/domains/lab/rename/finish", json!({}))
+                .await,
+        ),
+        (
+            "rename keep",
+            stranger
+                .post_json("/api/v1/domains/lab/rename/keep", json!({}))
+                .await,
+        ),
+    ];
+    for (route, answer) in answers {
+        let status = answer.status();
+        let body = answer.text().await.unwrap();
+        assert_eq!(status, 404, "{route}: {body}");
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+impl SessionClient {
+    /// Save `lab`'s MANIFEST through the engram route, with the `If-Match`
+    /// its engram read answered.
+    async fn save_manifest_engram(&self, edit: impl Fn(&str) -> String) -> reqwest::Response {
+        let read = self.get("/api/v1/domains/lab/engrams/manifest").await;
+        assert_eq!(read.status(), 200);
+        let etag = read.headers()["etag"].to_str().unwrap().to_string();
+        let body: serde_json::Value = read.json().await.unwrap();
+        let content = edit(body["content"].as_str().unwrap());
+        self.request(reqwest::Method::PUT, "/api/v1/domains/lab/engrams/manifest")
+            .header("if-match", etag)
+            .json(&json!({ "content": content }))
+            .send()
+            .await
+            .unwrap()
+    }
+}
+
+/// The engram routes that write the MANIFEST are its manager's too: an
+/// instance viewer who manages `lab` saves its MANIFEST through the engram
+/// save, as through the MANIFEST editor. An instance viewer who is an
+/// editor member is still refused by the instance role, and an instance
+/// editor who is a viewer member by the membership.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_a_domain_saves_its_manifest_as_an_engram() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    ctx.add_member("lab", "mem", MemberLevel::Viewer).await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let add = |text: &str| format!("{text}\n- An outsider's line\n");
+    refused_with(
+        ctx.as_user("vmem").await.save_manifest_engram(add).await,
+        "this account's knowledge level is viewer, and editor access is required",
+    )
+    .await;
+    refused_with(
+        ctx.as_user("mem").await.save_manifest_engram(add).await,
+        "your membership on this domain is viewer, and editor access is required",
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    let saved = ctx
+        .as_user("vmgr")
+        .await
+        .save_manifest_engram(|text| format!("{text}\n- Kept by the manager\n"))
+        .await;
+    assert_eq!(saved.status(), 200, "{:?}", saved.text().await);
+    assert!(
+        std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("Kept by the manager")
+    );
+}
+
+/// The manager's right on the engram routes is the MANIFEST in place and
+/// nothing else: the same instance viewer who manages `lab` is refused a
+/// save of another engram, a create at the MANIFEST's path (the create
+/// route never overwrites) and both moves, of the MANIFEST away and of an
+/// engram onto it.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_a_domain_writes_nothing_else_over_rest() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let role = "this account's knowledge level is viewer, and editor access is required";
+    let mgr = ctx.as_user("vmgr").await;
+    let read = mgr.get("/api/v1/domains/lab/engrams/secret").await;
+    assert_eq!(read.status(), 200);
+    let etag = read.headers()["etag"].to_str().unwrap().to_string();
+    let body: serde_json::Value = read.json().await.unwrap();
+    let content = format!("{}\n- more\n", body["content"].as_str().unwrap());
+    refused_with(
+        mgr.request(reqwest::Method::PUT, "/api/v1/domains/lab/engrams/secret")
+            .header("if-match", etag)
+            .json(&json!({ "content": content }))
+            .send()
+            .await
+            .unwrap(),
+        role,
+    )
+    .await;
+    refused_with(
+        mgr.post_json(
+            "/api/v1/domains/lab/engrams",
+            json!({ "title": "MANIFEST", "content": "- a capture" }),
+        )
+        .await,
+        role,
+    )
+    .await;
+    for (case, body) in [
+        (
+            "the MANIFEST away",
+            json!({ "permalink": "manifest", "destination": "old-manifest" }),
+        ),
+        (
+            "an engram onto the MANIFEST",
+            json!({ "permalink": "secret", "destination": "MANIFEST", "new_permalink": "keep" }),
+        ),
+    ] {
+        let answer = mgr.post_json("/api/v1/domains/lab/move", body).await;
+        let status = answer.status();
+        let text = answer.text().await.unwrap();
+        assert_eq!(status, 403, "{case}: {text}");
+        let problem: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(problem["detail"], role, "{case}");
+    }
+}
+
+/// A move into or out of another domain is never the manager fallback's:
+/// an instance viewer who manages both `lab` and `open` is refused moving
+/// `lab`'s MANIFEST into `open` and `open`'s note into `lab`, over REST.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_two_domains_moves_nothing_across_over_rest() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    ctx.make_private("open", "keeper").await;
+    ctx.add_member("open", "vmgr", MemberLevel::Manager).await;
+    let role = "this account's knowledge level is viewer, and editor access is required";
+    let mgr = ctx.as_user("vmgr").await;
+    for (from, body) in [
+        (
+            "lab",
+            json!({ "permalink": "manifest", "destination": "moved", "destination_domain": "open" }),
+        ),
+        (
+            "open",
+            json!({ "permalink": "alpha", "destination": "moved", "destination_domain": "lab" }),
+        ),
+    ] {
+        refused_with(
+            mgr.post_json(&format!("/api/v1/domains/{from}/move"), body)
+                .await,
+            role,
+        )
+        .await;
+    }
+    assert_eq!(
+        mgr.get("/api/v1/domains/lab/engrams/manifest")
+            .await
+            .status(),
+        200
+    );
+    assert_eq!(
+        mgr.get("/api/v1/domains/open/engrams/alpha").await.status(),
+        200
+    );
+}
+
+/// A virtual domain's MANIFEST is removed over REST by its manager whatever
+/// their instance role; an editor member who is an instance viewer and a
+/// viewer member are refused, and the MANIFEST stays until the manager
+/// removes it.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_a_virtual_domain_removes_its_manifest_over_rest() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    ctx.engine.domain_add_virtual("bench").await.unwrap();
+    ctx.make_private("bench", "keeper").await;
+    ctx.add_member("bench", "vmgr", MemberLevel::Manager).await;
+    ctx.add_member("bench", "vmem", MemberLevel::Editor).await;
+    ctx.add_member("bench", "mem", MemberLevel::Viewer).await;
+    let remove = |client: SessionClient| async move {
+        let read = client.get("/api/v1/domains/bench/engrams/manifest").await;
+        assert_eq!(read.status(), 200);
+        let etag = read.headers()["etag"].to_str().unwrap().to_string();
+        client
+            .request(
+                reqwest::Method::DELETE,
+                "/api/v1/domains/bench/engrams/manifest",
+            )
+            .header("if-match", etag)
+            .send()
+            .await
+            .unwrap()
+    };
+    refused_with(
+        remove(ctx.as_user("vmem").await).await,
+        "this account's knowledge level is viewer, and editor access is required",
+    )
+    .await;
+    refused_with(
+        remove(ctx.as_user("mem").await).await,
+        "your membership on this domain is viewer, and editor access is required",
+    )
+    .await;
+    assert!(ctx.engine.manifest_markdown("bench").await.is_ok());
+    let removed = remove(ctx.as_user("vmgr").await).await;
+    assert_eq!(removed.status(), 204, "{:?}", removed.text().await);
+    assert!(ctx.engine.manifest_markdown("bench").await.is_err());
+}
+
+/// The REST save and remove run the verb under the manager fallback's
+/// flag, and the verb holds the write to the MANIFEST it resolves itself.
+/// The save: an instance viewer who manages `lab` saves `manifest`; between
+/// the route's gate and the verb an editor gives the permalink to `secret`,
+/// so the verb resolves `secret.md` and refuses. The remove: a virtual
+/// MANIFEST that is a skill engram (from before writes refused it) is not
+/// removed, since its files would go with it. Both refusals come only from
+/// the flag, so a route that dropped it would go red here.
+#[tokio::test]
+async fn the_rest_save_and_remove_hold_a_manager_to_the_manifest_the_verb_resolves() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let mgr = ctx.as_user("vmgr").await;
+    let secret = ctx._tmp.path().join("lab/secret.md");
+    let read = mgr.get("/api/v1/domains/lab/engrams/manifest").await;
+    assert_eq!(read.status(), 200);
+    let etag = read.headers()["etag"].to_str().unwrap().to_string();
+    let body: serde_json::Value = read.json().await.unwrap();
+    let content = format!("{}\n- more\n", body["content"].as_str().unwrap());
+    let (entered, release) = ctx.engine.hold_next_manager_admission_until();
+    let save = mgr
+        .request(reqwest::Method::PUT, "/api/v1/domains/lab/engrams/manifest")
+        .header("if-match", etag)
+        .json(&json!({ "content": content }))
+        .send();
+    let swap = async {
+        entered.notified().await;
+        give_the_manifest_permalink_away(&ctx, "lab", "secret").await;
+        release.notify_one();
+    };
+    let (saved, ()) = tokio::join!(save, swap);
+    let before = std::fs::read_to_string(&secret).unwrap();
+    assert!(before.contains("permalink: manifest"), "{before}");
+    refused_with(
+        saved.unwrap(),
+        "as a manager of 'lab' without editor access you may change only its MANIFEST, and \
+         'secret.md' is not it",
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&secret).unwrap(), before);
+
+    ctx.engine.domain_add_virtual("bench").await.unwrap();
+    ctx.make_private("bench", "keeper").await;
+    ctx.add_member("bench", "vmgr", MemberLevel::Manager).await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    let current = ctx.engine.manifest_markdown("bench").await.unwrap();
+    let skilled = current.replace(
+        "type: manifest",
+        "type: skill\nname: bench-checks\ndescription: Runs the bench checks.",
+    );
+    assert_ne!(skilled, current);
+    {
+        let store = ctx.engine.store();
+        let store = store.lock().await;
+        let domain = store.domain_id("bench").await.unwrap().unwrap();
+        let engram = crystalline_core::parse_engram(&skilled).unwrap();
+        let mut record = crystalline_index::EngramRecord::from_engram(
+            &engram,
+            "MANIFEST.md",
+            crystalline_index::FileStamp {
+                mtime: 1_700_000_000,
+                size: skilled.len() as u64,
+                sha256: crate::support::sha256_hex(skilled.as_bytes()),
+            },
+        );
+        record.content = skilled.clone();
+        store.upsert_engram(domain, &record).await.unwrap();
+    }
+    ctx.engine
+        .attachment_write_as(
+            "bench",
+            "assets/skills/bench-checks/run.sh",
+            b"echo bench\n".to_vec(),
+            &owner,
+        )
+        .await
+        .expect("the machine owner gives the skill a file");
+    let read = mgr.get("/api/v1/domains/bench/engrams/manifest").await;
+    assert_eq!(read.status(), 200);
+    let etag = read.headers()["etag"].to_str().unwrap().to_string();
+    let body: serde_json::Value = read.json().await.unwrap();
+    assert!(
+        body["content"].as_str().unwrap().contains("type: skill"),
+        "{body}"
+    );
+    refused_with(
+        mgr.request(
+            reqwest::Method::DELETE,
+            "/api/v1/domains/bench/engrams/manifest",
+        )
+        .header("if-match", etag)
+        .send()
+        .await
+        .unwrap(),
+        "as a manager of 'bench' without editor access you may not delete its MANIFEST \
+         while it is a skill",
+    )
+    .await;
+    assert!(ctx.engine.manifest_markdown("bench").await.is_ok());
+    let (bytes, _) = ctx
+        .engine
+        .attachment_read("bench", "assets/skills/bench-checks/run.sh")
+        .await
+        .expect("the skill's file stays");
+    assert_eq!(bytes, b"echo bench\n");
+}
+
+/// The sentence every write answers that would make a MANIFEST a skill.
+const MANIFEST_NO_SKILL: &str = "a MANIFEST cannot be a skill engram: keep `type: manifest` and \
+                                 write the skill as an engram of its own";
+
+/// A MANIFEST is never a skill engram, whoever saves it: an instance admin's
+/// whole-MANIFEST PUT with `type: skill` is refused and the file stays.
+#[tokio::test]
+async fn an_admin_whole_manifest_save_never_makes_it_a_skill() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let admin = ctx.as_user("boss").await;
+    unprocessable_with(
+        admin
+            .put_manifest("lab", |text| {
+                text.replace(
+                    "type: manifest",
+                    "type: skill\nname: lab-checks\ndescription: Runs the lab checks.",
+                )
+            })
+            .await,
+        MANIFEST_NO_SKILL,
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// Hand the permalink `manifest` of `domain` from the MANIFEST to the engram
+/// `to`, as an editor may: the MANIFEST answers to `elsewhere` after it.
+async fn give_the_manifest_permalink_away(ctx: &RestCtx, domain: &str, to: &str) {
+    for (identifier, from, into) in [
+        (
+            "manifest",
+            "permalink: manifest".to_string(),
+            "permalink: elsewhere",
+        ),
+        (to, format!("permalink: {to}"), "permalink: manifest"),
+    ] {
+        ctx.engine
+            .edit_engram_as(
+                &crystalline_service::params::EditParams {
+                    identifier: identifier.into(),
+                    domain: domain.into(),
+                    operation: "find_replace".into(),
+                    find_text: Some(from),
+                    content: Some(into.into()),
+                    ..Default::default()
+                },
+                None,
+                &crystalline_service::Scope::Unrestricted,
+            )
+            .await
+            .expect("the machine owner moves the permalink");
+    }
+}
+
+/// A 422 whose problem detail is `sentence`, exactly.
+async fn unprocessable_with(resp: reqwest::Response, sentence: &str) {
+    let status = resp.status();
+    let body = resp.text().await.unwrap();
+    assert_eq!(status, 422, "{body}");
+    let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(problem["detail"], sentence, "{body}");
+}
+
+/// The manager's own MANIFEST routes write the MANIFEST and nothing else:
+/// once an editor gave the permalink `manifest` to another engram, the
+/// policies PATCH of a file domain and the whole-MANIFEST PUT of a virtual
+/// one are refused instead of writing into that engram.
+#[tokio::test]
+async fn a_manager_route_never_writes_the_engram_that_took_the_manifest_permalink() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let mgr = ctx.as_user("vmgr").await;
+    give_the_manifest_permalink_away(&ctx, "lab", "secret").await;
+    let secret = ctx._tmp.path().join("lab/secret.md");
+    let before = std::fs::read_to_string(&secret).unwrap();
+    assert!(before.contains("permalink: manifest"), "{before}");
+    unprocessable_with(
+        mgr.patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+            .await,
+        "the permalink 'manifest' in 'lab' names another engram than its MANIFEST; give the \
+         MANIFEST its permalink back first",
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&secret).unwrap(), before);
+
+    ctx.engine.domain_add_virtual("bench").await.unwrap();
+    ctx.make_private("bench", "keeper").await;
+    ctx.add_member("bench", "vmgr", MemberLevel::Manager).await;
+    ctx.engine
+        .write_engram_as(
+            &crystalline_service::params::WriteParams {
+                path: None,
+                base64: None,
+                domain: "bench".into(),
+                title: "Bench Note".into(),
+                content: Some("- kept as it is".into()),
+                folder: None,
+                engram_type: None,
+                tags: vec![],
+                status: None,
+                metadata: None,
+                overwrite: false,
+                model: None,
+                share_link: None,
+                expected_checksum: None,
+            },
+            None,
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .expect("the machine owner writes a note");
+    give_the_manifest_permalink_away(&ctx, "bench", "bench-note").await;
+    let held = ctx
+        .engine
+        .manifest_markdown("bench")
+        .await
+        .expect("the note answers to manifest");
+    assert!(held.contains("kept as it is"), "{held}");
+    unprocessable_with(
+        mgr.put_manifest("bench", |text| format!("{text}\n- more\n"))
+            .await,
+        "the permalink 'manifest' in 'bench' names another engram than its MANIFEST; give the \
+         MANIFEST its permalink back first",
+    )
+    .await;
+    assert_eq!(ctx.engine.manifest_markdown("bench").await.unwrap(), held);
+}
+
+/// An instance editor who is a viewer member of `lab` is refused the same
+/// way: the instance role does not lift a member's level.
+#[tokio::test]
+async fn an_instance_editor_who_is_a_viewer_member_manages_nothing() {
+    let ctx = RestCtx::two_domains().await;
+    ctx.make_private("lab", "keeper").await;
+    ctx.add_member("lab", "mem", MemberLevel::Viewer).await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let viewer = ctx.as_user("mem").await;
+    refused_with(
+        viewer
+            .patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+            .await,
+        &lab_policy_rule("sharing"),
+    )
+    .await;
+    refused_with(
+        viewer
+            .put_manifest("lab", |text| {
+                format!(
+                    "{text}
+- more
+"
+                )
+            })
+            .await,
+        LAB_MANIFEST_RULE,
+    )
+    .await;
+    refused_with(
+        viewer
+            .post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
+            .await,
+        LAB_RENAME_RULE,
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// A manager whose write list leaves `lab` out is told so on every route,
+/// and nothing is written.
+#[tokio::test]
+async fn a_manager_off_the_write_list_is_told_so_on_every_route() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    ctx.auth
+        .set_write_list("vmgr", &["open".to_string()])
+        .await
+        .unwrap();
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let mgr = ctx.as_user("vmgr").await;
+    let sentence = "'lab' is not on the write list of 'vmgr'; an instance admin changes it with crystalline users writes";
+    refused_with(
+        mgr.patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+            .await,
+        sentence,
+    )
+    .await;
+    refused_with(
+        mgr.put_manifest("lab", |text| {
+            format!(
+                "{text}
+- more
+"
+            )
+        })
+        .await,
+        sentence,
+    )
+    .await;
+    refused_with(
+        mgr.post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
+            .await,
+        sentence,
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// A read-only instance refuses the manager on every route, before
+/// anything else is asked.
+#[tokio::test]
+async fn a_read_only_instance_refuses_the_manager() {
+    let ctx = RestCtx::read_only_instance().await;
+    ctx.make_private("lab", "keeper").await;
+    ctx.add_account("vmgr", Role::Viewer).await;
+    ctx.add_member("lab", "vmgr", MemberLevel::Manager).await;
+    let mgr = ctx.as_user("vmgr").await;
+    // One sentence on every route of this surface.
+    let sentence = "this instance is read-only; changes are disabled here - use the \
+                    `crystalline` CLI on the server that holds the data";
+    refused_with(
+        mgr.patch_json("/api/v1/domains/lab/manifest", json!({"sharing": "direct"}))
+            .await,
+        sentence,
+    )
+    .await;
+    refused_with(
+        mgr.put_manifest("lab", |text| {
+            format!(
+                "{text}
+- more
+"
+            )
+        })
+        .await,
+        sentence,
+    )
+    .await;
+    refused_with(
+        mgr.post_json("/api/v1/domains/lab/rename", json!({"name": "bench"}))
+            .await,
+        sentence,
+    )
+    .await;
 }
 
 /// A name nobody registered is refused before an acl row is minted for it: the
@@ -2145,10 +3028,11 @@ async fn a_private_domain_with_other_names() -> RestCtx {
     auth.set_domain_visibility("hush-lab", true, "keeper")
         .await
         .unwrap();
-    let addr = serve(engine, auth.clone());
+    let addr = serve(engine.clone(), auth.clone());
     RestCtx {
         addr,
         auth,
+        engine,
         _tmp: tmp,
     }
 }
@@ -2307,13 +3191,14 @@ async fn an_unknown_domain_is_named_before_the_write_list_on_the_manifest_save_a
     }
 }
 
-const OWNER_RULE: &str = "only the owner of 'lab' or an instance admin may change `read_only`";
+const MANAGER_RULE: &str =
+    "only a manager of 'lab', its owner or an instance admin may change `read_only`";
 
-/// Switching read_only on is the owner's (decision D10), on every REST
+/// Switching read_only on is a manager's (decision D10), on every REST
 /// surface that can change the MANIFEST. An editor of the domain is refused
-/// by the policies PATCH and the engram save with the owner rule, and by the
-/// MANIFEST editor's PUT with the admin gate it always had; a viewer is
-/// refused by the write gate; the owner and an instance admin succeed.
+/// by the policies PATCH and the engram save with the manager rule, and by
+/// the MANIFEST editor's PUT with the rule for the whole save; a viewer is
+/// refused too; the owner and an instance admin succeed.
 #[tokio::test]
 async fn only_the_owner_or_an_admin_switches_read_only_on_over_rest() {
     let ctx = RestCtx::two_domains().await;
@@ -2331,7 +3216,7 @@ async fn only_the_owner_or_an_admin_switches_read_only_on_over_rest() {
         .patch_json("/api/v1/domains/lab/manifest", on.clone())
         .await;
     assert_eq!(patch.status(), 403);
-    assert!(patch.text().await.unwrap().contains(OWNER_RULE));
+    assert!(patch.text().await.unwrap().contains(MANAGER_RULE));
     let detail = editor.get("/api/v1/domains/lab/engrams/manifest").await;
     let etag = detail.headers()["etag"].to_str().unwrap().to_string();
     let save = editor
@@ -2342,7 +3227,7 @@ async fn only_the_owner_or_an_admin_switches_read_only_on_over_rest() {
         .await
         .unwrap();
     assert_eq!(save.status(), 403);
-    assert!(save.text().await.unwrap().contains(OWNER_RULE));
+    assert!(save.text().await.unwrap().contains(MANAGER_RULE));
     let read = editor.get("/api/v1/domains/lab/manifest").await;
     let manifest_etag = read.headers()["etag"].to_str().unwrap().to_string();
     let put = editor
@@ -2352,10 +3237,10 @@ async fn only_the_owner_or_an_admin_switches_read_only_on_over_rest() {
         .send()
         .await
         .unwrap();
-    assert_eq!(
-        put.status(),
-        403,
-        "the MANIFEST editor is admin-only, as before"
+    assert_eq!(put.status(), 403);
+    assert!(
+        put.text().await.unwrap().contains(LAB_MANIFEST_RULE),
+        "the whole MANIFEST save is a manager's"
     );
 
     let viewer = ctx.as_user("mem").await;
@@ -2387,7 +3272,7 @@ async fn only_the_owner_or_an_admin_switches_read_only_on_over_rest() {
         .patch_json("/api/v1/domains/lab/manifest", on.clone())
         .await;
     assert_eq!(restate.status(), 403);
-    assert!(restate.text().await.unwrap().contains(OWNER_RULE));
+    assert!(restate.text().await.unwrap().contains(MANAGER_RULE));
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         locked,

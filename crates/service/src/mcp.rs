@@ -53,17 +53,14 @@
 //! required. It re-fetches mid-session through `list_domains` with
 //! `include_routing=true`, the same index the instructions carry.
 //!
-//! **Over HTTP that block names no domain.** `get_info` is synchronous and rmcp
-//! calls it with no request context, so the legacy handshake cannot know who is
-//! connecting and cannot leave a private domain out of a per-caller block;
-//! there `initialize` renders [`crate::engine::Engine::routing_text_counted`]
-//! instead - every behavior rule, the count of the domains that are not
-//! private, and the pointer at `list_domains`, which does resolve a caller and
-//! does filter. Stdio keeps the
-//! whole block, because a local session is the machine owner. Every channel
-//! that *does* carry a request context is scoped per caller instead:
-//! `server/discover` through `McpServer::arrival_info_scoped`, the
-//! `onboarding` prompt, and `list_domains` itself.
+//! **Over HTTP that block names only the domains the caller may read.** Stdio
+//! keeps the whole block, because a local session is the machine owner. Over
+//! HTTP `initialize` and `server/discover` both carry a request context, so
+//! both render the block over the caller's own scope through
+//! `McpServer::http_arrival_info`, as the `onboarding` prompt and
+//! `list_domains` do. A caller whose scope cannot be read gets `get_info`'s
+//! short pointer, which names and counts no domain. The text depends on the
+//! caller, so it is rendered per request and never cached across callers.
 //!
 //! In read-only mode (the engine's `read_only` flag) the write-gated tools are
 //! filtered out of `list_tools` and `get_tool`; the routes stay registered so
@@ -109,13 +106,17 @@
 //!
 //! One more tool, `provision`, is gated a fourth way, and it splits across
 //! the rule too: hidden read-only, since every action but `status` writes,
-//! and refusing while no registered domain's MANIFEST declares a
-//! `## Provisioning` section (see [`Engine::provisioning_declared`], which
-//! `add_domain` and `update_domain` can flip on the same connection).
-//! `status` is never refused - with nothing declared it answers a real, empty
-//! report, which is how a caller learns there is nothing to decide - and the
-//! three reconciling actions refuse rather than report a success that changed
-//! nothing. See `hidden_provision_tool` and `refused_provision_action`.
+//! and refusing while no domain the caller may see declares a
+//! `## Provisioning` section in its MANIFEST or holds a skill engram (see
+//! [`Engine::provisioning_offered`], which `add_domain` and `update_domain`
+//! can flip on the same connection). `status` is never refused - with
+//! nothing declared it answers a real, empty report, which is how a caller
+//! learns there is nothing to decide - and the other actions refuse rather
+//! than report a success that changed nothing. A signed-in member's allow,
+//! deny, take and skip need no role, since they are kept on its own account;
+//! `apply` and every decision written into `config.yaml` need the instance
+//! admin role. See `hidden_provision_tool`, `provision_role_refusal` and
+//! `refused_provision_action`.
 //!
 //! The shipped agent skills are served here too, so a remote client that never
 //! runs `crystalline install` can still learn how to use Crystalline well:
@@ -126,6 +127,14 @@
 //! gate, the live `skills.serve` setting; when it hides the surface the tool,
 //! the resource list and the prompt list are empty while direct reads keep
 //! answering, the same hidden-not-disabled doctrine the tool gates follow.
+//!
+//! The shipped skills and the skills folders of the domains a caller may read
+//! are also served through the Skills extension (`io.modelcontextprotocol/skills`,
+//! `skills/list` and `skills/get`, see `crate::mcp_skills`). `skills.serve`
+//! off withholds the extension itself, so rmcp answers both methods with
+//! method not found; an onboarded harness keeps the extension and is answered
+//! an empty `skills/list`. The resource list and the `skills` tool keep their
+//! own gate.
 //!
 //! That gate is tri-state. `true` and `false` force always and never, and
 //! `auto`, the default, withholds the surface from a session whose spawning
@@ -180,11 +189,14 @@
 //! `#[prompt_handler]` replaces any `list_prompts` in its impl block and the
 //! gate needs one it can empty.
 //!
-//! # One list can change, and it is announced to subscribers only
+//! # Two lists can change, and they are announced to subscribers only
 //!
 //! `configure` flipping `github.enabled` moves the tool list, because the six
-//! GitHub-gated collaboration tools are listed only while it is on. That is
-//! the single mover on this server: `resources/list` and `prompts/list` read
+//! GitHub-gated collaboration tools are listed only while it is on. The
+//! skills a caller is served move too: a skill folder changes, a domain is
+//! removed, a provisioning decision is made. That one moves per caller, so
+//! `notifications/resources/list_changed` goes only to a subscriber whose own
+//! skill list moved (`Engine::announce_skills_changed`). `prompts/list` reads
 //! `skills.serve` and the harness gate, both fixed before the first request
 //! arrives, and the provisioning gate that `add_domain` and `update_domain`
 //! could once move became a call-time refusal instead.
@@ -265,12 +277,13 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
     CacheScope, CallToolResponse, CallToolResult, ContentBlock, DiscoverResult, ElicitRequest,
     ElicitRequestParams, ElicitationSchema, ErrorData, GetPromptRequestParams, GetPromptResponse,
-    Implementation, InitializeRequestParams, InitializeResult, InputRequest, InputRequests,
-    InputRequiredResult, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult,
-    ListToolsResult, PaginatedRequestParams, ProgressNotificationParam, PromptMessage,
-    ProtocolVersion, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource,
-    ResourceContents, ResourceTemplate, Role, ServerCapabilities, ServerConfig, SubscriptionFilter,
-    Tool,
+    GetSkillRequestParams, GetSkillResult, Implementation, InitializeRequestParams,
+    InitializeResult, InputRequest, InputRequests, InputRequiredResult, ListPromptsResult,
+    ListResourceTemplatesResult, ListResourcesResult, ListSkillsResult, ListToolsResult,
+    PaginatedRequestParams, ProgressNotificationParam, PromptMessage, ProtocolVersion,
+    ReadResourceDirectoryRequestParams, ReadResourceDirectoryResult, ReadResourceRequestParams,
+    ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role,
+    ServerCapabilities, ServerConfig, Skill, SubscriptionFilter, Tool,
 };
 use rmcp::service::{RequestContext, SubscriptionContext};
 use rmcp::{RoleServer, ServerHandler, prompt, prompt_router, tool, tool_handler, tool_router};
@@ -437,6 +450,13 @@ const CACHE_TTL_MS: u64 = 0;
 /// answer under a public scope would hand one caller's attachment to the next
 /// one, so that branch passes [`CacheScope::Private`] to
 /// [`CacheHinted::with_cache_hints_as`] instead of taking this default.
+///
+/// **The two skill methods are not that either.** `skills/list` and
+/// `skills/get` answer per caller: a domain's skills are served only to a
+/// caller who may read the domain, and an onboarded harness is answered an
+/// empty list. Both pass [`CacheScope::Private`], like an attachment read,
+/// also when the answer holds only built-ins, so a shared cache never hands
+/// one caller's list to another.
 const CACHE_SCOPE: CacheScope = CacheScope::Public;
 
 /// Whether the peer this request belongs to gets SEP-2549 caching hints.
@@ -657,6 +677,15 @@ fn disclosure_yes(answer: &Value) -> bool {
 /// Attach the SEP-2549 caching hints a modern peer is owed, and nothing to a
 /// legacy one.
 ///
+/// **The legacy half is belt and braces since rmcp 3.12.0.** The handler there
+/// strips `resultType`, `ttlMs` and `cacheScope` from every result for a peer
+/// below the era (`handler/server.rs`, `strip_cache_hints_for_legacy_peer`,
+/// rust-sdk #1470), on the same version test as [`peer_gets_cache_hints`]. Up to
+/// 3.11.0 it stripped only `resultType` and this gate withheld the other two on
+/// its own. The gate stays: it costs a comparison, keeps the hints off the
+/// wire if a future rmcp narrows its strip, and the tests that pin the legacy
+/// shape cannot tell the two apart.
+///
 /// **The obligation, quoted, because six operations is not five call sites.**
 /// `/server/utilities/caching`: "Servers MUST include caching hints on results
 /// with `resultType: "complete"` returned by the following operations:
@@ -682,8 +711,9 @@ pub(crate) trait CacheHinted: Sized {
     }
 
     /// Set both hints, or neither, at a scope this result chose for itself.
-    /// The one caller that does is the attachment branch of
-    /// [`McpServer::read_resource`], whose answer varies by who asked.
+    /// The callers that do are the attachment branch of
+    /// [`McpServer::read_resource`] and the two skill methods, whose answers
+    /// vary by who asked.
     fn with_cache_hints_as(self, context: &RequestContext<RoleServer>, scope: CacheScope) -> Self;
 }
 
@@ -711,6 +741,8 @@ impl_cache_hinted!(
     ListResourcesResult,
     ListResourceTemplatesResult,
     ReadResourceResult,
+    ListSkillsResult,
+    GetSkillResult,
 );
 
 /// The seven GitHub collaboration tools, gated on the engine's live
@@ -743,9 +775,9 @@ const COLLAB_WRITE_TOOLS: [&str; 5] = [
     "discard_changes",
 ];
 
-/// Appended to the initialize instructions while TOON responses are active,
-/// so a client model reads list results as structured data rather than prose.
-const TOON_INSTRUCTIONS_NOTE: &str = "\n\nList-shaped tool results (search hits, activity, listings and status reports) arrive TOON-encoded rather than as JSON: indentation nests objects, `name[N]{field1,field2}:` heads a uniform array with one comma-separated row per record and a tags cell joins its values with commas. Read them as data with exactly those fields.";
+// Appended to every instructions variant while TOON responses are active.
+// It lives in core because the routing block's budget counts it.
+use crystalline_core::TOON_INSTRUCTIONS_NOTE;
 
 /// Whether `name` is one of the seven collaboration tools.
 fn is_collab_tool(name: &str) -> bool {
@@ -775,56 +807,94 @@ fn hidden_provision_tool(read_only: bool) -> bool {
     read_only
 }
 
-/// Whether one `provision` action is refused because no registered domain
-/// declares a `## Provisioning` section.
+/// Whether one `provision` action is refused because nothing the caller may
+/// see is offered for a decision ([`Engine::provisioning_offered`]: a
+/// `## Provisioning` section or a skill engram).
 ///
-/// `status` is never refused: with nothing declared it answers a real, empty
+/// `status` is never refused: with nothing offered it answers a real, empty
 /// report, which is precisely how a caller learns there is nothing to decide.
 /// Every action but `status` is refused, because with
-/// nothing declared they would report success while doing nothing at all.
-fn refused_provision_action(action: &ProvisionAction, provisioning_declared: bool) -> bool {
-    !provisioning_declared && !matches!(action, ProvisionAction::Status)
+/// nothing offered they would report success while doing nothing at all.
+fn refused_provision_action(action: &ProvisionAction, provisioning_offered: bool) -> bool {
+    !provisioning_offered && !matches!(action, ProvisionAction::Status)
+}
+
+/// The role refusal one `provision` action meets for `scope`, if any.
+///
+/// `status` is a read and meets none. An agent's allow, deny, take and skip
+/// are refused with [`AGENT_DECIDES_NOTHING`]: an agent goes by the decision
+/// of the account that made it and never changes one, inside a run or out
+/// of it. Inside a run (`crystalline_engine::read_limit`) every other action
+/// is refused with [`RUN_INSTANCE_REFUSAL`], whoever the run acts as, since a
+/// run never changes its owner's decision nor reconciles this machine. Out
+/// of a run a signed-in member's allow, deny, take and skip need no role:
+/// they are that member's own decision, kept on its account and changing
+/// nothing on this machine. Every other case asks `instance_change`
+/// ([`McpServer::refuse_instance_change`]): `apply` reconciles artifacts into
+/// the harnesses on the machine the daemon runs on, and a decision by an
+/// admin, the open tier or a local session is written into the same
+/// `config.yaml` that `configure set` edits.
+fn provision_role_refusal(
+    action: &ProvisionAction,
+    scope: &Scope,
+    instance_change: impl FnOnce() -> Option<&'static str>,
+) -> Option<&'static str> {
+    let decides = matches!(
+        action,
+        ProvisionAction::Allow { .. }
+            | ProvisionAction::Deny { .. }
+            | ProvisionAction::Take { .. }
+            | ProvisionAction::Skip { .. }
+    );
+    if matches!(action, ProvisionAction::Status) {
+        return None;
+    }
+    if decides && matches!(scope, Scope::Agent { .. }) {
+        return Some(AGENT_DECIDES_NOTHING);
+    }
+    if crystalline_engine::read_limit::current().is_some() {
+        return Some(RUN_INSTANCE_REFUSAL);
+    }
+    if decides && matches!(scope, Scope::User { admin: false, .. }) {
+        return None;
+    }
+    instance_change()
 }
 
 /// What a refused `provision` action tells the caller: the thing that has to
 /// exist before it can do anything, and the read that reports the state either
 /// way.
-const PROVISION_NOT_DECLARED: &str = "No registered domain declares a '## Provisioning' section in its MANIFEST, so there is nothing to allow, deny, take, skip or reconcile. Add one to a domain's MANIFEST first; provision with action status reports the current state either way.";
+const PROVISION_NOT_DECLARED: &str = "No domain you can see declares a '## Provisioning' section in its MANIFEST or holds a skill engram, so there is nothing to allow, deny, take, skip or reconcile. Add a '## Provisioning' section to a domain's MANIFEST or write a skill engram first; provision with action status reports the current state either way.";
 
 /// The MIME type every shipped skill is served with, as a resource and in the
 /// `skills` tool's full read: a `SKILL.md` is plain markdown.
 const SKILL_MIME_TYPE: &str = "text/markdown";
 
-/// The resource uri one shipped skill is served under. The shape follows the
-/// converging skills-over-MCP proposal (`skill://<name>/SKILL.md`) without
-/// advertising its extension id, which is not ratified yet: a client that
-/// learns the shape reads the same bytes either way.
-fn skill_uri(name: &str) -> String {
-    format!("skill://{name}/SKILL.md")
-}
-
-/// The shipped skill a resource uri names, or `None` when the uri names no
-/// skill this server serves.
-fn skill_for_uri(uri: &str) -> Option<&'static crystalline_core::SkillAsset> {
-    let name = uri.strip_prefix("skill://")?.strip_suffix("/SKILL.md")?;
-    crystalline_core::skill(name)
-}
-
-/// Every shipped skill name, comma separated, for an error that names
-/// what the caller could have asked for instead.
-fn skill_names() -> String {
+/// The built-in a pre-0.38 uri `skill://<name>/SKILL.md` names, any of the
+/// seven (`crystalline-intelligence` included). Answers until 0.39.0; an
+/// exact match against [`legacy_built_in_skill_uri`], so no other spelling
+/// reaches it.
+// Remove in 0.39.0.
+fn legacy_skill_for_uri(uri: &str) -> Option<&'static crystalline_core::SkillAsset> {
     SKILL_ASSETS
         .iter()
-        .map(|s| s.name)
-        .collect::<Vec<_>>()
-        .join(", ")
+        .find(|asset| legacy_built_in_skill_uri(asset.name) == uri)
 }
 
-/// Every skill resource uri, comma separated, for the same reason.
+/// Whether `uri` names a built-in: the legacy alias, or a `skill://` uri
+/// whose prefix is `builtin`. The only uris `read_resource` exempts from
+/// `agent_read_refusal`: a built-in is static public copy, a domain skill is
+/// domain content.
+fn is_built_in_skill_uri(uri: &str) -> bool {
+    legacy_skill_for_uri(uri).is_some()
+        || parse_skill_uri(uri).is_some_and(|(prefix, _, _)| prefix == BUILT_IN_SKILL_PREFIX)
+}
+
+/// Every built-in skill resource uri, comma separated, for the same reason.
 fn skill_uris() -> String {
-    SKILL_ASSETS
+    built_in_skills()
         .iter()
-        .map(|s| skill_uri(s.name))
+        .map(ServedSkill::uri)
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -884,6 +954,12 @@ const REFLECTION_ASSET_TEMPLATE_DESCRIPTION: &str = "A file in a domain's Reflec
 /// shrinks the instructions (see [`instructions_variant`]); it never hides
 /// the surface.
 ///
+/// **Nor is a verified hook when the skills come over MCP.** A harness whose
+/// gate reads [`crystalline_core::SkillDelivery::Mcp`] has no skill files on
+/// disk, so it keeps the `skills` tool, the built-in resources and prompts
+/// and a full `skills/list`. An absent delivery hides as files do, so every
+/// case that was hidden before the delivery existed stays hidden.
+///
 /// An HTTP session never sets the gate: one daemon serves every HTTP client,
 /// a remote client never ran `crystalline install` here, and a remote client
 /// is exactly who the served surface exists for.
@@ -891,11 +967,15 @@ const REFLECTION_ASSET_TEMPLATE_DESCRIPTION: &str = "A file in a domain's Reflec
 /// Hidden means hidden, not disabled: the lists come back empty while the
 /// tool, the resources and the prompts all keep answering a direct call.
 /// Read-only mode is not part of it either: reading a skill is a read.
-fn hidden_skills_surface(skills_serve: SkillsServe, gate: HarnessGate) -> bool {
+pub(crate) fn hidden_skills_surface(skills_serve: SkillsServe, gate: &HarnessGate) -> bool {
     match skills_serve {
         SkillsServe::Always => false,
         SkillsServe::Never => true,
-        SkillsServe::Auto => gate.hook_installed && gate.onboarding_verified,
+        SkillsServe::Auto => {
+            gate.hook_installed
+                && gate.onboarding_verified
+                && gate.skill_delivery != Some(crystalline_core::SkillDelivery::Mcp)
+        }
     }
 }
 
@@ -1026,22 +1106,33 @@ fn refused_collab_tool(name: &str, github_enabled: bool) -> bool {
 }
 
 use crystalline_core::config::{ResponseFormat, SkillsServe};
+use crystalline_core::served_skill::{
+    BUILT_IN_SKILL_PREFIX, ServedSkill, built_in_skills, legacy_built_in_skill_uri,
+    parse_skill_dir_uri, parse_skill_uri,
+};
 
 use crate::DiscardTarget;
 use crate::ReflectionCaller;
 use crate::collab::session::AgentPeer;
 use crate::domain_view::DomainView;
 use crate::engine::{
-    ACTOR_MAX_CHARS, ConfigureAction, Engine, EngineError, LiveWriteTarget, OVERLAY_NEEDS_IDENTITY,
-    ProvisionAction, ReflectionSearch, SEARCH_DEFAULT_LIMIT, ShareActor, WriteBlock,
-    sanitize_actor,
+    ACTOR_MAX_CHARS, AGENT_DECIDES_NOTHING, ConfigureAction, Engine, EngineError, LiveWriteTarget,
+    ManifestTarget, OVERLAY_NEEDS_IDENTITY, ProvisionAction, ReflectionSearch,
+    SEARCH_DEFAULT_LIMIT, ShareActor, WriteBlock, sanitize_actor,
 };
 /// The two facts the `crystalline mcp` process resolved about its harness,
 /// re-exported here because [`McpServer::with_harness_gate`] takes one.
 pub use crate::instance::HarnessGate;
+use crate::mcp_skills::{
+    directory_listing, display_names, index_row, listable, listed_skills, not_a_skill_directory,
+    refused_while_off, resolve_skill, servable, skill_cache_scope, skill_contents, skill_file_text,
+    skills_extension_on, unknown_skill,
+};
 use crate::params::*;
 use crate::scope::Scope;
 use crate::similar::SimilarProbe;
+use crate::subscribers::{SkillAudience, SkillReader};
+use crystalline_engine::manager_write;
 
 /// reflect's arguments as the MCP tool takes them: [`ReflectParams`], with a
 /// key it does not take refused instead of ignored. An agent that sent
@@ -1115,17 +1206,30 @@ impl rmcp::schemars::JsonSchema for ReflectArgs {
 #[derive(Debug)]
 struct RmcpListSink(rmcp::service::SubscriptionSink);
 
-#[async_trait::async_trait]
-impl crate::subscribers::ToolListSink for RmcpListSink {
-    async fn notify_tool_list_changed(&self) -> crate::subscribers::SinkDelivery {
+impl RmcpListSink {
+    /// How a send went, in the registry's terms.
+    fn delivery(
+        sent: Result<(), rmcp::service::SubscriptionSendError>,
+    ) -> crate::subscribers::SinkDelivery {
         use crate::subscribers::SinkDelivery;
         use rmcp::service::SubscriptionSendError;
-        match self.0.notify_tool_list_changed().await {
+        match sent {
             Ok(()) => SinkDelivery::Delivered,
             Err(SubscriptionSendError::SubscriptionClosed) => SinkDelivery::Closed,
             Err(SubscriptionSendError::NotificationNotAccepted(_)) => SinkDelivery::NotAccepted,
             Err(e) => SinkDelivery::Failed(e.to_string()),
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::subscribers::ToolListSink for RmcpListSink {
+    async fn notify_tool_list_changed(&self) -> crate::subscribers::SinkDelivery {
+        Self::delivery(self.0.notify_tool_list_changed().await)
+    }
+
+    async fn notify_resource_list_changed(&self) -> crate::subscribers::SinkDelivery {
+        Self::delivery(self.0.notify_resource_list_changed().await)
     }
 }
 
@@ -1716,6 +1820,11 @@ pub struct McpServer {
     /// test building a server directly - where no request is a legacy session
     /// anyway.
     sessions: Option<Arc<crate::mcp_gate::SessionOwners>>,
+    /// Records the harness's `skills/list` requests in the install receipt
+    /// (see [`crate::skills_seen`]). Only the embedded stack of a
+    /// `crystalline mcp` process with a known `--harness` sets it; the
+    /// daemon never does, since its bridge records on the way in.
+    skills_list: Option<Arc<crate::skills_seen::SkillsListRecorder>>,
 }
 
 impl McpServer {
@@ -1738,6 +1847,7 @@ impl McpServer {
             joins,
             server: NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             sessions: None,
+            skills_list: None,
         }
     }
 
@@ -2008,20 +2118,31 @@ impl McpServer {
         self
     }
 
+    /// Record every `skills/list` this server answers with `recorder`. Set
+    /// by the embedded stdio stack only: on the relay path the bridge
+    /// records the request itself, and the daemon never sets it. Public
+    /// only for the integration tests.
+    #[doc(hidden)]
+    pub fn with_skills_list_recorder(
+        mut self,
+        recorder: Arc<crate::skills_seen::SkillsListRecorder>,
+    ) -> McpServer {
+        self.skills_list = Some(recorder);
+        self
+    }
+
     /// [`McpServer::with_harness_gate`] for a fully onboarded harness or none:
     /// `true` is the verified gate (hook installed and onboarding verified),
-    /// `false` the default gate.
+    /// `false` the default gate. The delivery and the override stay as they
+    /// were; without a delivery a verified harness hides the surface as one
+    /// on files does.
     pub fn with_onboarded_harness(self, onboarded: bool) -> McpServer {
-        let unattended = self.gate.unattended;
-        let run_domain = self.gate.run_domain.clone();
-        let run_loop = self.gate.run_loop;
-        self.with_harness_gate(HarnessGate {
-            run_loop,
+        let gate = HarnessGate {
             hook_installed: onboarded,
             onboarding_verified: onboarded,
-            unattended,
-            run_domain,
-        })
+            ..self.gate.clone()
+        };
+        self.with_harness_gate(gate)
     }
 
     /// Bind this session to the loop an unattended run started it for
@@ -2198,6 +2319,38 @@ impl McpServer {
         }
     }
 
+    /// [`McpServer::refuse_unwritable`] for a write of `target`: the MANIFEST
+    /// is also its manager's. A caller the instance role refuses still edits,
+    /// captures over or deletes `domain`'s own MANIFEST when they may save it
+    /// whole ([`Engine::writes_manifest_as_manager`]: a manager of the domain,
+    /// its owner or an instance admin, read uncapped), as the JSON API lets
+    /// them. A move never comes here. The write list still refuses: that rule
+    /// asks it too, so the first refusal stands. Every other engram keeps the
+    /// capped gate, and the engine still asks the policy keys, the admin keys
+    /// and the reset rule.
+    ///
+    /// [`WriteGate::Manager`] means the fallback let the call through: the
+    /// caller runs the verb inside `manager_write::admitted`, so the verb
+    /// holds it to what it resolves itself.
+    async fn refuse_unwritable_at(
+        &self,
+        domain: &str,
+        target: ManifestTarget<'_>,
+        scope: &Scope,
+    ) -> Result<WriteGate, ErrorData> {
+        let Some(refusal) = self.refuse_unwritable(domain, scope).await? else {
+            return Ok(WriteGate::Writer);
+        };
+        if self
+            .engine
+            .writes_manifest_as_manager(domain, target, scope)
+            .await
+        {
+            return Ok(WriteGate::Manager);
+        }
+        Ok(WriteGate::Refused(refusal))
+    }
+
     /// Who a reflection tool call is: an agent under this connection's scope,
     /// named the way a write's actor is, and the open tier (`auth.mcp` off,
     /// no account) curating what it can see, as `refuse_unwritable` lets it
@@ -2230,11 +2383,13 @@ impl McpServer {
     /// on.
     ///
     /// Three verbs pass through here: [`McpServer::add_domain`], a `configure`
-    /// that sets, unsets or connects, and `provision` in its `allow`, `deny`
-    /// and `apply` actions - the last because a decision is written into the
-    /// same `config.yaml` a `configure set` writes and `apply` then runs the
-    /// harness CLIs on the server. A `provision` `status` is a read and is
-    /// scoped rather than gated.
+    /// that sets, unsets or connects, and `provision` through
+    /// [`provision_role_refusal`]: its `apply`, which runs the harness CLIs on
+    /// the server, and an `allow`, `deny`, `take` or `skip` that is written
+    /// into the same `config.yaml` a `configure set` writes. A signed-in
+    /// member's decision is kept on its account and does not come here, and
+    /// an agent's is refused there before it would. A `provision` `status` is
+    /// a read and is scoped rather than gated.
     ///
     /// Three answers, and each is a rule rather than a consequence:
     ///
@@ -2634,9 +2789,27 @@ impl McpServer {
             .map(sanitize_actor)
             .filter(|m| !m.is_empty());
         let scope = &caller.scope;
-        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
-            return Ok(Verdict::Refused(refusal));
-        }
+        // A capture onto the MANIFEST (a virtual domain's: a file domain
+        // refuses it in the engine) is its manager's too; an upload never is.
+        let gate = match p.path {
+            Some(_) => match self.refuse_unwritable(&p.domain, scope).await? {
+                Some(refusal) => WriteGate::Refused(refusal),
+                None => WriteGate::Writer,
+            },
+            None => {
+                let target = ManifestTarget::Capture {
+                    folder: p.folder.as_deref(),
+                    title: &p.title,
+                    overwrite: p.overwrite,
+                };
+                self.refuse_unwritable_at(&p.domain, target, scope).await?
+            }
+        };
+        let admitted = match gate {
+            WriteGate::Refused(refusal) => return Ok(Verdict::Refused(refusal)),
+            WriteGate::Writer => false,
+            WriteGate::Manager => true,
+        };
         // **With `path` this is an upload, a person's upload.** The editor
         // gate above is REST's `require_domain_write`; the engine runs the
         // REST route's own write (`Engine::attachment_write_joined`), so the
@@ -2714,10 +2887,17 @@ impl McpServer {
 
         // A permalink collision is the engine's own error, which names the
         // argument that would replace the engram; the agent decides.
-        let receipt = match self
-            .engine
-            .write_engram_present(&p, actor.as_deref(), scope, join.as_ref(), peer.as_ref())
-            .await
+        let receipt = match manager_write::admitted(
+            admitted,
+            self.engine.write_engram_present(
+                &p,
+                actor.as_deref(),
+                scope,
+                join.as_ref(),
+                peer.as_ref(),
+            ),
+        )
+        .await
         {
             Ok(receipt) => receipt,
             Err(e) => return overlay_refusal(e).map(Verdict::Refused),
@@ -2893,9 +3073,14 @@ impl McpServer {
                 return Ok(Verdict::Refused(mcp_unlock_refusal(&p.domain)));
             }
         }
-        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
-            return Ok(Verdict::Refused(refusal));
-        }
+        let admitted = match self
+            .refuse_unwritable_at(&p.domain, ManifestTarget::Engram(&p.identifier), scope)
+            .await?
+        {
+            WriteGate::Refused(refusal) => return Ok(Verdict::Refused(refusal)),
+            WriteGate::Writer => false,
+            WriteGate::Manager => true,
+        };
         // Which draft this edit is inside, if any: the link presented on this
         // call, or - for a session already inside one - the join whose draft
         // the identifier names. An edit of anything else in that domain is the
@@ -2910,16 +3095,17 @@ impl McpServer {
                     .await
             }
         };
-        let receipt = match self
-            .engine
-            .edit_engram_present(
+        let receipt = match manager_write::admitted(
+            admitted,
+            self.engine.edit_engram_present(
                 &p,
                 caller.actor().as_deref(),
                 scope,
                 join.as_ref(),
                 caller.peer().as_ref(),
-            )
-            .await
+            ),
+        )
+        .await
         {
             Ok(receipt) => receipt,
             Err(e) => return overlay_refusal(e).map(Verdict::Refused),
@@ -2955,6 +3141,9 @@ impl McpServer {
         // normalizes what the verb does not is gating a different string from
         // the one that gets written to, which is the same disagreement between
         // the gate and the engine that this gate exists to end.
+        //
+        // A move of the MANIFEST, or onto it, is never a manager's write
+        // over the capped gate (`Engine::writes_manifest_as_manager`).
         let destination = p.destination_domain.as_deref().unwrap_or(&p.domain);
         for end in [p.domain.as_str(), destination] {
             if let Some(refusal) = self.refuse_unwritable(end, scope).await? {
@@ -3012,13 +3201,20 @@ impl McpServer {
     async fn delete_core(&self, p: DeleteParams, caller: &Caller) -> Result<Verdict, ErrorData> {
         let p = self.localized_in(p, &caller.scope).await?;
         let scope = &caller.scope;
-        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
-            return Ok(Verdict::Refused(refusal));
-        }
-        let receipt = match self
-            .engine
-            .delete_engram_as(&p, caller.actor().as_deref(), scope)
-            .await
+        let admitted = match self
+            .refuse_unwritable_at(&p.domain, ManifestTarget::Engram(&p.identifier), scope)
+            .await?
+        {
+            WriteGate::Refused(refusal) => return Ok(Verdict::Refused(refusal)),
+            WriteGate::Writer => false,
+            WriteGate::Manager => true,
+        };
+        let receipt = match manager_write::admitted(
+            admitted,
+            self.engine
+                .delete_engram_as(&p, caller.actor().as_deref(), scope),
+        )
+        .await
         {
             Ok(receipt) => receipt,
             Err(e) => return overlay_refusal(e).map(Verdict::Refused),
@@ -3589,7 +3785,7 @@ impl McpServer {
     #[tool(
         name = "write_engram",
         title = "Capture engram",
-        description = "Capture a new engram - a unit of knowledge - into a domain. Writes the markdown file and indexes it. Also uploads, adds or replaces a file attachment (an image, SVG, picture, PDF, slide deck or data file): pass path under assets/ (for example assets/diagrams/flow.png) plus exactly one of content (text, SVG included) or base64 (any binary file) instead of title; overwrite true replaces an existing file, the default refuses one; title, folder, type, tags, status and metadata are refused with a path; a file is capped at 10 MiB and needs edit access; the receipt carries domain, path, mime, size, sha256 and created (and draft in a review-mode domain). Uploading the same bytes to a path that already holds them succeeds with unchanged: true, so a retry after a timeout is safe. To edit a picture, read it with read_engram and include_images: false (its base64), change it, write it back here with overwrite: true. A server older than 0.31.0 refuses with a message to update it to 0.31.0 or later. An engram write (no path) needs a title and content (empty content is allowed, a missing one is not). content is the body; if it opens with a frontmatter block, its keys are merged into the frontmatter (parameters win; permalink, recorded_at, timestamp and generated are ignored) and the receipt notices name them. Body bullets: '- [decision] we chose X #tag' become observations, '- rel_type [[Target]]' become relations. domain is required so an engram never lands in the wrong place. Pass folder to file the engram under a topic prefix: reuse the domain's existing layout (browse_domain shows it), start a subfolder when a topic cluster is forming and keep singletons at the root; the folder path becomes the permalink prefix build_context globs as crystalline://domain/folder/*. permalink, status, recorded_at and generated (who wrote it, with which model, and when) are filled in; pass model with your own model id, the one you were told you are (for example claude-opus-5), on every capture, so a later reader can weigh the page by which model wrote it - leave it out only when you do not know it; valid_from/valid_to are never auto-set - absence means always valid; to bound validity pass them inside metadata as plain ISO dates (YYYY-MM-DD). Any other date format is rejected; a sentinel far-future valid_to and an explicit null are dropped, since absence already means valid forever. Recommended type values: engram, guide, decision, architecture, runbook, reference. Recommended status values (guidance, not enforced): stable, implemented, draft, proposed, idea, poc, open, deprecated, superseded, archived, legacy. stable is the default and the word for knowledge that holds now; current is the legacy alias for the same state, and a status filter on either word matches engrams carrying either. Of those, deprecated, superseded, archived and legacy are the recognized retirement set: a status inside it softly fades in search ranking, any other value ranks at full strength. Errors if the permalink exists in the same folder unless overwrite is true, and an overwrite replaces the engram that owns the permalink in its own file, whatever that file is called; a permalink owned by an engram in another folder is refused whether or not overwrite is set, and no overwrite is offered for it (move_engram it first, or change it in place with edit_engram); it refuses a title that would file the engram as the reserved index.md or log.md (Crystalline generates the folder index itself). Pass expected_checksum (the checksum from read_engram) with overwrite to guard a whole-engram rewrite against a change since your read: a changed or deleted engram is refused as a conflict, so re-read and retry; omit it for last-write-wins. The vocabulary tool lists tags already in use; reuse one before coining a new tag. Set an optional numeric salience metadata key (0-10) to mark exceptionally valuable knowledge; salient engrams are lifted in hybrid search ranking. Raise it later to elevate an engram that proved load-bearing. The receipt may carry a similar list: up to three existing engrams closest in meaning to what was just written, with guidance - read the one that fits and merge into it, supersede it or link it, and say so; never ignore the list silently. The receipt may also carry close_folders when the write started a new folder next to existing sibling folders with a close name (planview beside planview-work, note beside notes, a typo or a case variant), each with its engram count, plus folder_guidance: if it is the same topic, move the engram into that folder with move_engram and keep one folder; if the topics differ, leave it. Replacing an engram somebody has open in the web editor is never silent: an overwrite of a live document is refused and names who is in there, so use edit_engram for the change, which composes into their document. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. To capture into somebody's shared draft rather than a copy of your own, pass the draft share-link they handed you (dl_...) as share_link on that call: it opens their draft for this session and the write lands in their copy, at the page the link was minted on and nowhere else. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know (or, in an engram, an observation inside a callout): fix them.",
+        description = "Capture a new engram - a unit of knowledge - into a domain. Writes the markdown file and indexes it. Also uploads, adds or replaces a file attachment (an image, SVG, picture, PDF, slide deck or data file): pass path under assets/ (for example assets/diagrams/flow.png) plus exactly one of content (text, SVG included) or base64 (any binary file) instead of title; overwrite true replaces an existing file, the default refuses one; title, folder, type, tags, status and metadata are refused with a path; a file is capped at 10 MiB and needs edit access; the receipt carries domain, path, mime, size, sha256 and created (and draft in a review-mode domain). Uploading the same bytes to a path that already holds them succeeds with unchanged: true, so a retry after a timeout is safe. To edit a picture, read it with read_engram and include_images: false (its base64), change it, write it back here with overwrite: true. A server older than 0.31.0 refuses with a message to update it to 0.31.0 or later. A skill is an engram of type skill, filed in agent-skills/, with name, description and version (1.0.0 on create, raised on every change) plus its files under assets/skills/<name>/ (scripts, templates, references; markdown allowed there); the receipt carries skill_notice when Crystalline set the version, skill_hint when a change left the version as it was and skill_findings when the skill cannot be served yet. An engram write (no path) needs a title and content (empty content is allowed, a missing one is not). content is the body; if it opens with a frontmatter block, its keys are merged into the frontmatter (parameters win; permalink, recorded_at, timestamp and generated are ignored) and the receipt notices name them. Body bullets: '- [decision] we chose X #tag' become observations, '- rel_type [[Target]]' become relations. domain is required so an engram never lands in the wrong place. Pass folder to file the engram under a topic prefix: reuse the domain's existing layout (browse_domain shows it), start a subfolder when a topic cluster is forming and keep singletons at the root; the folder path becomes the permalink prefix build_context globs as crystalline://domain/folder/*. permalink, status, recorded_at and generated (who wrote it, with which model, and when) are filled in; pass model with your own model id, the one you were told you are (for example claude-opus-5), on every capture, so a later reader can weigh the page by which model wrote it - leave it out only when you do not know it; valid_from/valid_to are never auto-set - absence means always valid; to bound validity pass them inside metadata as plain ISO dates (YYYY-MM-DD). Any other date format is rejected; a sentinel far-future valid_to and an explicit null are dropped, since absence already means valid forever. Recommended type values: engram, guide, decision, architecture, runbook, reference. Recommended status values (guidance, not enforced): stable, implemented, draft, proposed, idea, poc, open, deprecated, superseded, archived, legacy. stable is the default and the word for knowledge that holds now; current is the legacy alias for the same state, and a status filter on either word matches engrams carrying either. Of those, deprecated, superseded, archived and legacy are the recognized retirement set: a status inside it softly fades in search ranking, any other value ranks at full strength. Errors if the permalink exists in the same folder unless overwrite is true, and an overwrite replaces the engram that owns the permalink in its own file, whatever that file is called; a permalink owned by an engram in another folder is refused whether or not overwrite is set, and no overwrite is offered for it (move_engram it first, or change it in place with edit_engram); it refuses a title that would file the engram as the reserved index.md or log.md (Crystalline generates the folder index itself). Pass expected_checksum (the checksum from read_engram) with overwrite to guard a whole-engram rewrite against a change since your read: a changed or deleted engram is refused as a conflict, so re-read and retry; omit it for last-write-wins. The vocabulary tool lists tags already in use; reuse one before coining a new tag. Set an optional numeric salience metadata key (0-10) to mark exceptionally valuable knowledge; salient engrams are lifted in hybrid search ranking. Raise it later to elevate an engram that proved load-bearing. The receipt may carry a similar list: up to three existing engrams closest in meaning to what was just written, with guidance - read the one that fits and merge into it, supersede it or link it, and say so; never ignore the list silently. The receipt may also carry close_folders when the write started a new folder next to existing sibling folders with a close name (planview beside planview-work, note beside notes, a typo or a case variant), each with its engram count, plus folder_guidance: if it is the same topic, move the engram into that folder with move_engram and keep one folder; if the topics differ, leave it. Replacing an engram somebody has open in the web editor is never silent: an overwrite of a live document is refused and names who is in there, so use edit_engram for the change, which composes into their document. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. To capture into somebody's shared draft rather than a copy of your own, pass the draft share-link they handed you (dl_...) as share_link on that call: it opens their draft for this session and the write lands in their copy, at the page the link was minted on and nowhere else. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know (or, in an engram, an observation inside a callout): fix them.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -3664,7 +3860,7 @@ impl McpServer {
     #[tool(
         name = "edit_engram",
         title = "Edit engram",
-        description = "Refine an existing engram in place as understanding evolves. Sections are addressed by heading path such as '## API > ### Auth' (levels joined with a spaced ' > '); a heading that itself holds a '>' is named by its whole text, with or without its # marks. replace_section keeps the section's heading line and replaces the section body under it, keeping deeper subsections unless include_subsections is set; insert_after_section puts content right under that same heading line, unless the content opens with a heading of the section's own level or a higher one: then it goes after the whole section and the receipt says placed_after_section. For both, content is the section body only - send only the body, never the heading. Content that repeats the section's own heading has the repeat dropped (a duplicated heading would leave an empty section) and the receipt reports heading_stripped. An edit of a domain's MANIFEST that leaves it broken - an empty When to Use or Scope section, a duplicate heading, a wrong type - still lands, and the receipt lists manifest_findings (the validate M rules: code, severity, message, line) so you can fix the routing right away. An edit that would open the body with a frontmatter block (a prepend, an append to an empty body, an insert before the first heading, a find_replace at the top) is refused: use set_frontmatter. operation is one of append, prepend, find_replace, replace_section, insert_before_section, insert_after_section, set_frontmatter. find_replace takes find_text and an optional expected_replacements guard that fails on a count mismatch. set_frontmatter assigns one frontmatter field by key instead of text-substituting a frontmatter line. A set_frontmatter that changes nothing - the same tags, sources, status or plain value the engram already holds - writes nothing (no file write, no new generated stamp, the checksum stays) and the receipt answers unchanged: true. tags takes values, the whole new list: to add a tag, remove a tag or set tags, read the engram, check vocabulary and pass every tag it should carry (each folded to lowercase-with-hyphens, a tag that cannot be folded refused by name; an empty list removes them). sources takes values too, the whole new list of locations the engram was distilled from: to add or drop one location, read the engram and pass every location it should keep (each trimmed and kept exactly as spelled, repeats kept once, an entry whose JSON is over 1024 bytes refused by its position because a $contains filter could not find it; an empty list removes the key). The other settable keys take one value: status, valid_from, valid_to, stale_after, source_date, resource, source_version, salience, verified and evolve_ack; identity, recorded_at and the generated block are refused. Use it to retag or retire an engram, record where knowledge came from (resource, source_version, sources), close or reopen a validity window, push a review date forward, mark knowledge salient or record that you re-checked something. Omit value to remove the field (that is how a valid_to that should never have been set is cleared); status cannot be removed. The four date keys take a plain ISO date (YYYY-MM-DD), resource and source_version take plain text and salience a number from 0 to 10. verified never removes: it stamps { by, at } with the current instant, taking value as the verifying actor or else your own identity. evolve_ack is never cleared by an omitted value either: it acknowledges an evolve finding the user ruled intentional, taking value as the rule id optionally followed by a note ('V101' or 'V101 lineage citation, keep'), and the server records what evidence the finding fired on so the acknowledgment holds while that evidence holds and comes back marked stale when it changes; acknowledging the same finding again replaces its entry, and V112, V301 and V302 are the three rules that keep more than one, an entry per pair (a pair of sibling folders for V112, a twin pair for V301, a pair of observation lines for V302), so acknowledging a second pair on the same engram records it beside the first and each pair is silenced on its own; a V112 acknowledgment holds on any engram in either folder of its pair, while both folder names hold, and given on an engram other than the one its queue row names it records the pair that engram's folder is in, refused when the engram sits in more than one pair (acknowledge on the row's engram then) or in none. Every other rule keeps exactly one entry however often it fires on that engram, so a second acknowledgment of it replaces what the first said and the finding it was not given for comes back marked stale. To unacknowledge a finding - to unack it, to take back an acknowledgment so the finding resurfaces on the next sweep - pass the value 'remove <rule-id>' ('remove V101') on the same key; it takes back every entry for that rule, which for V301 and V302 means every pair you acknowledged on that engram. 'remove V112' takes back every pair this engram holds or anchors, on this engram and on every other engram of the two folders, since a pair's acknowledgment can sit on any of them: the receipt names the engrams it cleared in evolve_ack_removed_from and the ones it could not (a draft shared with you to read and not joined, or a rewrite that reported an error, which says so when the file was written first and the entry may already be gone) with the reason in evolve_ack_not_removed_from, and in a domain in review mode each engram it clears gets a draft of your own. It errors when no entry for that rule is there to take back, and the receipt reports evolve_ack_removed. Take an acknowledgment back only when the user asks. Pass expected_checksum (from read_engram) to guard an edit against a change since your read: a conflict is refused if it changed, so re-read and retry; omit it for last-write-wins. An edit of an engram somebody has open in the web editor composes into their live document instead of the file - it arrives under their cursor, keeps what they have typed, and the receipt says landed: live with present naming who is in there; their session saves it. While their editor is not saving (its save is in conflict or was refused) the edit goes to the file instead, and the receipt says landed: file with room and room_note: tell the person what room_note says. You are usually named in their participant strip while you work there, for a minute after each call, so they can tell which agent a change came from. To edit somebody's shared draft rather than your own copy of the page, pass the draft share-link they handed you (dl_...) as share_link: it opens that draft for this connection and the edit lands in its author's copy, with the receipt saying whose. A draft reached that way is read from its author's last saved text rather than from their open document, so send an edit inside one without expected_checksum: the text composes correctly either way, and a checksum taken from a granted read is refused as stale for as long as its author keeps typing. That stays open until your session ends, or - on a sessionless HTTP connection - for 30 minutes after your last call about the draft, so present the link again whenever an edit is refused as unjoined. Without it, an edit at a path somebody shared with you is refused and told the two ways forward. The generated provenance block is refreshed with who edited it, with which model, and when: pass model with your own model id (for example claude-opus-5) on every edit, and a verification you record carries it too. A content edit's receipt may carry a similar list, the existing engrams closest in meaning to the text just added, with guidance to merge, supersede, link or leave them; set_frontmatter never probes. Status values to reflect a changed lifecycle (recommended values: see write_engram). Temporal frontmatter fields (recorded_at, valid_from, valid_to, source_date, stale_after, plus the legacy last_verified and review_after spellings) must stay plain ISO dates (YYYY-MM-DD): an edit that leaves one malformed is rejected and a sentinel far-future valid_to or an explicit null is dropped, except recorded_at which is required and cannot be nulled. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know (or, in an engram, an observation inside a callout): fix them.",
+        description = "Refine an existing engram in place as understanding evolves. Sections are addressed by heading path such as '## API > ### Auth' (levels joined with a spaced ' > '); a heading that itself holds a '>' is named by its whole text, with or without its # marks. replace_section keeps the section's heading line and replaces the section body under it, keeping deeper subsections unless include_subsections is set; insert_after_section puts content right under that same heading line, unless the content opens with a heading of the section's own level or a higher one: then it goes after the whole section and the receipt says placed_after_section. For both, content is the section body only - send only the body, never the heading. Content that repeats the section's own heading has the repeat dropped (a duplicated heading would leave an empty section) and the receipt reports heading_stripped. An edit of a domain's MANIFEST that leaves it broken - an empty When to Use or Scope section, a duplicate heading, a wrong type - still lands, and the receipt lists manifest_findings (the validate M rules: code, severity, message, line) so you can fix the routing right away. An edit that would open the body with a frontmatter block (a prepend, an append to an empty body, an insert before the first heading, a find_replace at the top) is refused: use set_frontmatter. operation is one of append, prepend, find_replace, replace_section, insert_before_section, insert_after_section, set_frontmatter. find_replace takes find_text and an optional expected_replacements guard that fails on a count mismatch. set_frontmatter assigns one frontmatter field by key instead of text-substituting a frontmatter line. A set_frontmatter that changes nothing - the same tags, sources, status or plain value the engram already holds - writes nothing (no file write, no new generated stamp, the checksum stays) and the receipt answers unchanged: true. tags takes values, the whole new list: to add a tag, remove a tag or set tags, read the engram, check vocabulary and pass every tag it should carry (each folded to lowercase-with-hyphens, a tag that cannot be folded refused by name; an empty list removes them). sources takes values too, the whole new list of locations the engram was distilled from: to add or drop one location, read the engram and pass every location it should keep (each trimmed and kept exactly as spelled, repeats kept once, an entry whose JSON is over 1024 bytes refused by its position because a $contains filter could not find it; an empty list removes the key). The other settable keys take one value: status, valid_from, valid_to, stale_after, source_date, resource, source_version, salience, verified and evolve_ack (and name and version on a skill engram); identity, recorded_at and the generated block are refused. On a skill engram (type: skill) set_frontmatter also takes name and version, and neither can be removed: a new name renames the skill, moves its files from assets/skills/<old>/ to assets/skills/<new>/ (receipt skill_files_moved) and rewrites its links into that folder, refused when the name is taken, or when the skill has files and the new folder already holds files no skill owns; version takes MAJOR.MINOR.PATCH (like 1.1.0), raise it on every change. On any other engram both are refused, and type is refused everywhere. Use it to retag or retire an engram, record where knowledge came from (resource, source_version, sources), close or reopen a validity window, push a review date forward, mark knowledge salient or record that you re-checked something. Omit value to remove the field (that is how a valid_to that should never have been set is cleared); status cannot be removed. The four date keys take a plain ISO date (YYYY-MM-DD), resource and source_version take plain text and salience a number from 0 to 10. verified never removes: it stamps { by, at } with the current instant, taking value as the verifying actor or else your own identity. evolve_ack is never cleared by an omitted value either: it acknowledges an evolve finding the user ruled intentional, taking value as the rule id optionally followed by a note ('V101' or 'V101 lineage citation, keep'), and the server records what evidence the finding fired on so the acknowledgment holds while that evidence holds and comes back marked stale when it changes; acknowledging the same finding again replaces its entry, and V112, V301 and V302 are the three rules that keep more than one, an entry per pair (a pair of sibling folders for V112, a twin pair for V301, a pair of observation lines for V302), so acknowledging a second pair on the same engram records it beside the first and each pair is silenced on its own; a V112 acknowledgment holds on any engram in either folder of its pair, while both folder names hold, and given on an engram other than the one its queue row names it records the pair that engram's folder is in, refused when the engram sits in more than one pair (acknowledge on the row's engram then) or in none. Every other rule keeps exactly one entry however often it fires on that engram, so a second acknowledgment of it replaces what the first said and the finding it was not given for comes back marked stale. To unacknowledge a finding - to unack it, to take back an acknowledgment so the finding resurfaces on the next sweep - pass the value 'remove <rule-id>' ('remove V101') on the same key; it takes back every entry for that rule, which for V301 and V302 means every pair you acknowledged on that engram. 'remove V112' takes back every pair this engram holds or anchors, on this engram and on every other engram of the two folders, since a pair's acknowledgment can sit on any of them: the receipt names the engrams it cleared in evolve_ack_removed_from and the ones it could not (a draft shared with you to read and not joined, or a rewrite that reported an error, which says so when the file was written first and the entry may already be gone) with the reason in evolve_ack_not_removed_from, and in a domain in review mode each engram it clears gets a draft of your own. It errors when no entry for that rule is there to take back, and the receipt reports evolve_ack_removed. Take an acknowledgment back only when the user asks. Pass expected_checksum (from read_engram) to guard an edit against a change since your read: a conflict is refused if it changed, so re-read and retry; omit it for last-write-wins. An edit of an engram somebody has open in the web editor composes into their live document instead of the file - it arrives under their cursor, keeps what they have typed, and the receipt says landed: live with present naming who is in there; their session saves it. While their editor is not saving (its save is in conflict or was refused) the edit goes to the file instead, and the receipt says landed: file with room and room_note: tell the person what room_note says. You are usually named in their participant strip while you work there, for a minute after each call, so they can tell which agent a change came from. To edit somebody's shared draft rather than your own copy of the page, pass the draft share-link they handed you (dl_...) as share_link: it opens that draft for this connection and the edit lands in its author's copy, with the receipt saying whose. A draft reached that way is read from its author's last saved text rather than from their open document, so send an edit inside one without expected_checksum: the text composes correctly either way, and a checksum taken from a granted read is refused as stale for as long as its author keeps typing. That stays open until your session ends, or - on a sessionless HTTP connection - for 30 minutes after your last call about the draft, so present the link again whenever an edit is refused as unjoined. Without it, an edit at a path somebody shared with you is refused and told the two ways forward. The generated provenance block is refreshed with who edited it, with which model, and when: pass model with your own model id (for example claude-opus-5) on every edit, and a verification you record carries it too. A content edit's receipt may carry a similar list, the existing engrams closest in meaning to the text just added, with guidance to merge, supersede, link or leave them; set_frontmatter never probes. Status values to reflect a changed lifecycle (recommended values: see write_engram). Temporal frontmatter fields (recorded_at, valid_from, valid_to, source_date, stale_after, plus the legacy last_verified and review_after spellings) must stay plain ISO dates (YYYY-MM-DD): an edit that leaves one malformed is rejected and a sentinel far-future valid_to or an explicit null is dropped, except recorded_at which is required and cannot be nulled. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know (or, in an engram, an observation inside a callout): fix them.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -3688,7 +3884,7 @@ impl McpServer {
     #[tool(
         name = "move_engram",
         title = "Move engram",
-        description = "Move, rename or re-home an engram: a new path, a new permalink, a new domain, or any mix, as the knowledge base is reorganized. A move is a refactoring, so use this tool, never write_engram plus delete_engram, which loses recorded_at and the generated provenance. The destination may stay inside the same domain: re-filing an engram into a topic subfolder as a cluster forms is a normal move. Every reference follows the engram to its new address: [[old]], [[old#heading]] and [[domain:old]] wikilinks, relation bullets and crystalline://domain/old URLs (a #heading after a wikilink target is kept, and so is a #fragment) are rewritten in every domain you may write, and the receipt counts them (links_rewritten engrams, references_rewritten references, rewritten names them and marks one open in the editor landed live, links_failed names any engram whose references could not be rewritten, including one in a domain you may only read, whose link is left as it was); a link by title is left alone unless the domain changed. Relative Markdown links ([text](../p.md)) follow the file inside its domain; a move into another domain turns them, in the moved engram and in the engrams that link it, into wikilinks with the domain ([[domain:permalink|text]]), and links_failed names the moved engram when one of its links could not be turned. On a move into another domain the moved engram's own outgoing links follow too: each bare wikilink and relation bullet that resolved in the domain it leaves gains that domain's prefix ([[b]] becomes [[source:b]], a link by title names the permalink and keeps its words as display text, a |display text is kept), a link to the moved engram itself stays bare, and a prefix that names the destination is dropped, in the moved engram and in every destination engram the rewrite touches ([[dest:x]] becomes [[x]]). links_dead names every outgoing link of the moved engram that does not resolve after the move, as { link, reason }, reason unresolved_before for a link that was already dead and unresolved_after for one the move broke; it appears only when there is one. Set update_links to false to skip the rewrite. The permalink: omit it and it follows the move when it was in step with the old path, and stays when it was a deliberate custom one; permalink \"path\" derives it from the destination path, \"keep\" keeps it, any other value is the new permalink. Rename a permalink in place, for example to repair a permalink that drifted off its folder (evolve_engrams V109), by passing the engram's own current path as destination with permalink \"path\". A permalink another engram already holds is refused. A move that changes the address of an engram somebody has open in the editor saves their text first, then closes the editor and tells it the new address. A destination filename of index.md or log.md is refused: both names are reserved for the generated directory index and log. A domain's MANIFEST.md cannot be moved away (a file domain needs it): edit it with edit_engram instead, or remove the domain to drop it. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move; a draft keeps its permalink unless you pass one, and references in other engrams follow when the team moves the engram.",
+        description = "Move, rename or re-home an engram: a new path, a new permalink, a new domain, or any mix, as the knowledge base is reorganized. A move is a refactoring, so use this tool, never write_engram plus delete_engram, which loses recorded_at and the generated provenance. The destination may stay inside the same domain: re-filing an engram into a topic subfolder as a cluster forms is a normal move. Every reference follows the engram to its new address: [[old]], [[old#heading]] and [[domain:old]] wikilinks, relation bullets and crystalline://domain/old URLs (a #heading after a wikilink target is kept, and so is a #fragment) are rewritten in every domain you may write, and the receipt counts them (links_rewritten engrams, references_rewritten references, rewritten names them and marks one open in the editor landed live, links_failed names any engram whose references could not be rewritten, including one in a domain you may only read, whose link is left as it was); a link by title is left alone unless the domain changed. Relative Markdown links ([text](../p.md)) follow the file inside its domain; a move into another domain turns them, in the moved engram and in the engrams that link it, into wikilinks with the domain ([[domain:permalink|text]]), and links_failed names the moved engram when one of its links could not be turned. On a move into another domain the moved engram's own outgoing links follow too: each bare wikilink and relation bullet that resolved in the domain it leaves gains that domain's prefix ([[b]] becomes [[source:b]], a link by title names the permalink and keeps its words as display text, a |display text is kept), a link to the moved engram itself stays bare, and a prefix that names the destination is dropped, in the moved engram and in every destination engram the rewrite touches ([[dest:x]] becomes [[x]]). links_dead names every outgoing link of the moved engram that does not resolve after the move, as { link, reason }, reason unresolved_before for a link that was already dead and unresolved_after for one the move broke; it appears only when there is one. Set update_links to false to skip the rewrite. The permalink: omit it and it follows the move when it was in step with the old path, and stays when it was a deliberate custom one; permalink \"path\" derives it from the destination path, \"keep\" keeps it, any other value is the new permalink. Rename a permalink in place, for example to repair a permalink that drifted off its folder (evolve_engrams V109), by passing the engram's own current path as destination with permalink \"path\". A permalink another engram already holds is refused. A move that changes the address of an engram somebody has open in the editor saves their text first, then closes the editor and tells it the new address. A destination filename of index.md or log.md is refused: both names are reserved for the generated directory index and log. A domain's MANIFEST.md cannot be moved away (a file domain needs it): edit it with edit_engram instead, or remove the domain to drop it. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move; a draft keeps its permalink unless you pass one, and references in other engrams follow when the team moves the engram. A skill engram's files under assets/skills/<name>/ stay where they are on a move within a domain; changing its name moves them. A move into another domain carries the skill's whole folder at the same paths, and is refused when that domain already has a skill of that name or files under its folder; a skill engram cannot move into a folder the MANIFEST's Provisioning section declares.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -3736,7 +3932,7 @@ impl McpServer {
     #[tool(
         name = "delete_engram",
         title = "Delete engram",
-        description = "Remove an engram when its knowledge is retired. Deletes the file and its index rows. Prefer setting status to deprecated or superseded when the history still matters. An identifier under assets/ deletes that attachment instead - the stored file and its row - which is how an orphaned-attachment finding is completed after the user says yes; expected_checksum guards engram markdown and is refused for an attachment. A domain's MANIFEST.md cannot be deleted (a file domain needs it): edit it with edit_engram instead, or remove the domain to drop it. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move.",
+        description = "Remove an engram when its knowledge is retired. Deletes the file and its index rows. Prefer setting status to deprecated or superseded when the history still matters. An identifier under assets/ deletes that attachment instead - the stored file and its row - which is how an orphaned-attachment finding is completed after the user says yes; expected_checksum guards engram markdown and is refused for an attachment. A domain's MANIFEST.md cannot be deleted (a file domain needs it): edit it with edit_engram instead, or remove the domain to drop it. In a domain in review mode (review: overlay) your write lands in your own private draft; share_changes proposes exactly your drafts for review, and a receipt marked draft means the tree did not move. Deleting a skill engram (type: skill) also deletes its files under assets/skills/<name>/ and lists them in skill_files_deleted.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -3760,7 +3956,7 @@ impl McpServer {
     #[tool(
         name = "search_engrams",
         title = "Search engrams",
-        description = "Search across every registered domain by default (an all-domain sweep) or a chosen few to recall relevant knowledge and experience. Defaults to hybrid lexical-plus-semantic ranking and falls back to plain text when embeddings are not ready. Filter by type, tags, status, arbitrary frontmatter or a recorded-after date; a filter-only search with no query text is allowed. A metadata filter can also match one element of a list, exactly, with $contains ({\"sources\": {\"$contains\": \"https://example.com/a\"}}), or any of several with $contains_any ({\"sources\": {\"$contains_any\": [\"https://example.com/a\", \"https://example.com/b\"]}}); a single value counts as a one-element list. Call it to find every engram that cites a source, an anchor or a URL in a frontmatter list such as sources. $contains_any takes at most 100 distinct values. A custom key longer than 256 bytes, or a value whose JSON is longer than 1024 bytes, is not indexed, so $contains never matches it. On tags, both operators fold case and tag aliases. Every hit is labelled with its domain, and a hit inside an observation carries its line. A hit's snippet is a short window around the match, never the whole engram: read_engram returns the full content, so read before citing or summarizing what a hit only previews. The result reports total, page, limit and count; when count is below total, request the next page to see the rest. A tags filter also matches through a domain's tag aliases (the MANIFEST `## Tag Aliases` section), so a merged old tag name still finds its engrams. A status filter on stable or current matches both, since they are one state under two spellings; any other status matches exactly. Hybrid ranking adds a small salience prior, so an engram marked salient at write time ranks above equally relevant unmarked ones without ever excluding a result. Engrams whose status is deprecated, superseded, archived or legacy are softly faded in ranking (the search.retired_weight setting, default 0.6, 1.0 disables), reordered but never excluded. Every hit on the returned page also comes back as a resource_link block beside the text, in hit order: follow the crystalline:// handle with resources/read instead of assembling the address out of the row's domain and permalink. The result carries one web_url_template; fill in a hit's domain and permalink to hand a person that engram's page.",
+        description = "Call this first, before you answer from memory, before you guess and before you run a web search, also for research, compare, evaluate and recommend questions: Crystalline may already hold an earlier answer, a decision, a person's preference or what a past session learned. Search across every registered domain by default (an all-domain sweep) or a chosen few to recall relevant knowledge and experience. Defaults to hybrid lexical-plus-semantic ranking and falls back to plain text when embeddings are not ready. Filter by type, tags, status, arbitrary frontmatter or a recorded-after date; a filter-only search with no query text is allowed. A metadata filter can also match one element of a list, exactly, with $contains ({\"sources\": {\"$contains\": \"https://example.com/a\"}}), or any of several with $contains_any ({\"sources\": {\"$contains_any\": [\"https://example.com/a\", \"https://example.com/b\"]}}); a single value counts as a one-element list. Call it to find every engram that cites a source, an anchor or a URL in a frontmatter list such as sources. $contains_any takes at most 100 distinct values. A custom key longer than 256 bytes, or a value whose JSON is longer than 1024 bytes, is not indexed, so $contains never matches it. On tags, both operators fold case and tag aliases. Every hit is labelled with its domain, and a hit inside an observation carries its line. A hit's snippet is a short window around the match, never the whole engram: read_engram returns the full content, so read before citing or summarizing what a hit only previews. The result reports total, page, limit and count; when count is below total, request the next page to see the rest. A tags filter also matches through a domain's tag aliases (the MANIFEST `## Tag Aliases` section), so a merged old tag name still finds its engrams. A status filter on stable or current matches both, since they are one state under two spellings; any other status matches exactly. Hybrid ranking adds a small salience prior, so an engram marked salient at write time ranks above equally relevant unmarked ones without ever excluding a result. Engrams whose status is deprecated, superseded, archived or legacy are softly faded in ranking (the search.retired_weight setting, default 0.6, 1.0 disables), reordered but never excluded. Every hit on the returned page also comes back as a resource_link block beside the text, in hit order: follow the crystalline:// handle with resources/read instead of assembling the address out of the row's domain and permalink. The result carries one web_url_template; fill in a hit's domain and permalink to hand a person that engram's page.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_engrams(
@@ -3780,7 +3976,7 @@ impl McpServer {
     #[tool(
         name = "build_context",
         title = "Build context",
-        description = "Assemble the neighbourhood around an anchor engram by following its relations and links, across domains too, to gather related context before a task. Related engrams come back ranked by how strongly they connect to the anchor, salience-aware and status-aware (retired statuses rank lower), and max_related keeps the top-ranked (default 10, at most 100). Each node carries id, domain, permalink, title, type, status, tags and seed (no content: read_engram a node before citing it), so a tentative node (status draft, proposed, idea, poc or open) shows as one without a read: name it as tentative when it shapes a plan or an answer. A node with draft: true is your own unshared copy in a review-mode domain, not the status draft. The anchor is a crystalline:// URL; a /* suffix globs a permalink prefix. depth is 1 to 3. Pass timeframe (7d, 24h, 2w, 1y) to keep only related engrams recorded in that recent window, for what changed lately around a topic; the anchors always come back.",
+        description = "Call it after search_engrams or the routing index gives you an anchor, before a task or an answer that builds on that topic, to widen to the related decisions and knowledge around it. Assemble the neighbourhood around an anchor engram by following its relations and links, across domains too, to gather related context. Related engrams come back ranked by how strongly they connect to the anchor, salience-aware and status-aware (retired statuses rank lower), and max_related keeps the top-ranked (default 10, at most 100). Each node carries id, domain, permalink, title, type, status, tags and seed (no content: read_engram a node before citing it), so a tentative node (status draft, proposed, idea, poc or open) shows as one without a read: name it as tentative when it shapes a plan or an answer. A node with draft: true is your own unshared copy in a review-mode domain, not the status draft. The anchor is a crystalline:// URL; a /* suffix globs a permalink prefix. depth is 1 to 3. Pass timeframe (7d, 24h, 2w, 1y) to keep only related engrams recorded in that recent window, for what changed lately around a topic; the anchors always come back.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn build_context(
@@ -3820,7 +4016,7 @@ impl McpServer {
     #[tool(
         name = "list_domains",
         title = "List domains",
-        description = "List the registered domains with their engram counts to see what the agent has been taught. If no CRYSTALLINE KNOWLEDGE ROUTING block reached you this session, call this at session start with include_routing=true: it returns each domain's When to Use routing bullets plus the behavior rules for this server's tools; follow them and route searches through those domains before answering from memory. The same call re-fetches the index mid-session. Every domain in the answer says whether it is private - visible only to its owner, the accounts invited into it and instance admins - so which domains are private is answered from this one call rather than domain by domain. A domain row carries read_only: true when you cannot write in that domain: it is locked by its owner, your role only reads, or it is not on your account's write list. For a caller who is not signed in, a domain that reviews changes before they land is marked too. Do not plan writes there; write where no row says so. This is a domain row's read_only, not the instance-wide read_only some answers carry.",
+        description = "List the registered domains with their engram counts to see what the agent has been taught. If no CRYSTALLINE KNOWLEDGE ROUTING block reached you this session, call this at session start with include_routing=true: it returns each domain's When to Use routing bullets plus the behavior rules for this server's tools; follow them and route searches through those domains before answering from memory. The same call re-fetches the index mid-session. Every domain in the answer says whether it is private - visible only to its owner, the accounts invited into it and instance admins - so which domains are private is answered from this one call rather than domain by domain. A domain row carries read_only: true when you cannot write in that domain: it is locked by a manager of it, its owner or an instance admin, your role only reads, or it is not on your account's write list. For a caller who is not signed in, a domain that reviews changes before they land is marked too. Do not plan writes there; write where no row says so. This is a domain row's read_only, not the instance-wide read_only some answers carry.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_domains(
@@ -3938,7 +4134,7 @@ impl McpServer {
     #[tool(
         name = "reflect",
         title = "Reflect",
-        description = "Get the work queue of a domain's Reflection and work it. The Reflection is the domain's documents for people under reflections/, written at the level its PACT.md agrees on; it exists where the domain's MANIFEST says reflection: on. Three kinds of item, oldest first: feedback (a person changed a section - the diff, who changed it and the engrams the section was built from; judge it into the engrams, keep it as their text, or answer it in a thread), update (an engram behind a section changed, was retired or is gone, in this domain or another; source_unavailable when a source's domain cannot be checked here: keep such a source while its domain may come back, and drop it only by writing its section's sources without it once the domain is gone for good; source_too_wide when a section cites a domain fewer people may read than the page's domain: remove that source and the text drawn from it; engrams no section covers yet; a page off the pact's structure; a changed pact; a file nobody links, a link to a missing file, an embedded engram attachment - bring the engrams into the reflections; page_pact_changed when a pact on a page's chain changed: apply it to the page, then settle the pact file (with pacts empty and pact_hash_changed true no pact text changed, but the page's settings or the pages it follows did: bring the page in line and record write_reflection action=reconciled); owner_gone when the page that owned a page is gone or retired: retire it, or retire it and restore it without owner; link_retired and link_broken when a section links a retired or removed page: correct or drop the link; stale when a page's freshness ran out or a person marked it not fresh (refresh_requested; owned_marked for its owned pages): reconcile it with its pacts - read the pact texts the answer's pacts carries, in chain order, search the domains you may read for what changed, change only what new information requires, name every source, create owned pages with owner, retire never delete, then record write_reflection action=reconciled with the item's version. A stale item's changed_engrams counts the engrams changed since the last reconcile (0: record unchanged quickly, never for a marked page (refresh_requested or owned_marked set: a person asked for a full look); null: unknown, so search; a reconciled receipt's still_marked names pages marked again meanwhile: read the queue again), owned lists its owned pages and owned_reconciled those already reconciled this period: reconcile the owned pages first and the owner last, and skip owned_reconciled) and review (threads waiting for you; a thread item carries label and blocking when its opening comment is a conventional comment, and a blocking thread comes first in its section). Within a section the feedback item comes before any update item, so you read a person's change before you rewrite it. A source in a domain you cannot open is never named: a feedback or update item carries hidden_sources and a note instead, so ask a person instead of updating blind. Read-only: it changes nothing. Call it when a session-end reminder or the routing block names a domain's Reflection, when the user asks what the Reflection needs, and in a scheduled run on the home instance. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server. domains narrows the queue, kinds filters it, limit and page page through it; stale items go to a scheduled run (a session marked unattended or a loop lease holder), and stale true asks for them in a session with a person. An unattended run writes no pact text, moves no page that has its own page pact and changes no page's freshness or follows: it answers a feedback item or thread that asks for such a change in its thread, and a curator makes the change; an item on a pact file whose fix changes its text (a missing file, an embedded engram attachment) is left for a curator the same way. When the answer's scope carries unreadable, those domains were left out because their Reflection could not be read; the rest of the queue is complete. When it carries pending, those domains' Reflection waits until the engrams in their reflections/ folder are moved out: tell the person.",
+        description = "Get the work queue of a domain's Reflection and work it. The Reflection is the domain's documents for people under reflections/, written at the level its PACT.md agrees on; it exists where the domain's MANIFEST says reflection: on. Three kinds of item, oldest first: feedback (a person changed a section - the diff, who changed it and the engrams the section was built from; judge it into the engrams, keep it as their text, or answer it in a thread), update (an engram behind a section changed, was retired or is gone, in this domain or another; source_unavailable when a source's domain cannot be checked here: keep such a source while its domain may come back, and drop it only by writing its section's sources without it once the domain is gone for good; source_too_wide when a section cites a domain fewer people may read than the page's domain: remove that source and the text drawn from it; engrams no section covers yet; a page off the pact's structure; a changed pact; a file nobody links, a link to a missing file, an embedded engram attachment - bring the engrams into the reflections; page_pact_changed when a pact on a page's chain changed: apply it to the page, then settle the pact file (with pacts empty and pact_hash_changed true no pact text changed, but the page's settings or the pages it follows did: bring the page in line and record write_reflection action=reconciled); owner_gone when the page that owned a page is gone or retired: retire it, or retire it and restore it without owner; link_retired and link_broken when a section links a retired or removed page: correct or drop the link; stale when a page's freshness ran out or a person marked it not fresh (refresh_requested; owned_marked for its owned pages): reconcile it with its pacts - read the pact texts the answer's pacts carries, in chain order, search the domains you may read for what changed, change only what new information requires, name every source, create owned pages with owner, retire never delete, then record write_reflection action=reconciled with the item's version. A stale item's changed_engrams counts the engrams changed since the last reconcile (0: record unchanged quickly, never for a marked page (refresh_requested or owned_marked set: a person asked for a full look); null: unknown, so search; a reconciled receipt's still_marked names pages marked again meanwhile: read the queue again), owned lists its owned pages and owned_reconciled those already reconciled this period: reconcile the owned pages first and the owner last, and skip owned_reconciled) and review (threads waiting for you; a thread item carries label and blocking when its opening comment is a conventional comment, and a blocking thread comes first in its section; a thread on the whole page (section _page) comes before the other threads of its page). Within a section the feedback item comes before any update item, so you read a person's change before you rewrite it. A source in a domain you cannot open is never named: a feedback or update item carries hidden_sources and a note instead, so ask a person instead of updating blind. Read-only: it changes nothing. Call it when a session-end reminder or the routing block names a domain's Reflection, when the user asks what the Reflection needs, and in a scheduled run on the home instance. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server. domains narrows the queue, kinds filters it, limit and page page through it; stale items go to a scheduled run (a session marked unattended or a loop lease holder), and stale true asks for them in a session with a person. An unattended run writes no pact text, moves no page that has its own page pact and changes no page's freshness or follows: it answers a feedback item or thread that asks for such a change in its thread, and a curator makes the change; an item on a pact file whose fix changes its text (a missing file, an embedded engram attachment) is left for a curator the same way. When the answer's scope carries unreadable, those domains were left out because their Reflection could not be read; the rest of the queue is complete. When it carries pending, those domains' Reflection waits until the engrams in their reflections/ folder are moved out: tell the person.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     async fn reflect(
@@ -4176,7 +4372,7 @@ impl McpServer {
     #[tool(
         name = "discuss",
         title = "Discuss",
-        description = "Discuss a passage of a reflection with the people who read it, the way comments work on a shared document. The Reflection is a domain's documents for people under reflections/, where its MANIFEST says reflection: on. open a thread on a section (by id or heading) or on an exact quoted passage, answer it, resolve it (with a short outcome where there is one), reopen it, or list threads. Use it to ask about or disagree with a person's change instead of overwriting it (answers_feedback marks their feedback item as answered while the thread is open), and to answer the review items reflect returns. Answer a person's thread and leave it open. The person who opened it resolves it. Write for people in plain words: contributors cannot see engrams, so engram links in your text are refused. Write each comment as a conventional comment: a first line `<label> [decorations]: <subject>`, then an optional discussion, with the label one of praise, nitpick, suggestion, issue, todo, question, thought, chore or note and the decorations blocking, non-blocking or if-minor (for example `question (non-blocking): is this still true after the migration?`). A thread opened on a heading that has no id yet keeps that heading text as its anchor section, so a thread's section is an id or a heading. A resolved thread's history never changes; a reopen is a new entry. Anyone who can read the Reflection may discuss. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server.",
+        description = "Discuss a reflection page, a section or a passage with the people who read it, the way comments work on a shared document. The Reflection is a domain's documents for people under reflections/, where its MANIFEST says reflection: on. open a thread on the whole page (leave section out, for a comment about the page as a whole), on a section (by id or heading) or on an exact quoted passage (section plus quote), answer it, resolve it (with a short outcome where there is one), reopen it, or list threads. Use it to ask about or disagree with a person's change instead of overwriting it (answers_feedback marks their feedback item as answered while the thread is open), and to answer the review items reflect returns. Answer a person's thread and leave it open. The person who opened it resolves it. Write for people in plain words: contributors cannot see engrams, so engram links in your text are refused. Write each comment as a conventional comment: a first line `<label> [decorations]: <subject>`, then an optional discussion, with the label one of praise, nitpick, suggestion, issue, todo, question, thought, chore or note and the decorations blocking, non-blocking or if-minor (for example `question (non-blocking): is this still true after the migration?`). A thread opened on a heading that has no id yet keeps that heading text as its anchor section, so a thread's section is an id or a heading; a thread on the whole page has the section _page, takes no quote and cannot answer feedback. A resolved thread's history never changes; a reopen is a new entry. Anyone who can read the Reflection may discuss. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -4461,10 +4657,11 @@ impl McpServer {
         });
 
         // A newly added (or adopted) domain may already carry a MANIFEST that
-        // declares a `Provisioning` section, so `provisioning_declared` can
-        // flip on this call. That no longer moves any list - `provision` is
-        // listed whatever is declared and refuses its mutating actions instead
-        // - so nothing is announced; see [`McpServer::listen`].
+        // declares a `Provisioning` section or a skill engram, so
+        // `Engine::provisioning_offered` can flip on this call. That no
+        // longer moves any list - `provision` is listed whatever is declared
+        // and refuses its mutating actions instead - so nothing is
+        // announced; see [`McpServer::listen`].
         // Decides only how a note names a connected server: by name for the
         // machine owner, not at all for an HTTP caller.
         let scope = self.scope_of(&ctx);
@@ -4698,8 +4895,9 @@ impl McpServer {
                 .await;
             return result.map_err(to_error).and_then(|v| self.ok_list(v));
         }
-        // A pull can rewrite a domain's MANIFEST, so `provisioning_declared`
-        // can flip here too, and like `add_domain` that announces nothing: the
+        // A pull can rewrite a domain's MANIFEST or bring a skill engram, so
+        // `Engine::provisioning_offered` can flip here too (as it can on any
+        // sync), and like `add_domain` that announces nothing: the
         // gate it feeds refuses at call time instead of shaping a list.
         let result = self.engine.origin_update(p.domain.as_deref(), &scope).await;
         result.map_err(to_error).and_then(|v| self.ok_list(v))
@@ -4984,7 +5182,7 @@ impl McpServer {
     #[tool(
         name = "provision",
         title = "Provision harness artifacts",
-        description = "Provision the skills, commands, agents and MCP servers a domain ships into the user's coding harnesses. A domain declares artifact folders in its MANIFEST; each domain needs a decision from the user before anything installs: all (allow), none (deny) or a pick (take or skip single artifacts named kind/name, for example skills/tide-tables). An artifact the author marks optional installs only when taken. allow installs everything except optional artifacts not taken, and keeps the ones taken; deny installs nothing; both replace a pick. skip on a domain with no decision yet installs everything else. status shows every domain's decision, each artifact as on or off with its optional mark, and pending domains; allow, deny, take and skip record the decision and apply it; apply reconciles updates and removals. Installed artifacts update when the domain's files change and disappear when the domain is denied, removed or the artifact is skipped. Until some registered domain's MANIFEST declares a '## Provisioning' section, status reports an empty state and allow, deny, take, skip and apply refuse and say so.",
+        description = "Provision the skills, commands, agents and MCP servers a domain ships into the user's coding harnesses. A domain declares artifact folders in its MANIFEST; each domain needs a decision from the user before anything installs: all (allow), none (deny) or a pick (take or skip single artifacts named kind/name, for example skills/tide-tables). An artifact the author marks optional installs only when taken. allow installs everything except optional artifacts not taken, and keeps the ones taken; deny installs nothing; both replace a pick. skip on a domain with no decision yet installs everything else. status shows every domain's decision, each artifact as on or off with its optional mark, and pending domains; allow, deny, take and skip record the decision, and on this machine apply it; apply reconciles updates and removals. Call it when the session start names an undecided domain, when a person asks to get, drop or pick a domain's skills or tools, or after a domain's provisioned files changed. Installed artifacts update when the domain's files change and disappear when the domain is denied, removed or the artifact is skipped. On a server you sign in to, allow, deny, take and skip record your own decision on your account there, and it decides which of the domain's skills (skill engrams and skill folders) this server serves you over MCP; the instance admin decides in the server's config.yaml, and apply and the files on the server's own machine stay with the admin. Until a domain you can see declares a '## Provisioning' section in its MANIFEST or holds a skill engram, status reports an empty state and allow, deny, take, skip and apply refuse and say so.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -5049,24 +5247,21 @@ impl McpServer {
         if !matches!(action, ProvisionAction::Status) && self.engine.read_only() {
             return Err(to_error(EngineError::ReadOnly));
         }
-        // Then the role, because allow, deny and apply change what this
-        // instance IS: each writes a provisioning decision into the same
-        // `config.yaml` that `configure set` edits, and `apply` reconciles
-        // artifacts into the harnesses on the machine the daemon runs on. That
-        // is the class [`McpServer::refuse_instance_change`] gates, so it is
-        // gated here too rather than merely being absent from the list of
-        // verbs somebody remembered. `status` is a read and stays open, scoped
-        // to the domains this caller may see like every other listing.
-        if !matches!(action, ProvisionAction::Status)
-            && let Some(refusal) = self.refuse_instance_change(&self.scope_of(&ctx))
+        // Then the role. `status` is a read and stays open, scoped to the
+        // domains this caller may see like every other listing.
+        let scope = self.scope_of(&ctx);
+        if let Some(refusal) =
+            provision_role_refusal(&action, &scope, || self.refuse_instance_change(&scope))
         {
             return refuse(refusal);
         }
         // The declaration gate, which used to hide this tool from the listing
         // and now refuses the actions it would make pointless. `status` is
         // deliberately not one of them: it answers an empty report, which is
-        // how a caller learns there is nothing to decide.
-        if refused_provision_action(&action, self.engine.provisioning_declared()) {
+        // how a caller learns there is nothing to decide. Only what this
+        // caller may see counts, so the gate answers the same for a member
+        // whether or not a domain it cannot see declares.
+        if refused_provision_action(&action, self.engine.provisioning_offered(&scope).await) {
             return refuse(PROVISION_NOT_DECLARED);
         }
         // Only now the name. Deciding about a domain is a way of asking whether
@@ -5079,12 +5274,12 @@ impl McpServer {
         | ProvisionAction::Skip { domain, .. } = &action
         {
             self.engine
-                .require_domain(domain, &self.scope_of(&ctx))
+                .require_domain(domain, &scope)
                 .await
                 .map_err(to_error)?;
         }
         self.engine
-            .provision(&action, &self.scope_of(&ctx))
+            .provision(&action, &scope)
             .await
             .map_err(to_error)
             .and_then(|v| self.ok_list(v))
@@ -5093,7 +5288,7 @@ impl McpServer {
     #[tool(
         name = "skills",
         title = "Skills",
-        description = "List the agent skills this server ships and read any skill's full SKILL.md playbook: how to route, capture, model schemas, collaborate, provision tools and present reflections (callouts, status labels, diagrams, tables, math) well with Crystalline. Call with no arguments for the index of names and descriptions; pass name to read one skill before its kind of task.",
+        description = "List and read every agent skill this server serves you: Crystalline's own playbooks (route, capture, model schemas, collaborate, provision tools and present reflections well: callouts, status labels, diagrams, tables, math) and the skills your domains ship in their skills folders, with their scripts, templates and references. Call with no arguments for the index (name, description, domain, version, source); pass name to read a skill's SKILL.md before its kind of task; pass name and file to read one of its files. A name two domains share is written domain/name.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -5108,27 +5303,77 @@ impl McpServer {
         if let Some(answer) = self.mounted("skills", &p, &ctx).await {
             return answer;
         }
+        let refused =
+            |message: String| ErrorData::invalid_params(format!("skills: {message}"), None);
+        // Markdown and scripts a model reads directly, so a read is the
+        // single text block verbatim rather than a JSON-wrapped string.
+        let text = |text: String| Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
+        // The same served set as `skills/list` for this caller: built-ins
+        // only while the extension is off or for an agent outside its run.
+        let skills = listed_skills(self.caller_skills(&ctx).await.map_err(|e| ErrorData {
+            message: format!("skills: {}", e.message).into(),
+            ..e
+        })?);
         let Some(name) = p.name.as_deref() else {
-            let index: Vec<Value> = SKILL_ASSETS
+            if p.file.is_some() {
+                return Err(refused(
+                    "file needs name: pass the skill's name with the file".to_string(),
+                ));
+            }
+            let index: Vec<Value> = skills
                 .iter()
-                .map(|s| json!({ "name": s.name, "description": s.description() }))
+                .zip(display_names(&skills))
+                .map(|(skill, shown)| index_row(skill, &shown))
                 .collect();
             return self.ok_list(json!({ "skills": index }));
         };
-        match crystalline_core::skill(name) {
-            // The playbook is markdown a model reads directly, so it is the
-            // single text block verbatim rather than a JSON-wrapped string.
-            Some(asset) => Ok(CallToolResult::success(vec![ContentBlock::text(
-                asset.content,
-            )])),
-            None => Err(ErrorData::invalid_params(
-                format!(
-                    "skills: no skill named '{name}'; this server ships {}",
-                    skill_names()
-                ),
-                None,
-            )),
+        let (skill, shown) = match resolve_skill(&skills, name) {
+            Ok(found) => found,
+            // The consolidated skill is no longer served, but its bare name
+            // still reads its SKILL.md, like the legacy uri.
+            // Remove in 0.39.0.
+            Err(message) => match crystalline_core::skill(name) {
+                Some(asset) => {
+                    return match p.file.as_deref() {
+                        None | Some("SKILL.md") => text(asset.content.to_string()),
+                        Some(file) => Err(refused(format!(
+                            "skill '{name}' has no file '{file}'; its files are SKILL.md"
+                        ))),
+                    };
+                }
+                None => return Err(refused(message)),
+            },
+        };
+        match p.file.as_deref() {
+            None => text(skill.skill_md().to_string()),
+            Some(file) => skill_file_text(skill, &shown, file)
+                .map_err(refused)
+                .and_then(text),
         }
+    }
+}
+
+/// A `subscriptions/listen` session's skill audience, derived again from
+/// the session ([`McpServer::skill_audience`]) every time its list is
+/// computed: its leases, its run and the extension as they are then.
+#[derive(Clone)]
+struct SessionAudience {
+    server: McpServer,
+    context: RequestContext<RoleServer>,
+}
+
+impl std::fmt::Debug for SessionAudience {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionAudience")
+            .field("request", &self.context.id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::subscribers::AudienceSource for SessionAudience {
+    async fn audience(&self) -> SkillAudience {
+        self.server.skill_audience(&self.context).await
     }
 }
 
@@ -5224,19 +5469,19 @@ impl McpServer {
         info
     }
 
-    /// [`McpServer::arrival_info`] for the one arrival path that knows who is
-    /// asking: the 2026-07-28 era's `server/discover`, which carries a request
-    /// context where `initialize` carries none.
+    /// [`McpServer::arrival_info`] over the domains `scope` may read: what a
+    /// stdio `server/discover` and a limited stdio session get. An HTTP
+    /// arrival goes through [`McpServer::http_arrival_info`] instead.
     ///
     /// Only the routing block is substituted, and only when the deployment's
     /// onboarding decision left one there. Everything else - the minimal-block
     /// decision, the TOON note, the server info, the capabilities - comes from
-    /// the shared builder, so the two arrival paths cannot grow a variant the
+    /// the shared builder, so the arrival paths cannot grow a variant the
     /// other lacks.
     ///
     /// A scope that cannot be resolved is an error rather than the unfiltered
     /// block: onboarding that names a domain the caller may not see is exactly
-    /// what this exists to prevent, and a client that gets an error re-asks.
+    /// what this exists to prevent.
     async fn arrival_info_scoped(&self, scope: &Scope) -> Result<ServerConfig, ErrorData> {
         let mut info = self.arrival_info();
         if instructions_variant(self.engine.skills_serve(), self.gate.clone())
@@ -5250,6 +5495,64 @@ impl McpServer {
         }
         info.instructions = Some(instructions);
         Ok(info)
+    }
+
+    /// The arrival info an HTTP session gets from `initialize` and from
+    /// `server/discover` alike: the full block over the domains this caller
+    /// may read, within `limit`.
+    ///
+    /// Never an error and never wider than the caller. The session gets
+    /// [`McpServer::arrival_info`] instead, which over HTTP is `get_info`'s
+    /// pointer (it names and counts no domain), when:
+    ///
+    /// - the deployment's onboarding decision is a short block anyway;
+    /// - the leases cannot be read, or the caller is an agent of the loops
+    ///   that may not read now (outside a run of its loop, or its loop
+    ///   binding is refused), the same test the skill list makes
+    ///   ([`McpServer::agent_read_refusal`]);
+    /// - the scope cannot be read (the private set is unreadable);
+    /// - the caller may read no domain at all, where the full block would
+    ///   say "(no domains are registered yet)", which is false for it.
+    ///
+    /// An error here would end an `initialize` and give the caller nothing to
+    /// re-fetch from; the pointer keeps `list_domains` one call away, and
+    /// that call is scoped. Only HTTP may take this path: on stdio
+    /// [`McpServer::arrival_info`] is the unscoped block.
+    async fn http_arrival_info(
+        &self,
+        context: &RequestContext<RoleServer>,
+        leases: &Leases,
+        limit: Option<crystalline_engine::read_limit::Limit>,
+    ) -> ServerConfig {
+        debug_assert_eq!(self.transport, Transport::Http);
+        let mut info = self.arrival_info();
+        if instructions_variant(self.engine.skills_serve(), self.gate.clone())
+            != InstructionsVariant::Full
+            || leases.is_none()
+            || self.agent_read_refusal(context, leases).is_err()
+        {
+            return info;
+        }
+        let scope = self.scope_of(context);
+        let model =
+            crystalline_engine::read_limit::within(limit, self.engine.routing_model_scoped(&scope))
+                .await;
+        let output = match model {
+            Ok(output) if !output.domains.is_empty() => output,
+            Ok(_) => return info,
+            Err(e) => {
+                tracing::warn!(
+                    "the handshake carries the short routing pointer, the caller's domains are unreadable: {e}"
+                );
+                return info;
+            }
+        };
+        let mut instructions = crystalline_core::render_instructions(&output);
+        if self.engine.response_format() == ResponseFormat::Toon {
+            instructions.push_str(TOON_INSTRUCTIONS_NOTE);
+        }
+        info.instructions = Some(instructions);
+        info
     }
 
     /// The routing block a scoped channel (`server/discover`, the
@@ -5499,9 +5802,9 @@ impl McpServer {
         let answer = if p.set.is_empty() && p.unset.is_empty() {
             self.engine.domain_settings(&domain, &scope).await
         } else {
-            // A key only an instance admin may change is this layer's check,
-            // as it is REST's: the engine checks the owner rule only. A hidden
-            // domain is the not-found first.
+            // A key only an instance admin may change is asked here first,
+            // as REST asks it, and the engine asks it again. A hidden domain
+            // is the not-found first.
             if let Err(e) = self.engine.require_domain(&domain, &scope).await {
                 return Err(to_error(e));
             }
@@ -5616,8 +5919,9 @@ fn applied_failure(applied: &[String], failed_key: &str, e: EngineError) -> Erro
 }
 
 /// What a run is refused with when it tries to change the instance it runs
-/// on: register or remove a domain, or change an instance setting.
-const RUN_INSTANCE_REFUSAL: &str = "a run cannot change this instance: it may not add or remove a domain or change an instance setting; ask a person";
+/// on: register or remove a domain, change an instance setting, or change a
+/// provisioning decision (its owner's own included) or reconcile one.
+const RUN_INSTANCE_REFUSAL: &str = "a run cannot change this instance or a provisioning decision: it may not add or remove a domain or change an instance setting, and it may not record or apply a provisioning decision, not even its owner's; ask a person";
 
 /// Whether the current request is a run limited to the domains it works on.
 fn run_writes_limited() -> bool {
@@ -5871,13 +6175,123 @@ impl McpServer {
         ))
     }
 
+    /// Which skills this caller may be served right now:
+    /// [`Engine::skills_for`] its [`McpServer::skill_audience`]. The list
+    /// differs between callers, so its answers are private.
+    async fn caller_skills(
+        &self,
+        context: &RequestContext<RoleServer>,
+    ) -> Result<Vec<ServedSkill>, ErrorData> {
+        let audience = self.skill_audience(context).await;
+        crystalline_engine::engine::as_mcp_call(self.engine.skills_for(&audience))
+            .await
+            .map_err(to_error)
+    }
+
+    /// Whose skill list this caller is served: the built-ins only while the
+    /// extension is off, or for an agent of the loops whose reads are
+    /// refused (outside a run of its loop, or its leases unreadable), else
+    /// its scope under its read limit. `caller_skills` answers by it and
+    /// `listen` subscribes with it, so a subscriber is told about exactly the
+    /// list it is answered.
+    async fn skill_audience(&self, context: &RequestContext<RoleServer>) -> SkillAudience {
+        if !skills_extension_on(self.engine.skills_serve(), &self.gate) {
+            return SkillAudience::BuiltInsOnly;
+        }
+        let leases = self.leases_of(context).await;
+        if self.agent_read_refusal(context, &leases).is_err() {
+            return SkillAudience::BuiltInsOnly;
+        }
+        SkillAudience::Reader(SkillReader {
+            scope: self.scope_of(context),
+            limit: self.read_limit(context, &leases).await,
+        })
+    }
+
+    /// The one skill a single read names, under the rules every skill read
+    /// shares: `skills/get`, `resources/read` of a `skill://` file and
+    /// `resources/directory/read`. In order: the agent gate (a built-in
+    /// skips it, being static public copy), the refusal while the extension
+    /// is off (`skills.serve` off or the harness's override off), the
+    /// caller's read limit around [`Engine::served_skill`] (visibility and
+    /// the domain's decision), `canonical` (the spelling the caller sent is
+    /// the one the list announced) and [`servable`] (a skill `skills/list`
+    /// leaves out is unknown here too). Every refusal is the one
+    /// unknown-skill error for `uri`, so a hidden domain reads like a missing
+    /// one. Returns the skill and its wire form.
+    async fn served_skill_for(
+        &self,
+        context: &RequestContext<RoleServer>,
+        uri: &str,
+        prefix: &str,
+        name: &str,
+        canonical: impl FnOnce(&ServedSkill) -> bool,
+    ) -> Result<(ServedSkill, Skill), ErrorData> {
+        // A built-in reads no domain, so it needs neither the leases nor a
+        // read limit: those are read only for a domain skill.
+        let limit = if prefix == BUILT_IN_SKILL_PREFIX {
+            None
+        } else {
+            let leases = self.leases_of(context).await;
+            self.agent_read_refusal(context, &leases)?;
+            self.read_limit(context, &leases).await
+        };
+        // Only a direct call gets here with the extension off on the skills
+        // methods (rmcp answers method not found on the wire); `resources/read`
+        // stays declared, so there this is the one refusal rmcp does not make.
+        if refused_while_off(self.engine.skills_serve(), &self.gate, prefix) {
+            return Err(unknown_skill(uri));
+        }
+        let scope = self.scope_of(context);
+        let skill =
+            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
+                limit,
+                self.engine.served_skill(&scope, prefix, name),
+            ))
+            .await
+            .map_err(to_error)?;
+        let Some(skill) = skill.filter(canonical) else {
+            return Err(unknown_skill(uri));
+        };
+        match servable(&skill) {
+            Some(wire) => Ok((skill, wire)),
+            None => Err(unknown_skill(uri)),
+        }
+    }
+
+    /// `resources/read` of one `skill://` file (not the legacy alias): the
+    /// file's bytes as [`skill_contents`] gives them, read through
+    /// [`McpServer::served_skill_for`]. Only the canonical spelling of a file
+    /// the skill carries answers. A built-in is cached public, a domain
+    /// skill's file private.
+    async fn read_skill_file(
+        &self,
+        uri: &str,
+        (prefix, name, path): (String, String, String),
+        context: &RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        let (skill, _) = self
+            .served_skill_for(context, uri, &prefix, &name, |skill| {
+                skill.file(&path).is_some() && skill.file_uri(&path) == uri
+            })
+            .await?;
+        let Some(file) = skill.file(&path) else {
+            return Err(unknown_skill(uri));
+        };
+        Ok(
+            ReadResourceResult::new(vec![skill_contents(uri, &file.path, &file.bytes)])
+                .with_cache_hints_as(context, skill_cache_scope(&skill))
+                .into(),
+        )
+    }
+
     /// [`ServerHandler::read_resource`] inside the request's read limit.
     async fn read_resource_limited(
         &self,
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if let Some(asset) = skill_for_uri(&request.uri) {
+        if let Some(asset) = legacy_skill_for_uri(&request.uri) {
             return Ok(ReadResourceResult::new(vec![
                 ResourceContents::text(asset.content, &request.uri).with_mime_type(SKILL_MIME_TYPE),
             ])
@@ -6061,20 +6475,14 @@ impl ServerHandler for McpServer {
         // full block, which names and counts every domain: that caller is the
         // machine owner and has the files already.
         //
-        // Over HTTP the `initialize` handshake has no caller to resolve, so it
-        // cannot leave a private domain's bullets out of a per-caller block. It
-        // gets the countable half instead - every behavior rule, the number of
-        // domains that are not private, and the pointer at `list_domains`,
-        // which does resolve a caller and does filter. Leaving the private
-        // domains out of the count needs the accounts database, which this
-        // synchronous method cannot read, so [`McpServer::initialize`] puts
-        // that block in. What stands here is the conditional pointer, which
-        // names and counts nothing: it is what an HTTP peer gets if the
-        // private set cannot be read, never a count that includes it.
-        //
-        // The era's own instructions channel does not go through here at all
-        // ([`McpServer::discover`] carries a request context and is scoped);
-        // this is the legacy lifecycle only.
+        // Over HTTP this synchronous method has no caller to resolve, and
+        // naming a domain needs the caller's scope, which lives in the
+        // accounts database. [`McpServer::initialize`] and
+        // [`McpServer::discover`] put the scoped block in
+        // (`McpServer::http_arrival_info`). What stands here is the
+        // conditional pointer, which names and counts nothing: it is what an
+        // HTTP peer gets if its scope cannot be read, never a block wider than
+        // the caller.
         let mut instructions = match self.transport {
             Transport::Stdio => self.engine.routing_text(),
             Transport::Http => crystalline_core::prompt::render_conditional_minimal_instructions(),
@@ -6086,9 +6494,19 @@ impl ServerHandler for McpServer {
         // Capabilities are initialize facts a session cannot renegotiate, so
         // resources and prompts stay advertised whatever `skills.serve` says;
         // the gate empties the two lists instead of retracting the capability
-        // mid-session. Resource subscribe is deliberately not enabled: the
-        // shipped skills are static for a binary's lifetime, so there is
-        // nothing to subscribe to.
+        // mid-session. Resource subscribe is deliberately not enabled: no
+        // single resource is watched for `notifications/resources/updated`. A
+        // moved skill list is announced as a list change instead, on
+        // `resources_list_changed`, to each subscriber whose own list moved.
+        //
+        // The skills extension is a construction-time fact like the others:
+        // `skills_extension_on` reads only the engine's snapshot of
+        // `skills.serve` and the harness gate this server was built with, so
+        // the answer cannot move under a session even though rmcp asks
+        // `get_info` again on every skills request
+        // (`validate_skills_capability`). With `skills.serve` off the
+        // extension is not declared and rmcp answers both skills methods with
+        // method not found.
         //
         // The three list-changed capabilities are what a modern client is
         // allowed to open a `subscriptions/listen` stream for: rmcp intersects
@@ -6096,14 +6514,19 @@ impl ServerHandler for McpServer {
         // `handler/server.rs:157-160`), and
         // [`McpServer::accepted_subscription_filter`] names the same three, so
         // the advertisement and the accepted filter cannot drift.
-        info.capabilities = ServerCapabilities::builder()
+        let builder = ServerCapabilities::builder()
             .enable_tools()
             .enable_tool_list_changed()
             .enable_resources()
             .enable_resources_list_changed()
             .enable_prompts()
-            .enable_prompts_list_changed()
-            .build();
+            .enable_prompts_list_changed();
+        let builder = if skills_extension_on(self.engine.skills_serve(), &self.gate) {
+            builder.enable_skills_with_directory_read()
+        } else {
+            builder
+        };
+        info.capabilities = builder.build();
         info
     }
 
@@ -6209,41 +6632,26 @@ impl ServerHandler for McpServer {
         }
         context.peer.set_peer_info(request);
 
-        // A limited session is onboarded to the domains it may read only:
-        // the stdio block `get_info` renders names every domain.
         let leases = self.leases_of(&context).await;
-        if let Some(limit) = self.read_limit(&context, &leases).await {
-            let scope = self.scope_of(&context);
-            let mut info = crystalline_engine::read_limit::within(
-                Some(limit),
-                self.arrival_info_scoped(&scope),
-            )
-            .await?;
-            info.protocol_version = newest_legacy_handshake_version();
-            return Ok(info);
-        }
-        let mut info = self.arrival_info();
-        // The HTTP routing block, counted over the domains that are not
-        // private (see [`Engine::routing_text_counted`]). Only when the
-        // deployment's onboarding decision left the full block in place; a
-        // private set that cannot be read keeps `get_info`'s pointer, which
-        // names and counts nothing.
-        if self.transport == Transport::Http
-            && instructions_variant(self.engine.skills_serve(), self.gate.clone())
-                == InstructionsVariant::Full
-        {
-            match self.engine.routing_text_counted().await {
-                Ok(mut instructions) => {
-                    if self.engine.response_format() == ResponseFormat::Toon {
-                        instructions.push_str(TOON_INSTRUCTIONS_NOTE);
-                    }
-                    info.instructions = Some(instructions);
-                }
-                Err(e) => tracing::warn!(
-                    "the handshake carries the short routing pointer, the private domains are unreadable: {e}"
-                ),
+        let limit = self.read_limit(&context, &leases).await;
+        let mut info = match (self.transport, limit) {
+            // Over HTTP the block names the domains this caller may read,
+            // and only those, as `server/discover` does.
+            (Transport::Http, limit) => {
+                self.engine.refresh_routing_cache().await;
+                self.http_arrival_info(&context, &leases, limit).await
             }
-        }
+            // A limited stdio session is onboarded to the domains it may read
+            // only: the stdio block `get_info` renders names every domain.
+            (Transport::Stdio, Some(limit)) => {
+                crystalline_engine::read_limit::within(
+                    Some(limit),
+                    self.arrival_info_scoped(&self.scope_of(&context)),
+                )
+                .await?
+            }
+            (Transport::Stdio, None) => self.arrival_info(),
+        };
         // **We supply the downgrade target; rmcp decides the echo.** Whatever
         // this handler returns is post-processed by rmcp's
         // `negotiate_protocol_version` (`service/server.rs:480`) on every
@@ -6303,8 +6711,11 @@ impl ServerHandler for McpServer {
     /// construction already accounts for: `DiscoverResult::from_server_info`
     /// sets `cache_scope: Private`, so a per-caller block is never cached
     /// across callers. The block is rendered through
-    /// `McpServer::arrival_info_scoped`, so a domain this caller may not see
-    /// is absent from its onboarding rather than named to it.
+    /// `McpServer::arrival_info_scoped` (over HTTP through
+    /// `McpServer::http_arrival_info`, exactly as `initialize` is), so a
+    /// domain this caller may not see is absent from its onboarding rather
+    /// than named to it. Over HTTP a scope that cannot be read gets the short
+    /// pointer, as `initialize` does, rather than an error.
     async fn discover(
         &self,
         context: RequestContext<RoleServer>,
@@ -6313,11 +6724,16 @@ impl ServerHandler for McpServer {
         // A limited session is onboarded to the domains it may read only.
         let leases = self.leases_of(&context).await;
         let limit = self.read_limit(&context, &leases).await;
-        let info = crystalline_engine::read_limit::within(
-            limit,
-            self.arrival_info_scoped(&self.scope_of(&context)),
-        )
-        .await?;
+        let info = match self.transport {
+            Transport::Http => self.http_arrival_info(&context, &leases, limit).await,
+            Transport::Stdio => {
+                crystalline_engine::read_limit::within(
+                    limit,
+                    self.arrival_info_scoped(&self.scope_of(&context)),
+                )
+                .await?
+            }
+        };
         Ok(DiscoverResult::from_server_info(
             self.supported_protocol_versions().into_owned(),
             info,
@@ -6335,7 +6751,8 @@ impl ServerHandler for McpServer {
     /// `get_info` advertises (`:157-160`), so `resource_subscriptions`
     /// (`notifications/resources/updated`) is dropped twice over: it is absent
     /// here, and `resources.subscribe` is deliberately not advertised because
-    /// the shipped skills are static for a binary's lifetime.
+    /// no single resource is watched; a moved skill list is announced as a
+    /// list change instead.
     ///
     /// The requested filter is not read. Accepting a category is a statement
     /// about what this server can deliver, not about who is asking, which is
@@ -6358,14 +6775,22 @@ impl ServerHandler for McpServer {
     ///
     /// # What can move, and what cannot
     ///
-    /// One thing this server can be asked to do moves a list: `configure` can
-    /// flip `github.enabled`, and six collaboration tools appear or disappear
-    /// with it (see `hidden_collab_tool`). That is the only mover.
-    /// `resources/list` and `prompts/list` read `skills.serve` and
-    /// the harness gate, both fixed before the first request arrives, so
-    /// those two categories are accepted on a subscription and then never
-    /// carry anything - accepting a category is a statement about what this
-    /// server may deliver, not a promise that it will.
+    /// Two things move a list. `configure` can flip `github.enabled`, and six
+    /// collaboration tools appear or disappear with it (see
+    /// `hidden_collab_tool`): that is announced as
+    /// `notifications/tools/list_changed` to every subscriber. And the skills
+    /// a subscriber is served can change (a skill folder, a removed domain, a
+    /// provisioning decision): that is announced as
+    /// `notifications/resources/list_changed`, per subscriber, only to those
+    /// whose own skill list moved. So the stream is registered with the
+    /// caller's scope (`Engine::register_list_sink`), which seeds the
+    /// fingerprint the engine compares against. Whether a host re-lists its
+    /// skills on that notification is not verified; nothing here depends on
+    /// it. `prompts/list` reads `skills.serve` and the harness gate, both
+    /// fixed before the first request arrives, so that category is accepted
+    /// on a subscription and then never carries anything - accepting a
+    /// category is a statement about what this server may deliver, not a
+    /// promise that it will.
     ///
     /// # The sink lives on the engine, not on this handler
     ///
@@ -6382,8 +6807,9 @@ impl ServerHandler for McpServer {
     ///
     /// `SubscriptionSink` holds a `Peer` and a child cancellation token
     /// (`service/server.rs:139-144`), so an entry outliving its stream would
-    /// pin a dead peer. The guard returned by `register` is held for exactly
-    /// the body of this method and drops the entry however the stream ends.
+    /// pin a dead peer. The guard returned by `register_list_sink` is held for
+    /// exactly the body of this method and drops the entry however the stream
+    /// ends.
     ///
     /// # What the client is guaranteed before this runs
     ///
@@ -6395,10 +6821,17 @@ impl ServerHandler for McpServer {
     /// filter on anything sent later (`:184-257`). Both are pinned by
     /// `tests/mcp/mcp_subscriptions.rs` off the wire, not assumed.
     async fn listen(&self, context: SubscriptionContext) -> Result<(), ErrorData> {
-        let _registered = crate::subscribers::ListSubscribers::register(
-            self.engine.list_subscribers(),
-            Arc::new(RmcpListSink(context.sink().clone())),
-        );
+        // Derived again at every compute: a run that ends, a lease given
+        // back or revoked, takes effect at the next announce.
+        let audience = SkillAudience::Live(Arc::new(SessionAudience {
+            server: self.clone(),
+            context: context.request_context().clone(),
+        }));
+        Engine::watch_skill_changes(&self.engine);
+        let _registered = self
+            .engine
+            .register_list_sink(Arc::new(RmcpListSink(context.sink().clone())), audience)
+            .await;
         tracing::debug!(
             accepted = ?context.accepted(),
             listening = self.engine.list_subscribers().len(),
@@ -6458,7 +6891,7 @@ impl ServerHandler for McpServer {
     ) -> Result<ListToolsResult, ErrorData> {
         let read_only = self.engine.read_only();
         let github_enabled = self.engine.github_enabled();
-        let skills_hidden = hidden_skills_surface(self.engine.skills_serve(), self.gate.clone());
+        let skills_hidden = hidden_skills_surface(self.engine.skills_serve(), &self.gate);
         let mut tools = Self::tool_router().list_all();
         tools.retain(|t| {
             if is_write_tool(&t.name) && read_only {
@@ -6507,8 +6940,7 @@ impl ServerHandler for McpServer {
         if name == "provision" && hidden_provision_tool(read_only) {
             return None;
         }
-        if name == "skills" && hidden_skills_surface(self.engine.skills_serve(), self.gate.clone())
-        {
+        if name == "skills" && hidden_skills_surface(self.engine.skills_serve(), &self.gate) {
             return None;
         }
         let mut tool = Self::tool_router().get(name).cloned()?;
@@ -6527,14 +6959,17 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        if hidden_skills_surface(self.engine.skills_serve(), self.gate.clone()) {
+        if hidden_skills_surface(self.engine.skills_serve(), &self.gate) {
             return Ok(ListResourcesResult::with_all_items(Vec::new()).with_cache_hints(&context));
         }
-        let resources = SKILL_ASSETS
-            .iter()
+        // The built-ins only: domain skills differ between callers and are
+        // reached through `skills/list`, so this list stays the same for
+        // every caller (SEP-2567, as `list_tools` documents it).
+        let resources = built_in_skills()
+            .into_iter()
             .map(|s| {
-                Resource::new(skill_uri(s.name), s.name)
-                    .with_description(s.description())
+                Resource::new(s.uri(), s.name)
+                    .with_description(s.description)
                     .with_mime_type(SKILL_MIME_TYPE)
             })
             .collect();
@@ -6574,14 +7009,104 @@ impl ServerHandler for McpServer {
         Ok(ListResourceTemplatesResult::with_all_items(templates).with_cache_hints(&context))
     }
 
-    /// Read one shipped skill, one attachment or one file of a Reflection, by
+    /// `skills/list`: the built-ins, then the skills of every domain this
+    /// caller may read, in one page (the cursor is ignored). Empty for an
+    /// onboarded harness whose files are on disk: the extension stays
+    /// declared, so its request is still seen, and the harness gets no
+    /// duplicates. Empty too when the extension is off, which only a direct
+    /// call reaches (rmcp answers method not found on the wire). Always
+    /// private: the list differs between callers.
+    ///
+    /// The request is recorded first, whatever the list holds: an empty
+    /// list for a harness with its skill files is still the evidence that
+    /// it can read skills over MCP.
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, ErrorData> {
+        if let Some(recorder) = &self.skills_list {
+            recorder.note();
+        }
+        let skills_serve = self.engine.skills_serve();
+        let skills = if !skills_extension_on(skills_serve, &self.gate)
+            || hidden_skills_surface(skills_serve, &self.gate)
+        {
+            Vec::new()
+        } else {
+            listable(&self.caller_skills(&context).await?)
+        };
+        Ok(ListSkillsResult::with_all_items(skills)
+            .with_cache_hints_as(&context, CacheScope::Private))
+    }
+
+    /// `skills/get`: one skill by the uri of its `SKILL.md`, exactly as
+    /// `skills/list` names it. A legacy `skill://<name>/SKILL.md`, a uri that
+    /// names any other file, a non-canonical spelling and a skill this caller
+    /// is not served all get the same invalid-params error, built from the
+    /// uri alone, and so does a skill the protocol's validator refuses, which
+    /// `skills/list` leaves out too. A domain skill goes through the agent
+    /// gate and the read limit like any engram read. Private, built-ins
+    /// included.
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, ErrorData> {
+        let uri = request.uri;
+        let Some((prefix, name, file)) = parse_skill_uri(&uri) else {
+            return Err(unknown_skill(&uri));
+        };
+        if file != "SKILL.md" {
+            return Err(unknown_skill(&uri));
+        }
+        let (_, skill) = self
+            .served_skill_for(&context, &uri, &prefix, &name, |skill| skill.uri() == uri)
+            .await?;
+        Ok(GetSkillResult::new(skill).with_cache_hints_as(&context, CacheScope::Private))
+    }
+
+    /// `resources/directory/read`: the direct children of a skill folder,
+    /// one page. The same agent gate, extension-off refusal and read limit as
+    /// `skills/get`; every refusal, a skill `servable` leaves out included,
+    /// is the one unknown-skill error, and a uri that is no folder of the
+    /// skill is "not a skill directory", built from the uri alone. A built-in
+    /// folder is cached public, a domain skill's private.
+    async fn read_resource_directory(
+        &self,
+        request: ReadResourceDirectoryRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceDirectoryResult, ErrorData> {
+        let uri = request.uri;
+        let Some((prefix, name, dir)) = parse_skill_dir_uri(&uri) else {
+            return Err(not_a_skill_directory(&uri));
+        };
+        let (skill, _) = self
+            .served_skill_for(&context, &uri, &prefix, &name, |_| true)
+            .await?;
+        // Only the canonical spelling, with or without a trailing slash.
+        if skill.directory_uri(&dir) != uri.strip_suffix('/').unwrap_or(&uri) {
+            return Err(not_a_skill_directory(&uri));
+        }
+        let Some(children) = directory_listing(&skill, &dir) else {
+            return Err(not_a_skill_directory(&uri));
+        };
+        Ok(ReadResourceDirectoryResult::with_all_items(children)
+            .with_cache_hints_as(&context, skill_cache_scope(&skill)))
+    }
+
+    /// Read one skill file, one attachment or one file of a Reflection, by
     /// its resource uri.
     ///
-    /// A skill answers even while `skills.serve` is off, like every hidden
-    /// tool: the gate hides the surface from a listing rather than disabling
-    /// it, and a skill is static public copy this binary already carries, so a
-    /// client holding a uri from an earlier listing gets the bytes rather than
-    /// a puzzle.
+    /// A built-in skill answers even while `skills.serve` is off, like every
+    /// hidden tool: the gate hides the surface from a listing rather than
+    /// disabling it, and a built-in is static public copy this binary already
+    /// carries, so a client holding a uri from an earlier listing gets the
+    /// bytes rather than a puzzle. The pre-0.38 `skill://<name>/SKILL.md`
+    /// still answers for all seven until 0.39.0. A domain skill's file is
+    /// domain content: it goes through the agent gate and the read limit like
+    /// an attachment, answers only for a caller who may read the domain and
+    /// whose decision serves it, and not at all while `skills.serve` is off.
     ///
     /// A file uri is anything [`CrystallineUrl::asset_ref`] recognizes once
     /// its path has been percent-decoded (see `decoded_uri_path`): one branch
@@ -6598,10 +7123,16 @@ impl ServerHandler for McpServer {
         request: ReadResourceRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        // An agent reads a skill at any time and anything else only during
-        // a run of its loop.
+        // A `skill://` file goes through the one skill read every skill
+        // method shares, which applies the agent gate and the read limit
+        // itself. The legacy alias is answered below.
+        if let Some(parts) = parse_skill_uri(&request.uri) {
+            return self.read_skill_file(&request.uri, parts, &context).await;
+        }
+        // An agent reads a built-in skill at any time and anything else
+        // only during a run of its loop.
         let leases = self.leases_of(&context).await;
-        if skill_for_uri(&request.uri).is_none() {
+        if !is_built_in_skill_uri(&request.uri) {
             self.agent_read_refusal(&context, &leases)?;
         }
         // An engram's attachment is engram content: an unattended session
@@ -6623,7 +7154,7 @@ impl ServerHandler for McpServer {
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListPromptsResult, ErrorData> {
-        let prompts = if hidden_skills_surface(self.engine.skills_serve(), self.gate.clone()) {
+        let prompts = if hidden_skills_surface(self.engine.skills_serve(), &self.gate) {
             Vec::new()
         } else {
             Self::prompt_router().list_all()
@@ -7009,7 +7540,17 @@ fn admin_policy_refusal<'a>(
                 spec.key == key.as_str() && spec.changed_by == crystalline_core::PolicyRole::Admin
             })
         })
-        .map(|key| format!("only an instance admin may change `{key}`"))
+        .map(|key| crystalline_engine::engine::admin_policy_sentence(key))
+}
+
+/// What [`McpServer::refuse_unwritable_at`] answered.
+enum WriteGate {
+    /// Refused, with the sentence to hand back.
+    Refused(String),
+    /// The caller writes the domain.
+    Writer,
+    /// The caller passes only as the domain's manager writing its MANIFEST.
+    Manager,
 }
 
 /// What an authenticated non-admin agent is told when it tries to change what
@@ -7445,7 +7986,7 @@ fn refuse(message: impl Into<String>) -> Result<CallToolResult, ErrorData> {
 /// same scope.
 fn mcp_unlock_refusal(domain: &str) -> String {
     format!(
-        "'{domain}' is read-only. Only a person switches it off, in the domain policies; ask the owner."
+        "'{domain}' is read-only. Only a person switches it off, in the domain policies; ask its owner or a manager."
     )
 }
 
@@ -7544,9 +8085,10 @@ fn overlay_refusal(e: EngineError) -> Result<String, ErrorData> {
 }
 
 /// The engram paths a write receipt names, by domain: its own `path`, the
-/// `from` and `to` of a move, the `source` and `new` of a split, and every
-/// linker a move rewrote. Each object's own `domain` wins over the
-/// receipt's.
+/// `from` and `to` of a move, the `source` and `new` of a split, every
+/// linker a move rewrote, and the files a skill rename or delete and a move
+/// into another domain wrote or removed. Each object's own `domain` wins
+/// over the receipt's.
 fn written_paths(receipt: &Value) -> std::collections::BTreeMap<String, Vec<String>> {
     let mut out: std::collections::BTreeMap<String, Vec<String>> = Default::default();
     let top = receipt["domain"].as_str();
@@ -7564,8 +8106,39 @@ fn written_paths(receipt: &Value) -> std::collections::BTreeMap<String, Vec<Stri
     for key in ["from", "to", "source", "new"] {
         note(&receipt[key]);
     }
-    for linker in receipt["rewritten"].as_array().into_iter().flatten() {
-        note(linker);
+    for key in ["rewritten", "skill_files_deleted"] {
+        for entry in receipt[key].as_array().into_iter().flatten() {
+            note(entry);
+        }
+    }
+    // A move into another domain writes each file it carries there and
+    // removes it here, each side with its own domain.
+    for carried in receipt["files_carried"].as_array().into_iter().flatten() {
+        if carried["written"] == true {
+            note(&carried["to"]);
+        }
+        if carried["removed"] == true {
+            note(&carried["from"]);
+        }
+    }
+    // A skill rename moves its files inside the receipt's own domain, each
+    // entry a pair of plain paths.
+    if let Some(domain) = top {
+        for moved in receipt["skill_files_moved"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            for path in [&moved["from"], &moved["to"]]
+                .into_iter()
+                .filter_map(Value::as_str)
+            {
+                let paths = out.entry(domain.to_string()).or_default();
+                if !paths.iter().any(|p| p == path) {
+                    paths.push(path.to_string());
+                }
+            }
+        }
     }
     out
 }
@@ -7794,6 +8367,77 @@ mod tests {
         );
     }
 
+    /// A skill rename moves its files and a skill delete removes them, so a
+    /// headless run's pull request carries every one of those paths too.
+    #[test]
+    fn written_paths_notes_moved_and_cascaded_skill_files() {
+        let receipt = json!({
+            "domain": "d",
+            "path": "agent-skills/n.md",
+            "skill_files_deleted": [{ "path": "assets/skills/n/a.sh" }],
+            "skill_files_moved": [{ "from": "assets/skills/o/b.sh", "to": "assets/skills/n/b.sh" }],
+        });
+        let noted = written_paths(&receipt);
+        assert_eq!(
+            noted,
+            std::collections::BTreeMap::from([(
+                "d".to_string(),
+                vec![
+                    "agent-skills/n.md".to_string(),
+                    "assets/skills/n/a.sh".to_string(),
+                    "assets/skills/o/b.sh".to_string(),
+                    "assets/skills/n/b.sh".to_string(),
+                ]
+            )])
+        );
+    }
+
+    /// A move into another domain carries files: each written one is noted
+    /// in the destination, each removed one in the source, so a headless
+    /// run's pull request carries both.
+    #[test]
+    fn written_paths_notes_the_files_a_move_carried() {
+        let receipt = json!({
+            "from": { "domain": "a", "path": "agent-skills/n.md" },
+            "to": { "domain": "b", "path": "agent-skills/n.md" },
+            "files_carried": [
+                {
+                    "from": { "domain": "a", "path": "assets/skills/n/run.sh" },
+                    "to": { "domain": "b", "path": "assets/skills/n/run.sh" },
+                    "written": true,
+                    "removed": true,
+                },
+                {
+                    "from": { "domain": "a", "path": "assets/shared.png" },
+                    "to": { "domain": "b", "path": "assets/shared.png" },
+                    "written": true,
+                    "removed": false,
+                },
+            ],
+        });
+        let noted = written_paths(&receipt);
+        assert_eq!(
+            noted,
+            std::collections::BTreeMap::from([
+                (
+                    "a".to_string(),
+                    vec![
+                        "agent-skills/n.md".to_string(),
+                        "assets/skills/n/run.sh".to_string(),
+                    ]
+                ),
+                (
+                    "b".to_string(),
+                    vec![
+                        "agent-skills/n.md".to_string(),
+                        "assets/skills/n/run.sh".to_string(),
+                        "assets/shared.png".to_string(),
+                    ]
+                ),
+            ])
+        );
+    }
+
     /// The configure tool description is what a client searches to find the
     /// domain policy keys, so every `policy_registry` key must appear in it.
     #[test]
@@ -7907,8 +8551,8 @@ mod tests {
                 kind: crystalline_core::PolicyKind::Choice,
                 values: &["proposal", "direct"],
                 default: "proposal",
-                meaning: "A stand-in owner key.",
-                changed_by: crystalline_core::PolicyRole::Owner,
+                meaning: "A stand-in manager key.",
+                changed_by: crystalline_core::PolicyRole::Manager,
             },
         ];
         let keys = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
@@ -8620,15 +9264,19 @@ mod tests {
     /// second argument is never the connecting client: it is what the spawned
     /// process resolved from its `--harness` argument and this machine's
     /// receipt before the session started.
-    /// The three gates a spawned process can resolve to: the default (serve
-    /// everything), a hook installed but unverified, and a verified harness.
-    const GATES: [HarnessGate; 3] = [
+    /// The four gates a spawned process can resolve to: the default (serve
+    /// everything), a hook installed but unverified, a verified harness that
+    /// gets its skills as files, and a verified harness that gets them over
+    /// MCP.
+    const GATES: [HarnessGate; 4] = [
         HarnessGate {
             hook_installed: false,
             onboarding_verified: false,
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: None,
+            skills_mcp_off: false,
         },
         HarnessGate {
             hook_installed: true,
@@ -8636,6 +9284,8 @@ mod tests {
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: Some(crystalline_core::SkillDelivery::Files),
+            skills_mcp_off: false,
         },
         HarnessGate {
             hook_installed: true,
@@ -8643,44 +9293,92 @@ mod tests {
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: Some(crystalline_core::SkillDelivery::Files),
+            skills_mcp_off: false,
+        },
+        HarnessGate {
+            hook_installed: true,
+            onboarding_verified: true,
+            unattended: false,
+            run_domain: None,
+            run_loop: None,
+            skill_delivery: Some(crystalline_core::SkillDelivery::Mcp),
+            skills_mcp_off: false,
         },
     ];
 
     #[test]
     fn hidden_skills_surface_matches_the_locked_matrix() {
-        let [serve, conditional, verified] = GATES;
+        let [serve, conditional, verified, verified_mcp] = GATES;
         for gate in GATES {
             assert!(
-                !hidden_skills_surface(SkillsServe::Always, gate.clone()),
+                !hidden_skills_surface(SkillsServe::Always, &gate),
                 "true always serves, whoever spawned us"
             );
             assert!(
-                hidden_skills_surface(SkillsServe::Never, gate.clone()),
+                hidden_skills_surface(SkillsServe::Never, &gate),
                 "false never serves, whoever spawned us"
             );
         }
         assert!(
-            hidden_skills_surface(SkillsServe::Auto, verified),
-            "auto plus a verified harness is the whole point of the feature"
+            hidden_skills_surface(SkillsServe::Auto, &verified),
+            "auto plus a verified harness on files is the whole point of the feature"
         );
         assert!(
-            !hidden_skills_surface(SkillsServe::Auto, conditional),
+            !hidden_skills_surface(SkillsServe::Auto, &conditional),
             "a hook that is installed but unverified keeps the skills served"
         );
         assert!(
-            !hidden_skills_surface(SkillsServe::Auto, serve),
+            !hidden_skills_surface(SkillsServe::Auto, &serve),
             "auto serves everyone else, which is every case we cannot resolve"
         );
+        assert!(
+            !hidden_skills_surface(SkillsServe::Auto, &verified_mcp),
+            "a verified harness that gets its skills over MCP has no files to read"
+        );
+        assert!(
+            hidden_skills_surface(
+                SkillsServe::Auto,
+                &HarnessGate {
+                    skill_delivery: None,
+                    ..verified.clone()
+                }
+            ),
+            "an absent delivery hides as files do"
+        );
+    }
+
+    /// The extension is offered always, except with `skills.serve` off or
+    /// the harness's override off. The delivery only hides.
+    #[test]
+    fn the_extension_is_off_only_for_serve_off_or_override_off() {
+        let [serve, _, verified, verified_mcp] = GATES;
+        let override_off = HarnessGate {
+            skills_mcp_off: true,
+            ..verified.clone()
+        };
+        assert!(skills_extension_on(SkillsServe::Auto, &verified));
+        assert!(skills_extension_on(SkillsServe::Auto, &verified_mcp));
+        assert!(skills_extension_on(SkillsServe::Auto, &serve));
+        assert!(!skills_extension_on(SkillsServe::Auto, &override_off));
+        assert!(!skills_extension_on(SkillsServe::Never, &verified_mcp));
+        assert!(!skills_extension_on(SkillsServe::Always, &override_off));
+        assert!(skills_extension_on(SkillsServe::Always, &verified));
     }
 
     /// Only `auto` plus an installed hook shrinks the instructions, to the
     /// minimal pointer for a verified harness and the conditional one for an
-    /// unverified hook: `false` gates skill serving, never onboarding.
+    /// unverified hook: `false` gates skill serving, never onboarding. The
+    /// delivery does not move the instructions.
     #[test]
     fn short_instructions_are_auto_and_an_installed_hook_only() {
         use InstructionsVariant::{Conditional, Full, Minimal};
-        let [serve, conditional, verified] = GATES;
+        let [serve, conditional, verified, verified_mcp] = GATES;
         assert_eq!(instructions_variant(SkillsServe::Auto, verified), Minimal);
+        assert_eq!(
+            instructions_variant(SkillsServe::Auto, verified_mcp),
+            Minimal
+        );
         assert_eq!(
             instructions_variant(SkillsServe::Auto, conditional),
             Conditional
@@ -8699,39 +9397,53 @@ mod tests {
         }
     }
 
-    /// The two gates take the same two inputs, so the surface and the
+    /// The two gates take the same inputs, so the surface and the
     /// instructions can never disagree about whether this deployment is
     /// already onboarded. They diverged once, when one keyed on the client's
     /// name and the other did not, and that divergence is what SEP-2567
     /// forbade.
     ///
-    /// Since the gate became two facts the rule is no longer "hidden exactly
-    /// when the instructions are short": a hook that is installed but
-    /// unverified gets the short conditional instructions and keeps the
-    /// surface. Under `auto` the surface is hidden exactly when the variant
-    /// is `Minimal`, so `Conditional` never hides it.
+    /// Since the gate became more than one fact the rule is no longer
+    /// "hidden exactly when the instructions are short": a hook that is
+    /// installed but unverified gets the short conditional instructions and
+    /// keeps the surface, and a verified harness on MCP gets the minimal
+    /// pointer and keeps it too. Under `auto` the surface is hidden exactly
+    /// when the variant is `Minimal` and the skills do not come over MCP.
     #[test]
     fn the_surface_and_the_instructions_read_the_same_answer() {
         for gate in GATES {
             assert_eq!(
-                hidden_skills_surface(SkillsServe::Auto, gate.clone()),
+                hidden_skills_surface(SkillsServe::Auto, &gate),
                 instructions_variant(SkillsServe::Auto, gate.clone())
-                    == InstructionsVariant::Minimal,
+                    == InstructionsVariant::Minimal
+                    && gate.skill_delivery != Some(crystalline_core::SkillDelivery::Mcp),
                 "auto decides both together for {gate:?}"
             );
         }
     }
 
     #[test]
-    fn skill_uris_round_trip_to_their_assets() {
+    fn legacy_skill_uris_name_the_built_ins() {
+        use crystalline_core::served_skill::legacy_built_in_skill_uri;
         for asset in SKILL_ASSETS {
-            let uri = skill_uri(asset.name);
-            assert_eq!(uri, format!("skill://{}/SKILL.md", asset.name));
-            assert_eq!(skill_for_uri(&uri).map(|a| a.name), Some(asset.name));
+            assert_eq!(
+                legacy_skill_for_uri(&legacy_built_in_skill_uri(asset.name))
+                    .unwrap()
+                    .name,
+                asset.name
+            );
+            assert!(is_built_in_skill_uri(&legacy_built_in_skill_uri(
+                asset.name
+            )));
         }
-        assert!(skill_for_uri("skill://crystalline-routing").is_none());
-        assert!(skill_for_uri("skill://nonesuch/SKILL.md").is_none());
-        assert!(skill_for_uri("https://example.com/SKILL.md").is_none());
+        assert!(legacy_skill_for_uri("skill://builtin/crystalline-routing/SKILL.md").is_none());
+        assert!(is_built_in_skill_uri(
+            "skill://builtin/crystalline-routing/SKILL.md"
+        ));
+        assert!(!is_built_in_skill_uri("skill://domain/builtin/x/SKILL.md"));
+        assert!(legacy_skill_for_uri("skill://nonesuch/SKILL.md").is_none());
+        assert!(legacy_skill_for_uri("skill://crystalline-routing").is_none());
+        assert!(!is_built_in_skill_uri("https://example.com/SKILL.md"));
     }
 
     /// `origin_status`'s trim, over both proposal arrays at once.
@@ -9117,6 +9829,138 @@ mod tests {
         }
         for action in [&status, &apply, &allow, &deny, &take, &skip] {
             assert!(!refused_provision_action(action, true), "{action:?}");
+        }
+    }
+
+    /// The four decision actions, each on the domain `eng`.
+    fn provision_decisions() -> [ProvisionAction; 4] {
+        let domain = || "eng".to_string();
+        let artifacts = || vec!["skills/tide-tables".to_string()];
+        [
+            ProvisionAction::Allow { domain: domain() },
+            ProvisionAction::Deny { domain: domain() },
+            ProvisionAction::Take {
+                domain: domain(),
+                artifacts: artifacts(),
+            },
+            ProvisionAction::Skip {
+                domain: domain(),
+                artifacts: artifacts(),
+            },
+        ]
+    }
+
+    fn provision_member() -> Scope {
+        Scope::User {
+            account: "ada".to_string(),
+            admin: false,
+        }
+    }
+
+    fn provision_agent() -> Scope {
+        Scope::Agent {
+            name: "helper".to_string(),
+            loops: crate::rest::AgentLoops::Both,
+            token_id: 1,
+            token_expires_at: "2099-01-01T00:00:00Z".to_string(),
+        }
+    }
+
+    /// A member's decision needs no role; an agent's is refused with the
+    /// reason it never decides; `apply`, and every decision by anybody
+    /// else, asks the instance-change gate; `status` asks nothing.
+    #[test]
+    fn the_provision_role_gate_lets_a_member_decide_for_itself() {
+        let decisions = provision_decisions();
+        let member = provision_member();
+        let agent = provision_agent();
+        let gated = || Some("gated");
+        for action in &decisions {
+            assert_eq!(provision_role_refusal(action, &member, gated), None);
+            assert_eq!(
+                provision_role_refusal(action, &agent, || panic!("an agent asks no role")),
+                Some(AGENT_DECIDES_NOTHING),
+                "{action:?}"
+            );
+        }
+        for scope in [&member, &agent] {
+            assert_eq!(
+                provision_role_refusal(&ProvisionAction::Apply, scope, gated),
+                Some("gated")
+            );
+        }
+        let others = [
+            Scope::User {
+                account: "boss".to_string(),
+                admin: true,
+            },
+            Scope::Anonymous,
+            Scope::Unrestricted,
+        ];
+        for scope in &others {
+            for action in decisions.iter().chain([&ProvisionAction::Apply]) {
+                assert_eq!(
+                    provision_role_refusal(action, scope, gated),
+                    Some("gated"),
+                    "{scope:?} {action:?}"
+                );
+            }
+        }
+        for scope in others.iter().chain([&member, &agent]) {
+            assert_eq!(
+                provision_role_refusal(&ProvisionAction::Status, scope, || {
+                    panic!("status asks no gate")
+                }),
+                None
+            );
+        }
+    }
+
+    /// A run never changes a decision, whoever it runs as: a member's own
+    /// decision is refused with the run refusal, and so is an admin's even
+    /// where the role would let it through. An agent is told it never
+    /// decides; `status` still reads.
+    #[tokio::test]
+    async fn a_run_never_changes_a_provisioning_decision() {
+        let limit = crystalline_engine::read_limit::Limit {
+            unattended: true,
+            ..Default::default()
+        };
+        crystalline_engine::read_limit::within(Some(limit), async {
+            let member = provision_member();
+            let admin = Scope::User {
+                account: "boss".to_string(),
+                admin: true,
+            };
+            let passes = || None;
+            for action in provision_decisions()
+                .iter()
+                .chain([&ProvisionAction::Apply])
+            {
+                for scope in [&member, &admin, &Scope::Unrestricted] {
+                    assert_eq!(
+                        provision_role_refusal(action, scope, passes),
+                        Some(RUN_INSTANCE_REFUSAL),
+                        "{scope:?} {action:?}"
+                    );
+                }
+            }
+            for action in &provision_decisions() {
+                assert_eq!(
+                    provision_role_refusal(action, &provision_agent(), passes),
+                    Some(AGENT_DECIDES_NOTHING)
+                );
+            }
+            assert_eq!(
+                provision_role_refusal(&ProvisionAction::Status, &member, passes),
+                None
+            );
+        })
+        .await;
+        // The one text reaches a member's own decision and `apply` too, so it
+        // names both and does not call a member's decision the instance's.
+        for word in ["record or apply a provisioning decision", "owner's"] {
+            assert!(RUN_INSTANCE_REFUSAL.contains(word), "{word}");
         }
     }
 

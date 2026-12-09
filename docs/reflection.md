@@ -12,7 +12,7 @@ A reflection is not an engram. It needs no frontmatter, `search_engrams` never r
 
 ## Switch it on
 
-Set the MANIFEST key `reflection: on`. Do it in the domain policies card in Fluid, with `PATCH /api/v1/domains/{domain}/manifest`, or ask your agent (the `configure` tool with `domain`). Switching it on writes a first `reflections/PACT.md` with the four headings to fill in. Switching it off again is always allowed, and the files stay where they are. In Fluid the domain then opens on its Reflection. The Engrams half of the switch at the top shows the engrams.
+Set the MANIFEST key `reflection: on`. Do it in the domain policies card in Fluid, with `PATCH /api/v1/domains/{domain}/manifest`, or ask your agent (the `configure` tool with `domain`). A domain manager, its owner or an instance admin may switch it. When it is off, a Reflection tool answers "Reflection is off for '<domain>'; its owner or a manager switches it on in the domain policies". Switching it on writes a first `reflections/PACT.md` with the four headings to fill in. Switching it off again is always allowed, and the files stay where they are. In Fluid the domain then opens on its Reflection. The Engrams half of the switch at the top shows the engrams.
 
 On a domain connected to GitHub, switching it off has one more effect. The folder `reflections/` is then ordinary engram content, so "share changes" offers its pages, their threads and `PACT.md`. Threads can hold comments from people who may not see engrams. So do not share changes while the switch is off. Once these files are in the team's copy, switching on again is refused until the team's copy no longer holds them. The answer to the switch-off says this too.
 
@@ -148,7 +148,9 @@ One confirmation counts once per person, page and source domain. That person's l
 
 ## Threads
 
-A thread is a discussion about one passage. It is anchored on a section and, if you like, on an exact quoted passage in it. A thread can be opened, answered, resolved and reopened. A resolve may carry a short outcome, but it does not need one. The threads of a page are stored in `<name>.threads.md` beside the page. The history of a thread is only ever added to: a resolved thread does not change, and a reopen is a new entry.
+A thread is a discussion about a page. It is on the whole page, on a section, or on an exact quoted passage in a section. A thread can be opened, answered, resolved and reopened. A resolve may carry a short outcome, but it does not need one. The threads of a page are stored in `<name>.threads.md` beside the page. The history of a thread is only ever added to: a resolved thread does not change, and a reopen is a new entry.
+
+In Fluid you comment on the whole page with "Comment on the page" in the threads column. You do not need to select anything. To comment on a passage, select it on the page and press "Comment". A thread on the whole page shows "On the page" and comes first in the list. It never goes stale, because it is not tied to any text. Over MCP (`discuss`) and the API, a thread is on the whole page when you leave `section` out. It is stored with the section `_page`. Such a thread takes no quote and cannot answer a feedback item, because a feedback item belongs to a section. In the `reflect` queue it has the section `_page` and no heading. A thread on the whole page comes before the other threads of its page.
 
 Answer a person's thread and leave it open. The person who opened it resolves it. An agent that tries to resolve a person's thread right after its own answer is refused. Putting the answer into the resolve outcome is refused too. It may resolve it once the person wrote back, for example "thanks, you can close it". An agent may resolve a thread an agent opened. In Fluid a person's thread with an agent's answer as its last entry shows "Answered, waiting for you" to the person who opened it. A thread an agent opened never shows it.
 

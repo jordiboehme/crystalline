@@ -626,6 +626,9 @@ fn prompt_system_scaffolded_30_domains_stays_under_500ms() {
 /// routing block down with it.
 #[test]
 fn the_harness_flag_never_changes_the_routing_block() {
+    // Isolated: a run with `--harness` is a session start, which may move
+    // the skill files under this home.
+    let home = tempfile::tempdir().unwrap();
     let run = |extra: &[&str]| {
         let mut args = vec![
             "prompt",
@@ -636,8 +639,9 @@ fn the_harness_flag_never_changes_the_routing_block() {
             "config.yaml",
         ];
         args.extend_from_slice(extra);
-        crate::common::crystalline()
-            .current_dir(fixtures_dir().join("prompt-fixture"))
+        let mut cmd = crate::common::crystalline();
+        isolate(&mut cmd, home.path());
+        cmd.current_dir(fixtures_dir().join("prompt-fixture"))
             .args(&args)
             .assert()
             .success()
@@ -1310,4 +1314,327 @@ fn json_without_a_block_has_no_update_field() {
     // Turned on within the hour: the held stamp still decides.
     let out = prompt_for_update(home.path(), &["--json"], "", true);
     assert!(!out.contains("99.0.0"), "{out}");
+}
+
+// --- the session step: skill delivery ---------------------------------------
+
+/// A home with Claude Code installed as a user install with all three parts:
+/// the six built-in skills under `<home>/.claude/skills` and a receipt row
+/// at this binary's version that records them.
+fn claude_code_home() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    let bin = assert_cmd::cargo::cargo_bin("crystalline");
+    let mut cmd = crystalline();
+    isolate(&mut cmd, home.path());
+    cmd.env("PATH", bin.parent().unwrap())
+        .args(["install", "claude-code", "--skip-mcp"])
+        .assert()
+        .success();
+    // The install skipped the MCP part only because no `claude` runs here;
+    // the receipt says it is registered, as after a real install.
+    let path = receipt_path(home.path());
+    let mut book: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for row in book["installs"].as_array_mut().unwrap() {
+        row["parts"]["mcp"] = serde_json::Value::Bool(true);
+    }
+    std::fs::write(&path, serde_json::to_vec_pretty(&book).unwrap()).unwrap();
+    assert_eq!(
+        skill_files(home.path()),
+        6,
+        "the install wrote the six skills"
+    );
+    home
+}
+
+fn receipt_path(home: &std::path::Path) -> std::path::PathBuf {
+    isolated_state_dir(home).join("installs.json")
+}
+
+/// The user-scope Claude Code row of the receipt under `home`.
+fn claude_row(home: &std::path::Path) -> serde_json::Value {
+    let book: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(receipt_path(home)).unwrap()).unwrap();
+    book["installs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["harness"] == "claude-code" && r["scope"] == "user")
+        .cloned()
+        .unwrap()
+}
+
+/// How many `SKILL.md` files `<home>/.claude/skills` holds.
+fn skill_files(home: &std::path::Path) -> usize {
+    std::fs::read_dir(home.join(".claude/skills"))
+        .map(|d| {
+            d.flatten()
+                .filter(|e| e.path().join("SKILL.md").exists())
+                .count()
+        })
+        .unwrap_or(0)
+}
+
+/// What the harness's bridge does when it answers a `skills/list`.
+///
+/// The list is stamped five minutes ago, as the previous session's bridge
+/// would have recorded it: a list from the last two minutes may have come
+/// after this session's bridge read the receipt, and its move to MCP leaves
+/// the files for one more start.
+fn record_skills_list(home: &std::path::Path) {
+    let five_minutes_ago = crystalline_core::time::now()
+        .saturating_sub(crystalline_core::time::saturating_seconds(300));
+    assert!(
+        crystalline_core::provision::record_skills_list_seen(
+            &receipt_path(home),
+            crystalline_core::HarnessKind::ClaudeCode,
+            five_minutes_ago,
+        )
+        .unwrap()
+    );
+}
+
+/// One Claude Code session start under `home`, in the prompt fixture, with
+/// `config` (the fixture's own when `None`) and `ANTHROPIC_BASE_URL` set
+/// when `base_url` is given. Returns stdout and stderr.
+fn counted_start(
+    home: &std::path::Path,
+    config: Option<&std::path::Path>,
+    source: &str,
+    base_url: Option<&str>,
+) -> (String, String) {
+    let mut cmd = crystalline();
+    isolate(&mut cmd, home);
+    if let Some(url) = base_url {
+        cmd.env("ANTHROPIC_BASE_URL", url);
+    }
+    let config = config.map_or_else(
+        || fixtures_dir().join("prompt-fixture/config.yaml"),
+        std::path::Path::to_path_buf,
+    );
+    let out = cmd
+        .current_dir(fixtures_dir().join("prompt-fixture"))
+        .arg("prompt")
+        .arg("system")
+        .args(["--workspace", "workspace", "--harness", "claude-code"])
+        .arg("--config")
+        .arg(&config)
+        .write_stdin(format!(r#"{{"source":"{source}","session_id":"s1"}}"#))
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// The routing block of a session start with no receipt at all.
+fn plain_routing_block() -> String {
+    let home = tempfile::tempdir().unwrap();
+    counted_start(home.path(), None, "startup", None).0
+}
+
+fn over_mcp_notices(stderr: &str) -> usize {
+    stderr
+        .lines()
+        .filter(|l| l.contains("gets its skills over MCP"))
+        .count()
+}
+
+#[test]
+fn the_full_sequence_moves_claude_code_to_mcp_in_session_two() {
+    let home = claude_code_home();
+    let plain = plain_routing_block();
+
+    let (out, err) = counted_start(home.path(), None, "startup", None);
+    assert_eq!(out, plain, "the routing block does not change");
+    assert_eq!(over_mcp_notices(&err), 0, "{err}");
+    let row = claude_row(home.path());
+    assert_eq!(row["skills_delivery"], "files", "{row}");
+    assert_eq!(row["sessions_since_seen"], 1, "{row}");
+    assert_eq!(skill_files(home.path()), 6);
+
+    record_skills_list(home.path());
+    let (out, err) = counted_start(home.path(), None, "startup", None);
+    assert_eq!(out, plain, "the routing block does not change");
+    assert_eq!(over_mcp_notices(&err), 1, "{err}");
+    let row = claude_row(home.path());
+    assert_eq!(row["skills_delivery"], "mcp", "{row}");
+    assert_eq!(
+        row["skills_delivery_why"],
+        "the harness asked for the skill list over MCP"
+    );
+    assert_eq!(skill_files(home.path()), 0, "the files are gone");
+
+    // A third start with the same evidence says nothing.
+    let (_, err) = counted_start(home.path(), None, "startup", None);
+    assert_eq!(over_mcp_notices(&err), 0, "{err}");
+    assert!(!err.contains("[crystalline]"), "{err}");
+}
+
+#[test]
+fn a_custom_endpoint_keeps_the_files() {
+    let home = claude_code_home();
+    counted_start(home.path(), None, "startup", None);
+    record_skills_list(home.path());
+    let (_, err) = counted_start(
+        home.path(),
+        None,
+        "startup",
+        Some("https://example.invalid"),
+    );
+    assert_eq!(over_mcp_notices(&err), 0, "{err}");
+    let row = claude_row(home.path());
+    assert_eq!(row["skills_delivery"], "files", "{row}");
+    assert_eq!(
+        row["skills_delivery_why"],
+        "ANTHROPIC_BASE_URL is set, so this session reads no MCP skills"
+    );
+    assert_eq!(skill_files(home.path()), 6);
+}
+
+#[test]
+fn a_clear_counts_nothing() {
+    let home = claude_code_home();
+    counted_start(home.path(), None, "startup", None);
+    let before = claude_row(home.path());
+    for source in ["clear", "compact"] {
+        counted_start(home.path(), None, source, None);
+        assert_eq!(claude_row(home.path()), before, "{source}");
+    }
+    assert_eq!(skill_files(home.path()), 6);
+    counted_start(home.path(), None, "startup", None);
+    assert_eq!(claude_row(home.path())["sessions_since_seen"], 2);
+}
+
+#[test]
+fn override_off_keeps_files_and_on_moves_without_evidence() {
+    let home = claude_code_home();
+    let config = home.path().join("override.yaml");
+
+    std::fs::write(&config, "skills:\n  mcp:\n    claude-code: off\n").unwrap();
+    record_skills_list(home.path());
+    counted_start(home.path(), Some(&config), "startup", None);
+    let row = claude_row(home.path());
+    assert_eq!(row["skills_delivery"], "files", "{row}");
+    assert_eq!(
+        row["skills_delivery_why"],
+        "skills.mcp is set to off for this harness"
+    );
+    assert_eq!(skill_files(home.path()), 6);
+
+    let home = claude_code_home();
+    std::fs::write(&config, "skills:\n  mcp:\n    claude-code: on\n").unwrap();
+    let (_, err) = counted_start(home.path(), Some(&config), "startup", None);
+    assert_eq!(over_mcp_notices(&err), 1, "{err}");
+    let row = claude_row(home.path());
+    assert_eq!(row["skills_delivery"], "mcp", "{row}");
+    assert_eq!(
+        row["skills_delivery_why"],
+        "skills.mcp is set to on for this harness"
+    );
+    assert_eq!(skill_files(home.path()), 0);
+}
+
+#[test]
+fn serving_off_keeps_the_files_whatever_the_bridge_recorded() {
+    let home = claude_code_home();
+    let config = home.path().join("serve-off.yaml");
+    std::fs::write(&config, "skills:\n  serve: false\n").unwrap();
+    record_skills_list(home.path());
+    counted_start(home.path(), Some(&config), "startup", None);
+    let row = claude_row(home.path());
+    assert_eq!(row["skills_delivery"], "files", "{row}");
+    assert_eq!(row["skills_delivery_why"], "skills.serve is off");
+    assert_eq!(skill_files(home.path()), 6);
+}
+
+/// The session step stays inside the session-start budget too.
+#[test]
+fn a_counted_session_start_stays_under_500ms() {
+    let home = claude_code_home();
+    record_skills_list(home.path());
+    let start = Instant::now();
+    counted_start(home.path(), None, "startup", None);
+    let elapsed = start.elapsed();
+    assert_eq!(claude_row(home.path())["skills_delivery"], "mcp");
+    assert!(
+        elapsed.as_millis() < 500,
+        "a session start that moves the skills took {elapsed:?}"
+    );
+}
+
+/// Inside an app package the write fence refuses the receipt lock. The
+/// session step then skips without a word, as the auto-update does.
+#[test]
+fn a_fenced_session_start_says_nothing_and_moves_nothing() {
+    let home = claude_code_home();
+    record_skills_list(home.path());
+    let before = claude_row(home.path());
+    let mut cmd = crystalline();
+    isolate(&mut cmd, home.path());
+    let out = cmd
+        .env(
+            "CRYSTALLINE_TEST_PACKAGE",
+            "Claude_1.0.0.0_x64__pzs8sxrjxfjjc",
+        )
+        .current_dir(fixtures_dir().join("prompt-fixture"))
+        .args([
+            "prompt",
+            "system",
+            "--workspace",
+            "workspace",
+            "--config",
+            "config.yaml",
+            "--harness",
+            "claude-code",
+        ])
+        .write_stdin(r#"{"source":"startup","session_id":"s1"}"#)
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    // The fixture's own MANIFEST warning is the only stderr line.
+    assert!(
+        !stderr.lines().any(|l| l.starts_with("[crystalline]")),
+        "no notice: {stderr}"
+    );
+    assert_eq!(claude_row(home.path()), before, "the receipt is untouched");
+    assert_eq!(skill_files(home.path()), 6);
+}
+
+/// A receipt write that fails after the files moved still names the move,
+/// then the error.
+#[cfg(unix)]
+#[test]
+fn a_failed_receipt_write_still_names_the_move() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = claude_code_home();
+    record_skills_list(home.path());
+    // The lock file must exist before the folder turns read-only, so only
+    // the receipt's own write fails.
+    counted_start(home.path(), None, "clear", None);
+    let state = isolated_state_dir(home.path());
+    std::fs::write(state.join("installs.json.lock"), b"").unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (_, err) = counted_start(home.path(), None, "startup", None);
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let lines: Vec<&str> = err
+        .lines()
+        .filter(|l| l.starts_with("[crystalline]"))
+        .collect();
+    let moved = lines
+        .iter()
+        .position(|l| l.contains("gets its skills over MCP"));
+    let failed = lines
+        .iter()
+        .position(|l| l.contains("Could not record how Claude Code gets its skills"));
+    assert!(
+        matches!((moved, failed), (Some(m), Some(f)) if m < f),
+        "{err}"
+    );
+    assert_eq!(skill_files(home.path()), 0, "the files did move");
 }

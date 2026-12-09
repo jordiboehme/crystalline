@@ -215,7 +215,8 @@ pub struct EditParams {
     /// The frontmatter field to assign, for set_frontmatter. tags and sources
     /// take values (a list); status, valid_from, valid_to, stale_after,
     /// source_date, resource, source_version, salience, verified and
-    /// evolve_ack take value.
+    /// evolve_ack take value, and so do name and version on a skill engram
+    /// (type: skill).
     /// No other key is settable here: type, title, permalink, recorded_at and
     /// the generated provenance block carry identity and provenance.
     #[serde(default)]
@@ -849,11 +850,13 @@ pub struct DiscussParams {
     /// the threads of every reflection.
     #[serde(default)]
     pub path: Option<String>,
-    /// open: the section the thread is about, by id or heading.
+    /// open: the section the thread is about, by id or heading. Omit it (or
+    /// pass `_page`) to open a thread on the whole page, with no quote.
     #[serde(default)]
     pub section: Option<String>,
     /// open: the exact passage the thread is about, quoted from the section.
-    /// Omit to discuss the whole section.
+    /// Omit to discuss the whole section. A thread on the whole page takes
+    /// none.
     #[serde(default)]
     pub quote: Option<String>,
     /// open: which occurrence of the quote in the section, counting from 1.
@@ -869,7 +872,8 @@ pub struct DiscussParams {
     pub text: Option<String>,
     /// open: this thread answers a person's change to the section (a feedback
     /// item from reflect) instead of settling it; the feedback item waits while
-    /// the thread is open. Needs curate access.
+    /// the thread is open. Needs curate access and a section: a thread on the
+    /// whole page answers no feedback.
     #[serde(default)]
     pub answers_feedback: bool,
     /// list: open (the default), resolved or all.
@@ -1203,10 +1207,15 @@ pub struct WithdrawProposalParams {
 /// Parameters for `skills`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct SkillsParams {
-    /// The skill to read in full. Omit for the index of every shipped skill
-    /// with its description.
+    /// The skill to read: its name, or `<domain>/<name>` when two skills
+    /// share the name (a built-in keeps its bare name). Omit for the index
+    /// of every skill this server serves you.
     #[serde(default)]
     pub name: Option<String>,
+    /// One file of that skill, by its path inside the skill (for example
+    /// `scripts/check.sh`). Needs name.
+    #[serde(default)]
+    pub file: Option<String>,
 }
 
 /// Parameters for `provision`.

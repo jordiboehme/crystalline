@@ -8,7 +8,9 @@
 //! sessions, holder, tool, configure, domain_rename, origin_add,
 //! origin_update, origin_status,
 //! origin_share, origin_withdraw, origin_changes, origin_discard, origin_resolve,
-//! provision, domain_register, routing_config, maintenance_stamp, desktop_offer,
+//! provision, domain_register, routing_config, skill_sightings, served_skills,
+//! maintenance_stamp,
+//! desktop_offer,
 //! forget_domain, forget_credential, sources_reload, mounted_routing,
 //! update_facts, shutdown. This is the operator channel plus the `tool`
 //! command, which dispatches a daemon-attached CLI data verb to the shared
@@ -1052,6 +1054,44 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 Err(e) => (envelope_err(e.to_string()), false),
             }
         }
+        // Every domain skill of this server with whether the machine's
+        // decision serves it, for the new-skill notice `prompt system`
+        // prints at session start. Reads no skill file but `SKILL.md`; a
+        // selected skill engram's files are opened, not read. A domain that
+        // cannot be listed is left out with a warning, not an error.
+        "skill_sightings" => match shared.engine.skill_sightings().await {
+            Ok(sightings) => (envelope_ok(json!({ "sightings": sightings })), false),
+            Err(e) => (envelope_err(e.to_string()), false),
+        },
+        // The machine's skill engrams, to be copied as files for a harness
+        // that reads skills from disk (`Engine::served_skill_files`): every
+        // file's digest, and its bytes (base64) only for the skills
+        // `with_bytes` names as `[domain, name]` pairs.
+        "served_skills" => {
+            let with_bytes: Vec<(String, String)> = req
+                .get("with_bytes")
+                .and_then(Value::as_array)
+                .map(|pairs| {
+                    pairs
+                        .iter()
+                        .filter_map(|pair| {
+                            let pair = pair.as_array()?;
+                            Some((
+                                pair.first()?.as_str()?.to_string(),
+                                pair.get(1)?.as_str()?.to_string(),
+                            ))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            match shared.engine.served_skill_files(&with_bytes).await {
+                Ok(skills) => {
+                    let skills: Vec<Value> = skills.iter().map(served_skill_json).collect();
+                    (envelope_ok(json!({ "skills": skills })), false)
+                }
+                Err(e) => (envelope_err(e.to_string()), false),
+            }
+        }
         // Register a local file domain or a virtual domain the way `domain
         // add` does on the CLI's own side, for a CLI that may not write the
         // config itself: one inside Claude Desktop's app package, where a
@@ -1181,12 +1221,75 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                  reflection_overdue, name_report, fix_local_spellings, finish_rename_questions, configure, \
                  origin_add, origin_update, \
                  origin_status, origin_share, origin_withdraw, origin_changes, origin_discard, \
-                 origin_resolve, provision, domain_register, routing_config, maintenance_stamp, \
+                 origin_resolve, provision, domain_register, routing_config, skill_sightings, \
+                 served_skills, maintenance_stamp, \
                  desktop_offer, forget_domain, update_facts or shutdown"
             )),
             false,
         ),
     }
+}
+
+/// One skill engram as the `served_skills` command sends it: its prefix,
+/// name, description, domain, permalink and version, and each file's path,
+/// digest and bytes (base64).
+pub fn served_skill_json(skill: &crystalline_core::served_skill::ServedSkill) -> Value {
+    use crystalline_core::served_skill::SkillOrigin;
+    let (domain, permalink, version) = match &skill.origin {
+        SkillOrigin::Engram {
+            domain,
+            permalink,
+            version,
+        } => (domain.as_str(), permalink.as_str(), version.as_str()),
+        SkillOrigin::Folder { domain } => (domain.as_str(), "", ""),
+        SkillOrigin::BuiltIn => ("", "", ""),
+    };
+    let files: Vec<Value> = skill
+        .files
+        .iter()
+        .map(|f| json!({ "path": f.path, "sha256": f.sha256, "bytes": BASE64.encode(&f.bytes) }))
+        .collect();
+    json!({
+        "prefix": skill.prefix,
+        "name": skill.name,
+        "description": skill.description,
+        "domain": domain,
+        "permalink": permalink,
+        "version": version,
+        "files": files,
+    })
+}
+
+/// A skill engram back from [`served_skill_json`], `None` when the value
+/// does not read as one.
+pub fn served_skill_from_json(
+    value: &Value,
+) -> Option<crystalline_core::served_skill::ServedSkill> {
+    use crystalline_core::served_skill::{ServedSkill, SkillFile, SkillOrigin};
+    let text = |key: &str| value.get(key)?.as_str().map(str::to_string);
+    let files = value
+        .get("files")?
+        .as_array()?
+        .iter()
+        .map(|f| {
+            Some(SkillFile {
+                path: f.get("path")?.as_str()?.to_string(),
+                bytes: BASE64.decode(f.get("bytes")?.as_str()?).ok()?,
+                sha256: f.get("sha256").and_then(Value::as_str).map(str::to_string),
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(ServedSkill {
+        prefix: text("prefix")?,
+        name: text("name")?,
+        description: text("description").unwrap_or_default(),
+        origin: SkillOrigin::Engram {
+            domain: text("domain")?,
+            permalink: text("permalink").unwrap_or_default(),
+            version: text("version").unwrap_or_default(),
+        },
+        files,
+    })
 }
 
 /// The change list of `domain` as the CLI reads it: `Engine::local_changes`,

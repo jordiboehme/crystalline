@@ -54,8 +54,8 @@ export function ReflectionStateNotice({
       // would send its owner to a switch that is already on.
       return (
         <p className="text-sm">
-          This domain's Reflection has no home yet. Its owner switches it on
-          again in the domain policies at the team server.
+          This domain's Reflection has no home yet. Its owner or a manager
+          switches it on again in the domain policies at the team server.
         </p>
       );
     case "hosted_elsewhere":
@@ -73,8 +73,8 @@ export function ReflectionStateNotice({
     case "off":
       return (
         <p className="text-sm">
-          The Reflection is off for this domain. Its owner switches it on in the
-          domain policies.
+          The Reflection is off for this domain. Its owner or a manager switches
+          it on in the domain policies.
         </p>
       );
   }

@@ -213,7 +213,16 @@ fn apply_one(
     harness: HarnessKind,
     runner: &mut RecordingRunner,
 ) -> provision::ApplyReport {
-    provision::apply(global, &sandbox.receipt(), &[harness], runner, &no_env()).unwrap()
+    provision::apply(
+        global,
+        &sandbox.receipt(),
+        &[harness],
+        &[],
+        &provision::EngramSkills::Unknown,
+        runner,
+        &no_env(),
+    )
+    .unwrap()
 }
 
 // --- reading what is installed ----------------------------------------------------
@@ -802,14 +811,27 @@ fn a_hand_edited_except_list_reconciles_at_session_start() {
         let mut global = harbor(dir.path(), Provision::all());
         apply_one(&global, &sandbox, harness, &mut RecordingRunner::new());
         let before = receipt_inode(&sandbox.receipt());
-        let quiet = provision::session_notices(&global, &sandbox.receipt(), &[harness], &no_env());
+        let quiet = provision::session_notices(
+            &global,
+            &sandbox.receipt(),
+            &[harness],
+            &[],
+            &provision::EngramSkills::Unknown,
+            &no_env(),
+        );
         assert!(quiet.is_empty(), "{harness:?}: {quiet:?}");
         assert_eq!(receipt_inode(&sandbox.receipt()), before, "{harness:?}");
 
         // A hand edit of config.yaml: no source file and no stamp moves.
         set_decision(&mut global, "harbor", except(&["skills/tide-tables"]));
-        let notices =
-            provision::session_notices(&global, &sandbox.receipt(), &[harness], &no_env());
+        let notices = provision::session_notices(
+            &global,
+            &sandbox.receipt(),
+            &[harness],
+            &[],
+            &provision::EngramSkills::Unknown,
+            &no_env(),
+        );
         assert!(!notices.is_empty(), "{harness:?}: the session reconciled");
         assert!(!skill_dir(harness, "tide-tables").exists(), "{harness:?}");
         assert_eq!(
@@ -825,7 +847,14 @@ fn a_hand_edited_except_list_reconciles_at_session_start() {
         );
 
         let after = receipt_inode(&sandbox.receipt());
-        let quiet = provision::session_notices(&global, &sandbox.receipt(), &[harness], &no_env());
+        let quiet = provision::session_notices(
+            &global,
+            &sandbox.receipt(),
+            &[harness],
+            &[],
+            &provision::EngramSkills::Unknown,
+            &no_env(),
+        );
         assert!(quiet.is_empty(), "{harness:?}: {quiet:?}");
         assert_eq!(
             receipt_inode(&sandbox.receipt()),
@@ -856,8 +885,14 @@ fn a_skipped_artifact_does_not_rerun_apply_every_session() {
 
         for session in 1..=2 {
             let before = receipt_inode(&sandbox.receipt());
-            let notices =
-                provision::session_notices(&global, &sandbox.receipt(), &[harness], &no_env());
+            let notices = provision::session_notices(
+                &global,
+                &sandbox.receipt(),
+                &[harness],
+                &[],
+                &provision::EngramSkills::Unknown,
+                &no_env(),
+            );
             assert!(
                 notices.is_empty(),
                 "{harness:?} session {session}: {notices:?}"
@@ -872,7 +907,14 @@ fn a_skipped_artifact_does_not_rerun_apply_every_session() {
         // Control: once the pick goes back to plain true, the session works.
         set_decision(&mut global, "harbor", Provision::all());
         let before = receipt_inode(&sandbox.receipt());
-        provision::session_notices(&global, &sandbox.receipt(), &[harness], &no_env());
+        provision::session_notices(
+            &global,
+            &sandbox.receipt(),
+            &[harness],
+            &[],
+            &provision::EngramSkills::Unknown,
+            &no_env(),
+        );
         assert_ne!(receipt_inode(&sandbox.receipt()), before, "{harness:?}");
         assert!(skill_dir(harness, "tide-tables").is_dir(), "{harness:?}");
     }
@@ -901,8 +943,14 @@ fn an_old_receipt_without_a_decision_field_matches_plain_true() {
         .unwrap();
 
         let before = receipt_inode(&sandbox.receipt());
-        let notices =
-            provision::session_notices(&global, &sandbox.receipt(), &[harness], &no_env());
+        let notices = provision::session_notices(
+            &global,
+            &sandbox.receipt(),
+            &[harness],
+            &[],
+            &provision::EngramSkills::Unknown,
+            &no_env(),
+        );
         assert!(notices.is_empty(), "{harness:?}: {notices:?}");
         assert_eq!(
             receipt_inode(&sandbox.receipt()),
@@ -912,7 +960,14 @@ fn an_old_receipt_without_a_decision_field_matches_plain_true() {
 
         // A pick does not match it.
         set_decision(&mut global, "harbor", except(&["skills/tide-tables"]));
-        provision::session_notices(&global, &sandbox.receipt(), &[harness], &no_env());
+        provision::session_notices(
+            &global,
+            &sandbox.receipt(),
+            &[harness],
+            &[],
+            &provision::EngramSkills::Unknown,
+            &no_env(),
+        );
         assert_ne!(receipt_inode(&sandbox.receipt()), before, "{harness:?}");
         assert!(!skill_dir(harness, "tide-tables").exists(), "{harness:?}");
     }
@@ -940,8 +995,15 @@ fn status_drift_and_orphans_use_the_filtered_set() {
             "---\nname: tide-tables\ndescription: Newer.\n---\n\nNewer tides.\n",
         );
         let counts = |global: &GlobalConfig| {
-            let report =
-                provision::status(global, &sandbox.receipt(), &[harness], &no_env()).unwrap();
+            let report = provision::status(
+                global,
+                &sandbox.receipt(),
+                &[harness],
+                &[],
+                &provision::EngramSkills::Unknown,
+                &no_env(),
+            )
+            .unwrap();
             let h = &report.harnesses[0];
             (h.drift, h.orphaned)
         };

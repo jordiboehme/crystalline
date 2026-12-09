@@ -491,8 +491,8 @@ export function AppRoutes() {
             permalink the splat below would otherwise swallow. The first is a
             redirect, kept so a link somebody saved still lands where the
             MANIFEST is read now, the domain page; the editor rides its own
-            lazy chunk, gated to admins by the screen itself the same way
-            the Administration area is.
+            lazy chunk, gated by the screen itself to whoever manages the domain, the way
+            the Administration area is gated to admins.
           */}
           <Route path="/d/:domain/manifest" element={<ManifestRedirect />} />
           <Route

@@ -528,7 +528,7 @@ async fn subscribe_inner(
         }
     }
 
-    let engrams = extracted.keys().filter(|p| p.ends_with(".md")).count();
+    let engrams = extracted.keys().filter(|p| is_engram_path(p)).count();
     let local_changes = if adopted {
         detect_local_changes_against(domain_root, &files, state_dir, reflection(domain_root))?
             .substantive_count()
@@ -7543,7 +7543,7 @@ fn append_section(body: &mut String, header: &str, entries: impl Iterator<Item =
 /// content absent entirely (a deleted file whose base copy could not be
 /// read back).
 fn engram_title(path: &str, content: Option<&[u8]>) -> String {
-    if !path.ends_with(".md") {
+    if !is_engram_path(path) {
         return path.to_string();
     }
     let title = content
@@ -7554,6 +7554,41 @@ fn engram_title(path: &str, content: Option<&[u8]>) -> String {
     match title {
         Some(title) => format!("{title} ({path})"),
         None => path.to_string(),
+    }
+}
+
+/// Whether a pulled path is an engram's file: markdown outside `assets/`.
+/// A `.md` under `assets/` is a skill's file, never an engram.
+fn is_engram_path(path: &str) -> bool {
+    path.ends_with(".md") && !crystalline_core::is_under_assets(path)
+}
+
+#[cfg(test)]
+mod engram_path_tests {
+    use super::{engram_title, is_engram_path};
+
+    #[test]
+    fn markdown_under_assets_is_no_engram() {
+        assert!(is_engram_path("notes/a.md"));
+        assert!(is_engram_path("notes/assets/a.md"));
+        assert!(!is_engram_path("assets/skills/n/guide.md"));
+        assert!(!is_engram_path("Assets/skills/n/guide.md"));
+        assert!(!is_engram_path("notes/a.png"));
+    }
+
+    #[test]
+    fn an_engram_is_named_by_its_title_and_a_skill_file_by_its_path() {
+        let text = b"---\ntype: engram\ntitle: Pump\n---\n\nBody.\n";
+        assert_eq!(
+            engram_title("notes/pump.md", Some(text)),
+            "Pump (notes/pump.md)"
+        );
+        assert_eq!(
+            engram_title("assets/skills/n/guide.md", Some(text)),
+            "assets/skills/n/guide.md"
+        );
+        assert_eq!(engram_title("notes/pump.md", None), "notes/pump.md");
+        assert_eq!(engram_title("a.png", Some(text)), "a.png");
     }
 }
 

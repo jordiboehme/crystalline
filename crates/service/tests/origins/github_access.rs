@@ -834,3 +834,82 @@ async fn a_governor_built_after_the_app_loaded_still_warms_up() {
     until_closed(&eng).await;
     assert_closed(&eng).await;
 }
+
+/// On a domain GitHub governs, a GitHub admin or maintainer is the domain's
+/// manager and changes its policies, an instance viewer included; a GitHub
+/// writer is an editor there and is refused.
+#[tokio::test]
+async fn a_github_admin_or_maintainer_changes_the_policies() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (forge, eng, _auth) = setup(tmp.path(), None).await;
+    let ada = Scope::User {
+        account: "ada".into(),
+        admin: false,
+    };
+    let agent = Scope::User {
+        account: "agent".into(),
+        admin: false,
+    };
+    let sharing = |value: &str| {
+        [crystalline_service::engine::PolicyEdit::Set {
+            key: "sharing".into(),
+            value: value.into(),
+        }]
+    };
+    collaborators(
+        &forge,
+        "acme/kb",
+        &[(ADA_ID, "ada-gh", "write"), (AGENT_ID, "agent-gh", "admin")],
+    );
+    forget_warm_up(&eng);
+    let err = eng
+        .edit_manifest_policies("kb", &sharing("direct"), &ada)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "only a manager of 'kb', its owner or an instance admin may change `sharing`"
+    );
+    eng.edit_manifest_policies("kb", &sharing("direct"), &agent)
+        .await
+        .unwrap();
+    collaborators(&forge, "acme/kb", &[(ADA_ID, "ada-gh", "maintain")]);
+    forget_warm_up(&eng);
+    eng.edit_manifest_policies("kb", &sharing("proposal"), &ada)
+        .await
+        .unwrap();
+    let on_disk = std::fs::read_to_string(tmp.path().join("kb/MANIFEST.md")).unwrap();
+    assert!(on_disk.contains("\nsharing: proposal\n"), "{on_disk}");
+}
+
+/// On a domain GitHub governs, a GitHub maintainer is the domain's manager
+/// and renames it; a GitHub writer is refused.
+#[tokio::test]
+async fn a_github_maintainer_renames_the_domain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (forge, eng, _auth) = setup(tmp.path(), None).await;
+    let user = |account: &str| Scope::User {
+        account: account.into(),
+        admin: false,
+    };
+    collaborators(
+        &forge,
+        "acme/kb",
+        &[
+            (ADA_ID, "ada-gh", "write"),
+            (AGENT_ID, "agent-gh", "maintain"),
+        ],
+    );
+    forget_warm_up(&eng);
+    let err = eng
+        .rename_domain("kb", "handbook", true, &user("ada"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "renaming domain 'kb' is for a manager of it, its owner or an instance admin"
+    );
+    eng.rename_domain("kb", "handbook", true, &user("agent"))
+        .await
+        .unwrap();
+}

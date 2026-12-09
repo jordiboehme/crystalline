@@ -987,18 +987,18 @@ fn the_registry_rows_say_who_changes_what_and_to_which_values() {
     assert_eq!(indexes.kind, PolicyKind::Choice);
     assert_eq!(indexes.values, &["local", "shared"]);
     assert_eq!(indexes.default, "local");
-    assert_eq!(indexes.changed_by, PolicyRole::Owner);
+    assert_eq!(indexes.changed_by, PolicyRole::Manager);
     let sharing = by_key(SHARING_KEY);
     assert_eq!(sharing.kind, PolicyKind::Choice);
     assert_eq!(sharing.values, &["proposal", "direct"]);
     assert_eq!(sharing.default, "proposal");
-    assert_eq!(sharing.changed_by, PolicyRole::Owner);
-    assert_eq!(PolicyRole::Owner.as_str(), "owner");
+    assert_eq!(sharing.changed_by, PolicyRole::Manager);
+    assert_eq!(PolicyRole::Manager.as_str(), "manager");
     assert_eq!(PolicyRole::Admin.as_str(), "admin");
 
     let name = by_key(DOMAIN_NAME_KEY);
     assert_eq!(name.kind, PolicyKind::Text);
-    assert_eq!(name.changed_by, PolicyRole::Owner);
+    assert_eq!(name.changed_by, PolicyRole::Manager);
     assert!(name.accepts("platform"));
     assert!(!name.accepts("../up"));
     assert!(by_key(SHARING_KEY).accepts("direct"));
@@ -1008,7 +1008,7 @@ fn the_registry_rows_say_who_changes_what_and_to_which_values() {
     assert_eq!(locked.kind, PolicyKind::Choice);
     assert_eq!(locked.values, &["off", "on"]);
     assert_eq!(locked.default, "off");
-    assert_eq!(locked.changed_by, PolicyRole::Owner);
+    assert_eq!(locked.changed_by, PolicyRole::Manager);
     assert!(locked.accepts("on") && locked.accepts("off") && !locked.accepts("true"));
     assert_eq!(
         policy_registry()[3].key,
@@ -1032,7 +1032,7 @@ fn the_registry_rows_say_who_changes_what_and_to_which_values() {
     );
     let evolve_home = by_key(EVOLVE_HOME_KEY);
     assert_eq!(evolve_home.kind, PolicyKind::Text);
-    assert_eq!(evolve_home.changed_by, PolicyRole::Owner);
+    assert_eq!(evolve_home.changed_by, PolicyRole::Manager);
     assert!(evolve_home.accepts("https://kb.example.com"));
     assert!(!evolve_home.accepts("https://kb.example.com/"));
     assert!(!evolve_home.accepts("somewhere"));
@@ -1190,7 +1190,7 @@ fn the_two_trigger_rows_and_the_accessor() {
         assert_eq!(spec.kind, PolicyKind::Choice);
         assert_eq!(spec.values, &["off", "webhook"]);
         assert_eq!(spec.default, "off");
-        assert_eq!(spec.changed_by, PolicyRole::Owner);
+        assert_eq!(spec.changed_by, PolicyRole::Manager);
         let silent = manifest_from_source(&manifest_declaring_sharing(None));
         assert_eq!(silent.trigger(lp), Trigger::Off);
         assert_eq!(silent.policy(key), Some((None, "off")));
@@ -1218,10 +1218,10 @@ fn the_two_reflection_rows() {
     assert_eq!(switch.kind, PolicyKind::Choice);
     assert_eq!(switch.values, &["off", "on"]);
     assert_eq!(switch.default, "off");
-    assert_eq!(switch.changed_by, PolicyRole::Owner);
+    assert_eq!(switch.changed_by, PolicyRole::Manager);
     let home = by_key(REFLECTION_HOME_KEY);
     assert_eq!(home.kind, PolicyKind::Text);
-    assert_eq!(home.changed_by, PolicyRole::Owner);
+    assert_eq!(home.changed_by, PolicyRole::Manager);
     assert!(home.accepts("https://kb.example.com"));
     assert!(!home.accepts("kb.example.com"));
 }
@@ -1633,4 +1633,20 @@ fn set_team_marker_writes_one_line_after_the_title_and_is_idempotent() {
     assert_eq!(set_team_marker(&marked, TeamForge::GitHub), marked);
     // The rest of the text is kept as it was.
     assert_eq!(marked.replace("team: github\n", ""), source);
+}
+
+/// A policy key changes when the value the domain reads changes: writing
+/// out a default is no change, and a `domain_name` left out reads as the
+/// domain's own name.
+#[test]
+fn changed_policy_keys_compares_what_the_domain_reads() {
+    let head = "---\ntype: manifest\ntitle: eng\npermalink: manifest\n";
+    let before = format!("{head}domain_name: eng\n---\n\n# eng\n");
+    let same = format!("{head}reflection: off\n---\n\n# eng\n\n- more routing\n");
+    assert!(crystalline_core::changed_policy_keys("eng", &before, &same).is_empty());
+    let changed = format!("{head}domain_name: platform\nreflection: on\n---\n\n# eng\n");
+    assert_eq!(
+        crystalline_core::changed_policy_keys("eng", &before, &changed),
+        vec![DOMAIN_NAME_KEY, REFLECTION_KEY]
+    );
 }

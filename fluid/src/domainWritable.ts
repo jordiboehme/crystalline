@@ -5,7 +5,7 @@
  * Two facts with two sources, kept apart on purpose (spec review point 6).
  * The lock is the domain's own `read_only` policy row, read off the MANIFEST
  * query the domain page and the policies card already share: only that row
- * draws the chip and its "its owner switches read_only off" line. Whether
+ * draws the chip and its "its owner or a manager switches read_only off" line. Whether
  * this caller may write is the listing row's `read_only` (a viewer, an
  * account whose write list leaves the domain out, or the lock), folded with
  * the instance gate `capabilities.canWrite`. Every control that writes into

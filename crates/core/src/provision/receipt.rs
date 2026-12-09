@@ -11,7 +11,7 @@
 //! reconcile run regenerates from empty, a read-only inspection skips
 //! quietly.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,23 @@ pub struct ProvisionReceipt {
     /// produces) to its installed state.
     #[serde(default)]
     pub harnesses: BTreeMap<String, HarnessState>,
+    /// The skill engrams the last apply with a listing settled: domain name
+    /// to each file's key (`skills/<name>/<path>`) and its lowercase hex
+    /// sha256 as served. A skill is settled when its bytes came or every
+    /// copy already holds them; one whose new bytes did not come is left
+    /// out, so the session prefilter, which compares a fresh listing with
+    /// this, wakes and asks for them. Not in `sources`: a skill engram has
+    /// no file to stamp, and a virtual domain has no folder to walk.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engram_skills: BTreeMap<String, BTreeMap<String, String>>,
+    /// Which keys are skill engram copies: domain name to the keys of every
+    /// skill engram file the last listing named, settled or not. A harness
+    /// row whose key is listed under its own domain here is a skill
+    /// engram's copy, which an apply without a daemon keeps as it is. Only
+    /// an apply with a listing changes it, so a copy stays marked until a
+    /// listing without it retires it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub engram_copies: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl Default for ProvisionReceipt {
@@ -46,6 +63,8 @@ impl Default for ProvisionReceipt {
             format: FORMAT,
             sources: BTreeMap::new(),
             harnesses: BTreeMap::new(),
+            engram_skills: BTreeMap::new(),
+            engram_copies: BTreeMap::new(),
         }
     }
 }
@@ -83,6 +102,20 @@ impl ProvisionReceipt {
             target.optional.extend(sources.optional);
             target.optional.sort();
             target.optional.dedup();
+            moved = true;
+        }
+        if let Some(engrams) = self.engram_skills.remove(old) {
+            let target = self.engram_skills.entry(new.to_string()).or_default();
+            for (key, sha) in engrams {
+                target.entry(key).or_insert(sha);
+            }
+            moved = true;
+        }
+        if let Some(keys) = self.engram_copies.remove(old) {
+            self.engram_copies
+                .entry(new.to_string())
+                .or_default()
+                .extend(keys);
             moved = true;
         }
         for harness in self.harnesses.values_mut() {
@@ -147,6 +180,11 @@ pub struct HarnessState {
     /// MCP name to installed MCP.
     #[serde(default)]
     pub mcps: BTreeMap<String, InstalledMcp>,
+    /// Whether the last apply left this harness's skills out because it reads
+    /// skills over MCP. The session prefilter compares it with this session's
+    /// delivery, so a change runs a reconcile even when no source moved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skills_over_mcp: bool,
 }
 
 /// One installed file's origin domain and content hash as written.
@@ -283,6 +321,7 @@ mod tests {
                         sha256: sha256_hex(b"lighthouse server"),
                     },
                 )]),
+                skills_over_mcp: false,
             },
         );
 
@@ -354,6 +393,7 @@ mod tests {
                     ("eng-mcp".to_string(), mcp("eng")),
                     ("ops-mcp".to_string(), mcp("ops")),
                 ]),
+                skills_over_mcp: false,
             },
         );
         receipt
@@ -442,6 +482,31 @@ mod tests {
         assert_eq!(
             receipt.sources["ops"].optional,
             vec!["skills/eng-extra", "skills/ops-extra"]
+        );
+    }
+
+    /// A skill engram copy is told apart by its domain, so the record of the
+    /// copied skill engrams moves with a rename too. Otherwise an apply
+    /// without a daemon would no longer know the renamed domain's copies
+    /// and retire them.
+    #[test]
+    fn renaming_moves_the_copied_skill_engrams() {
+        let mut receipt = ProvisionReceipt::default();
+        receipt.engram_skills.insert(
+            "eng".to_string(),
+            BTreeMap::from([("skills/checks/SKILL.md".to_string(), "aa".to_string())]),
+        );
+        receipt.engram_copies.insert(
+            "eng".to_string(),
+            BTreeSet::from(["skills/checks/SKILL.md".to_string()]),
+        );
+        assert!(receipt.rename_domain("eng", "platform"));
+        assert!(!receipt.engram_copies.contains_key("eng"));
+        assert!(receipt.engram_copies["platform"].contains("skills/checks/SKILL.md"));
+        assert!(!receipt.engram_skills.contains_key("eng"));
+        assert_eq!(
+            receipt.engram_skills["platform"]["skills/checks/SKILL.md"],
+            "aa"
         );
     }
 

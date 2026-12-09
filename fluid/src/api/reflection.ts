@@ -723,7 +723,10 @@ export async function fetchThreads(
 
 export interface OpenThreadInput {
   path: string;
-  /** A section id, `_top` for the intro, or the heading of a section with no id yet. */
+  /**
+   * A section id, `_top` for the intro, the heading of a section with no id
+   * yet, or `_page` for a thread on the whole page (which takes no quote).
+   */
   section: string;
   quote?: string;
   occurrence?: number;

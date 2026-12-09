@@ -295,6 +295,65 @@ impl Engine {
         }
     }
 
+    /// Whether [`Engine::asset_read_in`] would get at the file, without
+    /// reading a byte of it: the same path checks, the same miss, the same
+    /// size ceiling from the file's metadata, and an open of the file (no
+    /// read), so a file that cannot be opened (its permissions, an I/O
+    /// error) fails here as it fails there. Answers the size on disk. A
+    /// virtual domain's file counts by its row (its blob is written with
+    /// it, so reading it is the only way to find it gone), and its size is
+    /// the row's. An error that shows only while the bytes are read, after
+    /// an open that worked, is not seen here.
+    ///
+    /// `resolved` keeps the domain's source ([`Engine::domain_source`], two
+    /// point reads under the store lock) across calls: it is resolved on the
+    /// first probe that needs it and reused after, so a caller probing every
+    /// file of one skill takes the store lock once, not once per file.
+    pub(crate) async fn asset_probe_in(
+        &self,
+        home: AssetHome,
+        domain: &str,
+        path: &str,
+        resolved: &mut Option<(DomainId, ContentSource)>,
+    ) -> Result<u64> {
+        validate_attachment_path(path)?;
+        let (domain_id, source) = match resolved {
+            Some(resolved) => resolved,
+            None => resolved.insert(self.domain_source(domain).await?),
+        };
+        let domain_id = *domain_id;
+        match (home, &*source) {
+            (AssetHome::Engram | AssetHome::Reflection, ContentSource::File { root }) => {
+                let abs = contained_asset_path(root, &home.on_disk_rel(root, path))?;
+                let io = |e: std::io::Error| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        EngineError::NotFound(home.missing(domain, path))
+                    } else {
+                        EngineError::Io {
+                            path: abs.display().to_string(),
+                            source: e,
+                        }
+                    }
+                };
+                let meta = std::fs::metadata(&abs).map_err(io)?;
+                if meta.len() > crystalline_core::MAX_ATTACHMENT_BYTES {
+                    return Err(EngineError::Invalid(over_cap_error(path, meta.len())));
+                }
+                std::fs::File::open(&abs).map_err(io)?;
+                Ok(meta.len())
+            }
+            (AssetHome::Engram, ContentSource::Virtual) => {
+                let store = self.store.lock().await;
+                let row = store
+                    .get_asset(home.table(), domain_id, path)
+                    .await?
+                    .ok_or_else(|| EngineError::NotFound(home.missing(domain, path)))?;
+                Ok(row.size)
+            }
+            (AssetHome::Reflection, ContentSource::Virtual) => Err(home.no_virtual()),
+        }
+    }
+
     /// Create or replace one file of `home`, returning the row that now
     /// describes it and whether the path held no file before.
     ///
@@ -337,6 +396,14 @@ impl Engine {
         self.refuse_read_only_domain(domain, &crate::scope::Scope::Unrestricted)
             .await?;
         validate_attachment_path(path)?;
+        // A Reflection's file is never markdown: only the domain's own
+        // `assets/skills/<name>/` holds a skill's markdown files.
+        if matches!(home, AssetHome::Reflection) && path.to_ascii_lowercase().ends_with(".md") {
+            return Err(EngineError::Invalid(format!(
+                "attachment path '{path}': {}",
+                crystalline_core::AssetPathError::DisallowedExtension
+            )));
+        }
         if bytes.len() as u64 > crystalline_core::MAX_ATTACHMENT_BYTES {
             return Err(EngineError::Invalid(over_cap_error(
                 path,
@@ -495,7 +562,7 @@ impl Engine {
             }
             (AssetHome::Reflection, ContentSource::Virtual) => return Err(home.no_virtual()),
         };
-        self.after_asset_change(home, domain);
+        self.after_asset_change(home, domain, &[path]);
         Ok(written)
     }
 
@@ -609,7 +676,7 @@ impl Engine {
         if !file_removed && !row_removed {
             return Err(EngineError::NotFound(home.missing(domain, path)));
         }
-        self.after_asset_change(home, domain);
+        self.after_asset_change(home, domain, &[path]);
         Ok(())
     }
 
@@ -724,7 +791,7 @@ impl Engine {
             .move_asset_rows(home, domain, domain_id, from, &row)
             .await;
         let Err(e) = rows_followed else {
-            self.after_asset_change(home, domain);
+            self.after_asset_change(home, domain, &[from, to]);
             return Ok(None);
         };
         // The rows of a move commit in one transaction or not at all, so a
@@ -748,7 +815,7 @@ impl Engine {
                     "{} '{from}' in '{domain}' moved to '{to}', its row could not follow ({e}) and the move could not be undone ({undo})",
                     home.noun()
                 );
-                self.after_asset_change(home, domain);
+                self.after_asset_change(home, domain, &[from, to]);
                 let why = if undo.kind() == std::io::ErrorKind::AlreadyExists {
                     format!("a new file appeared at '{from}' meanwhile, so the move was not undone")
                 } else {
@@ -860,11 +927,20 @@ impl Engine {
     }
 
     /// What a change to a file of `home` owes afterwards.
-    fn after_asset_change(&self, home: AssetHome, domain: &str) {
+    fn after_asset_change(&self, home: AssetHome, domain: &str, paths: &[&str]) {
         match home {
             // A human just added something the agent has not read yet, which
-            // is exactly what a consolidation sweep is for.
-            AssetHome::Engram => crate::maintenance::record_pending(domain),
+            // is exactly what a consolidation sweep is for. A skill's file
+            // goes to the skill watch, whoever wrote it: this is the one
+            // place every write, delete and move of a domain's own file
+            // passes, the bulk ones (an archive import, a transfer, a carried
+            // move) included.
+            AssetHome::Engram => {
+                crate::maintenance::record_pending(domain);
+                for path in paths {
+                    self.note_skill_file(domain, path);
+                }
+            }
             // A Reflection's file is the backup branch's business, never the
             // evolve sweep's (D4).
             AssetHome::Reflection => {
@@ -894,8 +970,7 @@ pub(crate) fn refuse_extension_change(from: &str, to: &str) -> Result<()> {
 /// The row a moved file gets when its stored row still describes it: the
 /// same bytes at the new path, the mime read off the new name.
 fn moved_row(prior: AttachmentRow, to: &str) -> Result<AttachmentRow> {
-    let name = to.rsplit('/').next().unwrap_or(to);
-    let mime = crystalline_core::attachment_mime(name).ok_or_else(|| {
+    let mime = crystalline_core::asset_mime(to).ok_or_else(|| {
         EngineError::Invalid(format!(
             "attachment path '{to}': an attachment must carry an allowlisted file extension"
         ))
@@ -1152,5 +1227,60 @@ mod tests {
             AssetHome::Engram.on_disk_rel(tmp.path(), "assets/flow.png"),
             "assets/flow.png"
         );
+    }
+
+    /// The probe the skill list's fingerprint asks follows an actor's own
+    /// draft file in a reviewing domain as serving reads it: the draft's
+    /// size, not the folder's, and an error where the draft cannot be opened
+    /// while the folder's copy still can.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_probe_follows_an_actors_own_draft_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::write(root.join("assets/flow.png"), PNG).unwrap();
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let mut config = GlobalConfig::default();
+        let mut entry = DomainEntry::file(&root);
+        entry.review = Some(crystalline_core::config::ReviewMode::Overlay);
+        config.domains.insert("eng".to_string(), entry);
+        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+            .with_state_dir(tmp.path().join("state"));
+        engine.sync(None).await.unwrap();
+        let ada = crate::scope::Scope::User {
+            account: "ada".to_string(),
+            admin: false,
+        };
+        let draft = [PNG, b"and more"].concat();
+        let written = engine
+            .attachment_write_as("eng", "assets/flow.png", draft.clone(), &ada)
+            .await
+            .unwrap();
+        assert!(written.draft);
+
+        let hidden = HashSet::new();
+        let view = DomainView::for_read(&engine, "eng", &hidden, &ada).unwrap();
+        let base = DomainView::base(&engine, "eng", &hidden).unwrap();
+        async fn probe(view: &DomainView<'_>) -> Result<u64> {
+            view.attachment_probe("assets/flow.png", &mut None).await
+        }
+        assert_eq!(probe(&view).await.unwrap(), draft.len() as u64);
+        assert_eq!(probe(&base).await.unwrap(), PNG.len() as u64);
+
+        let held =
+            crate::overlay_files::file(&tmp.path().join("state"), "eng", "ada", "assets/flow.png")
+                .unwrap();
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let unreadable = probe(&view).await;
+        std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            matches!(unreadable, Err(EngineError::Io { .. })),
+            "{unreadable:?}"
+        );
+        assert_eq!(probe(&base).await.unwrap(), PNG.len() as u64);
     }
 }

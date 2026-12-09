@@ -48,6 +48,7 @@ import {
 import { ReflectionLevelSelect } from "../components/ReflectionLevelSelect";
 import { raiseForNone } from "../components/reflectionLevels";
 import { formatDay } from "../format";
+import { PASSWORD_RULE } from "../auth/passwordRule";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import type { Notice } from "./accounts";
 import { ROLES, signInWords } from "./accounts";
@@ -478,6 +479,7 @@ function AccountFields({
               autoComplete="new-password"
               required
               autoFocus
+              aria-describedby={`password-help-${account.name}`}
               value={password}
               onChange={(event) => {
                 setPassword(event.target.value);
@@ -502,6 +504,12 @@ function AccountFields({
             >
               Cancel
             </button>
+            <p
+              id={`password-help-${account.name}`}
+              className="basis-full text-xs text-slate-500 dark:text-slate-400"
+            >
+              {PASSWORD_RULE}
+            </p>
           </form>
         ) : (
           <button

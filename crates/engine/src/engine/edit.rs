@@ -1,6 +1,8 @@
 use super::evolve::FOLDER_PAIR_RULE;
+use super::skill_engrams::{PreparedSkillWrite, SkillRules, is_skill_text, note_skill_write};
 use super::*;
 use crate::collab::session::{Absorbed, ComposeRefused, RoomDoc};
+use crystalline_core::skill_engram::SKILL_TYPE;
 
 /// How many times an edit without an `expected_checksum` is applied to a
 /// virtual engram before a race with another writer is reported: the first
@@ -139,6 +141,9 @@ impl Engine {
         // since the last sync still has its engram row until the next one.
         self.refuse_reflection_identifier(&p.domain, &desc.path)
             .await?;
+        // An edit the manager fallback admitted writes the MANIFEST this
+        // view resolved, or nothing.
+        crate::manager_write::refuse_unless_manifest(&desc.domain, &desc.path)?;
         self.screen_granted_path(&desc.domain, &desc.path, scope, join)
             .await?;
         // An `evolve_ack` assignment is the one set_frontmatter key whose value
@@ -175,6 +180,11 @@ impl Engine {
                 let holders = self
                     .folder_pair_holders(&view, &desc, &pairs, scope)
                     .await?;
+                // Taking the pair back on other engrams is a write to them,
+                // which the manager fallback never covers.
+                if !holders.is_empty() {
+                    crate::manager_write::refuse_other_engrams(&desc.domain)?;
+                }
                 Some((here, holders))
             }
             _ => None,
@@ -244,58 +254,114 @@ impl Engine {
         let mut placed_after_section = false;
         let mut manifest_text: Option<String> = None;
         let mut written_text: Option<String> = None;
-        let edited = self
-            .apply_source_edit_staged(
-                &desc,
-                &source,
-                &view,
-                p.expected_checksum.as_deref(),
-                &actor,
-                model.as_deref(),
-                scope,
-                peer,
-                // A set_frontmatter that leaves the engram saying what it
-                // said writes nothing; every other operation writes as sent.
-                p.operation == "set_frontmatter",
-                // An edit that switches the Reflection off closes its rooms
-                // first, while it is still on; the shared body does it just
-                // before it writes, so an edit that lands in an open room
-                // over the MANIFEST leaves it to that room's save. A draft
-                // moves no switch.
-                switch_before == Some(crystalline_core::ReflectionSwitch::On) && overlay.is_none(),
-                |current| {
-                    // The REPORTED model here, not the one resolved against
-                    // this actor: the block this call stamps is held against
-                    // the actor it records (above), and a `verified` entry is
-                    // held against the actor IT records, which only the arm
-                    // that builds it knows.
-                    let (text, stripped, placed) = self.apply_edit(
-                        current,
-                        p,
-                        &desc.permalink,
-                        &actor,
-                        p.model.as_deref(),
-                        ack.as_ref(),
-                    )?;
-                    heading_stripped = stripped;
-                    placed_after_section = placed;
-                    if let Some(facts) = &switch_facts {
-                        super::reflection::screen_switch(current, &text, facts)?;
-                    } else if is_manifest {
-                        // The switch was on when this edit began; one that
-                        // went off meanwhile is not switched on unscreened.
-                        super::reflection::refuse_unscreened_switch_on(current, &text)?;
-                    }
-                    if is_manifest {
-                        manifest_text = Some(text.clone());
-                    } else {
-                        written_text = Some(text.clone());
-                    }
-                    Ok(text)
-                },
+        // A skill engram's rules need facts the text closure cannot await:
+        // gathered up front for an engram the index already calls a skill,
+        // and for any other only when its edited text turns out to be one,
+        // which runs the edit once more with them in hand. Any other edit
+        // pays the one parse `is_skill_text` makes.
+        // The domain's skill name lock, held from the facts to the write
+        // (and a rename's folder move): taken before the facts are read.
+        let mut name_guard = None;
+        let mut skill_facts = if desc.engram_type.trim() == SKILL_TYPE {
+            name_guard = Some(self.skill_name_guard(&desc.domain).await);
+            Some(
+                self.skill_write_facts(&view, &desc.path, scope, SkillRules::Write)
+                    .await?,
             )
-            .await
-            .map_err(|failure| failure.error)?;
+        } else {
+            None
+        };
+        if name_guard.is_some() {
+            self.take_skill_check_hold().await;
+        }
+        let mut skill_note: Option<(String, String, PreparedSkillWrite)> = None;
+        let edited = loop {
+            let mut wants_skill_facts = false;
+            let attempt = self
+                .apply_source_edit_staged(
+                    &desc,
+                    &source,
+                    &view,
+                    p.expected_checksum.as_deref(),
+                    &actor,
+                    model.as_deref(),
+                    scope,
+                    peer,
+                    // A set_frontmatter that leaves the engram saying what it
+                    // said writes nothing; every other operation writes as sent.
+                    p.operation == "set_frontmatter",
+                    // An edit that switches the Reflection off closes its rooms
+                    // first, while it is still on; the shared body does it just
+                    // before it writes, so an edit that lands in an open room
+                    // over the MANIFEST leaves it to that room's save. A draft
+                    // moves no switch.
+                    switch_before == Some(crystalline_core::ReflectionSwitch::On)
+                        && overlay.is_none(),
+                    |current| {
+                        // The REPORTED model here, not the one resolved against
+                        // this actor: the block this call stamps is held against
+                        // the actor it records (above), and a `verified` entry is
+                        // held against the actor IT records, which only the arm
+                        // that builds it knows.
+                        let (text, stripped, placed) = self.apply_edit(
+                            current,
+                            p,
+                            &desc.permalink,
+                            &actor,
+                            p.model.as_deref(),
+                            ack.as_ref(),
+                        )?;
+                        heading_stripped = stripped;
+                        placed_after_section = placed;
+                        if let Some(facts) = &switch_facts {
+                            super::reflection::screen_switch(current, &text, facts)?;
+                        } else if is_manifest {
+                            // The switch was on when this edit began; one that
+                            // went off meanwhile is not switched on unscreened.
+                            super::reflection::refuse_unscreened_switch_on(current, &text)?;
+                        }
+                        // A MANIFEST never becomes a skill, nor renames
+                        // one: a skill's rename moves its files.
+                        if is_manifest {
+                            super::refuse_skill_manifest_text(&text)?;
+                        }
+                        let text = match &skill_facts {
+                            Some(facts) => {
+                                let prepared =
+                                    facts.prepare(Some(current), text, SkillRules::Write)?;
+                                let text = prepared.text.clone();
+                                skill_note = Some((current.to_string(), text.clone(), prepared));
+                                text
+                            }
+                            None if is_skill_text(&text) => {
+                                wants_skill_facts = true;
+                                return Err(EngineError::Conflict(
+                                    "this edit makes a skill engram; it is checked again".into(),
+                                ));
+                            }
+                            None => text,
+                        };
+                        if is_manifest {
+                            manifest_text = Some(text.clone());
+                        } else {
+                            written_text = Some(text.clone());
+                        }
+                        Ok(text)
+                    },
+                )
+                .await;
+            match attempt {
+                Ok(edited) => break edited,
+                Err(_) if wants_skill_facts && skill_facts.is_none() => {
+                    name_guard = Some(self.skill_name_guard(&desc.domain).await);
+                    skill_facts = Some(
+                        self.skill_write_facts(&view, &desc.path, scope, SkillRules::Write)
+                            .await?,
+                    );
+                }
+                Err(failure) => return Err(failure.error),
+            }
+        };
         // A draft moves no switch: the folder's MANIFEST decides.
         if let Some(before) = switch_before
             && overlay.is_none()
@@ -368,6 +434,26 @@ impl Engine {
                 crystalline_core::lint_engram_source(&text),
                 verify.as_ref(),
             );
+        }
+        if let Some((before, after, prepared)) = &skill_note {
+            note_skill_write(&mut response, Some(before), after, prepared);
+        }
+        // A rename moves the skill's files once the text has landed, into a
+        // room too: the room's text links into the new folder already. An
+        // edit of a skill (its text before or after is one) that landed tells
+        // the skill list subscribers; one that went into a room leaves that to
+        // the room's save. No lock of the edit is held here.
+        if !edited.unchanged {
+            self.finish_skill_write(
+                &view,
+                &desc.path,
+                skill_note.as_ref().map(|(_, _, prepared)| prepared),
+                skill_note.is_some() && edited.live.is_none(),
+                &mut response,
+                change_label(scope),
+                name_guard,
+            )
+            .await;
         }
         Ok(response)
     }
@@ -533,29 +619,44 @@ impl Engine {
             unchanged: true,
             room_passed: false,
         };
-        // A MANIFEST edit may switch read_only on, which is the owner's
-        // (decision D10, on every tier). The verdict is asked here, before any
-        // lock, because `domain_is_read_only` may take the store lock and
-        // `apply` cannot await. A domain that is read-only already is not a
-        // switch-on (only the owner's unlock reaches here for it).
-        let may_switch_on = !is_manifest_path(&desc.path)
-            || self.domain_is_read_only(&desc.domain).await
-            || self
-                .require_domain_owner_refusing(
-                    &desc.domain,
-                    scope,
-                    Self::owner_key_refusal(&desc.domain, crystalline_core::READ_ONLY_KEY),
-                )
+        // A MANIFEST edit may change a policy key, which needs the right the
+        // policies need (`Engine::refuse_policy_changes`). The verdicts are
+        // asked here, before any lock, because the gate may take the store
+        // lock and `apply` cannot await: the base MANIFEST the edit is
+        // compared with, and the refusal for each key this caller may not
+        // change. Compared with the base and never a draft, as the other
+        // MANIFEST writers compare.
+        let policy_gate = if is_manifest_path(&desc.path) {
+            let base = self
+                .manifest_source(&desc.domain)
                 .await
-                .is_ok();
-        let manifest_domain = desc.domain.clone();
+                .map_err(SourceEditFailure::before)?
+                .markdown;
+            let mut refused: Vec<(&'static str, String)> = Vec::new();
+            for spec in crystalline_core::policy_registry() {
+                if !text_gated_policy(spec.key) {
+                    continue;
+                }
+                if let Err(e) = self
+                    .require_policy_writer(&desc.domain, spec.key, scope)
+                    .await
+                {
+                    refused.push((spec.key, e.to_string()));
+                }
+            }
+            (!refused.is_empty()).then_some((base, refused))
+        } else {
+            None
+        };
+        let gated_domain = desc.domain.clone();
         let mut apply = move |current: &str| -> Result<String> {
             let edited = apply(current)?;
-            if !may_switch_on && crystalline_core::read_only_of_source(&edited).is_on() {
-                return Err(Engine::owner_key_refusal(
-                    &manifest_domain,
-                    crystalline_core::READ_ONLY_KEY,
-                ));
+            if let Some((base, refused)) = &policy_gate {
+                for key in crystalline_core::changed_policy_keys(&gated_domain, base, &edited) {
+                    if let Some((_, sentence)) = refused.iter().find(|(k, _)| *k == key) {
+                        return Err(EngineError::Forbidden(sentence.clone()));
+                    }
+                }
             }
             Ok(edited)
         };
@@ -1174,7 +1275,7 @@ impl Engine {
             ("stale_after", None) => &["stale_after", "review_after"],
             (
                 "status" | "valid_from" | "valid_to" | "source_date" | "resource"
-                | "source_version" | "salience",
+                | "source_version" | "salience" | "name" | "version",
                 _,
             ) => std::slice::from_ref(&key),
             _ => return Ok(()),
@@ -1398,11 +1499,48 @@ impl Engine {
                     &p.identifier,
                 )
             }
+            skill_key if SKILL_SETTABLE_KEYS.contains(&skill_key) => {
+                Self::set_skill_key(source, p, skill_key, value)
+            }
             other => Err(EngineError::Invalid(format!(
-                "set_frontmatter cannot set '{other}'; the settable keys are {}",
+                "set_frontmatter cannot set '{other}'; the settable keys are {}, and name and version on a skill engram (type: skill)",
                 settable_keys()
             ))),
         }
+    }
+
+    /// Assign a skill engram's `name` or `version`, the two keys
+    /// [`SKILL_SETTABLE_KEYS`] adds on a `type: skill` engram. Neither is
+    /// cleared (a skill needs both) and a name must be a skill name. What
+    /// the new value does is the skill write rules' to decide, as for any
+    /// write: a new name is a rename that moves the skill's files, and a
+    /// version that is not `MAJOR.MINOR.PATCH` is refused there.
+    fn set_skill_key(
+        source: &str,
+        p: &EditParams,
+        key: &str,
+        value: Option<&str>,
+    ) -> Result<String> {
+        let is_skill = parse_engram(source)
+            .is_ok_and(|engram| engram.frontmatter.engram_type.trim() == SKILL_TYPE);
+        if !is_skill {
+            return Err(EngineError::Invalid(format!(
+                "set_frontmatter sets {key} only on a skill engram (type: skill); the settable keys here are {}",
+                settable_keys()
+            )));
+        }
+        if p.values.is_some() {
+            return Err(EngineError::Invalid(format!(
+                "{key} takes one value: pass value"
+            )));
+        }
+        let value = value.ok_or_else(|| {
+            EngineError::Invalid(format!("{key} cannot be removed: a skill engram needs one"))
+        })?;
+        if key == "name" && !crystalline_core::served_skill::is_valid_skill_name(value) {
+            return Err(super::skill_engrams::invalid_skill_name(value));
+        }
+        Ok(set_frontmatter_field(source, key, value))
     }
 
     /// Replace an engram's whole `tags` list, the list form of
@@ -1595,6 +1733,34 @@ mod settable_keys_tests {
             ..EditParams::default()
         };
         Engine::apply_set_frontmatter(source, &p, "t", "tester", None, None)
+    }
+
+    /// `name` and `version` are written on a skill engram only, never
+    /// cleared, and a name must be a skill name.
+    #[test]
+    fn skill_keys_are_set_on_a_skill_engram_only() {
+        let skill = SOURCE.replace("type: engram", "type: skill\nname: one\nversion: 1.0.0");
+        for key in SKILL_SETTABLE_KEYS {
+            let e = set_on(SOURCE, key, Some("two")).expect_err(key).to_string();
+            assert!(
+                e.contains("only on a skill engram (type: skill)"),
+                "{key}: {e}"
+            );
+            let e = set_on(&skill, key, None).expect_err(key).to_string();
+            assert!(e.contains("cannot be removed"), "{key}: {e}");
+        }
+        let renamed = set_on(&skill, "name", Some("two")).unwrap();
+        assert!(renamed.contains("\nname: two\n"), "{renamed}");
+        let raised = set_on(&skill, "version", Some("1.1.0")).unwrap();
+        assert!(raised.contains("\nversion: 1.1.0\n"), "{raised}");
+        let e = set_on(&skill, "name", Some("Two Words"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("`Two Words` is not valid"), "{e}");
+        let e = set_on(&skill, "type", Some("engram"))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("cannot set 'type'"), "{e}");
     }
 
     /// An engram written by hand with its locations as a block list, which

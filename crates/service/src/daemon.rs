@@ -554,6 +554,13 @@ pub async fn run_serve(
             gone = test_parent_gone() => gone,
         }
     });
+    // A Postgres connection that leaves this machine without
+    // `sslmode=verify-full` is said once at every start, active or standby,
+    // before the database is taken; `status` and `doctor` say it too.
+    #[cfg(feature = "postgres")]
+    if let Some(warning) = crate::durable::database_tls_warning(&loaded.effective) {
+        tracing::warn!("{warning}");
+    }
     let (pg_start, turso_stop) = crate::standby::start_on_postgres(
         &loaded.effective,
         &ownership,
@@ -1798,15 +1805,23 @@ async fn accept_loop(listener: interprocess::local_socket::tokio::Listener, shar
 }
 
 /// The harness gate a bridge's `mcp` handshake options carry, with the
-/// `unattended` mark beside it. `skills=off` is
-/// the verified gate and wins if both tokens ever arrive; `routing=conditional`
-/// is a hook that is installed but unverified; neither (a bare `mcp` from an
-/// older bridge, or an option this binary does not know) is the default gate,
+/// `unattended` mark beside it. `skills=off` is the verified gate on files
+/// and wins if a conditional token ever arrives beside it; `routing=minimal`
+/// is the verified gate on MCP; `routing=conditional` is a hook that is
+/// installed but unverified; none of them (a bare `mcp` from an older
+/// bridge, or an option this binary does not know) is the default gate,
 /// which serves everything.
+///
+/// The delivery comes from `delivery=mcp|files`; a value this binary does
+/// not know reads as no token. Without the token `skills=off` means files
+/// (what an older bridge meant) and `routing=minimal` means MCP, so the
+/// surface stays served. `skills-mcp=off` sets the override flag.
 fn harness_gate_from_options(options: &[&str]) -> crate::instance::HarnessGate {
     use crate::instance::{
-        HarnessGate, ROUTING_CONDITIONAL_OPTION, SKILLS_OFF_OPTION, UNATTENDED_OPTION,
+        DELIVERY_OPTION, HarnessGate, ROUTING_CONDITIONAL_OPTION, ROUTING_MINIMAL_OPTION,
+        SKILLS_MCP_OFF_OPTION, SKILLS_OFF_OPTION, UNATTENDED_OPTION,
     };
+    use crystalline_core::SkillDelivery;
     let unattended = options.contains(&UNATTENDED_OPTION);
     let run_domain = options
         .iter()
@@ -1818,29 +1833,38 @@ fn harness_gate_from_options(options: &[&str]) -> crate::instance::HarnessGate {
         .iter()
         .find_map(|o| o.strip_prefix(crate::instance::RUN_LOOP_OPTION))
         .and_then(|lp| lp.parse().ok());
-    if options.contains(&SKILLS_OFF_OPTION) {
-        HarnessGate {
-            hook_installed: true,
-            onboarding_verified: true,
-            unattended,
-            run_domain,
-            run_loop,
-        }
+    let skills_off = options.contains(&SKILLS_OFF_OPTION);
+    let minimal = options.contains(&ROUTING_MINIMAL_OPTION);
+    let skill_delivery = options
+        .iter()
+        .find_map(|o| o.strip_prefix(DELIVERY_OPTION))
+        .and_then(|d| match d {
+            "mcp" => Some(SkillDelivery::Mcp),
+            "files" => Some(SkillDelivery::Files),
+            _ => None,
+        })
+        .or(if skills_off {
+            Some(SkillDelivery::Files)
+        } else if minimal {
+            Some(SkillDelivery::Mcp)
+        } else {
+            None
+        });
+    let (hook_installed, onboarding_verified) = if skills_off || minimal {
+        (true, true)
     } else if options.contains(&ROUTING_CONDITIONAL_OPTION) {
-        HarnessGate {
-            hook_installed: true,
-            onboarding_verified: false,
-            unattended,
-            run_domain,
-            run_loop,
-        }
+        (true, false)
     } else {
-        HarnessGate {
-            unattended,
-            run_domain,
-            run_loop,
-            ..HarnessGate::default()
-        }
+        (false, false)
+    };
+    HarnessGate {
+        hook_installed,
+        onboarding_verified,
+        unattended,
+        run_domain,
+        run_loop,
+        skill_delivery,
+        skills_mcp_off: options.contains(&SKILLS_MCP_OFF_OPTION),
     }
 }
 
@@ -3037,8 +3061,22 @@ fn http_router_inner(
             shutdown,
             update,
         )?;
-        Ok(under_base_path(router.fallback_service(service), base_path))
+        Ok(with_transport_security(
+            under_base_path(router.fallback_service(service), base_path),
+            config.service_public_url(),
+        ))
     }
+}
+
+/// `router` with `Strict-Transport-Security` on every answer that went out
+/// over https (see `rest::transport_security`). Outermost, around the base
+/// path too, so the JSON API, the MCP transport, the app shell and the
+/// probes all answer the same way.
+fn with_transport_security(router: axum::Router, public_url: Option<&str>) -> axum::Router {
+    router.layer(axum::middleware::from_fn_with_state(
+        crate::rest::transport_security::TransportSecurity::new(public_url),
+        crate::rest::transport_security::hsts,
+    ))
 }
 
 /// [`http_router`], told which embed to serve. The production call passes
@@ -3086,7 +3124,10 @@ pub fn http_router_with_assets<E: rust_embed::RustEmbed + 'static>(
         update,
     )?;
     if !ui {
-        return Ok(under_base_path(router.fallback_service(service), base_path));
+        return Ok(with_transport_security(
+            under_base_path(router.fallback_service(service), base_path),
+            config.service_public_url(),
+        ));
     }
     // The UI is mounted whether or not a bundle was embedded: with an empty
     // embed every navigation gets the 503 not-built page rather than falling
@@ -3102,7 +3143,7 @@ pub fn http_router_with_assets<E: rust_embed::RustEmbed + 'static>(
     // these paths is byte for byte the response the same request got before the
     // UI existed - a `get(...).fallback_service(...)` pair would decorate every
     // MCP answer at `/` with `Allow: GET,HEAD`.
-    Ok(under_base_path(
+    let router = under_base_path(
         router
             .route(
                 "/",
@@ -3119,7 +3160,8 @@ pub fn http_router_with_assets<E: rust_embed::RustEmbed + 'static>(
                 axum::middleware::from_fn_with_state(base_path.clone(), dispatch_ui::<E>),
             )),
         base_path,
-    ))
+    );
+    Ok(with_transport_security(router, config.service_public_url()))
 }
 
 /// Whether the UI may answer this request at all, which is the guard in front
@@ -4309,10 +4351,7 @@ fn classify_in_root(path: &Path, root: &Path) -> DirtyKind {
     // the same directory, and the targeted pass folds the path back to the one
     // spelling rows are keyed by.
     let is_asset = class == crystalline_core::PathClass::EngramAsset
-        && rel
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| crystalline_core::attachment_mime(name).is_some());
+        && crystalline_core::asset_mime(&rel).is_some();
     if path.exists() {
         // An existing non-markdown regular file is never indexed (directories
         // were escalated above), so ignore it; a markdown file or an
@@ -4965,12 +5004,15 @@ mod tests {
     #[test]
     fn the_handshake_options_parse_to_the_harness_gate() {
         use crate::instance::HarnessGate;
+        use crystalline_core::SkillDelivery;
         let verified = HarnessGate {
             hook_installed: true,
             onboarding_verified: true,
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: Some(SkillDelivery::Files),
+            skills_mcp_off: false,
         };
         let conditional = HarnessGate {
             hook_installed: true,
@@ -4978,8 +5020,14 @@ mod tests {
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: None,
+            skills_mcp_off: false,
         };
-        assert_eq!(harness_gate_from_options(&["skills=off"]), verified);
+        assert_eq!(
+            harness_gate_from_options(&["skills=off"]),
+            verified,
+            "an old bridge's verified line means files"
+        );
         assert_eq!(
             harness_gate_from_options(&["routing=conditional"]),
             conditional
@@ -5011,6 +5059,51 @@ mod tests {
         assert_eq!(
             harness_gate_from_options(&["unattended", "loop=both"]).run_loop,
             None
+        );
+    }
+
+    /// The delivery and the override travel on the line. `routing=minimal`
+    /// is a verified harness on MCP, a delivery this binary does not know is
+    /// no delivery, and the override flag stands on its own.
+    #[test]
+    fn harness_gate_from_options_follows_the_delivery_tokens() {
+        use crate::instance::HarnessGate;
+        use crystalline_core::SkillDelivery;
+        let old_bridge = harness_gate_from_options(&["skills=off"]);
+        assert!(old_bridge.verified());
+        assert_eq!(old_bridge.skill_delivery, Some(SkillDelivery::Files));
+        assert!(!old_bridge.skills_mcp_off);
+
+        let on_mcp = harness_gate_from_options(&["routing=minimal", "delivery=mcp"]);
+        assert!(on_mcp.verified());
+        assert_eq!(on_mcp.skill_delivery, Some(SkillDelivery::Mcp));
+        let minimal_alone = harness_gate_from_options(&["routing=minimal"]);
+        assert!(minimal_alone.verified());
+        assert_eq!(
+            minimal_alone.skill_delivery,
+            Some(SkillDelivery::Mcp),
+            "routing=minimal never hides the surface"
+        );
+
+        assert_eq!(
+            harness_gate_from_options(&["delivery=sideways"]),
+            HarnessGate::default()
+        );
+        let conditional = harness_gate_from_options(&["routing=conditional", "delivery=files"]);
+        assert!(conditional.conditional());
+        assert_eq!(conditional.skill_delivery, Some(SkillDelivery::Files));
+        let unhooked = harness_gate_from_options(&["delivery=mcp"]);
+        assert!(!unhooked.hook_installed);
+        assert_eq!(unhooked.skill_delivery, Some(SkillDelivery::Mcp));
+
+        let off = harness_gate_from_options(&["skills-mcp=off"]);
+        assert!(off.skills_mcp_off);
+        assert_eq!(
+            off,
+            HarnessGate {
+                skills_mcp_off: true,
+                ..HarnessGate::default()
+            }
         );
     }
 

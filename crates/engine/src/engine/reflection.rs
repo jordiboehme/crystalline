@@ -564,6 +564,7 @@ impl Engine {
         before: Option<&str>,
         after: &str,
     ) -> Result<()> {
+        super::refuse_skill_manifest_text(after)?;
         if !declares_on(after) {
             return Ok(());
         }
@@ -885,7 +886,7 @@ impl Engine {
             ReflectionState::On { .. } => {}
             ReflectionState::Off => {
                 return Err(EngineError::Refused(format!(
-                    "{REFUSED_OFF_START}'{domain}'; its owner switches it on in the domain policies"
+                    "{REFUSED_OFF_START}'{domain}'; its owner or a manager switches it on in the domain policies"
                 )));
             }
             ReflectionState::Pending { engrams } if engrams_visible => {

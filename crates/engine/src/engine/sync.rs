@@ -132,16 +132,29 @@ impl Engine {
         let walked = self.sync_walk(only, take_over, accept_disk).await;
         // A one-shot command gives back the locks it took, success or not.
         self.release_taken_hosts().await;
-        walked
+        // A walk may have moved the skills a subscriber is served (a skill
+        // folder or a MANIFEST changed). Recomputed only when it could have:
+        // the walk changed a row, failed, or a skill folder on disk is not
+        // what it was at the last sync. A periodic sync that found nothing
+        // re-reads no skill.
+        if self.list_subscribers().has_scoped() {
+            let changed = walked.as_ref().map_or(true, |(_, changed)| *changed);
+            let stamp = self.skill_folder_stamp().await;
+            let folders_moved = self.list_subscribers().folder_stamp_moved(stamp);
+            if changed || folders_moved {
+                self.announce_skills_changed().await;
+            }
+        }
+        walked.map(|(value, _)| value)
     }
 
-    /// The body of [`Engine::sync_with`].
+    /// The body of [`Engine::sync_with`], and whether it changed a row.
     async fn sync_walk(
         &self,
         only: Option<&str>,
         take_over: bool,
         accept_disk: bool,
-    ) -> Result<Value> {
+    ) -> Result<(Value, bool)> {
         let _activity = ActivityState::begin(&self.activity, "sync", only);
         let targets = self.sync_targets(only)?;
         // The virtual domains have no files to walk, but an older parser may
@@ -312,11 +325,15 @@ impl Engine {
         // the first time has just been given the row its spellings hang on.
         self.refresh_names().await;
         let reports: Vec<SyncReport> = applied.into_iter().map(|(_, report)| report).collect();
-        Ok(json!({
-            "reports": serde_json::to_value(&reports).unwrap_or(Value::Null),
-            "skipped": skipped,
-            "failed": failed,
-        }))
+        let changed = !failed.is_empty() || reports.iter().any(changed_anything);
+        Ok((
+            json!({
+                "reports": serde_json::to_value(&reports).unwrap_or(Value::Null),
+                "skipped": skipped,
+                "failed": failed,
+            }),
+            changed,
+        ))
     }
 
     /// Sync only the given relative paths of one file domain: the targeted path
@@ -354,6 +371,10 @@ impl Engine {
         // engram there holds the switch pending) can move the Reflection's
         // mode.
         let may_move_mode = paths.iter().any(|p| may_move_reflection_mode(p));
+        let may_move_skills = self.may_move_skills(name, &paths).await;
+        // Asked again after the walk only when the first answer was no: a
+        // hand edit can make an engram a skill, and only the walk's row says so.
+        let asked_after = (!may_move_skills).then(|| paths.clone());
         let walked = self.sync_paths_walk(name, paths, actor).await;
         // A pass that changed the Reflection's mode (a MANIFEST edited by
         // hand, the last engram under `reflections/` given a page marker, a
@@ -364,7 +385,78 @@ impl Engine {
         }
         // A one-shot command gives back the lock it took, success or not.
         self.release_taken_hosts().await;
+        let moved = match asked_after {
+            None => true,
+            Some(paths) => self.names_a_skill_engram(name, &paths).await,
+        };
+        if moved {
+            self.announce_skills_changed().await;
+        }
         walked.map(|(report, _)| report)
+    }
+
+    /// Whether a targeted pass over `paths` of domain `name` may move the
+    /// skills a subscriber is served: one of them is the MANIFEST, lies
+    /// under one of the domain's `skills` source roots inside the domain
+    /// folder, lies under `assets/skills/` (a skill engram's files), or is an
+    /// engram whose index row says `type: skill`. An ordinary engram write
+    /// then does not re-read every skill's bytes. A root outside the domain
+    /// folder (`../tools/skills`, an origin's artifact mirror) is not watched
+    /// and is announced at the domain's next full sync. `false` while nobody
+    /// listens.
+    async fn may_move_skills(&self, name: &str, paths: &[String]) -> bool {
+        if !self.list_subscribers().has_scoped() {
+            return false;
+        }
+        if paths
+            .iter()
+            .any(|p| p == "MANIFEST.md" || crystalline_core::skill_engram::is_skill_path(p))
+        {
+            return true;
+        }
+        if self.names_a_skill_engram(name, paths).await {
+            return true;
+        }
+        let Ok(entry) = self.domain_entry(name) else {
+            return false;
+        };
+        let Some(root) = entry.file_path() else {
+            return false;
+        };
+        let skill_roots: Vec<PathBuf> =
+            crystalline_core::provision::resolve_source_roots(name, &entry)
+                .into_iter()
+                .filter(|(kind, _)| *kind == crystalline_core::manifest::ArtifactType::Skills)
+                .filter_map(|(_, dir)| dir.strip_prefix(&root).ok().map(Path::to_path_buf))
+                .collect();
+        paths
+            .iter()
+            .any(|p| skill_roots.iter().any(|dir| Path::new(p).starts_with(dir)))
+    }
+
+    /// Whether one of the `.md` paths among `paths` of domain `name` is an
+    /// engram whose index row says `type: skill`, matched by exact path.
+    /// `false` while nobody listens, and when the index cannot be read (the
+    /// next full sync announces).
+    async fn names_a_skill_engram(&self, name: &str, paths: &[String]) -> bool {
+        if !self.list_subscribers().has_scoped() {
+            return false;
+        }
+        let store = self.reader();
+        for path in paths.iter().filter(|p| p.ends_with(".md")) {
+            let rows = store
+                .list_engrams(
+                    name,
+                    Some(path),
+                    Some(crystalline_core::skill_engram::SKILL_TYPE),
+                )
+                .await
+                .unwrap_or_default();
+            if rows.iter().any(|row| &row.path == path) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Walk file domain `name` whole when its index rows disagree with the

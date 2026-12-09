@@ -558,9 +558,16 @@ impl Engine {
                 || (target.domain.is_none() && target.target.ends_with(".md"));
             (resolved && by_path).then(|| target.stored_target(&desc.path))
         };
+        // A relative link that lands under `assets/` names a file, never an
+        // engram, so it is no link here, as it is no edge in the index.
+        let edge = |target: &LinkTarget| {
+            target.form != LinkForm::Relative
+                || !crystalline_core::attachment::link_lands_in_assets(&desc.path, &target.target)
+        };
         let mut relations: Vec<RelationOut> = engram
             .relations
             .iter()
+            .filter(|r| edge(&r.target))
             .map(|r| {
                 let resolved = resolves(EdgeKind::Relation, r.line, &r.target);
                 RelationOut {
@@ -576,6 +583,7 @@ impl Engine {
         let mut links: Vec<LinkOut> = engram
             .links
             .iter()
+            .filter(|l| edge(&l.target))
             .map(|l| {
                 let resolved = resolves(EdgeKind::Link, l.line, &l.target);
                 LinkOut {

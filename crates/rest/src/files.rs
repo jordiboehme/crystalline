@@ -743,6 +743,29 @@ mod tests {
         );
     }
 
+    /// A script or a page in a skill folder is plain text: shown in place,
+    /// never rendered as a page or run as a script.
+    #[test]
+    fn a_skill_script_downloads_as_plain_text() {
+        for path in [
+            "assets/skills/n/scripts/run.sh",
+            "assets/skills/n/page.html",
+            "assets/skills/n/app.js",
+        ] {
+            let mime = crystalline_core::asset_mime(path).unwrap();
+            assert_eq!(mime, "text/plain", "{path}");
+            assert_eq!(disposition(&row(path, mime)), "inline", "{path}");
+        }
+        assert_eq!(
+            crystalline_core::asset_mime("assets/skills/n/references/guide.md"),
+            Some("text/markdown")
+        );
+        assert_eq!(
+            disposition(&row("assets/skills/n/references/guide.md", "text/markdown")),
+            "inline"
+        );
+    }
+
     #[test]
     fn a_download_filename_can_never_break_the_header() {
         // A quote is the one character the path rules allow that would end the

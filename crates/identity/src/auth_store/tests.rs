@@ -144,10 +144,10 @@ async fn password_roundtrip() {
     );
 }
 
-/// The brief mandates argon2id specifically, and `Argon2::default()` is
-/// what supplies it, so pin the algorithm the PHC string records. The cost
-/// parameters are deliberately not pinned: those are meant to track the
-/// crate's recommendation, not a number frozen here.
+/// The brief mandates argon2id specifically, so pin the algorithm the PHC
+/// string records. The production cost is pinned by
+/// `the_production_cost_is_rfc_9106s_second_recommendation`; test builds hash
+/// at a cheaper one.
 #[tokio::test]
 async fn passwords_are_stored_as_argon2id_phc_strings() {
     let hash = hash_password("hunter2").await.unwrap();
@@ -187,6 +187,185 @@ async fn a_hash_written_under_argon2_0_5_still_verifies() {
             .unwrap(),
         "and it still refuses the wrong password"
     );
+}
+
+/// The production cost: 64 MiB, three passes, one lane, a 32 byte output,
+/// and one real hash at it, so the constant a released binary uses is
+/// exercised even though test builds hash at a cheaper one.
+#[tokio::test]
+async fn the_production_cost_is_rfc_9106s_second_recommendation() {
+    assert_eq!(PASSWORD_PARAMS.m_cost(), 65536);
+    assert_eq!(PASSWORD_PARAMS.t_cost(), 3);
+    assert_eq!(PASSWORD_PARAMS.p_cost(), 1);
+    assert_eq!(PASSWORD_PARAMS.output_len(), Some(32));
+    let hash = hash_password_with("correct horse battery staple", PASSWORD_PARAMS)
+        .await
+        .unwrap();
+    assert!(
+        hash.starts_with("$argon2id$v=19$m=65536,t=3,p=1$"),
+        "got {hash}"
+    );
+    assert!(
+        verify_hash(hash.clone(), "correct horse battery staple".to_string())
+            .await
+            .unwrap()
+    );
+    assert!(!needs_rehash(&hash, &PASSWORD_PARAMS));
+}
+
+/// Which stored hashes are made again: weaker ones and other algorithms, never
+/// a stronger one or a string that is not a hash.
+#[test]
+fn only_a_weaker_hash_is_made_again() {
+    // argon2 0.5's default cost, what every account before 0.38 carries.
+    const OLD: &str = "$argon2id$v=19$m=19456,t=2,p=1$lU1KHTS8csu8CtBAN/g/Zw$gq+EDJ0qxuAHNNk1oxZGDP88YjooUWCCp14VWhB+b30";
+    assert!(needs_rehash(OLD, &PASSWORD_PARAMS));
+    let stronger = OLD.replace("m=19456,t=2", "m=131072,t=4");
+    assert!(!needs_rehash(&stronger, &PASSWORD_PARAMS));
+    let argon2i = OLD.replace("$argon2id$", "$argon2i$");
+    assert!(needs_rehash(&argon2i, &PASSWORD_PARAMS));
+    let old_version = OLD.replace("$v=19$", "$v=16$");
+    assert!(needs_rehash(&old_version, &PASSWORD_PARAMS));
+    assert!(!needs_rehash("not a phc string", &PASSWORD_PARAMS));
+}
+
+/// A sign-in with a hash at a weaker cost stores the password again at the
+/// current one, keeps the account's sessions, and the password still works
+/// afterwards.
+#[tokio::test]
+async fn a_sign_in_rehashes_a_weaker_hash() {
+    let (store, _guard) = test_store().await;
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "first password")
+        .await
+        .unwrap();
+    let session = store.create_session("ada", 3600).await.unwrap();
+    // Weaker than anything this build hashes with: the smallest cost argon2
+    // accepts.
+    let weak = hash_password_with("first password", Params::new(8, 1, 1, Some(32)).unwrap())
+        .await
+        .unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE users SET pass_hash = ?2 WHERE name = ?1",
+            vec![Value::Text("ada".into()), Value::Text(weak.clone())],
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        store
+            .verify_password("ada", "first password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    let stored = stored_hash(&store, "ada").await;
+    assert_ne!(stored, weak, "the weak hash was replaced");
+    assert!(!needs_rehash(&stored, &active_params()), "got {stored}");
+    assert!(
+        store
+            .verify_password("ada", "first password")
+            .await
+            .unwrap()
+            .is_some(),
+        "the same password still signs in"
+    );
+    assert!(
+        store
+            .verify_password("ada", "wrong")
+            .await
+            .unwrap()
+            .is_none(),
+        "and a wrong one still does not"
+    );
+    assert!(
+        store.session_user(&session.token).await.unwrap().is_some(),
+        "a rehash is not a password change: the session stays"
+    );
+}
+
+/// A sign-in at the current cost writes nothing.
+#[tokio::test]
+async fn a_sign_in_at_the_current_cost_leaves_the_hash_alone() {
+    let (store, _guard) = test_store().await;
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "first password")
+        .await
+        .unwrap();
+    let before = stored_hash(&store, "ada").await;
+    assert!(
+        store
+            .verify_password("ada", "first password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(stored_hash(&store, "ada").await, before);
+}
+
+/// The test helper that seeds a production-cost hash really stores one, the
+/// password still verifies against it, a sign-in leaves it alone (it is
+/// stronger than the test cost), and an unknown name is an error.
+#[tokio::test]
+async fn a_password_can_be_seeded_at_the_production_cost() {
+    let (store, _guard) = test_store().await;
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "first password")
+        .await
+        .unwrap();
+    store
+        .set_password_at_production_cost("ada", "first password")
+        .await
+        .unwrap();
+    let stored = stored_hash(&store, "ada").await;
+    assert!(
+        stored.starts_with("$argon2id$v=19$m=65536,t=3,p=1$"),
+        "got {stored}"
+    );
+    assert!(
+        store
+            .verify_password("ada", "first password")
+            .await
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(stored_hash(&store, "ada").await, stored, "no rehash down");
+    assert!(
+        store
+            .set_password_at_production_cost("nobody", "first password")
+            .await
+            .is_err()
+    );
+}
+
+/// The stored hash of `name`, read straight from the table.
+async fn stored_hash(store: &AuthStore, name: &str) -> String {
+    let row = store
+        .db
+        .query_first(
+            "SELECT pass_hash FROM users WHERE name = ?1",
+            vec![Value::Text(name.into())],
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    cell_text(&row, 0).unwrap().to_string()
+}
+
+#[test]
+fn a_new_password_needs_twelve_characters() {
+    assert!(new_password_problem("").unwrap().contains("empty"));
+    assert!(
+        new_password_problem("twelve chars").is_none(),
+        "twelve characters pass"
+    );
+    let short = new_password_problem("hunter2").unwrap();
+    assert!(short.contains("at least 12 characters"), "{short}");
+    // Characters, not bytes: twelve accented letters pass, eleven do not.
+    assert!(new_password_problem(&"é".repeat(12)).is_none());
+    assert!(new_password_problem(&"é".repeat(11)).is_some());
 }
 
 #[tokio::test]
@@ -1300,6 +1479,41 @@ fn normalize_account_name_trims_folds_and_rejects_empty() {
     assert!(normalize_new_account_name("Owner").is_err());
 }
 
+/// `cli` is what an agent made by the command line names as its creator, and
+/// such an agent goes by this machine's provisioning decision. An account
+/// under that name would make its own agents go by the machine's decision
+/// too, so no account or agent may take it, in any letter case.
+#[tokio::test]
+async fn the_command_line_creator_mark_is_not_a_name_anybody_can_take() {
+    assert!(normalize_new_account_name(CREATED_BY_CLI).is_err());
+    assert!(normalize_new_account_name(" CLI ").is_err());
+    // A lookup still folds it like any other name.
+    assert_eq!(normalize_account_name("Cli").unwrap(), CREATED_BY_CLI);
+    let (store, _guard) = test_store().await;
+    let refused = store
+        .add_user("Cli", "Cli", None, Role::Admin, "pw")
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("'cli'"),
+        "the refusal names the reserved name: {refused:#}"
+    );
+    assert!(store.add_first_admin("cli", "Cli", "pw").await.is_err());
+    assert!(
+        store
+            .ensure_user_created("cli", Role::Editor, 10)
+            .await
+            .is_err()
+    );
+    assert!(
+        store
+            .add_agent("cli", None, AgentLoops::Both, "ada", "", 86_400)
+            .await
+            .is_err()
+    );
+    assert!(store.user("cli").await.unwrap().is_none());
+}
+
 #[tokio::test]
 async fn duplicate_add_errors() {
     let (store, _guard) = test_store().await;
@@ -2093,6 +2307,239 @@ async fn a_rename_follows_exact_write_entries_only() {
         store.write_list("bot").await.unwrap(),
         Some(entries(&["eng-*", "open", "platform"])),
         "idempotent"
+    );
+}
+
+async fn provision_store_with_ada() -> (AuthStore, impl Sized) {
+    let (store, guard) = test_store().await;
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "pw")
+        .await
+        .unwrap();
+    (store, guard)
+}
+
+fn skill_keys(keys: &[&str]) -> Vec<String> {
+    keys.iter().map(|k| k.to_string()).collect()
+}
+
+#[tokio::test]
+async fn an_account_decision_round_trips_every_shape() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    for decision in [
+        Provision::Deny,
+        Provision::all(),
+        Provision::All {
+            except: skill_keys(&["skills/b"]),
+            also: skill_keys(&["skills/o"]),
+        },
+        Provision::Only(skill_keys(&["skills/a"])),
+    ] {
+        store
+            .set_account_provision("ada", "harbor", &decision)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.account_provision("ada", "harbor").await.unwrap(),
+            Some(decision.clone().normalized())
+        );
+        assert_eq!(
+            store.account_provisions("ada").await.unwrap(),
+            vec![("harbor".to_string(), decision.normalized())],
+            "a second set replaces the first"
+        );
+    }
+    assert_eq!(store.account_provision("ada", "cove").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_decision_needs_a_real_account_and_never_the_owner_name() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = test_store().await;
+    let ghost = store
+        .set_account_provision("ghost", "harbor", &Provision::all())
+        .await
+        .unwrap_err();
+    assert!(format!("{ghost:#}").contains("no such user"), "{ghost:#}");
+    let owner = store
+        .set_account_provision(
+            crate::scope::OWNER_IDENTITY_NAME,
+            "harbor",
+            &Provision::all(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{owner:#}").contains("reserved name of the machine owner"),
+        "{owner:#}"
+    );
+    // The name is compared after normalization, so another letter case of
+    // it is the owner's name too.
+    let mut cased = crate::scope::OWNER_IDENTITY_NAME.to_string();
+    cased[..1].make_ascii_uppercase();
+    assert_ne!(cased, crate::scope::OWNER_IDENTITY_NAME);
+    let owner = store
+        .set_account_provision(&cased, "harbor", &Provision::all())
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{owner:#}").contains("reserved name of the machine owner"),
+        "{owner:#}"
+    );
+}
+
+#[tokio::test]
+async fn removing_an_account_or_forgetting_a_domain_drops_its_decisions() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    for domain in ["harbor", "cove"] {
+        store
+            .set_account_provision("ada", domain, &Provision::all())
+            .await
+            .unwrap();
+    }
+    store.forget_domain("cove").await.unwrap();
+    let left = store.account_provisions("ada").await.unwrap();
+    assert_eq!(left, vec![("harbor".to_string(), Provision::all())]);
+    store.remove_user("ada").await.unwrap();
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "pw")
+        .await
+        .unwrap();
+    assert!(store.account_provisions("ada").await.unwrap().is_empty());
+    store
+        .set_account_provision("ada", "harbor", &Provision::Deny)
+        .await
+        .unwrap();
+    store.remove_user_force("ada").await.unwrap();
+    store
+        .add_user("ada", "Ada", None, Role::Editor, "pw")
+        .await
+        .unwrap();
+    assert!(store.account_provisions("ada").await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn rename_moves_account_provision_of_a_shared_domain_with_no_other_records() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    let decision = Provision::Only(skill_keys(&["skills/a"]));
+    store
+        .set_account_provision("ada", "harbor", &decision)
+        .await
+        .unwrap();
+    store
+        .set_account_provision("ada", "port", &Provision::Deny)
+        .await
+        .unwrap();
+    // bob decided on `port` only, so no row of his moves onto it and his
+    // own must stay; carol decided on `harbor` only, and hers moves.
+    for name in ["bob", "carol"] {
+        store
+            .add_user(name, name, None, Role::Editor, "pw")
+            .await
+            .unwrap();
+    }
+    store
+        .set_account_provision("bob", "port", &Provision::Deny)
+        .await
+        .unwrap();
+    store
+        .set_account_provision("carol", "harbor", &Provision::all())
+        .await
+        .unwrap();
+    store.rename_domain("harbor", "port").await.unwrap();
+    assert_eq!(
+        store.account_provision("ada", "port").await.unwrap(),
+        Some(decision),
+        "the renamed row wins over a stale one"
+    );
+    assert_eq!(
+        store.account_provision("ada", "harbor").await.unwrap(),
+        None
+    );
+    assert_eq!(
+        store.account_provision("bob", "port").await.unwrap(),
+        Some(Provision::Deny),
+        "an account with no row under the old name keeps its own"
+    );
+    assert_eq!(
+        store.account_provisions("carol").await.unwrap(),
+        vec![("port".to_string(), Provision::all())]
+    );
+}
+
+/// A rename of a domain nobody decided on runs no decision statement and
+/// leaves every other decision as it was, a row under the new name included.
+#[tokio::test]
+async fn rename_of_a_domain_with_no_decisions_leaves_the_other_rows_alone() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    let decision = Provision::Only(skill_keys(&["skills/a"]));
+    store
+        .set_account_provision("ada", "port", &decision)
+        .await
+        .unwrap();
+    store
+        .set_account_provision("ada", "dock", &Provision::Deny)
+        .await
+        .unwrap();
+    store.rename_domain("harbor", "port").await.unwrap();
+    let mut rows = store.account_provisions("ada").await.unwrap();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        rows,
+        vec![
+            ("dock".to_string(), Provision::Deny),
+            ("port".to_string(), decision),
+        ]
+    );
+}
+
+/// A store that cannot answer whose decision an agent goes by is an error,
+/// never the machine's decision: neither when the creator's row cannot be
+/// read nor when the agent's own row cannot.
+#[tokio::test]
+async fn a_store_error_in_the_decision_holder_is_an_error_not_the_machine() {
+    use crate::scope::{DomainAccess, Scope};
+    let (store, _guard) = provision_store_with_ada().await;
+    store
+        .add_agent("aide", None, AgentLoops::Both, "ada", "", 86_400)
+        .await
+        .unwrap();
+    let store = std::sync::Arc::new(store);
+    let access = DomainAccess::new(store.clone());
+    let aide = Scope::Agent {
+        name: "aide".into(),
+        loops: AgentLoops::Both,
+        token_id: 1,
+        token_expires_at: String::new(),
+    };
+    store.db.execute("DROP TABLE users", vec![]).await.unwrap();
+    let creator = access.decision_holder(&aide).await;
+    assert!(creator.is_err(), "{creator:?}");
+    store.db.execute("DROP TABLE agents", vec![]).await.unwrap();
+    let agent = access.decision_holder(&aide).await;
+    assert!(agent.is_err(), "{agent:?}");
+}
+
+#[tokio::test]
+async fn an_unreadable_stored_decision_reads_as_undecided() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    store
+        .set_account_provision("ada", "harbor", &Provision::all())
+        .await
+        .unwrap();
+    store
+        .db
+        .execute("UPDATE account_provision SET decision = 'nonsense'", vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        store.account_provision("ada", "harbor").await.unwrap(),
+        None
     );
 }
 
@@ -7246,8 +7693,9 @@ mod postgres {
         let scratch = crate::auth_store::pg::AuthScratch::new(&url, "nom");
         let loc = AccountsLocation::Postgres(scratch.config());
         let opts = PgSessionOptions::default();
+        let newest = AUTH_MIGRATIONS.steps.last().map_or(0, |m| m.version);
         match AuthStore::open_at_no_migrate(&loc, &opts).await {
-            Err(AuthOpenError::Behind { found: 0, need: 3 }) => {}
+            Err(AuthOpenError::Behind { found: 0, need }) if need == newest => {}
             Err(other) => panic!("{other}"),
             Ok(_) => panic!("an unmigrated schema opened"),
         }
@@ -7262,10 +7710,7 @@ mod postgres {
             .await
             .unwrap();
         match AuthStore::open_at_no_migrate(&loc, &opts).await {
-            Err(AuthOpenError::TooNew {
-                found: 99,
-                known: 3,
-            }) => {}
+            Err(AuthOpenError::TooNew { found: 99, known }) if known == newest => {}
             Err(other) => panic!("{other}"),
             Ok(_) => panic!("a newer schema opened"),
         }
@@ -8540,6 +8985,58 @@ async fn a_taken_back_redemption_reopens_its_link() {
         .redeem_invite(&issued.token, local("nina"), 100)
         .await
         .unwrap();
+}
+
+/// A name derived from a sign-in that is reserved (`cli`, `owner`) is a
+/// taken name, not a refusal: the person gets the next number, through a
+/// provider, a proxy and an invite alike. The agent prefix stays refused,
+/// since every number would carry it.
+#[tokio::test]
+async fn a_reserved_derived_name_is_numbered_not_refused() {
+    let (store, _guard) = redemption_store().await;
+    for (issuer, subject, wanted, got) in [
+        ("https://idp.example", "s-cli", "CLI", "cli-2"),
+        ("proxy", "s-owner", "owner", "owner-2"),
+    ] {
+        assert_eq!(store.free_name_from(wanted).await.unwrap(), got);
+        let user = store
+            .provision_linked_user(issuer, subject, wanted, None, None, Role::Editor, 100)
+            .await
+            .unwrap();
+        assert_eq!(user.name, got, "{issuer}");
+    }
+    assert!(
+        store
+            .provision_linked_user("proxy", "s-agent", "agent:x", None, None, Role::Editor, 100)
+            .await
+            .is_err()
+    );
+    let issued = store
+        .create_invite(&domain_invite("ada"), ROOMY)
+        .await
+        .unwrap();
+    let done = store
+        .redeem_invite(
+            &issued.token,
+            InviteRedeemer::Linked {
+                issuer: "https://idp.example",
+                subject: "s-cli-invited",
+                desired_name: "cli",
+                display: None,
+                email: None,
+            },
+            100,
+        )
+        .await
+        .unwrap();
+    assert_eq!(done.user.name, "cli-3", "cli-2 is taken above");
+    // A direct create of the name stays refused.
+    assert!(
+        store
+            .add_user("cli", "Cli", None, Role::Editor, "pw")
+            .await
+            .is_err()
+    );
 }
 
 /// A sign-on identity seen for the first time gets an account with the

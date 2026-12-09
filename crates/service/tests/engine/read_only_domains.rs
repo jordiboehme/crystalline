@@ -123,7 +123,7 @@ async fn checksum(engine: &Engine, domain: &str, id: &str) -> String {
 fn the_sentence_is_the_one_the_spec_fixes() {
     assert_eq!(
         read_only_sentence("archive"),
-        "'archive' is read-only; its owner switches read_only off in the domain policies"
+        "'archive' is read-only; its owner or a manager switches read_only off in the domain policies"
     );
 }
 

@@ -64,7 +64,7 @@ fn users_add_and_list() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     let out = users_ok(home.path(), &["list"], None);
@@ -86,7 +86,7 @@ fn add_defaults_to_viewer_and_records_display_and_email() {
             "ada@example.com",
             "--password-stdin",
         ],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     let out = users_ok(home.path(), &["--json", "list"], None);
@@ -105,19 +105,51 @@ fn the_whole_lifecycle_round_trips() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     users_ok(
         home.path(),
         &["add", "bob", "--password-stdin"],
-        Some("hunter2\n"),
+        Some("hunter2-hunter2\n"),
     );
 
     users_ok(home.path(), &["role", "bob", "editor"], None);
-    users_ok(
+    // A new password needs twelve characters; `--allow-short` is the
+    // scripted-recovery way past that, and never past an empty one.
+    let err = users_err(
         home.path(),
         &["passwd", "bob", "--password-stdin"],
         Some("hunter3\n"),
+    );
+    assert!(
+        err.contains("use at least 12 characters, or pass --allow-short"),
+        "{err}"
+    );
+    let err = users_err(
+        home.path(),
+        &["add", "cyd", "--password-stdin"],
+        Some("hunter3\n"),
+    );
+    assert!(err.contains("use at least 12 characters"), "{err}");
+    assert!(
+        !err.contains("--allow-short"),
+        "add has no such flag: {err}"
+    );
+    let err = users_err(
+        home.path(),
+        &["passwd", "bob", "--password-stdin", "--allow-short"],
+        Some("\n"),
+    );
+    assert!(err.contains("the password is empty"), "{err}");
+    users_ok(
+        home.path(),
+        &["passwd", "bob", "--password-stdin", "--allow-short"],
+        Some("hunter3\n"),
+    );
+    users_ok(
+        home.path(),
+        &["passwd", "bob", "--password-stdin"],
+        Some("hunter3-hunter3\n"),
     );
     users_ok(home.path(), &["disable", "bob"], None);
 
@@ -146,7 +178,7 @@ fn the_last_admin_cannot_be_removed() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     let err = users_err(home.path(), &["remove", "ada"], None);
@@ -159,7 +191,7 @@ fn the_last_admin_cannot_be_removed() {
     users_ok(
         home.path(),
         &["add", "bob", "--role", "admin", "--password-stdin"],
-        Some("hunter2\n"),
+        Some("hunter2-hunter2\n"),
     );
     users_ok(home.path(), &["remove", "ada"], None);
 }
@@ -170,7 +202,7 @@ fn the_last_admin_cannot_be_demoted_without_force() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     let err = users_err(home.path(), &["demote", "ada"], None);
@@ -193,12 +225,12 @@ fn demote_defaults_to_viewer() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     users_ok(
         home.path(),
         &["add", "bob", "--role", "admin", "--password-stdin"],
-        Some("hunter2\n"),
+        Some("hunter2-hunter2\n"),
     );
 
     let out = users_ok(home.path(), &["demote", "bob"], None);
@@ -221,7 +253,7 @@ fn demote_force_bypasses_the_last_admin_guard() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     let out = users_ok(home.path(), &["demote", "ada", "--force"], None);
@@ -245,7 +277,7 @@ fn demote_force_can_set_a_specific_role() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     users_ok(
@@ -265,7 +297,7 @@ fn remove_force_bypasses_the_last_admin_guard() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     let out = users_ok(home.path(), &["remove", "ada", "--force"], None);
@@ -288,13 +320,13 @@ fn adding_the_same_name_twice_says_so_in_words() {
     users_ok(
         home.path(),
         &["add", "ada", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     // Any casing of the same name is the same account.
     let err = users_err(
         home.path(),
         &["add", "ADA", "--password-stdin"],
-        Some("other\n"),
+        Some("other-password\n"),
     );
     assert!(err.contains("already exists"), "{err}");
     assert!(
@@ -335,12 +367,12 @@ fn disabling_and_removing_an_account_forget_its_github_identity() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     users_ok(
         home.path(),
         &["add", "sweep-probe", "--role", "editor", "--password-stdin"],
-        Some("hunter2\n"),
+        Some("hunter2-hunter2\n"),
     );
     write_credential("sweep-probe");
     write_credential("ada");
@@ -380,7 +412,7 @@ fn adding_an_account_sweeps_a_token_left_under_its_name() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     std::fs::write(&credential, left).unwrap();
@@ -388,7 +420,7 @@ fn adding_an_account_sweeps_a_token_left_under_its_name() {
     let err = users_err(
         home.path(),
         &["add", "sweep-new", "--role", "editor", "--password-stdin"],
-        Some("hunter2\n"),
+        Some("hunter2-hunter2\n"),
     );
     std::fs::set_permissions(&origins, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(err.contains("GitHub token"), "{err}");
@@ -399,7 +431,7 @@ fn adding_an_account_sweeps_a_token_left_under_its_name() {
     users_ok(
         home.path(),
         &["add", "sweep-new", "--role", "editor", "--password-stdin"],
-        Some("hunter2\n"),
+        Some("hunter2-hunter2\n"),
     );
     assert!(!credential.exists(), "swept");
     let list = users_ok(home.path(), &["list"], None);
@@ -419,14 +451,14 @@ fn adding_an_account_refuses_when_the_token_store_cannot_be_read() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     std::fs::write(&credential, "this is not a token").unwrap();
     std::fs::set_permissions(&origins, std::fs::Permissions::from_mode(0o555)).unwrap();
     let err = users_err(
         home.path(),
         &["add", "unread", "--role", "editor", "--password-stdin"],
-        Some("hunter2\n"),
+        Some("hunter2-hunter2\n"),
     );
     std::fs::set_permissions(&origins, std::fs::Permissions::from_mode(0o755)).unwrap();
     assert!(err.contains("could not be read"), "{err}");
@@ -463,7 +495,7 @@ fn users_link_and_unlink_move_an_identity() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     let out = users_ok(
@@ -583,7 +615,7 @@ fn users_unlink_refuses_the_last_way_in_unless_forced() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     let db = find_auth_db(home.path()).expect("the add created the auth database");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -767,7 +799,7 @@ fn users_add_works_while_another_process_holds_the_auth_db() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "admin", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     let mut command = std::process::Command::new(std::env::current_exe().unwrap());
@@ -796,7 +828,7 @@ fn users_add_works_while_another_process_holds_the_auth_db() {
     users_ok(
         home.path(),
         &["add", "bob", "--password-stdin"],
-        Some("hunter2\n"),
+        Some("hunter2-hunter2\n"),
     );
     let out = users_ok(home.path(), &["list"], None);
     assert!(out.contains("bob"), "the write landed: {out}");
@@ -821,7 +853,7 @@ fn mcp_token_is_issued_once_then_listed_rotated_and_revoked() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "editor", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
 
     let out = users_ok(home.path(), &["mcp-token", "ada", "--label", "ci"], None);
@@ -919,7 +951,7 @@ fn an_mcp_token_issued_with_json_leaves_stdout_parseable() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "editor", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     let out = users_ok(
         home.path(),
@@ -1064,7 +1096,7 @@ fn add_with_mcp_token_creates_a_passwordless_account_and_prints_its_token() {
     users_ok(
         home.path(),
         &["add", "ada", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     let listed: serde_json::Value =
         serde_json::from_str(&users_ok(home.path(), &["--json", "list"], None)).unwrap();
@@ -1122,7 +1154,7 @@ fn mcp_token_and_password_stdin_cannot_be_combined() {
             "build",
             "--password-stdin",
         ],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     assert!(err.contains("cannot be used with"), "{err}");
     let listed = users_ok(home.path(), &["list"], None);
@@ -1139,7 +1171,7 @@ fn mcp_token_and_password_stdin_cannot_be_combined() {
 fn users_add_reads_the_password_from_a_file() {
     let home = tempfile::tempdir().unwrap();
     let secret = home.path().join("admin-password.txt");
-    std::fs::write(&secret, "s3cret\r\n").unwrap();
+    std::fs::write(&secret, "s3cret-s3cret\r\n").unwrap();
     let path = secret.to_str().unwrap();
 
     users_ok(
@@ -1153,7 +1185,7 @@ fn users_add_reads_the_password_from_a_file() {
     let err = users_err(
         home.path(),
         &["add", "bob", "--password-file", path, "--password-stdin"],
-        Some("hunter2\n"),
+        Some("hunter2-hunter2\n"),
     );
     assert!(err.contains("cannot be used with"), "{err}");
 
@@ -1189,14 +1221,14 @@ fn users_add_reads_the_password_from_a_file() {
                 .unwrap();
             assert!(
                 store
-                    .verify_password("ada", "s3cret")
+                    .verify_password("ada", "s3cret-s3cret")
                     .await
                     .unwrap()
                     .is_some()
             );
             assert!(
                 store
-                    .verify_password("ada", "s3cret\r\n")
+                    .verify_password("ada", "s3cret-s3cret\r\n")
                     .await
                     .unwrap()
                     .is_none()
@@ -1276,7 +1308,7 @@ fn users_add_with_writes_sets_the_list_for_an_agent_and_a_person() {
             "agents-ada",
             "--password-stdin",
         ],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     let printed = users_ok(home.path(), &["writes", "ada"], None);
     assert!(
@@ -1291,7 +1323,7 @@ fn users_writes_sets_clears_and_prints() {
     users_ok(
         home.path(),
         &["add", "bot", "--role", "editor", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     let none = users_ok(home.path(), &["writes", "bot"], None);
     assert!(none.contains("'bot' has no write list."), "{none}");
@@ -1329,7 +1361,7 @@ fn users_writes_refuses_a_slash() {
     users_ok(
         home.path(),
         &["add", "bot", "--role", "editor", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     let refused = users_err(home.path(), &["writes", "bot", "open,agents-bot/"], None);
     assert!(
@@ -1384,7 +1416,7 @@ fn unknown_entries_warn_and_match_nothing() {
     users_ok(
         home.path(),
         &["add", "bot", "--role", "editor", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     let out = users_with_registry(home.path(), &["open"], &["writes", "bot", "ghost,nobody-*"]);
     assert!(
@@ -1435,7 +1467,7 @@ fn users_list_shows_the_write_list() {
         users_ok(
             home.path(),
             &["add", name, "--role", "editor", "--password-stdin"],
-            Some("s3cret\n"),
+            Some("s3cret-s3cret\n"),
         );
     }
     users_ok(home.path(), &["writes", "bot", "agents-bot,team-*"], None);
@@ -1513,7 +1545,7 @@ fn users_writes_and_add_print_json() {
             "viewer",
             "--password-stdin",
         ],
-        Some("pw12345678\n"),
+        Some("pw1234567890\n"),
     ))
     .unwrap();
     assert_eq!(
@@ -1558,7 +1590,7 @@ fn a_knowledge_none_account_carries_its_reflection_level() {
             "contributor",
             "--password-stdin",
         ],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     assert!(
         added.contains("Added user 'nora' with role none and Reflection contributor."),
@@ -1583,7 +1615,7 @@ fn a_knowledge_none_account_carries_its_reflection_level() {
     users_ok(
         home.path(),
         &["add", "ada", "--role", "editor", "--password-stdin"],
-        Some("s3cret\n"),
+        Some("s3cret-s3cret\n"),
     );
     let config = home.path().join("config.yaml");
     let config = config.to_str().unwrap();

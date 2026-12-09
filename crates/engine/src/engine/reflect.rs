@@ -170,7 +170,21 @@ fn rank(items: Vec<Item>) -> Vec<Item> {
         out.push(group);
     }
     out.extend(stale);
-    out.into_iter().flatten().collect()
+    // A thread on the whole page comes before the other threads of its
+    // page, so a reader's word on the page is read before the sections it
+    // is about; no other group moves (`page_threads_first`, the same rule
+    // `merge_reflect` in crystalline-remote applies to a merged queue).
+    let on_page = |g: &Vec<Item>| {
+        g.iter()
+            .all(|i| i.section.as_deref() == Some(th::PAGE_ANCHOR))
+    };
+    let placed = th::page_threads_first(
+        out,
+        on_page,
+        |g| g.iter().any(|i| i.what == "thread"),
+        |a, b| a[0].domain == b[0].domain && a[0].path == b[0].path,
+    );
+    placed.into_iter().flatten().collect()
 }
 
 /// What a thread item carries beside its place: the thread's id and, when
@@ -1213,9 +1227,14 @@ impl Engine {
             // item names the section as it stands now, so it joins that
             // section's group. A section that is gone keeps the anchor's own
             // form.
+            // A thread on the whole page names no section: it keeps `_page`
+            // and has no heading, and is never looked up (a heading that
+            // reads `_page` is no match for it).
             let sections = r::split_sections(text);
             let (section, heading) = match (
-                r::find_section(&sections, thread.anchor.section.key()),
+                (!thread.anchor.section.is_page())
+                    .then(|| r::find_section(&sections, thread.anchor.section.key()))
+                    .flatten(),
                 &thread.anchor.section,
             ) {
                 (Some(found), _) => (found.id.clone(), found.heading.clone()),
@@ -1951,5 +1970,128 @@ mod rank_tests {
         ]);
         let order: Vec<&str> = ranked.iter().map(|i| i.what).collect();
         assert_eq!(order, ["stale", "link_broken", "source_changed"]);
+    }
+
+    fn thread(path: &str, section: &str, age_secs: i64, blocking: bool) -> Item {
+        Item {
+            kind: "review",
+            what: "thread",
+            extra: json!({ "thread": format!("t-{age_secs}"), "blocking": blocking }),
+            ..item("thread", path, Some(section), age_secs)
+        }
+    }
+
+    /// A thread on the whole page comes before the other threads of its
+    /// page, however old those are; the page's older feedback and the
+    /// update group behind the section thread keep their places, inside the
+    /// page group a blocking thread still comes first, and other pages keep
+    /// their place.
+    #[test]
+    fn page_threads_come_before_the_pages_section_groups() {
+        let feedback = Item {
+            kind: "feedback",
+            ..item("changed", "w.md", Some("s0"), 400)
+        };
+        let ranked = rank(vec![
+            feedback,
+            thread("w.md", "s1", 300, true),
+            item("link_broken", "w.md", Some("s2"), 250),
+            thread("a.md", "s3", 200, false),
+            thread("w.md", th::PAGE_ANCHOR, 100, false),
+            thread("w.md", th::PAGE_ANCHOR, 50, true),
+        ]);
+        let order: Vec<(&str, &str, i64)> = ranked
+            .iter()
+            .map(|i| (i.path.as_str(), i.section.as_deref().unwrap(), i.age_secs))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                ("w.md", "s0", 400),
+                ("w.md", "_page", 50),
+                ("w.md", "_page", 100),
+                ("w.md", "s1", 300),
+                ("w.md", "s2", 250),
+                ("a.md", "s3", 200),
+            ]
+        );
+    }
+
+    /// Path, section and age of each ranked item, in queue order.
+    fn places(ranked: &[Item]) -> Vec<(&str, &str, i64)> {
+        ranked
+            .iter()
+            .map(|i| (i.path.as_str(), i.section.as_deref().unwrap(), i.age_secs))
+            .collect()
+    }
+
+    /// A section thread older than the page's feedback, and a newer thread
+    /// on the whole page: the page thread moves up before the section
+    /// thread, and the feedback stays where its age put it.
+    #[test]
+    fn a_page_thread_comes_before_an_older_section_thread_ahead_of_the_feedback() {
+        let feedback = Item {
+            kind: "feedback",
+            ..item("changed", "w.md", Some("s0"), 200)
+        };
+        let ranked = rank(vec![
+            thread("w.md", "s1", 300, false),
+            feedback,
+            thread("w.md", th::PAGE_ANCHOR, 100, false),
+        ]);
+        assert_eq!(
+            places(&ranked),
+            [
+                ("w.md", "_page", 100),
+                ("w.md", "s1", 300),
+                ("w.md", "s0", 200)
+            ]
+        );
+    }
+
+    /// A thread on the whole page older than every other group of its page
+    /// stays first.
+    #[test]
+    fn an_oldest_page_thread_stays_first() {
+        let feedback = Item {
+            kind: "feedback",
+            ..item("changed", "w.md", Some("s0"), 200)
+        };
+        let ranked = rank(vec![
+            thread("w.md", "s1", 300, false),
+            feedback,
+            thread("w.md", th::PAGE_ANCHOR, 400, false),
+        ]);
+        assert_eq!(
+            places(&ranked),
+            [
+                ("w.md", "_page", 400),
+                ("w.md", "s1", 300),
+                ("w.md", "s0", 200)
+            ]
+        );
+    }
+
+    /// A page with no other threads keeps age order: the thread on the
+    /// whole page stays behind the page's older feedback and update groups.
+    #[test]
+    fn a_page_thread_on_a_page_without_other_threads_keeps_age_order() {
+        let feedback = Item {
+            kind: "feedback",
+            ..item("changed", "w.md", Some("s0"), 300)
+        };
+        let ranked = rank(vec![
+            feedback,
+            item("link_broken", "w.md", Some("s1"), 200),
+            thread("w.md", th::PAGE_ANCHOR, 100, false),
+        ]);
+        assert_eq!(
+            places(&ranked),
+            [
+                ("w.md", "s0", 300),
+                ("w.md", "s1", 200),
+                ("w.md", "_page", 100)
+            ]
+        );
     }
 }

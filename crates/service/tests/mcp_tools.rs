@@ -14,6 +14,7 @@ use crystalline_core::config::{
 };
 use crystalline_index::TursoStore;
 use crystalline_service::Engine;
+use crystalline_service::Scope;
 use crystalline_service::mcp::McpServer;
 use rmcp::RoleClient;
 use rmcp::model::CallToolRequestParams;
@@ -350,7 +351,7 @@ async fn list_shaped_responses_default_to_toon_and_configure_restores_json() {
 ///
 /// MCP 2026-07-28 (SEP-2567) forbids `tools/list` varying per connection or as
 /// a side effect of another request on the connection. Two gates read that
-/// differently and both are deliberate. `provisioning_declared` has no single
+/// differently and both are deliberate. `Engine::provisioning_offered` has no single
 /// setting to point at - `add_domain` and `update_domain` can create a
 /// declaration mid-call - so `provision` is listed always and refuses its
 /// mutating actions. `github.enabled` is one shared setting, so hiding on it
@@ -709,6 +710,11 @@ async fn the_descriptions_of_the_call_time_gated_tools_state_their_condition() {
             "provision's description must name `{word}`: {provision}"
         );
     }
+    assert!(
+        provision.contains("your own decision on your account")
+            && provision.contains("config.yaml"),
+        "provision's description must say where a member's decision and the admin's live: {provision}"
+    );
     for name in ["reflect", "read_reflection", "write_reflection", "discuss"] {
         let text = description(name);
         assert!(
@@ -849,6 +855,114 @@ async fn tool_descriptions_teach_salience() {
         search_description.to_lowercase().contains("salience"),
         "search_engrams teaches salience: {search_description}"
     );
+}
+
+/// The opening sentence of a tool description, up to its first `. `.
+fn opening_sentence(description: &str) -> &str {
+    description
+        .split_once(". ")
+        .map_or(description, |(first, _)| first)
+}
+
+/// A client with no session hook learns when to search from the tool list
+/// alone, and a client that cuts a long description keeps its start. So the
+/// first sentence of `search_engrams` says when to call it: before an answer
+/// from memory or a web search, also for research, compare, evaluate and
+/// recommend questions. The mechanics follow it unchanged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn search_engrams_opens_with_when_to_call_it() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let tools = client.peer().list_tools(Default::default()).await.unwrap();
+    let description = |name: &str| -> String {
+        tools
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.description.as_deref())
+            .unwrap_or_else(|| panic!("{name} tool present"))
+            .to_string()
+    };
+
+    let search = description("search_engrams");
+    let opening = opening_sentence(&search);
+    for needle in [
+        "Call this first",
+        "answer from memory",
+        "web search",
+        "research, compare, evaluate and recommend",
+    ] {
+        assert!(opening.contains(needle), "{needle}: {opening}");
+    }
+    assert!(
+        search.contains(
+            ". Search across every registered domain by default (an all-domain sweep) or a chosen few"
+        ),
+        "the mechanics follow the opening sentence: {search}"
+    );
+
+    // build_context needs an anchor, so it opens with where that anchor comes
+    // from instead of competing with search_engrams for the first call.
+    let context = description("build_context");
+    let opening = opening_sentence(&context);
+    for needle in [
+        "after search_engrams",
+        "anchor",
+        "before a task or an answer",
+    ] {
+        assert!(opening.contains(needle), "{needle}: {opening}");
+    }
+}
+
+/// The Claude Desktop extension lists its own line for each tool, so those
+/// lines and the server's descriptions have to name the same triggers: each
+/// trigger below appears in the opening sentence of the description and in the
+/// extension line, whatever the wording around it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_desktop_lines_and_the_server_openings_name_the_same_triggers() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let tools = client.peer().list_tools(Default::default()).await.unwrap();
+    let triggers: [(&str, &[&str]); 2] = [
+        (
+            "search_engrams",
+            &[
+                "memory",
+                "guess",
+                "web search",
+                "research, compare, evaluate and recommend",
+            ],
+        ),
+        (
+            "build_context",
+            &["search_engrams", "anchor", "before a task or an answer"],
+        ),
+    ];
+    for (name, words) in triggers {
+        let description = tools
+            .tools
+            .iter()
+            .find(|t| t.name == name)
+            .and_then(|t| t.description.as_deref())
+            .unwrap_or_else(|| panic!("{name} tool present"))
+            .to_lowercase();
+        let opening = opening_sentence(&description);
+        let line = crystalline_core::desktop_extension::TOOLS
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, d)| d.to_lowercase())
+            .unwrap_or_else(|| panic!("{name} in the extension"));
+        for word in words {
+            assert!(
+                opening.contains(word),
+                "{name} server opening lacks {word}: {opening}"
+            );
+            assert!(
+                line.contains(word),
+                "{name} extension line lacks {word}: {line}"
+            );
+        }
+    }
 }
 
 /// How often an acknowledgment stacks is a rule-by-rule fact, and `edit_engram`
@@ -6378,6 +6492,27 @@ async fn annotation_server(read_only: bool) -> McpServer {
     McpServer::new(engine)
 }
 
+/// A headless run counts every tool outside `HEADLESS_READ_TOOLS` as a
+/// write, so each tool in that list must really only read: it is a real
+/// tool and advertises the read-only hint (`skills` serves the skill text
+/// and carries no annotations).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_headless_read_tools_only_read() {
+    use rmcp::ServerHandler;
+
+    let server = annotation_server(false).await;
+    for name in crystalline_core::automation::HEADLESS_READ_TOOLS {
+        let tool = server
+            .get_tool(name)
+            .unwrap_or_else(|| panic!("{name} is a tool"));
+        if *name == "skills" {
+            continue;
+        }
+        let read_only = tool.annotations.as_ref().and_then(|a| a.read_only_hint);
+        assert_eq!(read_only, Some(true), "{name} only reads");
+    }
+}
+
 /// Every tool advertises exactly the title and the four annotation hints from
 /// the locked table, and never the annotation-level title (only the top-level
 /// `Tool.title`). The engine is read-write, so every row is visible.
@@ -6779,7 +6914,7 @@ async fn provision_allow_then_status_flow() {
         None,
         Some(config_path.clone()),
     ));
-    assert!(engine.provisioning_declared());
+    assert!(engine.provisioning_offered(&Scope::Unrestricted).await);
 
     let (client_io, server_io) = tokio::io::duplex(1 << 16);
     let server_engine = engine.clone();
@@ -6995,7 +7130,7 @@ impl rmcp::ClientHandler for ProvisionNotifyClient {
 }
 
 /// `add_domain` adopting a folder whose MANIFEST already declares a
-/// `Provisioning` section flips `provisioning_declared` from false to true,
+/// `Provisioning` section flips `provisioning_offered` from false to true,
 /// and that must announce **nothing**.
 ///
 /// This test is the inversion of `add_domain_flip_notifies_tool_list_changed`,
@@ -7020,7 +7155,7 @@ async fn add_domain_declaring_provisioning_announces_nothing() {
         None,
         Some(config_path),
     ));
-    assert!(!engine.provisioning_declared());
+    assert!(!engine.provisioning_offered(&Scope::Unrestricted).await);
 
     let (client_io, server_io) = tokio::io::duplex(1 << 16);
     let server_engine = engine.clone();
@@ -7036,7 +7171,7 @@ async fn add_domain_declaring_provisioning_announces_nothing() {
     let peer = client.peer();
 
     // A folder whose MANIFEST already declares a Provisioning section: adding
-    // it as a domain adopts it in place and flips provisioning_declared.
+    // it as a domain adopts it in place and flips provisioning_offered.
     let dir = tmp.path().join("harbor");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
@@ -7057,7 +7192,7 @@ async fn add_domain_declaring_provisioning_announces_nothing() {
     .await
     .unwrap();
 
-    assert!(engine.provisioning_declared());
+    assert!(engine.provisioning_offered(&Scope::Unrestricted).await);
 
     // The tool list is the same either side of the flip, so there is nothing to
     // announce and nothing may be sent. The wait is what proves the silence.
@@ -9304,7 +9439,7 @@ async fn a_read_only_domain_refuses_reflection_writes_at_call_time() {
     ] {
         let text = reflection_refusal(peer, tool, args).await;
         assert!(
-            text.contains("'eng' is read-only; its owner switches read_only off"),
+            text.contains("'eng' is read-only; its owner or a manager switches read_only off"),
             "{tool}: {text}"
         );
     }
@@ -9908,4 +10043,108 @@ async fn the_reflection_tools_teach_pages_that_keep_themselves_current() {
             "read_reflection lacks {needle}: {read}"
         );
     }
+}
+
+/// Every file under `dir`, with its text.
+fn texts_under(dir: &Path) -> Vec<(std::path::PathBuf, String)> {
+    let mut out = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            out.extend(texts_under(&path));
+        } else if let Ok(text) = std::fs::read_to_string(&path) {
+            out.push((path, text));
+        }
+    }
+    out
+}
+
+/// A headless reflect run answers a person's thread through the MCP
+/// `discuss` tool. Its entry is written as the agent's, read back from the
+/// file as the agent's, and the thread then waits for people: the reflect
+/// loop is not due for it any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_answer_over_mcp_is_the_agents_and_ends_the_loops_wait() {
+    use crystalline_core::automation::Loop;
+    use crystalline_service::params::{DiscussParams, WriteReflectionParams};
+    use crystalline_service::{ReflectionCaller, Scope};
+
+    let h = Harness::build_tweaked(&["eng"], false, true, |_, root| {
+        std::fs::write(
+            root.join("eng/MANIFEST.md"),
+            "---\ntype: manifest\ntitle: eng\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\nreflection: on\n---\n\n# eng\n\n## Scope\n\n- Everything about eng\n\n## When to Use\n\n- Route here for eng questions\n",
+        )
+        .unwrap();
+    })
+    .await;
+    h.engine
+        .write_reflection(
+            &WriteReflectionParams {
+                domain: "eng".into(),
+                path: "d.md".into(),
+                markdown: Some("# D\n\n## Night deploys\n\nDeploys run at night.\n".into()),
+                ..Default::default()
+            },
+            &ReflectionCaller::agent(Scope::Unrestricted, "claude-code", false),
+        )
+        .await
+        .unwrap();
+    let opened = h
+        .engine
+        .discuss(
+            &DiscussParams {
+                domain: "eng".into(),
+                action: Some("open".into()),
+                path: Some("d.md".into()),
+                section: Some("Night deploys".into()),
+                text: Some("Who decides this?".into()),
+                ..Default::default()
+            },
+            &ReflectionCaller::person(Scope::Unrestricted, "jordi"),
+        )
+        .await
+        .unwrap();
+    let id = opened["id"].as_str().unwrap().to_string();
+    let status = |engine: Arc<Engine>| async move {
+        engine
+            .automation_status(Loop::Reflect, &["eng".to_string()], &Scope::Unrestricted)
+            .await
+            .unwrap()["domains"][0]
+            .clone()
+    };
+    let s = status(h.engine.clone()).await;
+    assert_eq!(s["counts"]["waiting_for_the_agent"], 1, "{s}");
+    assert_eq!(s["due"], true, "{s}");
+
+    // The run's agent answers over MCP, as `crystalline reflect run` does.
+    let (client, _server) = h.connect().await;
+    let answered = call(
+        client.peer(),
+        "discuss",
+        json!({
+            "domain": "eng",
+            "action": "answer",
+            "path": "d.md",
+            "thread": id,
+            "text": "A person has to decide; I left it open for you."
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(answered["waiting_on"], "people", "{answered}");
+
+    // The flag survives the file: the entry reads back as the agent's.
+    let entry = texts_under(&h.root.join("eng"))
+        .into_iter()
+        .flat_map(|(_, text)| text.lines().map(str::to_string).collect::<Vec<_>>())
+        .find(|line| line.contains("I left it open for you."))
+        .expect("the answer is in a file");
+    assert!(entry.contains("(agent)"), "{entry}");
+    h.engine.sync(None).await.unwrap();
+    let s = status(h.engine.clone()).await;
+    assert_eq!(s["counts"]["waiting_for_the_agent"], 0, "{s}");
+    assert_eq!(s["due"], false, "{s}");
 }

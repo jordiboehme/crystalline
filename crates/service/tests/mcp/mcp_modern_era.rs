@@ -554,6 +554,38 @@ async fn every_operation_the_caching_must_names_carries_its_hints_over_stdio() {
     }
 }
 
+/// A modern peer finds the skills extension in discovery and lists and gets
+/// skills on the modern path. Both answers are private: they vary by caller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_modern_peer_lists_and_gets_skills() {
+    let h = Harness::new().await;
+    let mut wire = h.stdio().await;
+
+    let discover = wire.open(modern(1, "server/discover", json!({}))).await;
+    assert!(
+        discover["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"]["directoryRead"]
+            == json!(true),
+        "{discover}"
+    );
+    let list = wire.call(modern(2, "skills/list", json!({}))).await;
+    assert!(list["error"].is_null(), "{list}");
+    assert_eq!(list["result"]["resultType"], json!("complete"), "{list}");
+    assert_eq!(list["result"]["cacheScope"], json!("private"), "{list}");
+    let get = wire
+        .call(modern(
+            3,
+            "skills/get",
+            json!({ "uri": "skill://builtin/crystalline-routing/SKILL.md" }),
+        ))
+        .await;
+    assert_eq!(
+        get["result"]["skill"]["uri"],
+        json!("skill://builtin/crystalline-routing/SKILL.md"),
+        "{get}"
+    );
+    assert_eq!(get["result"]["cacheScope"], json!("private"), "{get}");
+}
+
 /// The legacy contrast, on the same binary and the same handler: a peer below
 /// the era carries none of the three fields.
 ///
@@ -561,8 +593,9 @@ async fn every_operation_the_caching_must_names_carries_its_hints_over_stdio() {
 /// advertised, and its job is to fail if the hints are ever emitted
 /// unconditionally instead of for the peers the revision defines them for. They are 2026-07-28 wire shape,
 /// so emitting them to a 2025-11-25 client would be inventing a shape that
-/// revision has no field for. rmcp strips `resultType` itself below the era
-/// (`handler/server.rs:246-260`); the other two are our own gate.
+/// revision has no field for. rmcp strips all three itself below the era since 3.12.0
+/// (`handler/server.rs`, `strip_cache_hints_for_legacy_peer`; before that only
+/// `resultType`), and our own gate withholds them too, belt and braces.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legacy_peer_on_the_same_binary_is_handed_none_of_it() {
     let h = Harness::new().await;
@@ -749,26 +782,34 @@ async fn a_request_missing_its_meta_straight_after_discover_is_refused_by_rmcps_
 }
 
 /// A notification after `server/discover` and before the first modern request
-/// ends the stdio session: rmcp's start-up loop accepts only requests, so it
-/// gives up with `ExpectedInitializeRequest`. Under rmcp 3.5.0 the discover had
-/// already chosen the modern lifecycle and the notification was served. A
-/// conforming modern client sends a request first, so this is a pin, not a
-/// problem we work around.
+/// is dropped by rmcp's start-up loop, and the session carries on: the loop
+/// stays on neither lifecycle (a `ping` is still answered `{}` from it), and
+/// the first complete modern request is answered and chooses the modern one.
+/// From rmcp 3.5.1 to 3.12.0 the loop accepted only requests and ended the
+/// session with `ExpectedInitializeRequest`; since 3.12.1 (#1506) it drops the
+/// notification, because before the first request there is nothing for it to
+/// act on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_notification_straight_after_discover_ends_the_stdio_session() {
+async fn a_notification_straight_after_discover_is_dropped_and_the_stdio_session_carries_on() {
     let h = Harness::new().await;
     let mut wire = h.stdio().await;
 
     wire.open(modern(1, "server/discover", json!({}))).await;
     wire.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))
         .await;
-    let error = wire.server.start_error().await;
+    let pinged = wire.call(modern(2, "ping", json!({}))).await;
+    assert_eq!(pinged["id"], json!(2), "{pinged}");
+    assert_eq!(pinged["result"], json!({}), "{pinged}");
     assert!(
-        matches!(
-            error,
-            rmcp::service::ServerInitializeError::ExpectedInitializeRequest(_)
-        ),
-        "{error:?}"
+        !wire.server.rmcp_returned(),
+        "the notification chose no lifecycle: rmcp is still in its start-up loop"
+    );
+    let listed = wire.call(modern(3, "tools/list", json!({}))).await;
+    assert_eq!(listed["id"], json!(3), "{listed}");
+    assert_hinted("tools/list", &listed["result"]);
+    assert!(
+        wire.server.rmcp_returned(),
+        "the first complete modern request chose the modern lifecycle"
     );
 }
 

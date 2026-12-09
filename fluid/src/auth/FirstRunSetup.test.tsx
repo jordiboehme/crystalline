@@ -100,6 +100,11 @@ describe("an instance with no accounts yet", () => {
     // This is still the way in to this product, so it still says which
     // product it is.
     expect(screen.getByText("CRYSTALLINE")).toBeVisible();
+    // The password rule is said before anybody runs into the server's
+    // refusal of a short one.
+    expect(screen.getByLabelText("Password")).toHaveAccessibleDescription(
+      "At least 12 characters.",
+    );
     // Nobody is asked for a token until the server says it wants one.
     expect(screen.queryByLabelText("Setup token")).not.toBeInTheDocument();
     expect(

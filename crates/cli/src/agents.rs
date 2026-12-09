@@ -14,13 +14,10 @@
 use anyhow::{Result, anyhow, bail};
 
 use crystalline_service::rest::{
-    AGENT_TOKEN_MAX_TTL_SECS, Agent, AgentLoops, AgentTokenState, IssuedAgentToken,
+    AGENT_TOKEN_MAX_TTL_SECS, Agent, AgentLoops, AgentTokenState, CREATED_BY_CLI, IssuedAgentToken,
 };
 
 use crate::AgentsCommand;
-
-/// Who an agent made here was created by.
-const CREATED_BY_CLI: &str = "cli";
 
 /// What to do with a freshly printed token.
 const TOKEN_TEACHING: &str = "Give it to the loop runner as 'Authorization: Bearer <token>'. \

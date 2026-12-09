@@ -8,6 +8,10 @@
 //! Windows while release builds stay comfortably small. Raising the PE
 //! stack reserve to 8 MiB gives the main thread the same budget on every
 //! platform, for the binary and for this crate's test executables alike.
+//! It does not reach a test itself: libtest runs each test on a thread of
+//! its own with 2 MiB on every platform, so a test that parses the CLI
+//! relies on the command tree staying small (see the guard test
+//! `the_command_tree_builds_and_parses_on_a_small_stack` in main.rs).
 //! (Command futures are additionally built inside a dedicated deep-stack
 //! thread; see `on_runtime_value` in main.rs.)
 

@@ -501,16 +501,29 @@ pub async fn durable_state_for_command(
     };
     let config = config_state_for_command(cfg, config_path).await;
     let mut report = report_of(cfg, role, database, owner_state, owner, config);
+    // A start logs this before it takes the database (`daemon.rs`), so only
+    // a command's report carries it, and the owner's start line is not
+    // followed by it twice.
+    report.warnings.extend(database_tls_warning(cfg));
     report.secrets = secrets_state_for_command(cfg).await;
     report.github_app = app_source_for_command(cfg);
     Some(report)
+}
+
+/// The sentence for a Postgres connection that leaves this machine without
+/// `sslmode=verify-full` (see `PgTarget::tls_warning`), `None` when it is
+/// protected, stays local, or the backend is not Postgres. Never names a
+/// credential.
+pub(crate) fn database_tls_warning(cfg: &GlobalConfig) -> Option<String> {
+    crystalline_index::postgres::PgTarget::from_config(&cfg.database())
+        .ok()?
+        .tls_warning()
 }
 
 /// The sealed secrets as a command sees them: counted on a lock-free probe
 /// connection, which reads no name, no key id and no sealed byte, and
 /// whether this process has a key. A count that fails is said in the state
 /// and fails nothing.
-#[cfg(feature = "postgres")]
 async fn secrets_state_for_command(cfg: &GlobalConfig) -> SecretsState {
     let key_configured = crate::secret_start::key_variable_set();
     let counted = match crystalline_index::postgres::PgTarget::from_config(&cfg.database()) {
@@ -528,16 +541,6 @@ async fn secrets_state_for_command(cfg: &GlobalConfig) -> SecretsState {
         key_id: None,
         sealed,
         error,
-    }
-}
-
-#[cfg(not(feature = "postgres"))]
-async fn secrets_state_for_command(_cfg: &GlobalConfig) -> SecretsState {
-    SecretsState {
-        key_configured: crate::secret_start::key_variable_set(),
-        key_id: None,
-        sealed: None,
-        error: Some("this build has no Postgres backend".to_string()),
     }
 }
 
@@ -569,7 +572,6 @@ async fn config_state_for_command(cfg: &GlobalConfig, config_path: Option<&Path>
 }
 
 /// What the document of `cfg`'s database holds, read without the lock.
-#[cfg(feature = "postgres")]
 async fn read_document_state(cfg: &GlobalConfig) -> DocumentState {
     let target = match crystalline_index::postgres::PgTarget::from_config(&cfg.database()) {
         Ok(target) => target,
@@ -582,17 +584,11 @@ async fn read_document_state(cfg: &GlobalConfig) -> DocumentState {
     }
 }
 
-#[cfg(not(feature = "postgres"))]
-async fn read_document_state(_cfg: &GlobalConfig) -> DocumentState {
-    DocumentState::Unreadable("this build has no Postgres backend".to_string())
-}
-
 /// The report of the instance that owns `database`, for its start: the
 /// owner row it just wrote, read back, `document`, what the takeover read
 /// of the configuration found (it is not read again), and `secrets`, what
 /// the vault install found. A row that cannot be read leaves the line
 /// without a time.
-#[cfg(feature = "postgres")]
 pub(crate) async fn durable_state_of_owner(
     loaded: &crate::overlay::LoadedConfig,
     database: &str,
@@ -622,7 +618,6 @@ pub(crate) async fn durable_state_of_owner(
 /// Where the App of the instance that installed its vault comes from: the
 /// environment, else the vault, read on a blocking thread of the runtime
 /// (never the owner thread). Only the source is said, never the row.
-#[cfg(feature = "postgres")]
 async fn app_source_of_owner(loaded: &crate::overlay::LoadedConfig) -> AppSource {
     let api_url = loaded
         .effective

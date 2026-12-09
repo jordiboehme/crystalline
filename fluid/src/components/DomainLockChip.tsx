@@ -5,7 +5,7 @@ import { Chip } from "./primitives";
 
 /** The line beside the lock, the A7 sentence's second half. */
 export const DOMAIN_LOCK_LINE =
-  "its owner switches read_only off in the domain policies";
+  "its owner or a manager switches read_only off in the domain policies";
 
 /**
  * The lock a read-only domain wears, on its own page and on every engram

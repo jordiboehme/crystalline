@@ -1,0 +1,40 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index a16387f46d565aa3716de5650757b6d593683207..cf24cb142d8a1bceeeac8b67f90ff80d60bb9464 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -5863,12 +5863,14 @@ class HeightMapText extends HeightMapBlock {
+         }
+     }
+     updateHeight(oracle, offset = 0, force = false, measured) {
+-        let estimate = force || this.outdated;
++        let estimate = false;
+         if (measured && measured.from <= offset && measured.more) {
+             this.setMeasuredHeight(measured);
+             if (measured.hasGap(offset, offset + this.length))
+                 estimate = true;
+         }
++        else if (force || this.outdated)
++            estimate = true;
+         if (estimate) {
+             this.spaceAbove = 0;
+             this.setHeight(Math.max(this.widgetHeight, oracle.heightForLine(this.length - this.collapsed)) +
+diff --git a/dist/index.js b/dist/index.js
+index 66dd7d59910ead8521b4f287baa4d51b0ae2632b..9c95416ffbad4092e512aee08b21147299db3b4f 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -5858,12 +5858,14 @@ class HeightMapText extends HeightMapBlock {
+         }
+     }
+     updateHeight(oracle, offset = 0, force = false, measured) {
+-        let estimate = force || this.outdated;
++        let estimate = false;
+         if (measured && measured.from <= offset && measured.more) {
+             this.setMeasuredHeight(measured);
+             if (measured.hasGap(offset, offset + this.length))
+                 estimate = true;
+         }
++        else if (force || this.outdated)
++            estimate = true;
+         if (estimate) {
+             this.spaceAbove = 0;
+             this.setHeight(Math.max(this.widgetHeight, oracle.heightForLine(this.length - this.collapsed)) +
