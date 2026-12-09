@@ -123,9 +123,9 @@ pub use parse::{
 };
 pub use path::fold_path_case;
 pub use prompt::{
-    CONNECTOR_SNIPPET, INSTRUCTIONS_BUDGET, PromptDomain, PromptOutput, behavior_bullets,
-    generate_prompt, generate_prompt_unscoped, render_counted_instructions, render_instructions,
-    render_json, render_minimal_instructions, render_text,
+    CONNECTOR_SNIPPET, INSTRUCTIONS_BUDGET, PromptDomain, PromptOutput, TOON_INSTRUCTIONS_NOTE,
+    behavior_bullets, generate_prompt, generate_prompt_unscoped, render_counted_instructions,
+    render_instructions, render_json, render_minimal_instructions, render_text,
 };
 pub use provision::{
     ActionStatus, Agent, ArtifactAction, ArtifactFile, Command, DeferringMcpRunner, DeliveryRow,

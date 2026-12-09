@@ -778,9 +778,9 @@ const COLLAB_WRITE_TOOLS: [&str; 5] = [
     "discard_changes",
 ];
 
-/// Appended to the initialize instructions while TOON responses are active,
-/// so a client model reads list results as structured data rather than prose.
-const TOON_INSTRUCTIONS_NOTE: &str = "\n\nList-shaped tool results (search hits, activity, listings and status reports) arrive TOON-encoded rather than as JSON: indentation nests objects, `name[N]{field1,field2}:` heads a uniform array with one comma-separated row per record and a tags cell joins its values with commas. Read them as data with exactly those fields.";
+// Appended to every instructions variant while TOON responses are active.
+// It lives in core because the routing block's budget counts it.
+use crystalline_core::TOON_INSTRUCTIONS_NOTE;
 
 /// Whether `name` is one of the seven collaboration tools.
 fn is_collab_tool(name: &str) -> bool {

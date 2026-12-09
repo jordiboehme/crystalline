@@ -265,6 +265,56 @@ async fn instructions_note_toon_only_while_the_format_is_active() {
     assert!(!text.contains("TOON"), "json mode drops the note:\n{text}");
 }
 
+/// **The served block fits a client's 2048-byte cut, TOON note included.**
+/// Five domains with long routing lines, the size of a person's real
+/// registry: the stdio block (the full head, a compact line of every name and
+/// the TOON note) and the HTTP handshake (the full head, the count line and
+/// the note) both stay inside `INSTRUCTIONS_BUDGET`. The engine reserves the
+/// note's bytes on the same check the server appends it on; this is where
+/// the two meet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_served_block_with_its_toon_note_fits_the_budget_for_five_domains() {
+    const LONG: &[&str] = &[
+        "Questions about the vendors, tools and services we use or tried and the decisions behind them",
+        "Questions about who owns which system and what we learned when a rollout went wrong",
+    ];
+    let names = ["hiring", "infra", "kestrel", "personal", "reading"];
+    let domains: Vec<(&str, &[&str])> = names.iter().map(|n| (*n, LONG)).collect();
+    let h = Harness::build(&domains, &[], false).await;
+
+    for (transport, onboarded) in [
+        (ServedTransport::Stdio, false),
+        (ServedTransport::Http, true),
+    ] {
+        let (client, _server) = h.connect_as(onboarded, transport).await;
+        let text = instructions(&client);
+        assert!(
+            text.len() <= crystalline_core::INSTRUCTIONS_BUDGET,
+            "{} bytes served:\n{text}",
+            text.len()
+        );
+        assert!(
+            text.ends_with(crystalline_core::TOON_INSTRUCTIONS_NOTE),
+            "the note is in the bytes counted:\n{text}"
+        );
+        if matches!(transport, ServedTransport::Stdio) {
+            // Every name, with the first words of its Scope bullet.
+            for name in names {
+                assert!(
+                    text.contains(&format!("{name}: Everything")),
+                    "{name} named with its Scope words:\n{text}"
+                );
+            }
+        } else {
+            assert!(
+                text.contains("5 domains registered;"),
+                "the handshake counts:\n{text}"
+            );
+        }
+        drop(client);
+    }
+}
+
 /// A routing line per file domain, the header and the Behavior tool names.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn instructions_carry_a_routing_line_per_file_domain() {
@@ -329,8 +379,10 @@ async fn scaffolding_a_virtual_manifest_makes_its_bullets_appear() {
 
     let (client0, _s0) = h.connect().await;
     let before = instructions(&client0);
+    // The placeholder is long enough to send this block to its compact line,
+    // where the name and the start of the placeholder still show.
     assert!(
-        before.contains("- notes: (routing information unavailable"),
+        before.contains("notes: (routing information unavailable"),
         "placeholder before scaffold:\n{before}"
     );
 

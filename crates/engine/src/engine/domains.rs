@@ -952,6 +952,7 @@ impl Engine {
                             // The onboarding block stays count-free: session
                             // start is where the counts are named.
                             reflect_open: 0,
+                            hint: None,
                         }),
                 );
         }
@@ -1054,6 +1055,11 @@ impl Engine {
         // `skills.serve = false` takes the skills tool off the list, so the
         // instructions do not point at it.
         output.skills_tool = self.skills_serve() != crystalline_core::config::SkillsServe::Never;
+        // The service appends the TOON note after the block on the same
+        // check, so the block leaves it room inside the budget.
+        if self.response_format() == crystalline_core::config::ResponseFormat::Toon {
+            output.reserved_bytes = crystalline_core::TOON_INSTRUCTIONS_NOTE.len();
+        }
         output
     }
 
