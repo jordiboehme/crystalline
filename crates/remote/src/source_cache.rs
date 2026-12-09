@@ -160,6 +160,10 @@ pub fn remote_domains(routing: &Value) -> Vec<RemoteDomain> {
                 .filter_map(|row| serde_json::from_value::<RemoteDomain>(row.clone()).ok())
                 .map(|mut domain| {
                     domain.bullets = crate::text::routing_bullets(&domain.bullets);
+                    domain.hint = domain
+                        .hint
+                        .map(|h| crate::text::one_line(&h, crate::text::ROUTING_BULLET_CHARS))
+                        .filter(|h| !h.is_empty());
                     domain
                 })
                 .collect()

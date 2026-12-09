@@ -417,7 +417,7 @@ fn load_routing_facts(name: &str, path: &Path) -> RowFacts {
                 let manifest = Manifest::from_engram(&engram, &source);
                 let bullets = manifest.routing_bullets().to_vec();
                 let read_only = manifest.read_only().is_on();
-                let hint = manifest.scope().first().and_then(|b| first_sentence(b));
+                let hint = scope_hint(&manifest);
                 if bullets.is_empty() {
                     RowFacts {
                         bullets: vec![placeholder(
@@ -455,6 +455,13 @@ fn load_routing_facts(name: &str, path: &Path) -> RowFacts {
             ),
         ),
     }
+}
+
+/// A domain's [`PromptDomain::hint`]: the first sentence of its MANIFEST's
+/// first `## Scope` bullet, `None` when it has no Scope. One rule for a file
+/// domain read here and a virtual domain the engine reads from its store.
+pub fn scope_hint(manifest: &Manifest) -> Option<String> {
+    manifest.scope().first().and_then(|b| first_sentence(b))
 }
 
 /// The first sentence of a Scope bullet, without its closing full stop:
@@ -569,17 +576,30 @@ fn domain_label(d: &PromptDomain) -> String {
 /// `list_domains include_routing=true` as the mid-session re-fetch, so neither
 /// caller has to restate either rule. `budgeted` is the MCP `instructions`
 /// channel, held to [`INSTRUCTIONS_BUDGET`]: it leaves out
-/// [`TENTATIVE_BULLET`], the one rule that would cost the domain lines their
-/// room. Every other rule is the same in both.
+/// [`TENTATIVE_BULLET`] and the re-fetch clause of the last rule (see
+/// [`REFETCH_CLAUSE`]), which would cost the domain lines their room. Every
+/// other rule is the same in both.
 fn render_behavior_block(output: &PromptOutput, budgeted: bool, out: &mut String) {
     out.push_str("Behavior:\n");
     for bullet in behavior_bullets(output.read_only) {
         if budgeted && bullet == TENTATIVE_BULLET {
             continue;
         }
+        if budgeted && let Some(head) = bullet.strip_suffix(REFETCH_CLAUSE) {
+            let _ = writeln!(out, "- {head}.");
+            continue;
+        }
         let _ = writeln!(out, "- {bullet}");
     }
 }
+
+/// The end of the last behavior rule: where the index is re-fetched. The
+/// budgeted MCP instructions leave it out, because their intro already says
+/// that `list_domains` with `include_routing=true` returns the index and its
+/// behavior rules at any time, and the bytes buy the domain hints their words.
+/// The hook block and the `list_domains` behavior list keep it.
+const REFETCH_CLAUSE: &str =
+    "; list_domains with include_routing=true re-fetches the index mid-session.";
 
 /// The behavior rule on tentative knowledge, in short. It is in the hook
 /// block ([`render_text`]) and in the `list_domains` behavior list, never in
@@ -612,8 +632,9 @@ pub const TENTATIVE_BULLET: &str = "Status draft, proposed, idea, poc or open is
 /// it as the Behavior block of both onboarding renderers, and the MCP
 /// `list_domains` response returns it verbatim for remote clients that never
 /// see the initialize instructions. Both paths therefore teach the same rules
-/// and the set can never drift between them, with one deliberate exception:
-/// the budgeted MCP `instructions` leave out [`TENTATIVE_BULLET`].
+/// and the set can never drift between them, with two deliberate exceptions:
+/// the budgeted MCP `instructions` leave out [`TENTATIVE_BULLET`] and end the
+/// last rule before its re-fetch clause.
 pub fn behavior_bullets(read_only: bool) -> Vec<String> {
     let mut bullets = vec![
         "Search before you answer: run search_engrams before any answer from memory or a web search, also for research, compare, evaluate and recommend questions; Crystalline may already hold an earlier answer, a decision or your person's own preference."
@@ -1454,15 +1475,62 @@ mod tests {
                     !text.contains(TENTATIVE_BULLET),
                     "read_only={read_only} {channel}:\n{text}"
                 );
-                // Every other rule is there, in the same order.
+                // Every other rule is there, in the same order, the last one
+                // without its re-fetch clause.
                 let expected: String = behavior_bullets(read_only)
                     .iter()
                     .filter(|b| *b != TENTATIVE_BULLET)
-                    .map(|b| format!("- {b}\n"))
+                    .map(|b| match b.strip_suffix(REFETCH_CLAUSE) {
+                        Some(head) => format!("- {head}.\n"),
+                        None => format!("- {b}\n"),
+                    })
                     .collect();
                 assert!(
                     text.contains(&format!("Behavior:\n{expected}")),
                     "read_only={read_only} {channel}:\n{text}"
+                );
+            }
+        }
+    }
+
+    /// The budgeted instructions end the last rule before its re-fetch
+    /// clause, because their intro already says the same in both modes; the
+    /// hook block and the `list_domains` list keep the clause.
+    #[test]
+    fn the_refetch_clause_is_left_to_the_intro_in_the_instructions() {
+        const LAST: &str =
+            "- Read a MANIFEST with read_engram only when the routing line is not enough.\n";
+        let (_tmp, global) = fixture();
+        for read_only in [false, true] {
+            assert!(
+                behavior_bullets(read_only)
+                    .last()
+                    .unwrap()
+                    .ends_with(REFETCH_CLAUSE),
+                "read_only={read_only}: list_domains keeps it"
+            );
+            let mut output = generate_prompt_unscoped(&global, &BTreeMap::new());
+            output.read_only = read_only;
+            let hook = render_text(&output);
+            assert!(
+                hook.contains(REFETCH_CLAUSE),
+                "read_only={read_only}:\n{hook}"
+            );
+            for text in [
+                render_instructions(&output),
+                render_counted_instructions(&output),
+            ] {
+                assert!(text.contains(LAST), "read_only={read_only}:\n{text}");
+                assert!(
+                    !text.contains("re-fetches"),
+                    "read_only={read_only}:\n{text}"
+                );
+                // The intro still tells a pure MCP client where the index is.
+                assert!(
+                    text.contains(
+                        "list_domains with include_routing=true returns this index and its behavior rules at any time."
+                    ),
+                    "read_only={read_only}:\n{text}"
                 );
             }
         }
@@ -1874,6 +1942,10 @@ mod tests {
     /// head, a count line and the TOON note must fit on their own. Pinned
     /// for the largest head (read-write, skills hint) and a three-digit
     /// count, so a rule that grows the head fails here first.
+    ///
+    /// The margin is small: 84 bytes in 0.38.0 (head 1658, count line 110,
+    /// note 138, 1906 of 1990). It was 11 bytes before the re-fetch clause
+    /// left the budgeted rules.
     #[test]
     fn the_counted_block_and_the_note_fit_the_budget() {
         for read_only in [false, true] {

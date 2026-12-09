@@ -1846,6 +1846,12 @@ impl Engine {
             }
         }
         {
+            let mut hints = self.routing_virtual_hints.write().unwrap();
+            if let Some(hint) = hints.remove(old) {
+                hints.insert(new.to_string(), hint);
+            }
+        }
+        {
             let mut declared = self.virtual_domain_names.write().unwrap();
             if let Some(name) = declared.remove(old) {
                 declared.insert(new.to_string(), name);

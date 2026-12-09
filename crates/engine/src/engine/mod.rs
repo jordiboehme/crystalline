@@ -1419,6 +1419,9 @@ pub struct Engine {
     // the same pass as `routing_virtual` (`reload_virtual_manifests`). A file
     // domain is never in here: its flag is read off `MANIFEST.md` on demand.
     virtual_read_only: std::sync::RwLock<BTreeSet<String>>,
+    // The compact-line hint (the first Scope sentence) of every virtual domain
+    // that has one, filled in the same pass as `routing_virtual`.
+    routing_virtual_hints: std::sync::RwLock<BTreeMap<String, String>>,
     // The name table over every registered domain: local names, the canonical
     // names MANIFESTs declare and machine-local aliases, each resolved to one
     // local name. Rebuilt from the registrations when `names_stale` is set and
@@ -2794,6 +2797,7 @@ impl Engine {
             origin_poller: poller::OriginPollerState::default(),
             routing_virtual: std::sync::RwLock::new(BTreeMap::new()),
             virtual_read_only: std::sync::RwLock::new(BTreeSet::new()),
+            routing_virtual_hints: std::sync::RwLock::new(BTreeMap::new()),
             names: std::sync::RwLock::new((0, Arc::default())),
             names_generation: std::sync::atomic::AtomicU64::new(0),
             names_stale: std::sync::atomic::AtomicBool::new(true),

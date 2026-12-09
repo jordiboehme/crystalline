@@ -760,7 +760,7 @@ impl Engine {
             if !entry.is_virtual() {
                 continue;
             }
-            let (routing, _, locked) = self.virtual_manifest_facts(name).await;
+            let (routing, _, locked, _) = self.virtual_manifest_facts(name).await;
             bullets.insert(name.clone(), routing);
             if locked {
                 read_only.insert(name.clone());
@@ -952,7 +952,7 @@ impl Engine {
                             // The onboarding block stays count-free: session
                             // start is where the counts are named.
                             reflect_open: 0,
-                            hint: None,
+                            hint: m.hint.clone(),
                         }),
                 );
         }
@@ -1046,9 +1046,17 @@ impl Engine {
         // one's is in the cache the same refresh fills for its bullets. The
         // scoped blocks then mark per caller (`mark_unwritable_rows`).
         let locked = self.virtual_read_only.read().unwrap().clone();
+        let hints = self.routing_virtual_hints.read().unwrap().clone();
         for domain in &mut output.domains {
             if locked.contains(&domain.name) {
                 domain.read_only = true;
+            }
+            // A virtual domain's Scope hint comes from the same cache refresh
+            // as its bullets; a file domain's came off its MANIFEST in core.
+            if domain.hint.is_none()
+                && let Some(hint) = hints.get(&domain.name)
+            {
+                domain.hint = Some(hint.clone());
             }
         }
         output.read_only = self.read_only();

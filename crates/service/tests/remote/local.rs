@@ -413,6 +413,25 @@ async fn a_domain_that_appears_later_is_mounted_and_its_name_kept() {
     );
 }
 
+/// A mounted domain carries its server's Scope hint into the routing model,
+/// so the compact domain line reads it as it reads a local domain: the server
+/// sends the first Scope sentence beside the bullets, and this machine keeps
+/// it on the mount.
+#[tokio::test]
+async fn a_mounted_domain_carries_its_servers_scope_hint() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let machine = LocalMachine::start(true).await;
+    machine.connect(&server, "acme", "keeper").await;
+    let set = machine.mount_only(&["open", "platform"]);
+    let table = set.table();
+    let open = table
+        .mounts
+        .iter()
+        .find(|m| m.local == "open")
+        .expect("the mounted open row");
+    assert_eq!(open.hint.as_deref(), Some("shared questions"));
+}
+
 /// Decision D25: the stdio onboarding block lists every mounted domain and
 /// leaves the replaced local copy out.
 #[tokio::test]

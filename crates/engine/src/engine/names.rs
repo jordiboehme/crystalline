@@ -529,12 +529,16 @@ impl Engine {
         let mut bullets = BTreeMap::new();
         let mut names = BTreeMap::new();
         let mut locked = BTreeSet::new();
+        let mut hints = BTreeMap::new();
         for (name, entry) in &self.registered_domain_entries_now().await {
             if !entry.is_virtual() {
                 continue;
             }
-            let (routing, declared, read_only) = self.virtual_manifest_facts(name).await;
+            let (routing, declared, read_only, hint) = self.virtual_manifest_facts(name).await;
             bullets.insert(name.clone(), routing);
+            if let Some(hint) = hint {
+                hints.insert(name.clone(), hint);
+            }
             if let Some(declared) = declared {
                 names.insert(name.clone(), declared);
             }
@@ -545,6 +549,7 @@ impl Engine {
         *self.routing_virtual.write().unwrap() = bullets;
         *self.virtual_domain_names.write().unwrap() = names;
         *self.virtual_read_only.write().unwrap() = locked;
+        *self.routing_virtual_hints.write().unwrap() = hints;
         self.virtual_names_loaded
             .store(true, AtomicOrdering::SeqCst);
     }
@@ -555,7 +560,7 @@ impl Engine {
     pub(super) async fn virtual_manifest_facts(
         &self,
         name: &str,
-    ) -> (Vec<String>, Option<String>, bool) {
+    ) -> (Vec<String>, Option<String>, bool, Option<String>) {
         let content = {
             let store = self.store.lock().await;
             match store.find_engram(name, "manifest").await.ok().flatten() {
@@ -568,18 +573,23 @@ impl Engine {
             }
         };
         let Some(source) = content else {
-            return (Vec::new(), None, false);
+            return (Vec::new(), None, false, None);
         };
-        let bullets = match parse_engram(&source) {
-            Ok(engram) => Manifest::from_engram(&engram, &source)
-                .routing_bullets()
-                .to_vec(),
-            Err(_) => Vec::new(),
+        let (bullets, hint) = match parse_engram(&source) {
+            Ok(engram) => {
+                let manifest = Manifest::from_engram(&engram, &source);
+                (
+                    manifest.routing_bullets().to_vec(),
+                    crystalline_core::scope_hint(&manifest),
+                )
+            }
+            Err(_) => (Vec::new(), None),
         };
         (
             bullets,
             domain_name_of_source(&source),
             crystalline_core::read_only_of_source(&source).is_on(),
+            hint,
         )
     }
 

@@ -399,6 +399,9 @@ async fn routing_model(
             if let Some(n) = open.get(&d.name) {
                 row["reflect_open"] = json!(n);
             }
+            if let Some(hint) = &d.hint {
+                row["hint"] = json!(hint);
+            }
             row
         })
         .collect();

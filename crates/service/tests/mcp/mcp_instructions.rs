@@ -402,6 +402,28 @@ async fn scaffolding_a_virtual_manifest_makes_its_bullets_appear() {
     );
 }
 
+/// A virtual domain's Scope hint is cached with its bullets, so its compact
+/// line reads what it holds, as a file domain's does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_virtual_domain_gets_its_scope_hint_with_its_bullets() {
+    let h = Harness::build(&[], &["notes"], false).await;
+    h.engine
+        .scaffold_virtual_manifest("notes", &manifest_md("notes", &["Route here"]))
+        .await
+        .unwrap();
+    let output = h
+        .engine
+        .routing_model_scoped(&crystalline_service::Scope::Unrestricted)
+        .await
+        .unwrap();
+    let notes = output
+        .domains
+        .iter()
+        .find(|d| d.name == "notes")
+        .expect("the virtual notes row");
+    assert_eq!(notes.hint.as_deref(), Some("Everything about notes"));
+}
+
 /// A virtual domain registered after startup gets its bullets too. The CLI's
 /// `domain add --virtual` writes the registration into the config file from
 /// its own process and asks a running daemon only to scaffold the MANIFEST,
