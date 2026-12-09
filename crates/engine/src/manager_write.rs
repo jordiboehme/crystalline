@@ -68,26 +68,6 @@ pub(crate) fn refuse_unless_capture_lands_on_manifest(domain: &str, landing: &st
     Ok(())
 }
 
-/// The refusal a write admitted by the manager fallback earns when the
-/// MANIFEST text it would land, `text`, is a skill engram. A skill owns the
-/// files under its folder in `assets/skills/`, and renaming or deleting it
-/// moves or deletes them, so a MANIFEST that is a skill reaches beyond the
-/// MANIFEST.
-pub(crate) fn refuse_skill_manifest(domain: &str, text: &str) -> Result<()> {
-    if is_admitted() && crate::engine::is_skill_text(text) {
-        return Err(skill_manifest_refusal(domain));
-    }
-    Ok(())
-}
-
-/// The sentence [`refuse_skill_manifest`] answers, for a check that read
-/// [`is_admitted`] ahead of a closure.
-pub(crate) fn skill_manifest_refusal(domain: &str) -> EngineError {
-    EngineError::Forbidden(format!(
-        "as a manager of '{domain}' without editor access you may not make its MANIFEST a skill"
-    ))
-}
-
 /// The refusal a delete admitted by the manager fallback earns when the
 /// MANIFEST it would remove, `text`, is a skill engram: the delete would
 /// take the skill's files with it.

@@ -275,9 +275,6 @@ impl Engine {
             self.take_skill_check_hold().await;
         }
         let mut skill_note: Option<(String, String, PreparedSkillWrite)> = None;
-        // Read here rather than in the closure below: the flag is the
-        // task's, and the closure is only known to run on it today.
-        let manager_admitted = crate::manager_write::is_admitted();
         let edited = loop {
             let mut wants_skill_facts = false;
             let attempt = self
@@ -323,11 +320,10 @@ impl Engine {
                             // went off meanwhile is not switched on unscreened.
                             super::reflection::refuse_unscreened_switch_on(current, &text)?;
                         }
-                        // A MANIFEST the manager fallback admitted never
-                        // becomes a skill, nor renames one: a skill's
-                        // rename moves its files.
-                        if manager_admitted && is_skill_text(&text) {
-                            return Err(crate::manager_write::skill_manifest_refusal(&desc.domain));
+                        // A MANIFEST never becomes a skill, nor renames
+                        // one: a skill's rename moves its files.
+                        if is_manifest {
+                            super::refuse_skill_manifest_text(&text)?;
                         }
                         let text = match &skill_facts {
                             Some(facts) => {

@@ -526,8 +526,10 @@ impl Engine {
         let (mut markdown, domain_names_normalized) = self
             .normalize_domain_spellings_for(&crystalline_core::to_lf(&markdown), scope)
             .await?;
-        // A MANIFEST the manager fallback admitted never becomes a skill.
-        crate::manager_write::refuse_skill_manifest(&p.domain, &markdown)?;
+        // A MANIFEST never becomes a skill, whoever writes it.
+        if names_the_manifest(&path) {
+            super::refuse_skill_manifest_text(&markdown)?;
+        }
         // A skill engram meets its own rules here, ahead of all three arms
         // below, so every one of them lands the prepared text. Any other
         // text pays the one parse `is_skill_text` makes.
@@ -1307,7 +1309,6 @@ impl Engine {
         // A save the manager fallback admitted writes the MANIFEST this view
         // resolved, or nothing.
         crate::manager_write::refuse_unless_manifest(&desc.domain, &desc.path)?;
-        crate::manager_write::refuse_skill_manifest(&desc.domain, &p.content)?;
         if is_manifest_path(&desc.path) {
             self.refuse_policy_changes(&p.domain, &p.content, scope)
                 .await?;
@@ -1662,6 +1663,10 @@ impl Engine {
         // engram in its folder, while a pending switch leaves the engrams
         // still there editable, as every other verb does.
         refuse_reserved_destination(&desc.path, self.reflection_mode(view.domain()).await?)?;
+        // A MANIFEST never becomes a skill, in a draft either.
+        if is_manifest_path(&desc.path) {
+            super::refuse_skill_manifest_text(&p.content)?;
+        }
         // No caller-carried scope reaches a room: this is the machine's own
         // save of a document somebody has open, the same account every room
         // writes as before there was anything else to be (see

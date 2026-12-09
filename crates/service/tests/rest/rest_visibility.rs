@@ -1445,67 +1445,72 @@ async fn an_instance_viewer_who_manages_a_virtual_domain_removes_its_manifest_ov
 }
 
 /// The REST save and remove run the verb under the manager fallback's
-/// flag: an instance viewer who manages a domain is refused a save that
-/// makes its MANIFEST a skill engram, and the remove of a virtual MANIFEST
-/// an admin made one, whose files would go with it. Both refusals come only
-/// from the flag, so a route that dropped it would go green here.
+/// flag, and the verb holds the write to the MANIFEST it resolves itself.
+/// The save: an instance viewer who manages `lab` saves `manifest`; between
+/// the route's gate and the verb an editor gives the permalink to `secret`,
+/// so the verb resolves `secret.md` and refuses. The remove: a virtual
+/// MANIFEST that is a skill engram (from before writes refused it) is not
+/// removed, since its files would go with it. Both refusals come only from
+/// the flag, so a route that dropped it would go red here.
 #[tokio::test]
-async fn an_instance_viewer_who_manages_a_domain_never_makes_its_manifest_a_skill_over_rest() {
+async fn the_rest_save_and_remove_hold_a_manager_to_the_manifest_the_verb_resolves() {
     let ctx = RestCtx::lab_with_viewer_members().await;
     let mgr = ctx.as_user("vmgr").await;
-    let path = ctx._tmp.path().join("lab/MANIFEST.md");
-    let before = std::fs::read_to_string(&path).unwrap();
+    let secret = ctx._tmp.path().join("lab/secret.md");
     let read = mgr.get("/api/v1/domains/lab/engrams/manifest").await;
     assert_eq!(read.status(), 200);
     let etag = read.headers()["etag"].to_str().unwrap().to_string();
     let body: serde_json::Value = read.json().await.unwrap();
-    let content = body["content"].as_str().unwrap().replace(
-        "type: manifest",
-        "type: skill\nname: lab-checks\ndescription: Runs the lab checks.",
-    );
-    assert!(content.contains("type: skill"), "{content}");
+    let content = format!("{}\n- more\n", body["content"].as_str().unwrap());
+    let (entered, release) = ctx.engine.hold_next_manager_admission_until();
+    let save = mgr
+        .request(reqwest::Method::PUT, "/api/v1/domains/lab/engrams/manifest")
+        .header("if-match", etag)
+        .json(&json!({ "content": content }))
+        .send();
+    let swap = async {
+        entered.notified().await;
+        give_the_manifest_permalink_away(&ctx, "lab", "secret").await;
+        release.notify_one();
+    };
+    let (saved, ()) = tokio::join!(save, swap);
+    let before = std::fs::read_to_string(&secret).unwrap();
+    assert!(before.contains("permalink: manifest"), "{before}");
     refused_with(
-        mgr.request(reqwest::Method::PUT, "/api/v1/domains/lab/engrams/manifest")
-            .header("if-match", etag)
-            .json(&json!({ "content": content }))
-            .send()
-            .await
-            .unwrap(),
-        "as a manager of 'lab' without editor access you may not make its MANIFEST a skill",
+        saved.unwrap(),
+        "as a manager of 'lab' without editor access you may change only its MANIFEST, and \
+         'secret.md' is not it",
     )
     .await;
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&secret).unwrap(), before);
 
     ctx.engine.domain_add_virtual("bench").await.unwrap();
     ctx.make_private("bench", "keeper").await;
     ctx.add_member("bench", "vmgr", MemberLevel::Manager).await;
     let owner = crystalline_service::Scope::Unrestricted;
-    ctx.engine
-        .write_engram_as(
-            &crystalline_service::params::WriteParams {
-                path: None,
-                base64: None,
-                domain: "bench".into(),
-                title: "MANIFEST".into(),
-                content: Some("## Scope\n\n- x\n\n## When to Use\n\n- the bench\n".into()),
-                folder: None,
-                engram_type: Some("skill".into()),
-                tags: vec!["manifest".into()],
-                status: None,
-                metadata: Some(json!({
-                    "name": "bench-checks",
-                    "description": "Runs the bench checks.",
-                })),
-                overwrite: true,
-                model: None,
-                share_link: None,
-                expected_checksum: None,
+    let current = ctx.engine.manifest_markdown("bench").await.unwrap();
+    let skilled = current.replace(
+        "type: manifest",
+        "type: skill\nname: bench-checks\ndescription: Runs the bench checks.",
+    );
+    assert_ne!(skilled, current);
+    {
+        let store = ctx.engine.store();
+        let store = store.lock().await;
+        let domain = store.domain_id("bench").await.unwrap().unwrap();
+        let engram = crystalline_core::parse_engram(&skilled).unwrap();
+        let mut record = crystalline_index::EngramRecord::from_engram(
+            &engram,
+            "MANIFEST.md",
+            crystalline_index::FileStamp {
+                mtime: 1_700_000_000,
+                size: skilled.len() as u64,
+                sha256: crate::support::sha256_hex(skilled.as_bytes()),
             },
-            None,
-            &owner,
-        )
-        .await
-        .expect("the machine owner makes the MANIFEST a skill");
+        );
+        record.content = skilled.clone();
+        store.upsert_engram(domain, &record).await.unwrap();
+    }
     ctx.engine
         .attachment_write_as(
             "bench",
@@ -1543,6 +1548,33 @@ async fn an_instance_viewer_who_manages_a_domain_never_makes_its_manifest_a_skil
         .await
         .expect("the skill's file stays");
     assert_eq!(bytes, b"echo bench\n");
+}
+
+/// The sentence every write answers that would make a MANIFEST a skill.
+const MANIFEST_NO_SKILL: &str = "a MANIFEST cannot be a skill engram: keep `type: manifest` and \
+                                 write the skill as an engram of its own";
+
+/// A MANIFEST is never a skill engram, whoever saves it: an instance admin's
+/// whole-MANIFEST PUT with `type: skill` is refused and the file stays.
+#[tokio::test]
+async fn an_admin_whole_manifest_save_never_makes_it_a_skill() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let admin = ctx.as_user("boss").await;
+    unprocessable_with(
+        admin
+            .put_manifest("lab", |text| {
+                text.replace(
+                    "type: manifest",
+                    "type: skill\nname: lab-checks\ndescription: Runs the lab checks.",
+                )
+            })
+            .await,
+        MANIFEST_NO_SKILL,
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
 }
 
 /// Hand the permalink `manifest` of `domain` from the MANIFEST to the engram

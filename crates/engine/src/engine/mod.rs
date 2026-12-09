@@ -1212,6 +1212,12 @@ pub struct Engine {
     // before it writes. See `Engine::hold_next_skill_check_until`.
     #[cfg(any(test, feature = "testing"))]
     hold_next_skill_check: std::sync::Mutex<Option<RoomScreenGate>>,
+    // A gate: when armed, the next manager fallback that
+    // `Engine::writes_manifest_as_manager` lets through signals `entered`
+    // after its answer and waits for `release` before it returns. See
+    // `Engine::hold_next_manager_admission_until`.
+    #[cfg(any(test, feature = "testing"))]
+    hold_next_manager_admission: std::sync::Mutex<Option<RoomScreenGate>>,
     // The effective `skills.serve` value, snapshotted while this engine is
     // built and never re-read. See `Engine::skills_serve` for why it is frozen
     // and `Engine::with_env_overlay` for why the snapshot is taken twice.
@@ -2750,6 +2756,8 @@ impl Engine {
             hold_next_row_fence: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             hold_next_skill_check: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            hold_next_manager_admission: std::sync::Mutex::new(None),
             skills_serve,
             instance_id: String::new(),
             label: String::new(),
@@ -3302,6 +3310,41 @@ impl Engine {
         let handles = (gate.entered.clone(), gate.release.clone());
         *self.hold_next_skill_check.lock().unwrap() = Some(gate);
         handles
+    }
+
+    /// Hold the next manager fallback [`Engine::writes_manifest_as_manager`]
+    /// lets through, after its answer and before it returns: it signals
+    /// `entered` there and waits for `release`. Lets a test change what the
+    /// identifier names between the surface's gate and the verb's own
+    /// resolve. Armed for one answer and consumed by it, and compiled out of
+    /// a released binary like the seams above.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_next_manager_admission_until(
+        &self,
+    ) -> (
+        std::sync::Arc<tokio::sync::Notify>,
+        std::sync::Arc<tokio::sync::Notify>,
+    ) {
+        let gate = RoomScreenGate {
+            entered: std::sync::Arc::new(tokio::sync::Notify::new()),
+            release: std::sync::Arc::new(tokio::sync::Notify::new()),
+        };
+        let handles = (gate.entered.clone(), gate.release.clone());
+        *self.hold_next_manager_admission.lock().unwrap() = Some(gate);
+        handles
+    }
+
+    /// The gate above, consuming the arming; returns at once when none is
+    /// armed. Does nothing at all outside a test build.
+    async fn take_manager_admission_hold(&self) {
+        #[cfg(any(test, feature = "testing"))]
+        {
+            let gate = self.hold_next_manager_admission.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.entered.notify_one();
+                gate.release.notified().await;
+            }
+        }
     }
 
     /// The gate above, consuming the arming; returns at once when none is
@@ -6713,7 +6756,11 @@ impl Engine {
             }
         };
         drop(view);
-        own && self.require_manifest_saver(domain, scope).await.is_ok()
+        let admitted = own && self.require_manifest_saver(domain, scope).await.is_ok();
+        if admitted {
+            self.take_manager_admission_hold().await;
+        }
+        admitted
     }
 
     /// Whose drafts a READ may lay over the base, for the verbs that answer
@@ -12961,6 +13008,21 @@ mod policy_gate_tests {
 pub(crate) fn is_manifest_path(rel: &str) -> bool {
     rel == "MANIFEST.md"
 }
+
+/// Refuse `text` as a MANIFEST when it is a skill engram, for every caller.
+/// A skill owns the files under its folder in `assets/skills/`, and renaming
+/// or deleting it moves or deletes them, so a MANIFEST that was one would
+/// reach past itself; and a MANIFEST must say `type: manifest` (M002).
+pub(crate) fn refuse_skill_manifest_text(text: &str) -> Result<()> {
+    if is_skill_text(text) {
+        return Err(EngineError::Invalid(MANIFEST_NO_SKILL.to_string()));
+    }
+    Ok(())
+}
+
+/// What [`refuse_skill_manifest_text`] answers.
+pub(crate) const MANIFEST_NO_SKILL: &str = "a MANIFEST cannot be a skill engram: keep `type: \
+                                            manifest` and write the skill as an engram of its own";
 
 /// Refuse a write that resolved the MANIFEST of `domain` by its permalink
 /// `manifest` when that permalink names the engram at `rel`, which is not

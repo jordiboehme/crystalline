@@ -5787,17 +5787,16 @@ async fn a_capture_after_the_manifest_moved_its_permalink_is_refused() {
     );
 }
 
-const SKILL_MANIFEST_REFUSAL: &str =
-    "as a manager of 'lab' without editor access you may not make its MANIFEST a skill";
+const MANIFEST_NO_SKILL: &str = "a MANIFEST cannot be a skill engram: keep `type: manifest` and \
+                                 write the skill as an engram of its own";
 
 /// A MANIFEST that is a skill engram owns a folder under `assets/skills/`,
-/// and renaming or deleting it moves or deletes that folder's files. So a
-/// write the manager fallback admitted never makes the MANIFEST a skill: an
-/// edit, a save and a capture that would are refused, and a folder left
-/// behind under the name they ask for stays where it is.
+/// and renaming or deleting it moves or deletes that folder's files. So no
+/// write makes a MANIFEST a skill, whoever writes it: the machine owner's
+/// edit, save and capture are refused, and a folder left behind under the
+/// name they ask for stays where it is.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_manager_fallback_write_never_makes_the_manifest_a_skill() {
-    use crystalline_engine::manager_write::admitted;
+async fn no_write_makes_the_manifest_a_skill() {
     use crystalline_service::params::{EditParams, SaveParams};
     let ctx = mcp_ctx(true).await;
     let owner = crystalline_service::Scope::Unrestricted;
@@ -5808,9 +5807,9 @@ async fn a_manager_fallback_write_never_makes_the_manifest_a_skill() {
     let manifest = std::fs::read_to_string(&manifest_path).unwrap();
     let skill = "type: skill\nname: orphan\ndescription: Runs the lab checks.";
 
-    let edited = admitted(
-        true,
-        ctx.engine.edit_engram_as(
+    let edited = ctx
+        .engine
+        .edit_engram_as(
             &EditParams {
                 identifier: "manifest".into(),
                 domain: "lab".into(),
@@ -5821,14 +5820,13 @@ async fn a_manager_fallback_write_never_makes_the_manifest_a_skill() {
             },
             None,
             &owner,
-        ),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(edited.to_string(), SKILL_MANIFEST_REFUSAL);
-    let saved = admitted(
-        true,
-        ctx.engine.save_engram_joined(
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(edited.to_string(), MANIFEST_NO_SKILL);
+    let saved = ctx
+        .engine
+        .save_engram_joined(
             &SaveParams {
                 domain: "lab".into(),
                 identifier: "manifest".into(),
@@ -5837,11 +5835,10 @@ async fn a_manager_fallback_write_never_makes_the_manifest_a_skill() {
             },
             &owner,
             None,
-        ),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(saved.to_string(), SKILL_MANIFEST_REFUSAL);
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(saved.to_string(), MANIFEST_NO_SKILL);
     assert_eq!(std::fs::read_to_string(&manifest_path).unwrap(), manifest);
     // A capture over the MANIFEST is a virtual domain's: a file domain
     // refuses it for everyone.
@@ -5854,13 +5851,12 @@ async fn a_manager_fallback_write_never_makes_the_manifest_a_skill() {
         "name": "orphan",
         "description": "Runs the scratch checks.",
     }));
-    let captured = admitted(true, ctx.engine.write_engram_as(&skill, None, &owner))
+    let captured = ctx
+        .engine
+        .write_engram_as(&skill, None, &owner)
         .await
         .unwrap_err();
-    assert_eq!(
-        captured.to_string(),
-        "as a manager of 'scratch' without editor access you may not make its MANIFEST a skill"
-    );
+    assert_eq!(captured.to_string(), MANIFEST_NO_SKILL);
     assert_eq!(ctx.scratch_manifest_text().await, scratch);
     assert_eq!(
         std::fs::read_to_string(&left).unwrap(),
@@ -5868,9 +5864,10 @@ async fn a_manager_fallback_write_never_makes_the_manifest_a_skill() {
     );
 }
 
-/// A MANIFEST an admin made a skill engram keeps its folder under a write
-/// the manager fallback admitted: renaming the skill, which would move the
-/// folder, is refused, and so is the delete, which would cascade to it.
+/// A MANIFEST that is a skill engram from before writes refused it keeps
+/// its folder: renaming the skill, which would move the folder, is refused
+/// for everyone, and a delete the manager fallback admitted, which would
+/// cascade to the folder, is refused too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_manager_fallback_never_renames_or_deletes_a_skill_manifest() {
     use crystalline_engine::manager_write::admitted;
@@ -5878,17 +5875,30 @@ async fn a_manager_fallback_never_renames_or_deletes_a_skill_manifest() {
     let ctx = mcp_ctx(true).await;
     ctx.virtual_scratch().await;
     let owner = crystalline_service::Scope::Unrestricted;
-    let mut skill = scratch_manifest("- Route here for scratch work");
-    skill.engram_type = Some("skill".into());
-    skill.metadata = Some(serde_json::json!({
-        "sharing": "direct",
-        "name": "old",
-        "description": "Runs the scratch checks.",
-    }));
-    ctx.engine
-        .write_engram_as(&skill, None, &owner)
-        .await
-        .expect("the machine owner makes the MANIFEST a skill");
+    // A MANIFEST that became a skill before any write refused it: stored
+    // straight into the index, as data from an older version would be.
+    let current = ctx.scratch_manifest_text().await;
+    let skilled = current.replace(
+        "type: manifest",
+        "type: skill\nname: old\ndescription: Runs the scratch checks.",
+    );
+    {
+        let store = ctx.engine.store();
+        let store = store.lock().await;
+        let domain = store.domain_id("scratch").await.unwrap().unwrap();
+        let engram = crystalline_core::parse_engram(&skilled).unwrap();
+        let mut record = crystalline_index::EngramRecord::from_engram(
+            &engram,
+            "MANIFEST.md",
+            crystalline_index::FileStamp {
+                mtime: 1_700_000_000,
+                size: skilled.len() as u64,
+                sha256: crate::support::sha256_hex(skilled.as_bytes()),
+            },
+        );
+        record.content = skilled.clone();
+        store.upsert_engram(domain, &record).await.unwrap();
+    }
     ctx.engine
         .attachment_write_as(
             "scratch",
@@ -5919,10 +5929,7 @@ async fn a_manager_fallback_never_renames_or_deletes_a_skill_manifest() {
     )
     .await
     .unwrap_err();
-    assert_eq!(
-        renamed.to_string(),
-        "as a manager of 'scratch' without editor access you may not make its MANIFEST a skill"
-    );
+    assert_eq!(renamed.to_string(), MANIFEST_NO_SKILL);
     let deleted = admitted(
         true,
         ctx.engine.delete_engram_as(

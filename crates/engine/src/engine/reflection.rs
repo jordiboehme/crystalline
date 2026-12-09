@@ -564,6 +564,7 @@ impl Engine {
         before: Option<&str>,
         after: &str,
     ) -> Result<()> {
+        super::refuse_skill_manifest_text(after)?;
         if !declares_on(after) {
             return Ok(());
         }
