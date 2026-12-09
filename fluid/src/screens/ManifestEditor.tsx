@@ -30,11 +30,13 @@ import { problemDetail } from "../api/client";
 import { conflictOf } from "../api/writes";
 import type { ManifestDetail, ManifestSections } from "../api/domain";
 import {
+  domainTreeKey,
   fetchManifestDetail,
   manifestDetailKey,
   manifestKey,
   saveManifest,
 } from "../api/domain";
+import { domainEngramsRoot } from "../api/engrams";
 import { useAuth } from "../auth/AuthContext";
 import { mayEditManifestIn, useDomainRights } from "../domainRights";
 import { useDomainWritable } from "../domainWritable";
@@ -77,6 +79,10 @@ const MANIFEST_DRAFT_SLOT = "MANIFEST";
 
 /** The file this buffer validates as, in the engine's own vocabulary. */
 const MANIFEST_PATH = "MANIFEST.md";
+
+/** What a save says when, in a domain that reviews changes, it became the caller's draft. */
+const DRAFT_SAVED =
+  "Saved to your draft. The domain's MANIFEST changes when the draft is shared and lands.";
 
 /** The buffer's accessible name - shared with the state a conflict rebuilds. */
 const ARIA_LABEL = "MANIFEST source";
@@ -321,6 +327,8 @@ function EditorSurface({
   const saveStarted = useRef(false);
   /** Why a rename that followed a landed save did not go through. */
   const [renameProblem, setRenameProblem] = useState<string | null>(null);
+  /** Whether the last save that landed became the caller's draft. */
+  const [savedAsDraft, setSavedAsDraft] = useState(false);
 
   // The shared shell: buffer, checksum, dirty state, the dry-run gate,
   // drafts, the Mod-S save and the 412 flow. What this screen adds is the
@@ -378,6 +386,17 @@ function EditorSurface({
       }
       answer.current = null;
       setRenameProblem(null);
+      setSavedAsDraft(saved.draft);
+      if (saved.draft) {
+        // A draft of the MANIFEST is a file in the caller's own overlay, so
+        // the lists that draw the domain's files have moved.
+        void refreshAfterWrite(queryClient, {
+          queryKey: domainTreeKey(domain),
+        });
+        void refreshAfterWrite(queryClient, {
+          queryKey: domainEngramsRoot(domain),
+        });
+      }
       // The plain read and the detail read are two cache entries over one
       // file: both are stale the moment this lands.
       void refreshAfterWrite(queryClient, { queryKey: manifestKey(domain) });
@@ -563,6 +582,14 @@ function EditorSurface({
           {String(session.hardErrors)} hard{" "}
           {session.hardErrors === 1 ? "error" : "errors"} block saving; see
           Findings.
+        </p>
+      )}
+      {savedAsDraft && (
+        <p
+          role="status"
+          className="rounded border border-sky-300 bg-sky-50 px-3 py-2 text-sm text-sky-900 dark:border-sky-700 dark:bg-sky-950 dark:text-sky-100"
+        >
+          {DRAFT_SAVED}
         </p>
       )}
       {renameProblem && (

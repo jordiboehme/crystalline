@@ -330,6 +330,10 @@ pub async fn tree(
 /// provisioning folders list artifacts, a short hash of that listing follows
 /// after one more `-` (see [`manifest_etag`]), so a new artifact or a changed
 /// optional mark is never masked by a 304 either.
+///
+/// In a domain that reviews changes a caller who holds a draft of the
+/// MANIFEST reads that draft (`Engine::manifest_source_as`), the text their
+/// next save is compared with.
 #[utoipa::path(
     get,
     path = "/api/v1/domains/{domain}/manifest",
@@ -353,7 +357,10 @@ pub async fn tree(
                    no body, and `Cache-Control: no-cache` on both the 200 \
                    and the 304 keeps a stored copy revalidating instead of \
                    going heuristically fresh, so a save elsewhere is picked \
-                   up on its next use.\n\n`sections` is what the core crate \
+                   up on its next use. In a domain that reviews changes a \
+                   caller who holds a draft of the MANIFEST reads that \
+                   draft, which is what their next `PUT` is compared \
+                   with.\n\n`sections` is what the core crate \
                    reads out of the source: the routing bullets and which of them an agent \
                    reads, the provisioning and tag alias declarations with \
                    every bullet that did not parse, and every frontmatter \
@@ -457,8 +464,13 @@ pub async fn manifest(
     require_domain_read(&state, &identity, &domain).await?;
     // A domain with no MANIFEST yet answers like any other: empty markdown,
     // the empty text's checksum and `missing: true`, so the editor can offer
-    // the starter document and its save creates the file.
-    let source = state.engine.manifest_source(&domain).await?;
+    // the starter document and its save creates the file. In a domain that
+    // reviews changes a caller who holds a draft of it reads that draft: it
+    // is what their next save is compared with.
+    let source = state
+        .engine
+        .manifest_source_as(&domain, &identity.scope())
+        .await?;
     // The listing is read from the source folders, not from the MANIFEST, so
     // it is read before the conditional check: the tag covers it too.
     let artifacts = state.engine.provision_listing(&domain);
@@ -839,7 +851,9 @@ pub struct SaveManifestBody {
 /// The same three answers `engrams::save` is held to, because the guard is
 /// the same contract: 428 with no `If-Match`, 412 with a stale one (carrying
 /// the version the server holds now, so a client can merge), 200 with the new
-/// version and its `ETag` once it lands.
+/// version and its `ETag` once it lands. In a domain that reviews changes
+/// the save is the caller's draft, as the policies PATCH is, for a manager
+/// and an instance admin alike.
 #[utoipa::path(
     put,
     path = "/api/v1/domains/{domain}/manifest",
@@ -854,7 +868,10 @@ pub struct SaveManifestBody {
                    answers 403 ahead of the precondition check, so it is \
                    never 428. A MANIFEST that is not there yet is created by \
                    a save whose `If-Match` is the checksum the read answered \
-                   for it, the checksum of the empty text.",
+                   for it, the checksum of the empty text. In a domain that \
+                   reviews changes the save is the caller's draft, as the \
+                   policies PATCH is: the domain's MANIFEST keeps its text, \
+                   the answer carries the draft and adds `draft: true`.",
     params(
         ("domain" = String, Path, description = "The registered domain."),
         (
@@ -1026,22 +1043,36 @@ pub async fn save_manifest(
         )
         .await
     {
-        // What landed is the LF form of what was sent, so that is what the
-        // answer carries and what its checksum is of.
-        Ok(_) => manifest_response(
-            &domain,
-            crystalline_core::to_lf(&body.markdown).into_owned(),
-            false,
-            StatusCode::OK,
-            None,
-            state.engine.provision_listing(&domain),
-        ),
+        // What landed is what the engine answers with: the LF form of what
+        // was sent in the folder, the draft as stored in a domain that
+        // reviews changes, which then also says `draft: true`.
+        Ok(saved) => {
+            let markdown = saved["markdown"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| crystalline_core::to_lf(&body.markdown).into_owned());
+            let extra = (saved["draft"] == Value::Bool(true)).then(|| ("draft", Value::Bool(true)));
+            manifest_response(
+                &domain,
+                markdown,
+                false,
+                StatusCode::OK,
+                extra,
+                state.engine.provision_listing(&domain),
+            )
+        }
         // The same stale-edit translation `engrams::save` makes, repeated
         // rather than shared for the same reason.
         Err(EngineError::Conflict(message)) if message.starts_with(STALE_EDIT) => {
-            // Read through `manifest_source`, so a stale token on a MANIFEST
-            // that is still missing is a 412 against the empty text, not a 404.
-            let current = state.engine.manifest_source(&domain).await?.markdown;
+            // Read through `manifest_source_as`, so a stale token on a
+            // MANIFEST that is still missing is a 412 against the empty text,
+            // not a 404, and in a reviewing domain against the caller's draft,
+            // which is what the save was compared with.
+            let current = state
+                .engine
+                .manifest_source_as(&domain, &scope)
+                .await?
+                .markdown;
             let checksum = manifest_checksum(&current);
             Ok(precondition_failed(
                 message,
@@ -1247,9 +1278,10 @@ const STALE_EDIT: &str = "stale edit";
 /// The sections are read from the markdown on every answer, a save's
 /// included, so a client that just saved holds the features of what it saved.
 ///
-/// `extra` is one more top-level key beside the documented shape, which only
-/// [`set_domain_policies`] passes: its `draft` says the write landed in the
-/// caller's own draft rather than in the domain, and its `note` what a
+/// `extra` is one more top-level key beside the documented shape, which
+/// [`set_domain_policies`] and [`save_manifest`] pass: its `draft` says the
+/// write landed in the caller's own draft rather than in the domain, and
+/// (from the PATCH only) its `note` what a
 /// Reflection switch-off on a domain connected to GitHub means for sharing. A key rather than a field of
 /// [`ManifestResponse`], because the other two answers have nothing to say
 /// about drafts and would carry it as noise.

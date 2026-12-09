@@ -270,6 +270,32 @@ describe("the MANIFEST editor", () => {
     expect(await screen.findByText("Saved")).toBeInTheDocument();
   });
 
+  it("says when a save became the caller's draft in a domain that reviews changes", async () => {
+    const put = vi.fn(() => manifestResponse({ checksum: "m2", draft: true }));
+    serveEditor(savingManifest(put));
+    renderApp("/d/eng/manifest/edit");
+    await screen.findByLabelText("MANIFEST source");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(put).toHaveBeenCalled();
+    });
+    expect(
+      await screen.findByText(
+        "Saved to your draft. The domain's MANIFEST changes when the draft is shared and lands.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing of a draft when the save landed in the domain", async () => {
+    const put = vi.fn(() => manifestResponse({ checksum: "m2" }));
+    serveEditor(savingManifest(put));
+    renderApp("/d/eng/manifest/edit");
+    await screen.findByLabelText("MANIFEST source");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Saved")).toBeInTheDocument();
+    expect(screen.queryByText(/Saved to your draft/)).toBeNull();
+  });
+
   it("appends the seeded section and leaves it unsaved", async () => {
     const put = vi.fn(() => manifestResponse({ checksum: "m2" }));
     serveEditor(savingManifest(put));

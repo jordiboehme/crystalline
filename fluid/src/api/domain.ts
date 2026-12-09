@@ -486,13 +486,17 @@ export async function fetchManifestDetail(
  * `keepName` answers the question a changed `domain_name` raises: the text is
  * saved as typed, the old name stays as an alias and no rename question is
  * left behind.
+ *
+ * In a domain that reviews changes the save is the caller's draft: `draft` is
+ * true and `markdown` and `checksum` are the draft's, so the next save is
+ * guarded by it.
  */
 export async function saveManifest(
   domain: string,
   markdown: string,
   checksum: string,
   opts: { keepName?: boolean } = {},
-): Promise<ManifestDetail> {
+): Promise<ManifestDetail & { draft: boolean }> {
   const payload = await api<unknown>(
     `/domains/${encodeSegment(domain)}/manifest`,
     {
@@ -509,6 +513,9 @@ export async function saveManifest(
     checksum: asString(record?.checksum),
     missing: record?.missing === true,
     sections: readManifestSections(record?.sections),
+    // Said only when the server said it: in a domain that reviews changes the
+    // save is the caller's draft, and the answer carries that draft.
+    draft: record?.draft === true,
   };
 }
 

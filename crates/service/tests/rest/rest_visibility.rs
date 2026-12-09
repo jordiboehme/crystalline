@@ -168,6 +168,12 @@ impl RestCtx {
         RestCtx::build(true, false, true).await
     }
 
+    /// The two domains with `lab` in review mode and no GitHub origin, so
+    /// a local manager's write joins their own draft.
+    async fn a_reviewing_local_domain() -> RestCtx {
+        RestCtx::build(false, false, true).await
+    }
+
     /// The two domains over an accounts store whose write-list table has the
     /// wrong shape, so every write-list read fails and nothing else does.
     async fn with_a_broken_write_list() -> RestCtx {
@@ -261,7 +267,11 @@ impl RestCtx {
                     ..DomainEntry::file(dir)
                 }
             } else {
-                DomainEntry::file(dir)
+                DomainEntry {
+                    review: (review && name == "lab")
+                        .then_some(crystalline_core::config::ReviewMode::Overlay),
+                    ..DomainEntry::file(dir)
+                }
             };
             cfg.domains.insert(name.to_string(), entry);
         }
@@ -1114,6 +1124,48 @@ async fn an_instance_viewer_who_manages_a_domain_sets_its_policies_and_saves_its
             .unwrap()
             .contains("Kept by the manager")
     );
+}
+
+/// In a domain that reviews changes the manager's whole-MANIFEST save is
+/// their draft, as their policies PATCH is: the folder keeps its text, the
+/// answer says `draft: true`, the editor reads the draft back and its next
+/// save is guarded by the draft's tag.
+#[tokio::test]
+async fn a_managers_manifest_save_in_a_reviewing_domain_is_a_draft() {
+    let ctx = RestCtx::a_reviewing_local_domain().await;
+    ctx.make_private("lab", "keeper").await;
+    ctx.add_account("vmgr", Role::Viewer).await;
+    ctx.add_member("lab", "vmgr", MemberLevel::Manager).await;
+    let mgr = ctx.as_user("vmgr").await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let saved = mgr
+        .put_manifest("lab", |text| format!("{text}\n- Kept by the manager\n"))
+        .await;
+    assert_eq!(saved.status(), 200);
+    let body: serde_json::Value = saved.json().await.unwrap();
+    assert_eq!(body["draft"], true, "{body}");
+    assert!(
+        body["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Kept by the manager"),
+        "{body}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    // The read is the manager's draft, and a save from it lands again.
+    let again = mgr
+        .put_manifest("lab", |text| {
+            assert!(text.contains("Kept by the manager"), "{text}");
+            format!("{text}- And once more\n")
+        })
+        .await;
+    assert_eq!(again.status(), 200, "{:?}", again.text().await);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    // The owner still reads the folder.
+    let owner = ctx.as_user("keeper").await;
+    let read: serde_json::Value = owner.get_json("/api/v1/domains/lab/manifest").await;
+    assert_eq!(read["markdown"], before.as_str());
 }
 
 /// The same manager renames the domain, everywhere.

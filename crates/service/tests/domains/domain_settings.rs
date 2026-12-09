@@ -987,6 +987,103 @@ async fn a_manager_saves_the_whole_manifest_and_an_editor_member_does_not() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
 }
 
+/// In a domain that reviews changes the whole MANIFEST save is the caller's
+/// draft, as the policies PATCH is: the folder keeps its text, the manager
+/// reads the draft back, and the next save is guarded by the draft's
+/// checksum, not the folder's.
+#[tokio::test]
+async fn a_managers_whole_manifest_save_in_a_reviewing_domain_is_a_draft() {
+    let (tmp, engine) = settings_engine(EVERY_SECTION, |cfg, _| {
+        cfg.domains.get_mut("eng").unwrap().review = Some(ReviewMode::Overlay);
+    })
+    .await;
+    with_members(&engine, tmp.path()).await;
+    let path = tmp.path().join("eng/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let checksum = crate::support::sha256_hex(before.as_bytes());
+    let after = before.replace("sharing: direct", "sharing: proposal");
+    let saved = engine
+        .save_manifest("eng", &after, &checksum, &user("mgr"), false)
+        .await
+        .unwrap();
+    assert_eq!(saved["draft"], true, "{saved}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        before,
+        "the folder keeps what the team reviewed"
+    );
+    let mine = engine
+        .manifest_source_as("eng", &user("mgr"))
+        .await
+        .unwrap()
+        .markdown;
+    assert!(mine.contains("sharing: proposal"), "{mine}");
+    assert_eq!(saved["markdown"], mine.as_str());
+    assert_eq!(
+        saved["checksum"],
+        crate::support::sha256_hex(mine.as_bytes())
+    );
+    let folder = engine
+        .manifest_source_as("eng", &user("keeper"))
+        .await
+        .unwrap()
+        .markdown;
+    assert_eq!(folder, before, "another reader sees the folder");
+    // The folder's checksum is stale against the draft it now stands under.
+    let err = engine
+        .save_manifest("eng", &after, &checksum, &user("mgr"), false)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().starts_with("stale edit"), "{err}");
+    let again = mine.replace("- Everything about eng", "- Everything about eng and build");
+    let saved = engine
+        .save_manifest(
+            "eng",
+            &again,
+            saved["checksum"].as_str().unwrap(),
+            &user("mgr"),
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(saved["draft"], true, "{saved}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+}
+
+/// An instance admin's save in a reviewing domain is a draft too, as their
+/// policies PATCH is; outside review mode the save writes the folder and says
+/// no draft.
+#[tokio::test]
+async fn an_admins_whole_manifest_save_follows_review_mode_as_the_patch_does() {
+    let (tmp, engine) = settings_engine(EVERY_SECTION, |cfg, _| {
+        cfg.domains.get_mut("eng").unwrap().review = Some(ReviewMode::Overlay);
+    })
+    .await;
+    let path = tmp.path().join("eng/MANIFEST.md");
+    let checksum = crate::support::sha256_hex(EVERY_SECTION.as_bytes());
+    let after = EVERY_SECTION.replace("sharing: direct", "sharing: proposal");
+    let admin = Scope::User {
+        account: "boss".into(),
+        admin: true,
+    };
+    let saved = engine
+        .save_manifest("eng", &after, &checksum, &admin, false)
+        .await
+        .unwrap();
+    assert_eq!(saved["draft"], true, "{saved}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), EVERY_SECTION);
+    drop(tmp);
+
+    let (tmp, engine) = settings_engine(EVERY_SECTION, |_, _| {}).await;
+    let path = tmp.path().join("eng/MANIFEST.md");
+    let saved = engine
+        .save_manifest("eng", &after, &checksum, &admin, false)
+        .await
+        .unwrap();
+    assert_eq!(saved["draft"], false, "{saved}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+}
+
 /// An edit_engram that adds one frontmatter line to the MANIFEST
 /// (`set_frontmatter` takes no policy key, so a text edit is the way).
 fn set_manifest_key(key: &str, value: &str) -> crystalline_service::params::EditParams {

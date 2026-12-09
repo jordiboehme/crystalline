@@ -414,6 +414,47 @@ impl Engine {
         }
     }
 
+    /// [`Engine::manifest_source`] as `scope` reads it: in a domain that
+    /// reviews changes, a caller who holds a draft of the MANIFEST reads that
+    /// draft, and a draft that deletes it reads as missing. Everyone else,
+    /// and every domain that takes changes directly, reads the domain's own.
+    ///
+    /// This is the text a whole-MANIFEST save from `scope` is compared with
+    /// ([`Engine::save_manifest`]), so the editor reads it here. The caller
+    /// asks whether `scope` may see the domain first.
+    pub async fn manifest_source_as(
+        &self,
+        domain: &str,
+        scope: &crate::scope::Scope,
+    ) -> Result<ManifestSource> {
+        if self.reviews_changes(domain)
+            && let Some(actor) = crate::scope::overlay_actor(scope)
+        {
+            let store = self.store.lock().await;
+            if let Some(domain_id) = store.domain_id(domain).await? {
+                match store
+                    .overlay_entry(domain_id, &actor, "MANIFEST.md")
+                    .await?
+                {
+                    Some(draft) if draft.tombstone => {
+                        return Ok(ManifestSource {
+                            markdown: String::new(),
+                            missing: true,
+                        });
+                    }
+                    Some(draft) => {
+                        return Ok(ManifestSource {
+                            markdown: draft.content,
+                            missing: false,
+                        });
+                    }
+                    None => {}
+                }
+            }
+        }
+        self.manifest_source(domain).await
+    }
+
     /// Refuse a caller who may not save `domain`'s whole MANIFEST: one who
     /// does not manage it (a manager of it, its owner or an instance admin,
     /// the domain right Manage read uncapped by the instance role). A caller
@@ -454,6 +495,11 @@ impl Engine {
     /// managing the domain is what changes them. `scope` also decides the
     /// read-only screen: on a read-only domain the editor is refused like
     /// every other write.
+    ///
+    /// In a domain that reviews changes the save is the caller's draft, as a
+    /// policies PATCH is, for a manager and an instance admin alike; the
+    /// answer then says `draft: true` and carries the draft as stored (see
+    /// `Engine::save_manifest_draft`).
     ///
     /// `keep_name` is the MANIFEST editor's "Save without renaming": when the
     /// saved text declares a `domain_name` other than the one the MANIFEST
@@ -512,6 +558,19 @@ impl Engine {
         } else {
             None
         };
+
+        // A domain that reviews changes takes the save as the caller's draft,
+        // as it takes the policies PATCH, `configure` and an `edit_engram`
+        // of the MANIFEST: the owner's review mode holds for a manager and an
+        // instance admin alike. A caller with no identity is refused there.
+        if self.reviews_changes(domain) {
+            let view = DomainView::for_write(self, domain, scope).await?;
+            if view.actor().is_some() {
+                return self
+                    .save_manifest_draft(&view, domain, markdown, expected_checksum, scope)
+                    .await;
+            }
+        }
 
         let (rel, created) = match self.content_source(domain)? {
             ContentSource::File { root } => {
@@ -694,6 +753,64 @@ impl Engine {
         Ok(json!({
             "domain": domain,
             "checksum": sha256_hex(markdown.as_bytes()),
+            "markdown": markdown,
+            "draft": false,
+        }))
+    }
+
+    /// [`Engine::save_manifest`] in a domain that reviews changes: the whole
+    /// text goes into the caller's draft of the MANIFEST through the edit
+    /// path, guarded by `expected_checksum` against what the caller reads
+    /// ([`Engine::manifest_source_as`]: their draft, or the folder's MANIFEST
+    /// while they hold none). The folder, the routing and the Reflection's
+    /// switch stay as they are until the draft lands, so nothing of the
+    /// folder save's tail runs here, and a kept name is not recorded: the
+    /// name changes only when the draft lands.
+    ///
+    /// Answers `{ domain, markdown, checksum, draft: true }`, the draft as it
+    /// is stored, which is the token the next save compares.
+    async fn save_manifest_draft(
+        &self,
+        view: &DomainView<'_>,
+        domain: &str,
+        markdown: &str,
+        expected_checksum: &str,
+        scope: &crate::scope::Scope,
+    ) -> Result<Value> {
+        let who = view.writing_actor()?.to_string();
+        let actor = self.actor_for(None, Some(&who));
+        let (desc, source) = view.resolve("manifest").await?;
+        super::refuse_unless_manifest_row(domain, &desc.path)?;
+        let text = markdown.to_string();
+        self.apply_source_edit(
+            &desc,
+            &source,
+            view,
+            Some(expected_checksum),
+            &actor,
+            None,
+            scope,
+            move |_| Ok(text.clone()),
+        )
+        .await?;
+        self.refresh_routing_cache().await;
+        // Read back as stored: the edit path stamps the generated fields. A
+        // co-editing room open over the draft took the text instead, and
+        // saves it itself; the answer is then the text as sent.
+        let saved = {
+            let store = self.store.lock().await;
+            store
+                .overlay_entry(desc.domain_id, &who, &desc.path)
+                .await?
+                .filter(|row| !row.tombstone)
+                .map(|row| row.content)
+        }
+        .unwrap_or_else(|| markdown.to_string());
+        Ok(json!({
+            "domain": domain,
+            "checksum": sha256_hex(saved.as_bytes()),
+            "markdown": saved,
+            "draft": true,
         }))
     }
 
