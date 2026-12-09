@@ -2112,7 +2112,9 @@ impl McpServer {
 
     /// Record every `skills/list` this server answers with `recorder`. Set
     /// by the embedded stdio stack only: on the relay path the bridge
-    /// records the request itself, and the daemon never sets it.
+    /// records the request itself, and the daemon never sets it. Public
+    /// only for the integration tests.
+    #[doc(hidden)]
     pub fn with_skills_list_recorder(
         mut self,
         recorder: Arc<crate::skills_seen::SkillsListRecorder>,

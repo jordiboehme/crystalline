@@ -2324,11 +2324,32 @@ async fn a_hidden_surface_still_records_the_list_request() {
 }
 
 /// The daemon's HTTP endpoint has no bridge and so no recorder: a
-/// `skills/list` over HTTP is answered and leaves the receipt alone. Only a
-/// `crystalline mcp` process knows which harness asked.
+/// `skills/list` over HTTP is answered and leaves the receipt alone, both
+/// the one in the engine's state folder and the one the process's own state
+/// folder names, where a recorder built the way `crystalline mcp` builds
+/// one would write. Only a `crystalline mcp` process knows which harness
+/// asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_http_session_records_nothing() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let env_home = tempfile::tempdir().unwrap();
+    // SAFETY: one process per test under nextest, and nothing in this test
+    // reads the environment while it is set. The process's state folder is
+    // the temp folder from here on, so a regression writes there and never
+    // reaches the developer's own receipt.
+    unsafe {
+        std::env::set_var("XDG_STATE_HOME", env_home.path().join("state"));
+        std::env::set_var("APPDATA", env_home.path().join("roaming"));
+    }
+    let env_receipt = crystalline_core::provision::install_receipt_path().unwrap();
+    assert!(
+        env_receipt.starts_with(env_home.path()),
+        "the env state folder is the temp folder: {}",
+        env_receipt.display()
+    );
+    write_install_receipt(&env_receipt, "claude-code");
+    let env_before = std::fs::read(&env_receipt).unwrap();
 
     let h = Harness::new(&["eng"]).await;
     let receipt = h._tmp.path().join("state").join("installs.json");
@@ -2387,5 +2408,10 @@ async fn an_http_session_records_nothing() {
         std::fs::read(&receipt).unwrap(),
         before,
         "the receipt is untouched"
+    );
+    assert_eq!(
+        std::fs::read(&env_receipt).unwrap(),
+        env_before,
+        "the receipt in the env state folder is untouched"
     );
 }

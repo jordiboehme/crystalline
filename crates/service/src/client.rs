@@ -340,6 +340,11 @@ pub async fn run_mcp(
                     launcher_note_from_env(update_offered),
                     split_note_here().await,
                 );
+                let relay = RelayState {
+                    launcher_note: note,
+                    skills_list,
+                    ..RelayState::default()
+                };
                 return pump_stdio(
                     stream,
                     stdin,
@@ -347,8 +352,7 @@ pub async fn run_mcp(
                     config_path,
                     read_only,
                     harness_gate,
-                    note,
-                    skills_list,
+                    relay,
                 )
                 .await;
             }
@@ -624,6 +628,13 @@ struct RelayState {
     /// the one field of it this bridge writes (see [`crate::skills_seen`]).
     /// The daemon cannot: it does not know which harness sent a request.
     /// `None` without a known `--harness` and in an unattended session.
+    ///
+    /// The relay records the request on its way in, whatever the daemon
+    /// answers, a method-not-found included when the skills extension is
+    /// off. The embedded server records only a request it serves. That is
+    /// safe because the delivery decision checks `skills.serve` off first
+    /// and lets the harness override `off` decide files, so a recorded
+    /// request never moves skills to MCP where they are not served.
     skills_list: Option<Arc<SkillsListRecorder>>,
 }
 
@@ -886,8 +897,9 @@ where
 /// Relay stdin and stdout to the daemon socket, reconnecting when the daemon
 /// goes away mid-session. Gives up after several consecutive reconnects that
 /// never manage to serve a line, so a crash-looping daemon fails the bridge
-/// loudly instead of spinning forever.
-#[allow(clippy::too_many_arguments)]
+/// loudly instead of spinning forever. `relay` comes seeded with what the
+/// bridge resolved at start: the launcher note and the `skills/list`
+/// recorder.
 async fn pump_stdio<R>(
     stream: IpcStream,
     mut stdin: BoundedLines<R>,
@@ -895,17 +907,11 @@ async fn pump_stdio<R>(
     config_path: Option<&Path>,
     read_only: bool,
     harness_gate: HarnessGate,
-    launcher_note: Option<String>,
-    skills_list: Option<Arc<SkillsListRecorder>>,
+    mut relay: RelayState,
 ) -> anyhow::Result<()>
 where
     R: AsyncRead + Unpin,
 {
-    let mut relay = RelayState {
-        launcher_note,
-        skills_list,
-        ..RelayState::default()
-    };
     let mut stdout = tokio::io::stdout();
     let mut session = Session::new(stream);
     let mut fruitless_reconnects = 0u32;

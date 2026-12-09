@@ -39,6 +39,7 @@ mod session_end;
 #[cfg(windows)]
 mod session_end_windows;
 pub mod shaping;
+#[doc(hidden)]
 pub mod skills_seen;
 mod standby;
 pub use crystalline_identity::scope;
