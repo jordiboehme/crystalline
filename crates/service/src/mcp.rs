@@ -7909,7 +7909,7 @@ fn refuse(message: impl Into<String>) -> Result<CallToolResult, ErrorData> {
 /// same scope.
 fn mcp_unlock_refusal(domain: &str) -> String {
     format!(
-        "'{domain}' is read-only. Only a person switches it off, in the domain policies; ask the owner."
+        "'{domain}' is read-only. Only a person switches it off, in the domain policies; ask its owner or a manager."
     )
 }
 

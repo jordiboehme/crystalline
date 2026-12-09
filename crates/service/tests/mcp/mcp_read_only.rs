@@ -21,8 +21,7 @@ const LOCKED: &str =
     "'archive' is read-only; its owner or a manager switches read_only off in the domain policies";
 
 /// The MCP switch-off refusal (spec A-1).
-const NOT_OVER_MCP: &str =
-    "'archive' is read-only. Only a person switches it off, in the domain policies; ask the owner.";
+const NOT_OVER_MCP: &str = "'archive' is read-only. Only a person switches it off, in the domain policies; ask its owner or a manager.";
 
 const YAML: &str = "verify:\n  rules:\n    E008: warning\n";
 

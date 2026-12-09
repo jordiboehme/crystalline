@@ -102,7 +102,7 @@ A manager whose write list leaves the domain out still sees the edit controls in
 
 A MANIFEST can never be a skill engram, for any caller. A write that sets `type: skill` on it is refused with "a MANIFEST cannot be a skill engram: keep `type: manifest` and write the skill as an engram of its own".
 
-Switching it off is something a person does. Use the domain policies card in Fluid, `PATCH /domains/{domain}/manifest`, or edit `MANIFEST.md` outside Crystalline. Over MCP every way to switch it off is refused, for every caller, the machine owner included. The answer is "'<domain>' is read-only. Only a person switches it off, in the domain policies; ask the owner." Switching it off is the one change a read-only domain takes.
+Switching it off is something a person does. Use the domain policies card in Fluid, `PATCH /domains/{domain}/manifest`, or edit `MANIFEST.md` outside Crystalline. Over MCP every way to switch it off is refused, for every caller, the machine owner included. The answer is "'<domain>' is read-only. Only a person switches it off, in the domain policies; ask its owner or a manager." Switching it off is the one change a read-only domain takes.
 
 The flag guards Crystalline's own surfaces against accidental writes. It is not a sandbox. An agent with a shell can still edit `MANIFEST.md` on disk or run the CLI, and Crystalline cannot see who edits the file with a plain editor. Such an edit takes effect like any other MANIFEST key edited outside Crystalline, at the next write or sync, and nothing reports who made it.
 
