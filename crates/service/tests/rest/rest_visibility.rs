@@ -1444,6 +1444,107 @@ async fn an_instance_viewer_who_manages_a_virtual_domain_removes_its_manifest_ov
     assert!(ctx.engine.manifest_markdown("bench").await.is_err());
 }
 
+/// The REST save and remove run the verb under the manager fallback's
+/// flag: an instance viewer who manages a domain is refused a save that
+/// makes its MANIFEST a skill engram, and the remove of a virtual MANIFEST
+/// an admin made one, whose files would go with it. Both refusals come only
+/// from the flag, so a route that dropped it would go green here.
+#[tokio::test]
+async fn an_instance_viewer_who_manages_a_domain_never_makes_its_manifest_a_skill_over_rest() {
+    let ctx = RestCtx::lab_with_viewer_members().await;
+    let mgr = ctx.as_user("vmgr").await;
+    let path = ctx._tmp.path().join("lab/MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let read = mgr.get("/api/v1/domains/lab/engrams/manifest").await;
+    assert_eq!(read.status(), 200);
+    let etag = read.headers()["etag"].to_str().unwrap().to_string();
+    let body: serde_json::Value = read.json().await.unwrap();
+    let content = body["content"].as_str().unwrap().replace(
+        "type: manifest",
+        "type: skill\nname: lab-checks\ndescription: Runs the lab checks.",
+    );
+    assert!(content.contains("type: skill"), "{content}");
+    refused_with(
+        mgr.request(reqwest::Method::PUT, "/api/v1/domains/lab/engrams/manifest")
+            .header("if-match", etag)
+            .json(&json!({ "content": content }))
+            .send()
+            .await
+            .unwrap(),
+        "as a manager of 'lab' without editor access you may not make its MANIFEST a skill",
+    )
+    .await;
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+    ctx.engine.domain_add_virtual("bench").await.unwrap();
+    ctx.make_private("bench", "keeper").await;
+    ctx.add_member("bench", "vmgr", MemberLevel::Manager).await;
+    let owner = crystalline_service::Scope::Unrestricted;
+    ctx.engine
+        .write_engram_as(
+            &crystalline_service::params::WriteParams {
+                path: None,
+                base64: None,
+                domain: "bench".into(),
+                title: "MANIFEST".into(),
+                content: Some("## Scope\n\n- x\n\n## When to Use\n\n- the bench\n".into()),
+                folder: None,
+                engram_type: Some("skill".into()),
+                tags: vec!["manifest".into()],
+                status: None,
+                metadata: Some(json!({
+                    "name": "bench-checks",
+                    "description": "Runs the bench checks.",
+                })),
+                overwrite: true,
+                model: None,
+                share_link: None,
+                expected_checksum: None,
+            },
+            None,
+            &owner,
+        )
+        .await
+        .expect("the machine owner makes the MANIFEST a skill");
+    ctx.engine
+        .attachment_write_as(
+            "bench",
+            "assets/skills/bench-checks/run.sh",
+            b"echo bench\n".to_vec(),
+            &owner,
+        )
+        .await
+        .expect("the machine owner gives the skill a file");
+    let read = mgr.get("/api/v1/domains/bench/engrams/manifest").await;
+    assert_eq!(read.status(), 200);
+    let etag = read.headers()["etag"].to_str().unwrap().to_string();
+    let body: serde_json::Value = read.json().await.unwrap();
+    assert!(
+        body["content"].as_str().unwrap().contains("type: skill"),
+        "{body}"
+    );
+    refused_with(
+        mgr.request(
+            reqwest::Method::DELETE,
+            "/api/v1/domains/bench/engrams/manifest",
+        )
+        .header("if-match", etag)
+        .send()
+        .await
+        .unwrap(),
+        "as a manager of 'bench' without editor access you may not delete its MANIFEST \
+         while it is a skill",
+    )
+    .await;
+    assert!(ctx.engine.manifest_markdown("bench").await.is_ok());
+    let (bytes, _) = ctx
+        .engine
+        .attachment_read("bench", "assets/skills/bench-checks/run.sh")
+        .await
+        .expect("the skill's file stays");
+    assert_eq!(bytes, b"echo bench\n");
+}
+
 /// An instance editor who is a viewer member of `lab` is refused the same
 /// way: the instance role does not lift a member's level.
 #[tokio::test]
