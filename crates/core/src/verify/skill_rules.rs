@@ -23,8 +23,8 @@ use crate::skill_engram::{
 use crate::time::{Day, today_utc};
 
 /// The most skills the checked domains may serve together, built-ins
-/// included, before `K007`.
-pub(crate) const SERVED_SKILL_LIMIT: usize = 100;
+/// included, before `K007`: the same limit doctor warns above.
+pub(crate) const SERVED_SKILL_LIMIT: usize = crate::skill_count::MCP_SKILLS_PER_SERVER;
 
 /// The file a folder skill opens with; never an engram.
 const SKILL_MD: &str = "SKILL.md";

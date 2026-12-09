@@ -556,9 +556,16 @@ impl Engine {
             DecisionHolder::Account(_) => &no_env_domains,
             DecisionHolder::Machine | DecisionHolder::Nobody => env_domains,
         };
-        let mut report =
-            crystalline_core::provision::status(&config, receipt_path, &[], env_domains)
-                .map_err(|e| EngineError::Internal(e.to_string()))?;
+        // No harness is counted for an account, so no skill engram either.
+        let mut report = crystalline_core::provision::status(
+            &config,
+            receipt_path,
+            &[],
+            &[],
+            &crystalline_core::provision::EngramSkills::Unknown,
+            env_domains,
+        )
+        .map_err(|e| EngineError::Internal(e.to_string()))?;
         self.keep_skill_engrams_fresh(&mut report, scope, hidden)
             .await;
         Ok(status_report_json(&report))

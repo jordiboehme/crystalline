@@ -17,7 +17,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_perc
 use serde_json::{Map, Value};
 
 use crate::attachment::attachment_mime;
-use crate::config::DomainEntry;
+use crate::config::{DomainEntry, Provision};
 use crate::frontmatter::split_frontmatter;
 use crate::manifest::ArtifactType;
 use crate::provision::{resolve_source_roots, sha256_hex, skill_folders};
@@ -334,6 +334,50 @@ pub fn built_in_skills() -> Vec<ServedSkill> {
         .collect()
 }
 
+/// How far a domain's provisioning decision reaches before any skill
+/// folder is read. Serving and doctor's count both ask [`skill_reach`], so
+/// they read the same folders.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SkillReach {
+    /// Undecided or denied, or a pick that names no valid skill: no skill,
+    /// so the folder is not read.
+    Nothing,
+    /// A pick (`only`): at most the skills it names, so only those folders
+    /// are read. Sorted, each name once.
+    Names(Vec<String>),
+    /// Everything but the exceptions: the whole folder is read, and
+    /// [`Provision::selects`] decides per skill.
+    Everything,
+}
+
+/// What `decision` can serve, decided from the decision alone, so no folder
+/// the decision could not serve from is read. A pick keeps only its
+/// `skills/<name>` keys with a valid skill name.
+pub fn skill_reach(decision: Option<&Provision>) -> SkillReach {
+    match decision {
+        None | Some(Provision::Deny) => SkillReach::Nothing,
+        Some(Provision::All { .. }) => SkillReach::Everything,
+        Some(Provision::Only(keys)) => {
+            let mut names: Vec<String> = keys
+                .iter()
+                .filter_map(|key| {
+                    key.strip_prefix(ArtifactType::Skills.id())?
+                        .strip_prefix('/')
+                })
+                .filter(|name| is_valid_skill_name(name))
+                .map(str::to_string)
+                .collect();
+            names.sort();
+            names.dedup();
+            if names.is_empty() {
+                SkillReach::Nothing
+            } else {
+                SkillReach::Names(names)
+            }
+        }
+    }
+}
+
 /// The skills a domain's `skills` folder serves, sorted by name, plus a
 /// notice for every skill left out. The file set is the provisioning scan's
 /// (no hidden files, no symlinks, no unsafe path components), each file read
@@ -408,7 +452,7 @@ pub fn folder_skills_in(
     roots: &[PathBuf],
     only: Option<&[String]>,
 ) -> (Vec<ServedSkill>, Vec<String>) {
-    match folder_skills_in_as(domain, roots, only, FolderBytes::All) {
+    match folder_skills_in_as(domain, roots, only, FolderBytes::All, &mut Vec::new()) {
         Ok(read) => read,
         // A read of every file never refuses on a read error: an unreadable
         // file is left out of its skill.
@@ -449,7 +493,13 @@ pub fn folder_skill_heads_in(
     domain: &str,
     roots: &[PathBuf],
 ) -> Result<Vec<FolderSkillHead>, String> {
-    let (skills, _) = folder_skills_in_as(domain, roots, None, FolderBytes::SkillMdOnly)?;
+    let (skills, _) = folder_skills_in_as(
+        domain,
+        roots,
+        None,
+        FolderBytes::SkillMdOnly,
+        &mut Vec::new(),
+    )?;
     Ok(skills
         .iter()
         .map(|skill| FolderSkillHead {
@@ -459,19 +509,60 @@ pub fn folder_skill_heads_in(
         .collect())
 }
 
+/// [`folder_skill_heads_in`] for a count that skips what it cannot read, as
+/// serving skips it: a skill whose `SKILL.md` cannot be read, or a skills
+/// root that cannot be listed, is left out and named in the second list
+/// (the skill name, or the root's path) instead of failing the listing.
+/// With `only`, just the skill folders it names are looked at, as in
+/// [`folder_skills_in`].
+pub fn folder_skill_heads_skipping(
+    domain: &str,
+    roots: &[PathBuf],
+    only: Option<&[String]>,
+) -> (Vec<FolderSkillHead>, Vec<String>) {
+    let mut unreadable = Vec::new();
+    let skills = folder_skills_in_as(
+        domain,
+        roots,
+        only,
+        FolderBytes::SkillMdSkipping,
+        &mut unreadable,
+    )
+    .map(|(skills, _)| skills)
+    .unwrap_or_default();
+    let heads = skills
+        .iter()
+        .map(|skill| FolderSkillHead {
+            name: skill.name.clone(),
+            optional: skill.is_optional(),
+        })
+        .collect();
+    (heads, unreadable)
+}
+
 /// [`folder_skills_in`] reading `bytes`. With [`FolderBytes::SkillMdOnly`]
 /// a root that exists but cannot be listed, a skill folder that cannot be
 /// listed, or a `SKILL.md` that cannot be read, is an error; with
-/// [`FolderBytes::All`] nothing is.
+/// [`FolderBytes::All`] nothing is. With [`FolderBytes::SkillMdSkipping`] a
+/// root that cannot be listed and a skill whose `SKILL.md` cannot be read
+/// are pushed to `unreadable` (the root's path, the skill name) and skipped.
 fn folder_skills_in_as(
     domain: &str,
     roots: &[PathBuf],
     only: Option<&[String]>,
     bytes: FolderBytes,
+    unreadable: &mut Vec<String>,
 ) -> Result<(Vec<ServedSkill>, Vec<String>), String> {
     let mut skills: BTreeMap<String, ServedSkill> = BTreeMap::new();
     let mut notices = Vec::new();
     for root in roots {
+        if bytes == FolderBytes::SkillMdSkipping
+            && let Err(e) = std::fs::read_dir(root)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            unreadable.push(root.display().to_string());
+            continue;
+        }
         if bytes == FolderBytes::SkillMdOnly
             && let Err(e) = std::fs::read_dir(root)
             && e.kind() != std::io::ErrorKind::NotFound
@@ -498,6 +589,9 @@ fn folder_skills_in_as(
                 Err(FolderRefusal::Invalid(reason)) => notices.push(format!(
                     "domain `{domain}`: skill folder `{folder}` {reason} - not serving it"
                 )),
+                Err(FolderRefusal::Unreadable(_)) if bytes == FolderBytes::SkillMdSkipping => {
+                    unreadable.push(folder);
+                }
                 Err(FolderRefusal::Unreadable(reason)) => {
                     return Err(format!(
                         "domain `{domain}`: skill folder `{folder}` {reason}"
@@ -562,13 +656,27 @@ enum FolderBytes {
     All,
     /// Only `SKILL.md`, enough for the name, the description and the mark.
     SkillMdOnly,
+    /// Only `SKILL.md`, but a skill whose `SKILL.md` cannot be read is
+    /// skipped and named instead of failing the listing, as serving skips
+    /// it.
+    SkillMdSkipping,
+}
+
+impl FolderBytes {
+    /// Whether only `SKILL.md` is read.
+    fn skill_md_only(self) -> bool {
+        matches!(
+            self,
+            FolderBytes::SkillMdOnly | FolderBytes::SkillMdSkipping
+        )
+    }
 }
 
 /// Why [`read_folder_skill`] gives no skill.
 enum FolderRefusal {
     /// The rules leave the skill out (the reason, for a notice).
     Invalid(String),
-    /// [`FolderBytes::SkillMdOnly`] could not read the `SKILL.md`.
+    /// A `SKILL.md`-only read could not read the `SKILL.md`.
     Unreadable(String),
 }
 
@@ -631,13 +739,13 @@ fn read_folder_skill(
     let mut served = Vec::with_capacity(files.len());
     let mut total: u64 = 0;
     for (path, source) in files {
-        if bytes_read == FolderBytes::SkillMdOnly && path != SKILL_MD {
+        if bytes_read.skill_md_only() && path != SKILL_MD {
             continue;
         }
         let bytes = match std::fs::read(source) {
             Ok(bytes) => bytes,
             // The head is read for a listing that must be whole.
-            Err(e) if bytes_read == FolderBytes::SkillMdOnly => {
+            Err(e) if bytes_read.skill_md_only() => {
                 return Err(FolderRefusal::Unreadable(format!(
                     "has a `SKILL.md` that cannot be read ({e})"
                 )));
@@ -714,8 +822,33 @@ pub fn skills_fingerprint(skills: &[ServedSkill]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_decision_decides_what_is_read_before_any_folder_is_opened() {
+        assert_eq!(skill_reach(None), SkillReach::Nothing);
+        assert_eq!(skill_reach(Some(&Provision::Deny)), SkillReach::Nothing);
+        assert_eq!(skill_reach(Some(&Provision::all())), SkillReach::Everything);
+        let except = Provision::All {
+            except: vec!["skills/a".into()],
+            also: vec![],
+        };
+        assert_eq!(skill_reach(Some(&except)), SkillReach::Everything);
+        let pick = Provision::Only(vec![
+            "skills/zeta".into(),
+            "commands/deploy".into(),
+            "skills/alpha".into(),
+            "skills/zeta".into(),
+            "skills/../x".into(),
+        ]);
+        assert_eq!(
+            skill_reach(Some(&pick)),
+            SkillReach::Names(vec!["alpha".into(), "zeta".into()])
+        );
+        let no_skills = Provision::Only(vec!["commands/deploy".into()]);
+        assert_eq!(skill_reach(Some(&no_skills)), SkillReach::Nothing);
+    }
     use crate::SKILL_ASSETS;
-    use crate::config::DomainEntry;
+    use crate::config::{DomainEntry, Provision};
     use std::path::Path;
 
     const MANIFEST_HEAD: &str = "---\ntype: manifest\ntitle: eng\npermalink: manifest\n---\n\n\

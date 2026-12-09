@@ -4137,3 +4137,408 @@ fn doctor_runs_the_pinned_stub_binary_and_reports_its_old_version() {
     assert_eq!(report["claude_desktop"]["binary_missing"], false);
     assert_eq!(report["claude_desktop"]["bundle"], "missing");
 }
+
+// --- skill delivery and the served skill count -------------------------------
+
+/// Write the install receipt under `home`'s isolated state folder.
+#[cfg(unix)]
+fn write_install_rows(home: &Path, rows: Value) {
+    let state = crate::common::isolated_state_dir(home);
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("installs.json"),
+        serde_json::to_string_pretty(&json!({ "format": 1, "installs": rows })).unwrap(),
+    )
+    .unwrap();
+}
+
+/// A user-scope row with every part installed, plus `extra` fields.
+#[cfg(unix)]
+fn install_row(harness: &str, extra: Value) -> Value {
+    let mut row = json!({
+        "harness": harness,
+        "scope": "user",
+        "version": env!("CARGO_PKG_VERSION"),
+        "parts": { "mcp": true, "hooks": true, "skills": true },
+        "skills": []
+    });
+    for (key, value) in extra.as_object().unwrap() {
+        row[key] = value.clone();
+    }
+    row
+}
+
+/// Run doctor under the isolated `home` with `config`, human and JSON.
+/// Both runs must exit 0: nothing in this section is a problem.
+#[cfg(unix)]
+fn doctor_isolated(home: &Path, config: &Path, env: &[(&str, &str)]) -> (String, Value) {
+    let run = |json: bool| {
+        let mut cmd = bin();
+        crate::common::isolate(&mut cmd, home);
+        for (name, value) in env {
+            cmd.env(name, value);
+        }
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd
+            .arg("doctor")
+            .arg("--config")
+            .arg(config)
+            .arg("--db")
+            .arg(home.join("index.db"))
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "doctor must exit 0: {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let human = String::from_utf8(run(false)).unwrap();
+    let report: Value = serde_json::from_slice(&run(true)).unwrap();
+    (human, report)
+}
+
+/// A file domain at `dir` whose MANIFEST ships a `skills` folder, with one
+/// folder skill per name.
+#[cfg(unix)]
+fn skills_domain(dir: &Path, name: &str, skills: &[String]) {
+    write_provisioning_manifest(dir, name, "- skills: skills\n");
+    for skill in skills {
+        write(
+            dir,
+            &format!("skills/{skill}/SKILL.md"),
+            &format!("---\nname: {skill}\ndescription: Does {skill}.\n---\n\nBody.\n"),
+        );
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn doctor_names_each_harness_delivery_and_why() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.yaml");
+    std::fs::write(&config, "domains: {}\n").unwrap();
+    write_install_rows(
+        home.path(),
+        json!([
+            install_row(
+                "claude-code",
+                json!({
+                    "skills_delivery": "mcp",
+                    "skills_delivery_why": "the harness asked for the skill list over MCP",
+                    "skills_list_seen_at": "2026-12-01T10:00:00Z"
+                })
+            ),
+            install_row("codex", json!({})),
+        ]),
+    );
+    // One managed skill file the withdraw has not removed yet.
+    write(
+        home.path(),
+        ".claude/skills/crystalline-routing/SKILL.md",
+        crystalline_core::skill("crystalline-routing")
+            .unwrap()
+            .content,
+    );
+
+    // Two provisioned skill files on record: one still on disk, one a
+    // person already deleted, which does not count.
+    let state = crate::common::isolated_state_dir(home.path());
+    std::fs::write(
+        state.join("provisions.json"),
+        serde_json::to_string_pretty(&json!({
+            "format": 1,
+            "sources": {},
+            "harnesses": {
+                "claude-code": {
+                    "files": {
+                        "skills/tide/SKILL.md": { "domain": "harbor", "sha256": sha256_hex(b"tide") },
+                        "skills/gone/SKILL.md": { "domain": "harbor", "sha256": sha256_hex(b"gone") }
+                    },
+                    "mcps": {}
+                }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    write(home.path(), ".claude/skills/tide/SKILL.md", "tide");
+
+    let (human, report) = doctor_isolated(home.path(), &config, &[]);
+    assert!(
+        human.contains("Skills: over MCP - the harness asked for the skill list over MCP"),
+        "{human}"
+    );
+    assert!(
+        human.contains("Last skill list request: 2026-12-01"),
+        "{human}"
+    );
+    assert!(
+        human.contains("2 skill files are still on disk. They go at the next session start."),
+        "{human}"
+    );
+    assert!(
+        human.contains("Skills: as files - no skill list request yet"),
+        "{human}"
+    );
+    let claude = harness_entry(&report, "claude-code");
+    assert_eq!(claude["skills_delivery"], json!("mcp"), "{claude}");
+    assert_eq!(claude["skills_left_over"], json!(2), "{claude}");
+    assert_eq!(
+        claude["skills_list_seen_at"],
+        json!("2026-12-01T10:00:00Z"),
+        "{claude}"
+    );
+    assert_eq!(claude["skills_override"], json!("auto"), "{claude}");
+    // Skills that are gone for MCP are not "not installed yet".
+    assert_eq!(claude.get("skills_pending"), None, "{claude}");
+    let codex = harness_entry(&report, "codex");
+    assert_eq!(codex["skills_delivery"], json!("files"), "{codex}");
+    assert_eq!(codex["skills_left_over"], json!(0), "{codex}");
+
+    // A session started from a shell with the variable set keeps them.
+    let (human, _) = doctor_isolated(
+        home.path(),
+        &config,
+        &[("ANTHROPIC_BASE_URL", "https://proxy.example")],
+    );
+    assert!(
+        human.contains(
+            "2 skill files are still on disk. They go at the next session start without ANTHROPIC_BASE_URL."
+        ),
+        "{human}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn doctor_names_a_domain_whose_skills_could_not_be_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let one = home.path().join("kb-one");
+    skills_domain(&one, "one", &["a".to_string(), "b".to_string()]);
+    let locked = one.join("skills/b/SKILL.md");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&locked).is_ok() {
+        return; // root reads it anyway
+    }
+    let config = home.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  one:\n    path: {}\n    provision: true\n",
+            one.display()
+        ),
+    )
+    .unwrap();
+    let (human, report) = doctor_isolated(home.path(), &config, &[]);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(
+        human.contains("Some skills of one could not be read and were not counted."),
+        "{human}"
+    );
+    assert_eq!(
+        report["skills"]["domains"],
+        json!([{ "name": "one", "count": 1 }]),
+        "{report}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn doctor_shows_the_override_and_the_endpoint() {
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        "domains: {}\nskills:\n  mcp:\n    claude-code: off\n",
+    )
+    .unwrap();
+    write_install_rows(
+        home.path(),
+        json!([install_row(
+            "claude-code",
+            json!({
+                "skills_delivery": "mcp",
+                "skills_delivery_why": "the harness asked for the skill list over MCP"
+            })
+        )]),
+    );
+    write(home.path(), ".claude/settings.json", "{}\n");
+
+    let (human, report) = doctor_isolated(home.path(), &config, &[]);
+    assert!(
+        human.contains("Override: off (skills.mcp.claude-code in config.yaml)"),
+        "{human}"
+    );
+    assert!(
+        human.contains("This changes at the next session start."),
+        "{human}"
+    );
+    assert!(!human.contains("ANTHROPIC_BASE_URL"), "{human}");
+    assert_eq!(
+        harness_entry(&report, "claude-code")["skills_override"],
+        json!("off")
+    );
+
+    let (human, report) = doctor_isolated(
+        home.path(),
+        &config,
+        &[("ANTHROPIC_BASE_URL", "https://proxy.example")],
+    );
+    assert!(
+        human.contains(
+            "ANTHROPIC_BASE_URL is set in this shell. Sessions started with it remove no skill files."
+        ),
+        "{human}"
+    );
+    assert_eq!(report["skills"]["anthropic_base_url_set"], json!(true));
+}
+
+#[test]
+#[cfg(unix)]
+fn doctor_warns_over_100_skills() {
+    let home = tempfile::tempdir().unwrap();
+    let names =
+        |prefix: &str, n: usize| (0..n).map(|i| format!("{prefix}-{i}")).collect::<Vec<_>>();
+    let (big, small, tiny) = (
+        home.path().join("kb-big"),
+        home.path().join("kb-small"),
+        home.path().join("kb-tiny"),
+    );
+    skills_domain(&big, "big", &names("big", 80));
+    skills_domain(&small, "small", &names("small", 20));
+    skills_domain(&tiny, "tiny", &names("tiny", 5));
+    let config = home.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  big:\n    path: {}\n    provision: true\n  small:\n    path: {}\n    provision: true\n  tiny:\n    path: {}\n    provision: true\n",
+            big.display(),
+            small.display(),
+            tiny.display()
+        ),
+    )
+    .unwrap();
+
+    let (human, report) = doctor_isolated(home.path(), &config, &[]);
+    let built_in = report["skills"]["built_in"].as_u64().unwrap() as usize;
+    let total = built_in + 105;
+    assert_eq!(report["skills"]["total"], json!(total), "{report}");
+    let warnings: Vec<&str> = human
+        .lines()
+        .filter(|l| l.contains("skills over MCP. A harness may read only the first 100"))
+        .collect();
+    assert_eq!(warnings.len(), 1, "{human}");
+    assert!(
+        warnings[0].contains(&format!("[warning] Crystalline serves {total} skills"))
+            && warnings[0].contains("Most come from big (80) and small (20)."),
+        "{human}"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn doctor_warns_about_skill_names_served_twice() {
+    let home = tempfile::tempdir().unwrap();
+    let (one, two) = (home.path().join("kb-one"), home.path().join("kb-two"));
+    skills_domain(&one, "one", &["deploy".to_string()]);
+    skills_domain(
+        &two,
+        "two",
+        &["deploy".to_string(), "crystalline-routing".to_string()],
+    );
+    let config = home.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  one:\n    path: {}\n    provision: true\n  two:\n    path: {}\n    provision: true\n",
+            one.display(),
+            two.display()
+        ),
+    )
+    .unwrap();
+
+    let (human, report) = doctor_isolated(home.path(), &config, &[]);
+    let deploy: Vec<&str> = human
+        .lines()
+        .filter(|l| l.contains("The skill deploy is served by one and two. Agents see it twice."))
+        .collect();
+    assert_eq!(deploy.len(), 1, "{human}");
+    assert!(
+        human.contains(
+            "The skill crystalline-routing is built into Crystalline and also served by two. Agents see it twice."
+        ),
+        "{human}"
+    );
+    assert_eq!(
+        report["skills"]["clashes"],
+        json!([
+            { "name": "crystalline-routing", "sources": ["builtin", "two"] },
+            { "name": "deploy", "sources": ["one", "two"] }
+        ]),
+        "{report}"
+    );
+}
+
+/// No `--config` and no `--db`, so doctor asks for a running server and
+/// finds none.
+#[test]
+#[cfg(unix)]
+fn doctor_says_when_skill_engram_copies_may_be_stale() {
+    let home = tempfile::tempdir().unwrap();
+    write_install_rows(home.path(), json!([install_row("claude-code", json!({}))]));
+    let state = crate::common::isolated_state_dir(home.path());
+    std::fs::write(
+        state.join("provisions.json"),
+        serde_json::to_string_pretty(&json!({
+            "format": 1,
+            "sources": {},
+            "harnesses": {
+                "claude-code": {
+                    "files": {
+                        "skills/brief/SKILL.md": { "domain": "v", "sha256": sha256_hex(b"brief") }
+                    },
+                    "mcps": {}
+                }
+            },
+            "engram_copies": { "v": ["skills/brief/SKILL.md"] }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let run = |json: bool| {
+        let mut cmd = bin();
+        crate::common::isolate(&mut cmd, home.path());
+        if json {
+            cmd.arg("--json");
+        }
+        let out = cmd.arg("doctor").output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out.stdout
+    };
+    let human = String::from_utf8(run(false)).unwrap();
+    let stale: Vec<&str> = human
+        .lines()
+        .filter(|l| {
+            l.contains(
+                "No Crystalline server is running. Copied skill engrams were not checked and may be out of date.",
+            )
+        })
+        .collect();
+    assert_eq!(stale.len(), 1, "{human}");
+    assert!(human.contains("Skill engrams not counted."), "{human}");
+    let report: Value = serde_json::from_slice(&run(true)).unwrap();
+    assert_eq!(report["skills"]["engram_copies_unchecked"], json!(true));
+    assert_eq!(report["skills"]["engrams_counted"], json!(false));
+}

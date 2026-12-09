@@ -22,16 +22,13 @@ fn bin() -> Command {
     crate::common::crystalline()
 }
 
-/// Redirect `HOME` and the XDG base directories into `home` and point `PATH`
-/// at `bin_dir` alone, the same isolation `install.rs`'s `install_cmd` uses.
+/// Isolate into `home` (`crate::common::isolate`: `HOME`, the XDG base
+/// directories under it, no `ANTHROPIC_BASE_URL` or `COPILOT_HOME`) and
+/// point `PATH` at `bin_dir` alone.
 fn provision_cmd(home: &Path, bin_dir: &Path) -> Command {
     let mut cmd = bin();
-    cmd.env("HOME", home)
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_STATE_HOME", home.join("state"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env_remove("COPILOT_HOME")
-        .env("PATH", bin_dir);
+    crate::common::isolate(&mut cmd, home);
+    cmd.env("PATH", bin_dir);
     cmd
 }
 
@@ -1323,6 +1320,181 @@ fn doctor_prints_covered_by_for_a_harness_that_shares_the_folder() {
     let human = String::from_utf8_lossy(&out.stdout);
     assert!(human.contains("  gemini: covered by codex"), "{human}");
     assert!(human.contains("  codex: "), "{human}");
+}
+
+#[test]
+fn status_and_doctor_mark_a_harness_that_reads_skills_over_mcp() {
+    let work = tempfile::tempdir().unwrap();
+    let home = work.path().join("home-over-mcp");
+    let bin_dir = work.path().join("bin");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let harbor_dir = work.path().join("kb-harbor");
+    write_install_receipt_for(&home, &["claude-code", "cursor"]);
+    // Claude Code reads its skills over MCP, as the session step records it.
+    let receipt = home.join("state").join("crystalline").join("installs.json");
+    let mut installs: Value =
+        serde_json::from_str(&std::fs::read_to_string(&receipt).unwrap()).unwrap();
+    installs["installs"][0]["skills_delivery"] = json!("mcp");
+    std::fs::write(&receipt, serde_json::to_string_pretty(&installs).unwrap()).unwrap();
+    write_harbor(&harbor_dir);
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+
+    assert!(
+        !home.join(".claude/skills/tide-tables").exists(),
+        "no skill files for a harness that reads skills over MCP"
+    );
+    assert!(
+        home.join(".agents/skills/tide-tables/SKILL.md").is_file(),
+        "Cursor is no longer covered and writes its own copy"
+    );
+
+    let data = status_json(&home, &bin_dir);
+    assert_eq!(
+        status_of(&data, "claude-code")["skills_over_mcp"],
+        true,
+        "{data}"
+    );
+    assert_eq!(
+        status_of(&data, "cursor")["skills_over_mcp"],
+        false,
+        "{data}"
+    );
+    assert!(status_of(&data, "cursor")["covered_by"].is_null(), "{data}");
+
+    let out = provision_cmd(&home, &bin_dir)
+        .args(["--json", "doctor", "--db"])
+        .arg(work.path().join("index.db"))
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let harness = |id: &str| {
+        report["provisioning"]["harnesses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["harness"] == id)
+            .unwrap_or_else(|| panic!("{id}: {report}"))
+            .clone()
+    };
+    assert_eq!(harness("claude-code")["skills_over_mcp"], true, "{report}");
+    assert!(
+        harness("cursor").get("skills_over_mcp").is_none(),
+        "left out when false: {report}"
+    );
+}
+
+/// Stamp Claude Code's `skills/list` `secs_ago` seconds back, as its bridge
+/// records one.
+fn record_claude_list(home: &Path, secs_ago: i64) {
+    let at = crystalline_core::time::now()
+        .saturating_sub(crystalline_core::time::saturating_seconds(secs_ago));
+    assert!(
+        crystalline_core::provision::record_skills_list_seen(
+            &home.join("state/crystalline/installs.json"),
+            crystalline_core::HarnessKind::ClaudeCode,
+            at,
+        )
+        .unwrap()
+    );
+}
+
+/// One counted Claude Code session start, with `ANTHROPIC_BASE_URL` set
+/// when `base_url` is given. Returns stderr.
+fn claude_start(home: &Path, bin_dir: &Path, base_url: Option<&str>) -> String {
+    let mut cmd = provision_cmd(home, bin_dir);
+    if let Some(url) = base_url {
+        cmd.env("ANTHROPIC_BASE_URL", url);
+    }
+    let out = cmd
+        .args(["prompt", "system", "--harness", "claude-code"])
+        .write_stdin(r#"{"source":"startup","session_id":"s1"}"#)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy_owned(out.stderr);
+    assert!(out.status.success(), "prompt system must succeed: {stderr}");
+    stderr
+}
+
+/// How Claude Code's user row gets its skills.
+fn claude_delivery(home: &Path) -> Value {
+    let path = home.join("state/crystalline/installs.json");
+    let book: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    book["installs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["harness"] == "claude-code" && r["scope"] == "user")
+        .map(|r| r["skills_delivery"].clone())
+        .unwrap()
+}
+
+/// A start whose list came while it was starting keeps the built-in files
+/// for one more start. Its bridge hid the skill surface, so the domain skill
+/// files stay too: the session must not end up with no skills at all. The
+/// next start removes both.
+#[test]
+fn a_deferred_move_to_mcp_keeps_the_domain_skill_files_for_that_start() {
+    let (work, home, bin_dir, harbor_dir) = setup("deferred-move");
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    let skill = home.join(".claude/skills/tide-tables/SKILL.md");
+    assert!(skill.is_file(), "harbor's skill is provisioned");
+
+    record_claude_list(&home, 30);
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(skill.is_file(), "the file stays for this start: {err}");
+
+    // The list is still under two minutes old, but the row is on MCP now.
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "the next start removes it: {err}");
+}
+
+/// A move to MCP in a session with `ANTHROPIC_BASE_URL` set leaves every
+/// file: that session reads no MCP skills. The first start without it
+/// removes them.
+#[test]
+fn a_move_to_mcp_under_a_custom_endpoint_keeps_the_domain_skill_files() {
+    let (work, home, bin_dir, harbor_dir) = setup("endpoint-move");
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    let mut config = std::fs::read_to_string(config_file(&home)).unwrap();
+    assert!(!config.contains("skills:"), "{config}");
+    config.push_str("skills:\n  mcp:\n    claude-code: on\n");
+    std::fs::write(config_file(&home), config).unwrap();
+    let skill = home.join(".claude/skills/tide-tables/SKILL.md");
+    assert!(skill.is_file(), "harbor's skill is provisioned");
+
+    let err = claude_start(&home, &bin_dir, Some("https://gateway.invalid"));
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(skill.is_file(), "the file stays for this start: {err}");
+
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "the next start removes it: {err}");
+}
+
+/// A harness already on MCP whose files are gone gets none back in a
+/// session with `ANTHROPIC_BASE_URL` set: it stays on MCP.
+#[test]
+fn a_custom_endpoint_brings_no_domain_skill_file_back_to_an_mcp_harness() {
+    let (work, home, bin_dir, harbor_dir) = setup("endpoint-stays");
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    let skill = home.join(".claude/skills/tide-tables/SKILL.md");
+    record_claude_list(&home, 300);
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "the move removed it: {err}");
+
+    let err = claude_start(&home, &bin_dir, Some("https://gateway.invalid"));
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "nothing comes back: {err}");
 }
 
 /// The number in doctor's closing "N problems remaining" line.

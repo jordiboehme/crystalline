@@ -160,7 +160,19 @@ pub fn isolate(cmd: &mut Command, home: &Path) {
     // A models cache named in the developer's shell would win over the
     // scratch cache above, and `doctor --fix` removes lock folders there.
     cmd.env_remove("CRYSTALLINE_MODELS_DIR");
+    for name in SHELL_ONLY_VARS {
+        cmd.env_remove(name);
+    }
 }
+
+/// Variables of the developer's shell that a child must not see, removed
+/// by [`isolate`], [`crystalline`] and [`crystalline_std`]. The tests run
+/// inside Claude Code, which may set `ANTHROPIC_BASE_URL`: the session step
+/// of `prompt system --harness` reads it to keep a harness's skill files, so
+/// a child would decide differently from the test's expectations.
+/// `COPILOT_HOME` would point a child's Copilot skills folder at the
+/// developer's real one. A test that wants either sets it after these.
+pub const SHELL_ONLY_VARS: [&str; 2] = ["ANTHROPIC_BASE_URL", "COPILOT_HOME"];
 
 /// The name in [`isolation_env`] that governs where a child isolated by
 /// [`isolate`] keeps its state directory, and the folder that variable points
@@ -248,6 +260,9 @@ pub fn crystalline() -> Command {
     // A models cache named in the developer's shell would win over the
     // scratch cache above, and `doctor --fix` removes lock folders there.
     cmd.env_remove("CRYSTALLINE_MODELS_DIR");
+    for name in SHELL_ONLY_VARS {
+        cmd.env_remove(name);
+    }
     cmd
 }
 
@@ -260,6 +275,9 @@ pub fn crystalline_std() -> std::process::Command {
     // A models cache named in the developer's shell would win over the
     // scratch cache above, and `doctor --fix` removes lock folders there.
     cmd.env_remove("CRYSTALLINE_MODELS_DIR");
+    for name in SHELL_ONLY_VARS {
+        cmd.env_remove(name);
+    }
     cmd
 }
 

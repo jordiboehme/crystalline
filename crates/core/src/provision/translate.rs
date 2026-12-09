@@ -81,7 +81,7 @@ pub(crate) fn translate_file(harness: HarnessKind, file: &ArtifactFile) -> Trans
 fn passthrough(file: &ArtifactFile) -> Translated {
     Translated::Emit {
         rel: file.rel.clone(),
-        payload: DesiredPayload::File(file.source.clone()),
+        payload: file.payload(),
         sha256: file.sha256.clone(),
         notices: Vec::new(),
     }

@@ -55,6 +55,7 @@ pub mod schema;
 pub mod secret_env;
 pub mod served_skill;
 pub mod similarity;
+pub mod skill_count;
 pub mod skill_engram;
 pub mod skills;
 pub mod tags;
@@ -89,6 +90,7 @@ pub use harness::profile::{
     CommandSpelling, EntryShape, HookDialect, HostSignal, McpStyle, PathSpec, PointerStyle,
     SessionFormat, TimeoutUnit,
 };
+pub use harness::{DeliveryEvidence, SkillDelivery, SkillDeliveryOverride};
 pub use harness::{HarnessKind, HarnessPaths, HarnessProfile, artifact_base, harness_paths};
 pub use index::{
     INDEX_FILE, IndexEntry, LOG_FILE, OKF_VERSION, is_generated_index, is_index_file,
@@ -126,11 +128,12 @@ pub use prompt::{
     render_json, render_minimal_instructions, render_text,
 };
 pub use provision::{
-    ActionStatus, Agent, ArtifactAction, ArtifactFile, Command, DeferringMcpRunner, DesiredFile,
-    DesiredMcp, DesiredPayload, DesiredSet, DomainArtifacts, DomainSources, HarnessState,
-    InstalledFile, InstalledMcp, McpArtifact, McpOutcome, McpRunner, ProvisionReceipt, SourceStamp,
-    desired_set, harness_supports, harnesses_with_hooks, is_plain_component, reconcile_harness,
-    resolve_source_roots, scan_domain,
+    ActionStatus, Agent, ArtifactAction, ArtifactFile, Command, DeferringMcpRunner, DeliveryRow,
+    DesiredFile, DesiredMcp, DesiredPayload, DesiredSet, DomainArtifacts, DomainSources,
+    HarnessState, InstalledFile, InstalledMcp, McpArtifact, McpOutcome, McpRunner,
+    ProvisionReceipt, SourceStamp, delivery_row, desired_set, harness_supports,
+    harnesses_with_hooks, harnesses_with_mcp_skills, is_plain_component, lock_install_receipt,
+    reconcile_harness, record_skills_list_seen, resolve_source_roots, scan_domain, skill_delivery,
 };
 pub use schema::{
     FieldDecl, FieldType, ScalarType, Schema, SchemaDrift, SchemaIssue, ValidationMode,

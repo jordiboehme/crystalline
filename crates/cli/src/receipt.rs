@@ -11,12 +11,14 @@
 //! never loses user content.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crystalline_core::config;
 use crystalline_core::time::{self, Stamp};
+use crystalline_core::{SkillDelivery, lock_install_receipt};
 
 /// The receipt format this binary writes. Bumped only on an incompatible
 /// shape change; a reader skips a file carrying an unknown format rather
@@ -68,7 +70,13 @@ impl Default for Receipt {
 /// version last reconciled it, which parts that install covered and the
 /// exact content hash of every skill as written. The hashes are what let a
 /// later version tell "old but untouched" from "user-edited".
-#[derive(Debug, Clone, Serialize, Deserialize)]
+///
+/// The five delivery fields say how the harness gets its skills (over MCP
+/// or as files) and hold the evidence the session hook decides from. Only a
+/// user-scope row carries them; every one is absent in a receipt written
+/// before 0.38.0 and left out when empty, so an older receipt saves back
+/// byte for byte.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct InstallRecord {
     /// The harness id, `"claude-code"`, `"codex"` or `"copilot"` (the same
     /// spelling `HarnessKind::id` produces).
@@ -91,10 +99,71 @@ pub(crate) struct InstallRecord {
     /// Every skill written, with its content hash as written.
     #[serde(default)]
     pub(crate) skills: Vec<RecordedSkill>,
+    /// How the skills reach the harness, as the session hook last decided.
+    /// Absent reads as files; a value this binary does not know loads as
+    /// files, as core's reader sees it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_delivery"
+    )]
+    pub(crate) skills_delivery: Option<SkillDelivery>,
+    /// The short reason for [`InstallRecord::skills_delivery`], for doctor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) skills_delivery_why: Option<String>,
+    /// When the harness's own bridge last answered a `skills/list`. The
+    /// bridge writes it outside this model, see [`save`].
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::stamp_option"
+    )]
+    pub(crate) skills_list_seen_at: Option<Stamp>,
+    /// Counted session starts since that list was seen. A value too large
+    /// for the counter loads as its largest value, as in core.
+    #[serde(
+        default,
+        skip_serializing_if = "is_zero",
+        deserialize_with = "lenient_count"
+    )]
+    pub(crate) sessions_since_seen: u32,
+    /// When the last counted session started.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "time::serde::stamp_option"
+    )]
+    pub(crate) last_session_start: Option<Stamp>,
+}
+
+/// Whether a counter is zero, so it is left out of the file.
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// Read `skills_delivery` as core does: `null` is none, `"mcp"` is MCP and
+/// anything else is files. One odd value never fails the whole receipt,
+/// which would make `install` start from an empty book.
+fn lenient_delivery<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SkillDelivery>, D::Error> {
+    Ok(match serde_json::Value::deserialize(deserializer)? {
+        serde_json::Value::Null => None,
+        value => Some(serde_json::from_value(value).unwrap_or(SkillDelivery::Files)),
+    })
+}
+
+/// Read `sessions_since_seen` as core does: a number too large is the
+/// largest counter, anything that is no count is zero.
+fn lenient_count<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
+    Ok(serde_json::Value::deserialize(deserializer)?
+        .as_u64()
+        .map(|n| u32::try_from(n).unwrap_or(u32::MAX))
+        .unwrap_or(0))
 }
 
 /// The three installable parts of a harness setup.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub(crate) struct Parts {
     pub(crate) mcp: bool,
     pub(crate) hooks: bool,
@@ -186,9 +255,111 @@ pub(crate) fn load(path: &Path) -> anyhow::Result<Receipt> {
     Ok(receipt)
 }
 
+/// How long [`save`] waits for the receipt lock. An install may hold the
+/// book for a while, but another writer holds the lock only for a short
+/// load, change and save.
+const SAVE_WAIT: Duration = Duration::from_secs(5);
+
+/// How long [`update`] waits for the receipt lock before it skips: it runs
+/// at session start, which must stay fast.
+const UPDATE_WAIT: Duration = Duration::from_millis(200);
+
 /// Write the receipt atomically, pretty-printed with a trailing newline,
 /// matching how install writes harness settings files.
+///
+/// Holds the receipt lock (waiting up to 5 s, an error after that) and,
+/// before it writes, merges the delivery fields from the file on disk into
+/// the book. An `install` or the update question may hold a book it loaded
+/// long before, while other writers change the file under the lock:
+///
+/// - The session hook's step ([`update`]) writes all five delivery fields
+///   and a new `last_session_start`. For a user-scope row whose disk
+///   `last_session_start` is newer than the book's, all five come from
+///   disk, so no session step is lost to a slow install.
+/// - The bridge records `skills_list_seen_at` alone, straight into the file
+///   (`record_skills_list_seen` in core). That field follows its own rule
+///   on every row: the newer of disk and book wins.
+///
+/// Rows the book dropped stay dropped. A disk file that does not load is
+/// not merged.
 pub(crate) fn save(path: &Path, receipt: &Receipt) -> anyhow::Result<()> {
+    let _lock = lock(path, SAVE_WAIT)?.ok_or_else(|| {
+        anyhow::anyhow!(
+            "the install receipt {} is busy; another crystalline is writing it",
+            path.display()
+        )
+    })?;
+    let mut book = receipt.clone();
+    if let Ok(disk) = load(path) {
+        for row in &mut book.installs {
+            if let Some(on_disk) = disk.find(&row.harness, &row.scope, row.project_path.as_deref())
+            {
+                merge_delivery(row, on_disk);
+            }
+        }
+    }
+    write(path, &book)
+}
+
+/// Merge one disk row's delivery fields into the book's row, by the rules
+/// [`save`] names.
+fn merge_delivery(row: &mut InstallRecord, on_disk: &InstallRecord) {
+    let seen = row.skills_list_seen_at.max(on_disk.skills_list_seen_at);
+    if row.scope == "user" && on_disk.last_session_start > row.last_session_start {
+        row.skills_delivery = on_disk.skills_delivery;
+        row.skills_delivery_why = on_disk.skills_delivery_why.clone();
+        row.sessions_since_seen = on_disk.sessions_since_seen;
+        row.last_session_start = on_disk.last_session_start;
+    }
+    row.skills_list_seen_at = seen;
+}
+
+/// Load the receipt, run `change` on it and save it when `change` returns
+/// true, all under the receipt lock, so no other writer's change is lost in
+/// between. Waits at most 200 ms for the lock and returns `Ok(false)`
+/// without running `change` when it stays busy (best-effort, for session
+/// start). With no receipt file there is nothing to change: `Ok(false)`,
+/// and neither the state dir nor the lock file is created. `Ok(true)` when
+/// the receipt was saved; an unreadable receipt or a failed save is an
+/// error.
+///
+/// `change` must not call [`save`] or [`update`]: the lock is held, and a
+/// second take would wait for itself.
+pub(crate) fn update(
+    path: &Path,
+    change: impl FnOnce(&mut Receipt) -> bool,
+) -> anyhow::Result<bool> {
+    update_waiting(path, UPDATE_WAIT, change)
+}
+
+/// [`update`] with its own wait for the lock.
+pub(crate) fn update_waiting(
+    path: &Path,
+    wait: Duration,
+    change: impl FnOnce(&mut Receipt) -> bool,
+) -> anyhow::Result<bool> {
+    if !path.exists() {
+        return Ok(false);
+    }
+    let Some(_lock) = lock(path, wait)? else {
+        return Ok(false);
+    };
+    let mut book = load(path)?;
+    if !change(&mut book) {
+        return Ok(false);
+    }
+    write(path, &book)?;
+    Ok(true)
+}
+
+/// Take the receipt lock shared with core's writers.
+fn lock(path: &Path, wait: Duration) -> anyhow::Result<Option<std::fs::File>> {
+    lock_install_receipt(path, wait)
+        .map_err(|e| anyhow::anyhow!("could not lock the install receipt {}: {e}", path.display()))
+}
+
+/// Write the receipt as it is, without the lock or the merge.
+fn write(path: &Path, receipt: &Receipt) -> anyhow::Result<()> {
     let mut text = serde_json::to_string_pretty(receipt)?;
     text.push('\n');
     config::save_bytes(path, text.as_bytes())?;
@@ -210,6 +381,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crystalline_core::HarnessKind;
 
     fn record(harness: &str, scope: &str, project_path: Option<&str>) -> InstallRecord {
         InstallRecord {
@@ -226,6 +398,7 @@ mod tests {
                 name: "crystalline-routing".to_string(),
                 sha256: sha256_hex(b"body"),
             }],
+            ..InstallRecord::default()
         }
     }
 
@@ -333,6 +506,348 @@ mod tests {
         let loaded = load(&path).unwrap();
         assert_eq!(loaded.format, 1);
         assert_eq!(loaded.update_check_asked, Some(at));
+    }
+
+    /// A receipt exactly as 0.37 wrote it: no delivery fields.
+    const RECEIPT_0_37: &str = r#"{
+  "format": 1,
+  "installs": [
+    {
+      "harness": "claude-code",
+      "scope": "user",
+      "version": "0.37.0",
+      "parts": {
+        "mcp": true,
+        "hooks": true,
+        "skills": true
+      },
+      "skills": [
+        {
+          "name": "crystalline-routing",
+          "sha256": "abc"
+        }
+      ]
+    },
+    {
+      "harness": "claude-code",
+      "scope": "project",
+      "project_path": "/a/repo",
+      "version": "0.37.0",
+      "parts": {
+        "mcp": false,
+        "hooks": true,
+        "skills": true
+      },
+      "skills": []
+    }
+  ],
+  "update_check_asked": "2026-11-18T09:30:00Z"
+}
+"#;
+
+    #[test]
+    fn a_receipt_without_the_new_fields_round_trips_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        std::fs::write(&path, RECEIPT_0_37).unwrap();
+        let book = load(&path).unwrap();
+        let row = book.find("claude-code", "user", None).unwrap();
+        assert_eq!(row.skills_delivery, None);
+        assert_eq!(row.sessions_since_seen, 0);
+        save(&path, &book).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), RECEIPT_0_37);
+    }
+
+    #[test]
+    fn the_new_fields_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        let seen = Stamp::from_ymd_hms(2026, 12, 1, 10, 0, 0).unwrap();
+        let start = Stamp::from_ymd_hms(2026, 12, 2, 8, 0, 0).unwrap();
+        let mut book = Receipt::default();
+        book.upsert(InstallRecord {
+            skills_delivery: Some(SkillDelivery::Mcp),
+            skills_delivery_why: Some("the harness asked for the skill list over MCP".to_string()),
+            skills_list_seen_at: Some(seen),
+            sessions_since_seen: 2,
+            last_session_start: Some(start),
+            ..record("claude-code", "user", None)
+        });
+        save(&path, &book).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(r#""skills_delivery": "mcp""#), "{text}");
+        assert!(
+            text.contains(r#""skills_list_seen_at": "2026-12-01T10:00:00Z""#),
+            "{text}"
+        );
+        let loaded = load(&path).unwrap();
+        let row = loaded.find("claude-code", "user", None).unwrap();
+        assert_eq!(row.skills_delivery, Some(SkillDelivery::Mcp));
+        assert_eq!(
+            row.skills_delivery_why.as_deref(),
+            Some("the harness asked for the skill list over MCP")
+        );
+        assert_eq!(row.skills_list_seen_at, Some(seen));
+        assert_eq!(row.sessions_since_seen, 2);
+        assert_eq!(row.last_session_start, Some(start));
+        // The core reader sees the same row.
+        assert_eq!(
+            crystalline_core::skill_delivery(&path, HarnessKind::ClaudeCode),
+            Some(SkillDelivery::Mcp)
+        );
+    }
+
+    #[test]
+    fn save_keeps_a_list_time_written_since_the_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        let older = Stamp::from_ymd_hms(2026, 12, 1, 10, 0, 0).unwrap();
+        let mut book = Receipt::default();
+        book.upsert(InstallRecord {
+            skills_list_seen_at: Some(older),
+            ..record("claude-code", "user", None)
+        });
+        book.upsert(record("codex", "user", None));
+        save(&path, &book).unwrap();
+
+        // Install loads the book, then the bridge records a list.
+        let mut stale = load(&path).unwrap();
+        let newer = Stamp::from_ymd_hms(2026, 12, 9, 12, 0, 0).unwrap();
+        assert!(
+            crystalline_core::record_skills_list_seen(&path, HarnessKind::ClaudeCode, newer)
+                .unwrap()
+        );
+        assert!(
+            crystalline_core::record_skills_list_seen(&path, HarnessKind::Codex, newer).unwrap()
+        );
+        // Install drops codex (an uninstall) and saves its stale book.
+        assert!(stale.remove("codex", "user", None));
+        save(&path, &stale).unwrap();
+
+        let loaded = load(&path).unwrap();
+        assert_eq!(
+            loaded
+                .find("claude-code", "user", None)
+                .unwrap()
+                .skills_list_seen_at,
+            Some(newer),
+            "the newer time on disk wins"
+        );
+        assert!(
+            loaded.find("codex", "user", None).is_none(),
+            "a row the book dropped stays dropped"
+        );
+
+        // An older time on disk never overwrites a newer one in the book.
+        let newest = newer + time::seconds(3600);
+        let mut book = loaded;
+        book.installs[0].skills_list_seen_at = Some(newest);
+        save(&path, &book).unwrap();
+        assert_eq!(
+            load(&path).unwrap().installs[0].skills_list_seen_at,
+            Some(newest)
+        );
+    }
+
+    #[test]
+    fn save_keeps_a_session_step_written_since_the_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        let seen = Stamp::from_ymd_hms(2026, 12, 1, 10, 0, 0).unwrap();
+        let mut book = Receipt::default();
+        book.upsert(InstallRecord {
+            skills_list_seen_at: Some(seen),
+            ..record("claude-code", "user", None)
+        });
+        save(&path, &book).unwrap();
+
+        // A slow install loads the book, then a session start decides.
+        let mut stale = load(&path).unwrap();
+        let start = Stamp::from_ymd_hms(2026, 12, 9, 8, 0, 0).unwrap();
+        assert!(
+            update(&path, |book| {
+                let row = &mut book.installs[0];
+                row.skills_delivery = Some(SkillDelivery::Mcp);
+                row.skills_delivery_why = Some("listed".to_string());
+                row.sessions_since_seen = 1;
+                row.last_session_start = Some(start);
+                true
+            })
+            .unwrap()
+        );
+        stale.installs[0].version = "0.38.0".to_string();
+        save(&path, &stale).unwrap();
+
+        let row = load(&path).unwrap().installs.remove(0);
+        assert_eq!(row.version, "0.38.0", "the install's own change stays");
+        assert_eq!(row.skills_delivery, Some(SkillDelivery::Mcp));
+        assert_eq!(row.skills_delivery_why.as_deref(), Some("listed"));
+        assert_eq!(row.sessions_since_seen, 1);
+        assert_eq!(row.last_session_start, Some(start));
+        assert_eq!(row.skills_list_seen_at, Some(seen));
+
+        // A book whose own session start is newer keeps its fields, and the
+        // newer list time on disk still wins on its own.
+        let mut book = load(&path).unwrap();
+        let later = start + time::seconds(3600);
+        book.installs[0].last_session_start = Some(later);
+        book.installs[0].sessions_since_seen = 2;
+        let newer_seen = later + time::seconds(60);
+        assert!(
+            crystalline_core::record_skills_list_seen(&path, HarnessKind::ClaudeCode, newer_seen)
+                .unwrap()
+        );
+        save(&path, &book).unwrap();
+        let row = load(&path).unwrap().installs.remove(0);
+        assert_eq!(row.last_session_start, Some(later));
+        assert_eq!(row.sessions_since_seen, 2);
+        assert_eq!(row.skills_list_seen_at, Some(newer_seen));
+    }
+
+    #[test]
+    fn odd_delivery_values_load_as_core_reads_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        std::fs::write(
+            &path,
+            r#"{ "format": 1, "installs": [
+                { "harness": "claude-code", "scope": "user", "version": "0.39.0", "parts": { "mcp": true, "hooks": true, "skills": true }, "skills": [], "skills_delivery": "carrier-pigeon", "sessions_since_seen": 5000000000 },
+                { "harness": "codex", "scope": "user", "version": "0.39.0", "parts": { "mcp": true, "hooks": true, "skills": true }, "skills": [], "skills_delivery": "mcp", "sessions_since_seen": 3 }
+            ] }"#,
+        )
+        .unwrap();
+        let book = load(&path);
+        assert!(book.is_ok(), "one odd value never fails the load: {book:?}");
+        let book = book.unwrap();
+        let odd = book.find("claude-code", "user", None).unwrap();
+        assert_eq!(odd.skills_delivery, Some(SkillDelivery::Files));
+        assert_eq!(odd.sessions_since_seen, u32::MAX);
+        assert_eq!(
+            crystalline_core::skill_delivery(&path, HarnessKind::ClaudeCode),
+            Some(SkillDelivery::Files),
+            "the same reading as core"
+        );
+        let plain = book.find("codex", "user", None).unwrap();
+        assert_eq!(plain.skills_delivery, Some(SkillDelivery::Mcp));
+        assert_eq!(plain.sessions_since_seen, 3);
+    }
+
+    #[test]
+    fn update_without_a_receipt_creates_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state");
+        let path = state.join("installs.json");
+        let mut ran = false;
+        let saved = update(&path, |_| {
+            ran = true;
+            true
+        })
+        .unwrap();
+        assert!(!saved);
+        assert!(!ran, "nothing to change");
+        assert!(!state.exists(), "no state dir and no lock file");
+    }
+
+    #[test]
+    fn save_waits_for_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        let held = crystalline_core::lock_install_receipt(&path, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let started = std::time::Instant::now();
+        save(&path, &Receipt::default()).unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        releaser.join().unwrap();
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn update_skips_on_a_busy_lock_and_saves_only_on_true() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        let mut book = Receipt::default();
+        book.upsert(record("claude-code", "user", None));
+        save(&path, &book).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+
+        let held = crystalline_core::lock_install_receipt(&path, Duration::ZERO)
+            .unwrap()
+            .unwrap();
+        let mut ran = false;
+        assert!(
+            !update(&path, |_| {
+                ran = true;
+                true
+            })
+            .unwrap()
+        );
+        assert!(!ran, "a busy lock skips the change");
+        drop(held);
+
+        assert!(
+            !update(&path, |book| {
+                book.installs[0].version = "9.9.9".to_string();
+                false
+            })
+            .unwrap()
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            text,
+            "false saves nothing"
+        );
+
+        assert!(
+            update(&path, |book| {
+                book.installs[0].sessions_since_seen = 1;
+                true
+            })
+            .unwrap()
+        );
+        assert_eq!(load(&path).unwrap().installs[0].sessions_since_seen, 1);
+
+        let corrupt = dir.path().join("corrupt.json");
+        std::fs::write(&corrupt, "{ nope").unwrap();
+        assert!(
+            update(&corrupt, |_| true).is_err(),
+            "a corrupt file is an error"
+        );
+        assert_eq!(std::fs::read_to_string(&corrupt).unwrap(), "{ nope");
+    }
+
+    #[test]
+    fn two_updates_in_parallel_lose_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("installs.json");
+        let mut book = Receipt::default();
+        book.upsert(record("claude-code", "user", None));
+        save(&path, &book).unwrap();
+
+        let threads: Vec<_> = (0..8)
+            .map(|_| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    update_waiting(&path, Duration::from_secs(5), |book| {
+                        let row = &mut book.installs[0];
+                        // Widen the window between load and save.
+                        let count = row.sessions_since_seen;
+                        std::thread::sleep(Duration::from_millis(5));
+                        row.sessions_since_seen = count + 1;
+                        true
+                    })
+                    .unwrap()
+                })
+            })
+            .collect();
+        for thread in threads {
+            assert!(thread.join().unwrap(), "no update was skipped");
+        }
+        assert_eq!(load(&path).unwrap().installs[0].sessions_since_seen, 8);
     }
 
     #[test]

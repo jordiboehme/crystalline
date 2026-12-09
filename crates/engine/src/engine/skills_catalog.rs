@@ -108,11 +108,10 @@
 //!   a host acting on it.
 
 use crystalline_core::config::{DomainEntry, Provision};
-use crystalline_core::manifest::ArtifactType;
 use crystalline_core::served_skill::{
-    BUILT_IN_SKILL_PREFIX, ServedSkill, SkillOrigin, built_in_skills, contained_skills_root,
-    folder_skills_in, is_valid_skill_name, skill_prefix_for_domain, skills_fingerprint,
-    skills_roots,
+    BUILT_IN_SKILL_PREFIX, ServedSkill, SkillOrigin, SkillReach, built_in_skills,
+    contained_skills_root, folder_skills_in, is_valid_skill_name, skill_prefix_for_domain,
+    skill_reach, skills_fingerprint, skills_roots,
 };
 
 use super::skill_engrams::SkillFileBytes;
@@ -129,15 +128,76 @@ impl Engine {
     /// per call, from the store of the caller's [`Engine::decision_holder`]
     /// (`Engine::decisions_among`).
     pub async fn served_skills(&self, scope: &Scope) -> Result<Vec<ServedSkill>> {
-        self.served_skills_as(scope, SkillFileBytes::Read).await
+        self.served_skills_as(scope, SkillFileBytes::Read, Reading::Lenient)
+            .await
+    }
+
+    /// The machine's skill engrams, to be copied as files for a harness that
+    /// reads skills from disk: [`Engine::served_skills`] for
+    /// [`Scope::Unrestricted`] (this machine's own decisions in config.yaml)
+    /// outside any read limit, kept to [`SkillOrigin::Engram`], so a file
+    /// domain's and a virtual domain's skill engrams alike, and no folder
+    /// skill (those are copied from their folders). Every file carries its
+    /// digest (`sha256:<hex>`). Its bytes are filled only for the skills
+    /// `with_bytes` names as `(domain, name)` and are empty otherwise, so a
+    /// session start with nothing changed moves only digests. A named skill
+    /// is read again on its own, and its digests are those of the bytes
+    /// read; one that cannot be read by then keeps its digests without
+    /// bytes, so its copies are kept, not retired.
+    ///
+    /// Outside the read limit on purpose: the caller reconciles the whole
+    /// machine, and a narrower list would retire other domains' copies. For
+    /// the same reason a domain whose skill engrams cannot be listed fails
+    /// the whole call (a strict reading) instead of reading as a domain
+    /// with none: the caller then keeps every copy. A single skill left out
+    /// (over the limits, a file that cannot be opened) is left out here as
+    /// serving leaves it out. No folder skill is read.
+    pub async fn served_skill_files(
+        &self,
+        with_bytes: &[(String, String)],
+    ) -> Result<Vec<ServedSkill>> {
+        crate::read_limit::lifted(async {
+            let scope = Scope::Unrestricted;
+            let listed = self
+                .served_skills_as(&scope, SkillFileBytes::DigestsOnly, Reading::Strict)
+                .await?;
+            let mut out = Vec::new();
+            for skill in listed {
+                let SkillOrigin::Engram { domain, .. } = &skill.origin else {
+                    continue;
+                };
+                let wanted = with_bytes
+                    .iter()
+                    .any(|(d, n)| d == domain && *n == skill.name);
+                if !wanted {
+                    out.push(with_digests(skill, false));
+                    continue;
+                }
+                match self
+                    .served_skill(&scope, &skill.prefix, &skill.name)
+                    .await?
+                {
+                    Some(read) if matches!(read.origin, SkillOrigin::Engram { .. }) => {
+                        out.push(with_digests(read, true));
+                    }
+                    // Listed a moment ago but not read now: kept by its
+                    // digests, so its copies stay as they are.
+                    _ => out.push(with_digests(skill, false)),
+                }
+            }
+            Ok(out)
+        })
+        .await
     }
 
     /// [`Engine::served_skills`], with the skill engrams' files read or only
-    /// their digests taken ([`SkillFileBytes`]).
+    /// their digests taken ([`SkillFileBytes`]), and a domain whose skill
+    /// engrams cannot be listed skipped or failing the call ([`Reading`]).
     async fn served_skills_as(
         &self,
         scope: &Scope,
         bytes: SkillFileBytes,
+        reading: Reading,
     ) -> Result<Vec<ServedSkill>> {
         let mut served = built_in_skills();
         let holder = self.decision_holder(scope).await?;
@@ -149,17 +209,24 @@ impl Engine {
             let decision = decisions.get(&domain);
             // The decision first: a domain it serves nothing from is never
             // read, and a pick reads only the folders it names.
-            let only = match decision_reach(decision) {
-                Reach::Nothing => continue,
-                Reach::Names(names) => Some(names),
-                Reach::Everything => None,
+            let only = match skill_reach(decision) {
+                SkillReach::Nothing => continue,
+                SkillReach::Names(names) => Some(names),
+                SkillReach::Everything => None,
             };
-            served.extend(
-                self.domain_skills(&domain, &entry, scope, &hidden, only, bytes, |skill| {
-                    selected_by(decision, skill)
-                })
-                .await,
-            );
+            let skills = self
+                .domain_skills(
+                    &domain,
+                    &entry,
+                    scope,
+                    &hidden,
+                    only,
+                    bytes,
+                    reading.reads_folders(),
+                    |skill| selected_by(decision, skill),
+                )
+                .await;
+            served.extend(reading.take(&domain, skills)?);
         }
         Ok(served)
     }
@@ -199,12 +266,12 @@ impl Engine {
             .decisions_among(&holder, [(&domain.to_string(), &entry)])
             .await?
             .remove(domain);
-        match decision_reach(decision.as_ref()) {
-            Reach::Nothing => return Ok(None),
-            Reach::Names(names) if !names.iter().any(|n| n == name) => return Ok(None),
-            Reach::Names(_) | Reach::Everything => {}
+        match skill_reach(decision.as_ref()) {
+            SkillReach::Nothing => return Ok(None),
+            SkillReach::Names(names) if !names.iter().any(|n| n == name) => return Ok(None),
+            SkillReach::Names(_) | SkillReach::Everything => {}
         }
-        Ok(self
+        let skills = self
             .domain_skills(
                 domain,
                 &entry,
@@ -212,9 +279,12 @@ impl Engine {
                 &hidden,
                 Some(vec![name.to_string()]),
                 SkillFileBytes::Read,
+                true,
                 |s| selected_by(decision.as_ref(), s),
             )
-            .await
+            .await;
+        Ok(Reading::Lenient
+            .take(domain, skills)?
             .into_iter()
             .find(|s| s.name == name))
     }
@@ -229,18 +299,19 @@ impl Engine {
         let mut skills = Vec::new();
         let (hidden, domains) = self.skill_domains(scope).await?;
         for (domain, entry) in domains {
-            skills.extend(
-                self.domain_skills(
+            let found = self
+                .domain_skills(
                     &domain,
                     &entry,
                     scope,
                     &hidden,
                     None,
                     SkillFileBytes::Read,
+                    true,
                     |_| true,
                 )
-                .await,
-            );
+                .await;
+            skills.extend(Reading::Lenient.take(&domain, found)?);
         }
         Ok(skills)
     }
@@ -264,7 +335,11 @@ impl Engine {
         match resolved(audience).await {
             None => Ok(built_in_skills()),
             Some(SkillReader { scope, limit }) => {
-                crate::read_limit::within(limit, self.served_skills_as(&scope, bytes)).await
+                crate::read_limit::within(
+                    limit,
+                    self.served_skills_as(&scope, bytes, Reading::Lenient),
+                )
+                .await
             }
         }
     }
@@ -616,7 +691,9 @@ impl Engine {
     /// wins, logged once). So an optional engram the decision leaves out
     /// never hides a skill it serves. A virtual domain has skill
     /// engrams but no folder. `bytes` decides whether a skill engram's files
-    /// are read ([`SkillFileBytes`]).
+    /// are read ([`SkillFileBytes`]); without `with_folders` no folder skill
+    /// is read. A domain whose skill engrams cannot be
+    /// listed is an `Err` naming why, for [`Reading::take`].
     #[allow(clippy::too_many_arguments)]
     async fn domain_skills(
         &self,
@@ -626,17 +703,17 @@ impl Engine {
         hidden: &HashSet<String>,
         only: Option<Vec<String>>,
         bytes: SkillFileBytes,
+        with_folders: bool,
         keep: impl Fn(&ServedSkill) -> bool + Sync,
-    ) -> Vec<ServedSkill> {
-        let mut skills: Vec<ServedSkill> = match DomainView::for_read(self, domain, hidden, scope) {
-            Ok(view) => boxed(|| self.engram_skills(&view, only.as_deref(), &keep, bytes)).await,
-            Err(e) => {
-                tracing::warn!(domain, "reading the domain's skill engrams failed: {e}");
-                Vec::new()
-            }
-        };
-        if entry.is_virtual() {
-            return skills;
+    ) -> std::result::Result<Vec<ServedSkill>, String> {
+        let view = DomainView::for_read(self, domain, hidden, scope)
+            .map_err(|e| format!("reading the domain's skill engrams failed: {e}"))?;
+        let mut skills: Vec<ServedSkill> =
+            boxed(|| self.engram_skills(&view, only.as_deref(), &keep, bytes)).await?;
+        // A folder skill never decides which skill engram is served, so a
+        // caller that wants skill engrams alone skips the folder read.
+        if entry.is_virtual() || !with_folders {
+            return Ok(skills);
         }
         for folder in self.folder_skills(domain, entry, scope, only).await {
             if !keep(&folder) {
@@ -656,7 +733,7 @@ impl Engine {
                 None => skills.push(folder),
             }
         }
-        skills
+        Ok(skills)
     }
 
     /// A domain's folder skills, only the folders `only` names when it is
@@ -740,6 +817,24 @@ impl Engine {
     }
 }
 
+/// `skill` with every file's digest set (`sha256:<hex>`, computed from the
+/// bytes where the store gave none, as for the generated `SKILL.md`), and
+/// its bytes kept only when `keep_bytes`.
+fn with_digests(mut skill: ServedSkill, keep_bytes: bool) -> ServedSkill {
+    for file in &mut skill.files {
+        if file.sha256.is_none() {
+            file.sha256 = Some(format!(
+                "sha256:{}",
+                crystalline_core::provision::sha256_hex(&file.bytes)
+            ));
+        }
+        if !keep_bytes {
+            file.bytes = Vec::new();
+        }
+    }
+    skill
+}
+
 /// How long the skill watch waits with no new change before it looks at what
 /// came ([`Engine::watch_skill_changes`]).
 pub const SKILL_WATCH_QUIET: std::time::Duration = std::time::Duration::from_millis(150);
@@ -788,43 +883,41 @@ pub(super) fn owner_reads_everywhere(
     matches!(scope, Scope::Unrestricted) && limit.is_none_or(|limit| limit.hidden.is_empty())
 }
 
-/// How far a domain's decision reaches before anything is read.
-#[derive(Debug, PartialEq, Eq)]
-enum Reach {
-    /// Undecided or denied: no skill, so the folder is not read.
-    Nothing,
-    /// A pick (`only`): at most the skills it names, so only those folders
-    /// are read. Sorted, each name once.
-    Names(Vec<String>),
-    /// Everything but the exceptions: the whole folder is read, and
-    /// [`selected_by`] decides per skill.
-    Everything,
+/// What a skill read does with a domain whose skill engrams cannot be
+/// listed ([`Engine::domain_skills`]'s `Err`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Serve none of the domain, with a warning: a skill list is never a
+    /// refusal.
+    Lenient,
+    /// Fail the whole read: the listing for copies as files, where a domain
+    /// read as empty would retire its copies.
+    Strict,
 }
 
-/// What `decision` can serve, decided from the decision alone, so
-/// [`Engine::served_skills`] and [`Engine::served_skill`] read no folder the
-/// decision could not serve from.
-fn decision_reach(decision: Option<&Provision>) -> Reach {
-    match decision {
-        None | Some(Provision::Deny) => Reach::Nothing,
-        Some(Provision::All { .. }) => Reach::Everything,
-        Some(Provision::Only(keys)) => {
-            let mut names: Vec<String> = keys
-                .iter()
-                .filter_map(|key| {
-                    key.strip_prefix(ArtifactType::Skills.id())?
-                        .strip_prefix('/')
-                })
-                .filter(|name| is_valid_skill_name(name))
-                .map(str::to_string)
-                .collect();
-            names.sort();
-            names.dedup();
-            if names.is_empty() {
-                Reach::Nothing
-            } else {
-                Reach::Names(names)
+impl Reading {
+    /// Whether this read wants folder skills too: the listing for copies
+    /// wants skill engrams alone (folder skills are copied from their
+    /// folders).
+    fn reads_folders(self) -> bool {
+        self == Reading::Lenient
+    }
+
+    /// The domain's skills, or what this reading does with its failure.
+    fn take(
+        self,
+        domain: &str,
+        skills: std::result::Result<Vec<ServedSkill>, String>,
+    ) -> Result<Vec<ServedSkill>> {
+        match (skills, self) {
+            (Ok(skills), _) => Ok(skills),
+            (Err(reason), Reading::Lenient) => {
+                tracing::warn!(domain, "{reason}");
+                Ok(Vec::new())
             }
+            (Err(reason), Reading::Strict) => Err(EngineError::Internal(format!(
+                "domain `{domain}`: {reason}"
+            ))),
         }
     }
 }
@@ -873,27 +966,14 @@ mod tests {
     }
 
     #[test]
-    fn the_decision_decides_what_is_read_before_any_folder_is_opened() {
-        assert_eq!(decision_reach(None), Reach::Nothing);
-        assert_eq!(decision_reach(Some(&Provision::Deny)), Reach::Nothing);
-        assert_eq!(decision_reach(Some(&Provision::all())), Reach::Everything);
-        let except = Provision::All {
-            except: vec!["skills/a".into()],
-            also: vec![],
-        };
-        assert_eq!(decision_reach(Some(&except)), Reach::Everything);
-        let pick = Provision::Only(vec![
-            "skills/zeta".into(),
-            "commands/deploy".into(),
-            "skills/alpha".into(),
-            "skills/zeta".into(),
-            "skills/../x".into(),
-        ]);
+    fn only_the_listing_for_copies_fails_on_a_domain_it_cannot_read() {
+        let failed = || Err("reading the domain's skill engrams failed: gone".to_string());
+        assert_eq!(Reading::Lenient.take("lab", failed()).unwrap(), Vec::new());
+        let err = Reading::Strict.take("lab", failed()).unwrap_err();
+        assert!(err.to_string().contains("`lab`"), "{err}");
         assert_eq!(
-            decision_reach(Some(&pick)),
-            Reach::Names(vec!["alpha".into(), "zeta".into()])
+            Reading::Strict.take("lab", Ok(Vec::new())).unwrap(),
+            Vec::new()
         );
-        let no_skills = Provision::Only(vec!["commands/deploy".into()]);
-        assert_eq!(decision_reach(Some(&no_skills)), Reach::Nothing);
     }
 }

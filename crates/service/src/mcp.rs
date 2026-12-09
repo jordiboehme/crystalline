@@ -957,6 +957,12 @@ const REFLECTION_ASSET_TEMPLATE_DESCRIPTION: &str = "A file in a domain's Reflec
 /// shrinks the instructions (see [`instructions_variant`]); it never hides
 /// the surface.
 ///
+/// **Nor is a verified hook when the skills come over MCP.** A harness whose
+/// gate reads [`crystalline_core::SkillDelivery::Mcp`] has no skill files on
+/// disk, so it keeps the `skills` tool, the built-in resources and prompts
+/// and a full `skills/list`. An absent delivery hides as files do, so every
+/// case that was hidden before the delivery existed stays hidden.
+///
 /// An HTTP session never sets the gate: one daemon serves every HTTP client,
 /// a remote client never ran `crystalline install` here, and a remote client
 /// is exactly who the served surface exists for.
@@ -964,11 +970,15 @@ const REFLECTION_ASSET_TEMPLATE_DESCRIPTION: &str = "A file in a domain's Reflec
 /// Hidden means hidden, not disabled: the lists come back empty while the
 /// tool, the resources and the prompts all keep answering a direct call.
 /// Read-only mode is not part of it either: reading a skill is a read.
-fn hidden_skills_surface(skills_serve: SkillsServe, gate: &HarnessGate) -> bool {
+pub(crate) fn hidden_skills_surface(skills_serve: SkillsServe, gate: &HarnessGate) -> bool {
     match skills_serve {
         SkillsServe::Always => false,
         SkillsServe::Never => true,
-        SkillsServe::Auto => gate.hook_installed && gate.onboarding_verified,
+        SkillsServe::Auto => {
+            gate.hook_installed
+                && gate.onboarding_verified
+                && gate.skill_delivery != Some(crystalline_core::SkillDelivery::Mcp)
+        }
     }
 }
 
@@ -1812,6 +1822,11 @@ pub struct McpServer {
     /// test building a server directly - where no request is a legacy session
     /// anyway.
     sessions: Option<Arc<crate::mcp_gate::SessionOwners>>,
+    /// Records the harness's `skills/list` requests in the install receipt
+    /// (see [`crate::skills_seen`]). Only the embedded stack of a
+    /// `crystalline mcp` process with a known `--harness` sets it; the
+    /// daemon never does, since its bridge records on the way in.
+    skills_list: Option<Arc<crate::skills_seen::SkillsListRecorder>>,
 }
 
 impl McpServer {
@@ -1834,6 +1849,7 @@ impl McpServer {
             joins,
             server: NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             sessions: None,
+            skills_list: None,
         }
     }
 
@@ -2104,20 +2120,31 @@ impl McpServer {
         self
     }
 
+    /// Record every `skills/list` this server answers with `recorder`. Set
+    /// by the embedded stdio stack only: on the relay path the bridge
+    /// records the request itself, and the daemon never sets it. Public
+    /// only for the integration tests.
+    #[doc(hidden)]
+    pub fn with_skills_list_recorder(
+        mut self,
+        recorder: Arc<crate::skills_seen::SkillsListRecorder>,
+    ) -> McpServer {
+        self.skills_list = Some(recorder);
+        self
+    }
+
     /// [`McpServer::with_harness_gate`] for a fully onboarded harness or none:
     /// `true` is the verified gate (hook installed and onboarding verified),
-    /// `false` the default gate.
+    /// `false` the default gate. The delivery and the override stay as they
+    /// were; without a delivery a verified harness hides the surface as one
+    /// on files does.
     pub fn with_onboarded_harness(self, onboarded: bool) -> McpServer {
-        let unattended = self.gate.unattended;
-        let run_domain = self.gate.run_domain.clone();
-        let run_loop = self.gate.run_loop;
-        self.with_harness_gate(HarnessGate {
-            run_loop,
+        let gate = HarnessGate {
             hook_installed: onboarded,
             onboarding_verified: onboarded,
-            unattended,
-            run_domain,
-        })
+            ..self.gate.clone()
+        };
+        self.with_harness_gate(gate)
     }
 
     /// Bind this session to the loop an unattended run started it for
@@ -6055,13 +6082,14 @@ impl McpServer {
     /// The one skill a single read names, under the rules every skill read
     /// shares: `skills/get`, `resources/read` of a `skill://` file and
     /// `resources/directory/read`. In order: the agent gate (a built-in
-    /// skips it, being static public copy), the refusal while `skills.serve`
-    /// is off, the caller's read limit around [`Engine::served_skill`]
-    /// (visibility and the domain's decision), `canonical` (the spelling the
-    /// caller sent is the one the list announced) and [`servable`] (a skill
-    /// `skills/list` leaves out is unknown here too). Every refusal is the
-    /// one unknown-skill error for `uri`, so a hidden domain reads like a
-    /// missing one. Returns the skill and its wire form.
+    /// skips it, being static public copy), the refusal while the extension
+    /// is off (`skills.serve` off or the harness's override off), the
+    /// caller's read limit around [`Engine::served_skill`] (visibility and
+    /// the domain's decision), `canonical` (the spelling the caller sent is
+    /// the one the list announced) and [`servable`] (a skill `skills/list`
+    /// leaves out is unknown here too). Every refusal is the one
+    /// unknown-skill error for `uri`, so a hidden domain reads like a missing
+    /// one. Returns the skill and its wire form.
     async fn served_skill_for(
         &self,
         context: &RequestContext<RoleServer>,
@@ -6872,11 +6900,18 @@ impl ServerHandler for McpServer {
     /// duplicates. Empty too when the extension is off, which only a direct
     /// call reaches (rmcp answers method not found on the wire). Always
     /// private: the list differs between callers.
+    ///
+    /// The request is recorded first, whatever the list holds: an empty
+    /// list for a harness with its skill files is still the evidence that
+    /// it can read skills over MCP.
     async fn list_skills(
         &self,
         _request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListSkillsResult, ErrorData> {
+        if let Some(recorder) = &self.skills_list {
+            recorder.note();
+        }
         let skills_serve = self.engine.skills_serve();
         let skills = if !skills_extension_on(skills_serve, &self.gate)
             || hidden_skills_surface(skills_serve, &self.gate)
@@ -9103,15 +9138,19 @@ mod tests {
     /// second argument is never the connecting client: it is what the spawned
     /// process resolved from its `--harness` argument and this machine's
     /// receipt before the session started.
-    /// The three gates a spawned process can resolve to: the default (serve
-    /// everything), a hook installed but unverified, and a verified harness.
-    const GATES: [HarnessGate; 3] = [
+    /// The four gates a spawned process can resolve to: the default (serve
+    /// everything), a hook installed but unverified, a verified harness that
+    /// gets its skills as files, and a verified harness that gets them over
+    /// MCP.
+    const GATES: [HarnessGate; 4] = [
         HarnessGate {
             hook_installed: false,
             onboarding_verified: false,
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: None,
+            skills_mcp_off: false,
         },
         HarnessGate {
             hook_installed: true,
@@ -9119,6 +9158,8 @@ mod tests {
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: Some(crystalline_core::SkillDelivery::Files),
+            skills_mcp_off: false,
         },
         HarnessGate {
             hook_installed: true,
@@ -9126,12 +9167,23 @@ mod tests {
             unattended: false,
             run_domain: None,
             run_loop: None,
+            skill_delivery: Some(crystalline_core::SkillDelivery::Files),
+            skills_mcp_off: false,
+        },
+        HarnessGate {
+            hook_installed: true,
+            onboarding_verified: true,
+            unattended: false,
+            run_domain: None,
+            run_loop: None,
+            skill_delivery: Some(crystalline_core::SkillDelivery::Mcp),
+            skills_mcp_off: false,
         },
     ];
 
     #[test]
     fn hidden_skills_surface_matches_the_locked_matrix() {
-        let [serve, conditional, verified] = GATES;
+        let [serve, conditional, verified, verified_mcp] = GATES;
         for gate in GATES {
             assert!(
                 !hidden_skills_surface(SkillsServe::Always, &gate),
@@ -9144,7 +9196,7 @@ mod tests {
         }
         assert!(
             hidden_skills_surface(SkillsServe::Auto, &verified),
-            "auto plus a verified harness is the whole point of the feature"
+            "auto plus a verified harness on files is the whole point of the feature"
         );
         assert!(
             !hidden_skills_surface(SkillsServe::Auto, &conditional),
@@ -9154,16 +9206,53 @@ mod tests {
             !hidden_skills_surface(SkillsServe::Auto, &serve),
             "auto serves everyone else, which is every case we cannot resolve"
         );
+        assert!(
+            !hidden_skills_surface(SkillsServe::Auto, &verified_mcp),
+            "a verified harness that gets its skills over MCP has no files to read"
+        );
+        assert!(
+            hidden_skills_surface(
+                SkillsServe::Auto,
+                &HarnessGate {
+                    skill_delivery: None,
+                    ..verified.clone()
+                }
+            ),
+            "an absent delivery hides as files do"
+        );
+    }
+
+    /// The extension is offered always, except with `skills.serve` off or
+    /// the harness's override off. The delivery only hides.
+    #[test]
+    fn the_extension_is_off_only_for_serve_off_or_override_off() {
+        let [serve, _, verified, verified_mcp] = GATES;
+        let override_off = HarnessGate {
+            skills_mcp_off: true,
+            ..verified.clone()
+        };
+        assert!(skills_extension_on(SkillsServe::Auto, &verified));
+        assert!(skills_extension_on(SkillsServe::Auto, &verified_mcp));
+        assert!(skills_extension_on(SkillsServe::Auto, &serve));
+        assert!(!skills_extension_on(SkillsServe::Auto, &override_off));
+        assert!(!skills_extension_on(SkillsServe::Never, &verified_mcp));
+        assert!(!skills_extension_on(SkillsServe::Always, &override_off));
+        assert!(skills_extension_on(SkillsServe::Always, &verified));
     }
 
     /// Only `auto` plus an installed hook shrinks the instructions, to the
     /// minimal pointer for a verified harness and the conditional one for an
-    /// unverified hook: `false` gates skill serving, never onboarding.
+    /// unverified hook: `false` gates skill serving, never onboarding. The
+    /// delivery does not move the instructions.
     #[test]
     fn short_instructions_are_auto_and_an_installed_hook_only() {
         use InstructionsVariant::{Conditional, Full, Minimal};
-        let [serve, conditional, verified] = GATES;
+        let [serve, conditional, verified, verified_mcp] = GATES;
         assert_eq!(instructions_variant(SkillsServe::Auto, verified), Minimal);
+        assert_eq!(
+            instructions_variant(SkillsServe::Auto, verified_mcp),
+            Minimal
+        );
         assert_eq!(
             instructions_variant(SkillsServe::Auto, conditional),
             Conditional
@@ -9182,24 +9271,26 @@ mod tests {
         }
     }
 
-    /// The two gates take the same two inputs, so the surface and the
+    /// The two gates take the same inputs, so the surface and the
     /// instructions can never disagree about whether this deployment is
     /// already onboarded. They diverged once, when one keyed on the client's
     /// name and the other did not, and that divergence is what SEP-2567
     /// forbade.
     ///
-    /// Since the gate became two facts the rule is no longer "hidden exactly
-    /// when the instructions are short": a hook that is installed but
-    /// unverified gets the short conditional instructions and keeps the
-    /// surface. Under `auto` the surface is hidden exactly when the variant
-    /// is `Minimal`, so `Conditional` never hides it.
+    /// Since the gate became more than one fact the rule is no longer
+    /// "hidden exactly when the instructions are short": a hook that is
+    /// installed but unverified gets the short conditional instructions and
+    /// keeps the surface, and a verified harness on MCP gets the minimal
+    /// pointer and keeps it too. Under `auto` the surface is hidden exactly
+    /// when the variant is `Minimal` and the skills do not come over MCP.
     #[test]
     fn the_surface_and_the_instructions_read_the_same_answer() {
         for gate in GATES {
             assert_eq!(
                 hidden_skills_surface(SkillsServe::Auto, &gate),
                 instructions_variant(SkillsServe::Auto, gate.clone())
-                    == InstructionsVariant::Minimal,
+                    == InstructionsVariant::Minimal
+                    && gate.skill_delivery != Some(crystalline_core::SkillDelivery::Mcp),
                 "auto decides both together for {gate:?}"
             );
         }

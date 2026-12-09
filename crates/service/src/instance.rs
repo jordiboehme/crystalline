@@ -267,10 +267,31 @@ pub use crate::serving::{
 };
 
 /// The option token that tells the daemon this stdio session's harness is
-/// already onboarded, so the skill surface and the second copy of the routing
-/// block are both withheld. Absence means "serve", which is what every older
-/// bridge's bare `mcp` line already meant.
+/// already onboarded and gets its skills as files, so the skill surface and
+/// the second copy of the routing block are both withheld. Absence means
+/// "serve", which is what every older bridge's bare `mcp` line already
+/// meant. Without a [`DELIVERY_OPTION`] token beside it the daemon reads
+/// files, which is what a bridge older than that token meant.
 pub(crate) const SKILLS_OFF_OPTION: &str = "skills=off";
+
+/// The option token that tells the daemon this stdio session's harness is
+/// already onboarded but gets its skills over MCP: the routing block is
+/// answered with the minimal pointer and the skill surface stays served. A
+/// daemon older than the token ignores it and serves everything with the
+/// full instructions, the safe direction; such a daemon never gets
+/// [`SKILLS_OFF_OPTION`] for an MCP harness.
+pub(crate) const ROUTING_MINIMAL_OPTION: &str = "routing=minimal";
+
+/// The option token prefix that names how this stdio session's harness gets
+/// its skills: `delivery=mcp` or `delivery=files` (see
+/// [`HarnessGate::skill_delivery`]). A value this binary does not know
+/// reads as no token.
+pub(crate) const DELIVERY_OPTION: &str = "delivery=";
+
+/// The option token that tells the daemon this stdio session's harness has
+/// the override `skills.mcp.<harness>: off` (see
+/// [`HarnessGate::skills_mcp_off`]): the skills extension is not declared.
+pub(crate) const SKILLS_MCP_OFF_OPTION: &str = "skills-mcp=off";
 
 /// The option token that tells the daemon this stdio session's harness has
 /// Crystalline's session hook installed but its onboarding is not verified:
@@ -295,18 +316,23 @@ pub(crate) const RUN_DOMAIN_OPTION: &str = "domain=";
 pub(crate) const RUN_LOOP_OPTION: &str = "loop=";
 
 /// What the `crystalline mcp` process resolved about the harness that spawned
-/// it, from its `--harness` argument and this machine's install receipt,
-/// before the session started. Two facts, because they gate two things:
+/// it, from its `--harness` argument, this machine's install receipt and
+/// config.yaml, before the session started. These facts gate what is served:
 ///
 /// - `hook_installed`: the receipt lists this harness with Crystalline's
 ///   session hook wired, so the routing block probably arrives at session
 ///   start and the instructions can shrink to a pointer.
 /// - `onboarding_verified`: the hook part **and** the harness's profile flag,
 ///   set once a live check confirmed that the harness loads the hook's block
-///   and the shipped skills as files. Only this hides the skill surface.
+///   and the shipped skills as files.
+/// - `skill_delivery`: how the harness gets the shipped skills. A verified
+///   harness that gets them as files has the skill surface hidden; one that
+///   gets them over MCP keeps it.
+/// - `skills_mcp_off`: the override `skills.mcp.<harness>: off`, which alone
+///   (beside `skills.serve` off) takes the skills extension away.
 ///
-/// The default (both false) is "serve everything with the full instructions",
-/// which is what every uncertain input resolves to.
+/// The default (all false, no delivery) is "serve everything with the full
+/// instructions", which is what every uncertain input resolves to.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessGate {
     /// The receipt lists the harness with its session hook installed.
@@ -329,6 +355,16 @@ pub struct HarnessGate {
     /// twin of the run-loop header: only that loop's leases count as what
     /// the session works on, and a write is noted only in that loop's lease.
     pub run_loop: Option<crystalline_core::automation::Loop>,
+    /// How the harness gets the shipped skills, from its user-scope receipt
+    /// row and the same decision its session hook makes: `Mcp` when the row
+    /// says so or the decision for this session gives it, else `Files`.
+    /// `None` without a user row (or for an unknown harness). Under
+    /// `skills.serve: auto` a verified harness has the skill surface hidden
+    /// unless this is `Mcp`, so an absent value hides as files do.
+    pub skill_delivery: Option<crystalline_core::SkillDelivery>,
+    /// The harness's override `skills.mcp.<harness>` is `off`: the skills
+    /// extension is not declared for this session.
+    pub skills_mcp_off: bool,
 }
 
 impl HarnessGate {
@@ -346,18 +382,32 @@ impl HarnessGate {
 
 /// The `mcp` handshake line for a resolved gate. Bare `mcp` unless there is
 /// something to say **and** the daemon has declared it can hear it. A verified
-/// gate sends `skills=off`, byte-identical to what a 0.22.0 bridge sent, and a
-/// hook that is installed but unverified sends `routing=conditional`. Pure so
-/// the decision is testable without a daemon.
+/// gate on files sends `skills=off`, byte-identical to what a 0.22.0 bridge
+/// sent; a verified gate on MCP sends `routing=minimal`, which an older
+/// daemon ignores and serves everything (it never gets `skills=off` for an
+/// MCP harness); a hook that is installed but unverified sends
+/// `routing=conditional`. Then the delivery, when known, and `skills-mcp=off`
+/// when set. Pure so the decision is testable without a daemon.
 fn mcp_mode_line(gate: HarnessGate, daemon_parses_options: bool) -> String {
+    use crystalline_core::SkillDelivery;
     if !daemon_parses_options {
         return "mcp\n".to_string();
     }
     let mut line = "mcp".to_string();
     if gate.verified() {
-        line.push_str(&format!(" {SKILLS_OFF_OPTION}"));
+        if gate.skill_delivery == Some(SkillDelivery::Mcp) {
+            line.push_str(&format!(" {ROUTING_MINIMAL_OPTION}"));
+        } else {
+            line.push_str(&format!(" {SKILLS_OFF_OPTION}"));
+        }
     } else if gate.conditional() {
         line.push_str(&format!(" {ROUTING_CONDITIONAL_OPTION}"));
+    }
+    if let Some(delivery) = gate.skill_delivery {
+        line.push_str(&format!(" {DELIVERY_OPTION}{}", delivery.as_str()));
+    }
+    if gate.skills_mcp_off {
+        line.push_str(&format!(" {SKILLS_MCP_OFF_OPTION}"));
     }
     if gate.unattended {
         line.push_str(&format!(" {UNATTENDED_OPTION}"));
@@ -3413,11 +3463,17 @@ pub fn acquire_ownership() -> anyhow::Result<Ownership> {
 }
 
 /// How many bytes of handshake line are read before giving up on finding the
-/// newline. The line is `mcp`, `ctl` or `mcp` plus options; 64 leaves room for
-/// several options without letting a misbehaving client stall the accept loop.
-/// It was 16, which fit `mcp claude-code` with one byte to spare, so the cap
-/// is raised well clear of the shapes this protocol can grow.
-const MODE_LINE_CAP: usize = 64;
+/// newline. The line is `mcp`, `ctl` or `mcp` plus options. The longest legal
+/// line carries a domain name of [`MAX_DOMAIN_NAME_CHARS`] characters of up
+/// to 4 bytes each (a name may hold any Unicode alphanumeric), 256 bytes,
+/// plus under 100 bytes of tokens; 512 covers it with room to grow without
+/// letting a misbehaving client stall the accept loop. It was 16, which fit
+/// `mcp claude-code` with one byte to spare, and then 64, which an
+/// unattended run's line with a domain name over about 30 characters
+/// already passed, so its session was dropped.
+///
+/// [`MAX_DOMAIN_NAME_CHARS`]: crystalline_core::config::registration::MAX_DOMAIN_NAME_CHARS
+const MODE_LINE_CAP: usize = 512;
 
 /// Read the one-line handshake from an accepted stream without consuming past
 /// the newline. Bounded so a misbehaving client cannot stall the accept loop.
@@ -3504,6 +3560,7 @@ pub fn process_alive(pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crystalline_core::SkillDelivery;
 
     /// The autostart's database look loads the configuration once more; on
     /// Turso it must log nothing the client's own load already said. The
@@ -4223,7 +4280,10 @@ mod tests {
     /// socket.
     #[test]
     fn the_extended_mode_line_is_only_sent_to_a_daemon_that_declared_it() {
-        assert_eq!(mcp_mode_line(VERIFIED_GATE, true), "mcp skills=off\n");
+        assert_eq!(
+            mcp_mode_line(VERIFIED_GATE, true),
+            "mcp skills=off delivery=files\n"
+        );
         assert_eq!(
             mcp_mode_line(VERIFIED_GATE, false),
             "mcp\n",
@@ -4235,13 +4295,16 @@ mod tests {
         assert_eq!(mcp_mode_line(HarnessGate::default(), false), "mcp\n");
     }
 
-    /// The gate a verified harness with its hooks wired resolves to.
+    /// The gate a verified harness with its hooks wired and its skills as
+    /// files resolves to.
     const VERIFIED_GATE: HarnessGate = HarnessGate {
         hook_installed: true,
         onboarding_verified: true,
         unattended: false,
         run_domain: None,
         run_loop: None,
+        skill_delivery: Some(SkillDelivery::Files),
+        skills_mcp_off: false,
     };
 
     /// A hook in the receipt without a verified profile asks for the short
@@ -4250,32 +4313,90 @@ mod tests {
     #[test]
     fn an_installed_but_unverified_hook_sends_no_skills_off_token() {
         let unverified = HarnessGate {
-            hook_installed: true,
             onboarding_verified: false,
-            unattended: false,
-            run_domain: None,
-            run_loop: None,
+            ..VERIFIED_GATE
         };
         assert_eq!(
             mcp_mode_line(unverified.clone(), true),
-            "mcp routing=conditional\n"
+            "mcp routing=conditional delivery=files\n"
         );
         assert!(!mcp_mode_line(unverified.clone(), true).contains(SKILLS_OFF_OPTION));
+        assert_eq!(mcp_mode_line(unverified.clone(), false), "mcp\n");
+        assert_eq!(mcp_mode_line(HarnessGate::default(), true), "mcp\n");
+    }
+
+    /// The line follows the delivery: a verified harness on files sends
+    /// `skills=off`, one on MCP sends `routing=minimal` and never
+    /// `skills=off`, and the delivery and the override ride beside them.
+    #[test]
+    fn mcp_mode_line_carries_the_skill_delivery() {
+        let on_mcp = HarnessGate {
+            skill_delivery: Some(SkillDelivery::Mcp),
+            ..VERIFIED_GATE
+        };
+        assert_eq!(
+            mcp_mode_line(on_mcp.clone(), true),
+            "mcp routing=minimal delivery=mcp\n"
+        );
+        assert!(!mcp_mode_line(on_mcp.clone(), true).contains(SKILLS_OFF_OPTION));
         assert_eq!(
             mcp_mode_line(
                 HarnessGate {
-                    hook_installed: true,
-                    onboarding_verified: true,
-                    unattended: false,
-                    run_domain: None,
-                    run_loop: None,
+                    skills_mcp_off: true,
+                    ..VERIFIED_GATE
                 },
                 true
             ),
-            "mcp skills=off\n"
+            "mcp skills=off delivery=files skills-mcp=off\n"
         );
-        assert_eq!(mcp_mode_line(unverified.clone(), false), "mcp\n");
-        assert_eq!(mcp_mode_line(HarnessGate::default(), true), "mcp\n");
+        assert_eq!(
+            mcp_mode_line(
+                HarnessGate {
+                    skill_delivery: None,
+                    ..VERIFIED_GATE
+                },
+                true
+            ),
+            "mcp skills=off\n",
+            "a verified hook without a user row hides as files do"
+        );
+        assert_eq!(
+            mcp_mode_line(
+                HarnessGate {
+                    skill_delivery: Some(SkillDelivery::Files),
+                    ..HarnessGate::default()
+                },
+                true
+            ),
+            "mcp delivery=files\n",
+            "a row with its hooks skipped still says how it gets its skills"
+        );
+        assert_eq!(mcp_mode_line(on_mcp, false), "mcp\n");
+    }
+
+    /// The longest line this bridge can send fits the daemon's cap, with a
+    /// domain name as long as a name may be, in 4-byte characters.
+    #[test]
+    fn the_longest_mode_line_fits_the_cap() {
+        let longest = HarnessGate {
+            onboarding_verified: false,
+            skills_mcp_off: true,
+            unattended: true,
+            // A legal name of the longest length in 4-byte characters.
+            run_domain: Some(
+                "\u{1D7D8}".repeat(crystalline_core::config::registration::MAX_DOMAIN_NAME_CHARS),
+            ),
+            run_loop: Some(crystalline_core::automation::Loop::Reflect),
+            ..VERIFIED_GATE
+        };
+        let domain = longest.run_domain.clone().unwrap();
+        assert!(
+            crystalline_core::config::registration::validate_domain_name(&domain).is_ok(),
+            "the name is legal"
+        );
+        assert_eq!(domain.len(), 4 * domain.chars().count());
+        let line = mcp_mode_line(longest, true);
+        assert!(line.len() < MODE_LINE_CAP, "{} bytes: {line}", line.len());
     }
 
     /// An unattended session (a headless loop run's) says so on the line,
@@ -4295,7 +4416,7 @@ mod tests {
                 },
                 true
             ),
-            "mcp skills=off unattended\n"
+            "mcp skills=off delivery=files unattended\n"
         );
         assert_eq!(mcp_mode_line(unattended.clone(), false), "mcp\n");
         let bound = HarnessGate {

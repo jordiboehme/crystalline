@@ -37,6 +37,7 @@ mod recall;
 mod receipt;
 mod render;
 mod skill_adopt;
+mod skill_delivery;
 mod skills_placement;
 mod sources;
 mod update;
@@ -6615,6 +6616,26 @@ fn run_prompt(
     global.domains.retain(|name, _| {
         !shadowed.contains(name) && !mounted_rows.iter().any(|m| &m.name == name)
     });
+    // Session-start skill delivery: a hook's fresh start of a known harness
+    // (never a person at a terminal) counts the session and decides whether
+    // its skills come over MCP or as files, moving the built-in skill files
+    // to match. Before provisioning, so it sees this session's delivery.
+    // Best-effort, notice lines only.
+    // A harness whose files this start held back while it moved to MCP
+    // reads no MCP skills in this session; provisioning leaves its files.
+    let mut files_held_for = None;
+    if let Some(kind) = skill_delivery::session_harness(
+        std::io::stdin().is_terminal(),
+        harness.as_deref(),
+        session_start.as_ref().and_then(SessionStartPayload::source),
+        session_start
+            .as_ref()
+            .is_some_and(SessionStartPayload::has_cursor_version),
+    ) {
+        let step = skill_delivery::session_start(kind, &global);
+        reconcile_notices.extend(step.notices);
+        files_held_for = step.files_held.then_some(kind);
+    }
     // Named so an env-defined domain never nags the pending block for a
     // decision it can never record - see `session_notices`'s doc comment.
     let env_domains: std::collections::HashSet<&str> =
@@ -6626,15 +6647,45 @@ fn run_prompt(
     // and best-effort - session_notices never errors and its lines only ever
     // trail the routing body, so the prompt stays byte-deterministic. State
     // that cannot be resolved (a stateless environment) simply adds nothing.
+    let known_harness = harness
+        .as_deref()
+        .and_then(crystalline_core::harness::HarnessKind::from_id)
+        .is_some();
     let session_notices = crystalline_core::provision::receipt_path()
         .ok()
         .zip(crystalline_core::provision::install_receipt_path().ok())
         .map(|(receipt, install_receipt)| {
             let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
+            // This session's delivery, as the step above left it: a harness
+            // that reads skills over MCP gets no skill files. One whose files
+            // the step held back keeps them, domain skills and skill engram
+            // copies included, until the next start removes them all.
+            let mut skills_over_mcp =
+                crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
+            skills_over_mcp.retain(|kind| Some(*kind) != files_held_for);
+            // Skill engrams come from a daemon that is already running, under
+            // the same conditions as the new-skill notice below, and only when
+            // the answer could change a copy; otherwise every copy already
+            // there stays as it is.
+            let engram_skills = if known_harness
+                && config_path.is_none()
+                && db.is_none()
+                && crystalline_core::provision::wants_engram_skills(
+                    &global,
+                    &receipt,
+                    &harnesses,
+                    &skills_over_mcp,
+                ) {
+                session_engram_skills(&receipt, &harnesses, &skills_over_mcp)
+            } else {
+                crystalline_core::provision::EngramSkills::Unknown
+            };
             crystalline_core::provision::session_notices(
                 &global,
                 &receipt,
                 &harnesses,
+                &skills_over_mcp,
+                &engram_skills,
                 &env_domains,
             )
         })
@@ -6885,6 +6936,71 @@ const SESSION_ROUTING_WAIT: std::time::Duration = std::time::Duration::from_mill
 /// How long session start waits for a running daemon's skill sightings
 /// before it says no new-skill notice this time.
 const SKILL_SIGHTINGS_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// How long session start waits for each of a running daemon's skill engram
+/// listings before it keeps every skill engram copy as it is.
+const SERVED_SKILLS_WAIT: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// The skill engrams this session start copies as files, from a daemon that
+/// is already running (no takeover, no spawn, no index opened here): first
+/// every file's digest, then, only when a copy needs them
+/// ([`crystalline_core::provision::engram_skills_to_fetch`]), the bytes of
+/// those skills in a second round trip. Most starts change nothing and move
+/// digests only. No daemon, a timeout or any error gives
+/// [`crystalline_core::provision::EngramSkills::Unknown`], which keeps every
+/// copy. When only the second round trip fails, the digests are used: a file
+/// whose bytes are missing is not written, and the next start asks again.
+fn session_engram_skills(
+    receipt: &std::path::Path,
+    harnesses: &[crystalline_core::harness::HarnessKind],
+    skills_over_mcp: &[crystalline_core::harness::HarnessKind],
+) -> crystalline_core::provision::EngramSkills {
+    use crystalline_core::provision::EngramSkills;
+    let receipt = receipt.to_path_buf();
+    let harnesses = harnesses.to_vec();
+    let skills_over_mcp = skills_over_mcp.to_vec();
+    on_runtime_value_current_thread(move || async move {
+        engram_skills_through(&receipt, &harnesses, &skills_over_mcp, |pairs| async move {
+            crystalline_service::served_skills(&pairs, SERVED_SKILLS_WAIT).await
+        })
+        .await
+    })
+    .unwrap_or(EngramSkills::Unknown)
+}
+
+/// [`session_engram_skills`] with the daemon round trip passed in: `fetch`
+/// answers one `served_skills` request for the `(domain, name)` pairs it is
+/// given, `None` for no daemon, a timeout or an error. A seam for tests.
+async fn engram_skills_through<F, Fut>(
+    receipt: &std::path::Path,
+    harnesses: &[crystalline_core::harness::HarnessKind],
+    skills_over_mcp: &[crystalline_core::harness::HarnessKind],
+    fetch: F,
+) -> crystalline_core::provision::EngramSkills
+where
+    F: Fn(Vec<(String, String)>) -> Fut,
+    Fut: std::future::Future<Output = Option<Vec<crystalline_core::served_skill::ServedSkill>>>,
+{
+    use crystalline_core::provision::EngramSkills;
+    let Some(listing) = fetch(Vec::new()).await else {
+        return EngramSkills::Unknown;
+    };
+    // A session start never looks at the copies on disk.
+    let wanted = crystalline_core::provision::engram_skills_to_fetch(
+        receipt,
+        harnesses,
+        skills_over_mcp,
+        &listing,
+        false,
+    );
+    if wanted.is_empty() {
+        return EngramSkills::Known(listing);
+    }
+    match fetch(wanted).await {
+        Some(read) => EngramSkills::Known(read),
+        None => EngramSkills::Known(listing),
+    }
+}
 
 /// How long the daemon may wait for its sources inside
 /// [`SESSION_ROUTING_WAIT`], so its answer, stale lines and all, arrives
@@ -7211,6 +7327,79 @@ fn to_core_format(f: OutputFormat) -> verify::Format {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A digest-only listing of one skill engram, `release-checks` in
+    /// `harbor`, or the same with its bytes.
+    fn release_checks(with_bytes: bool) -> crystalline_core::served_skill::ServedSkill {
+        use crystalline_core::served_skill::{ServedSkill, SkillFile, SkillOrigin};
+        let body = "---\nname: release-checks\ndescription: Checks.\n---\n\nRun.\n";
+        ServedSkill {
+            prefix: crystalline_core::served_skill::skill_prefix_for_domain("harbor"),
+            name: "release-checks".to_string(),
+            description: "Checks.".to_string(),
+            origin: SkillOrigin::Engram {
+                domain: "harbor".to_string(),
+                permalink: "skills/release-checks".to_string(),
+                version: "1.0.0".to_string(),
+            },
+            files: vec![SkillFile {
+                path: "SKILL.md".to_string(),
+                bytes: if with_bytes {
+                    body.as_bytes().to_vec()
+                } else {
+                    Vec::new()
+                },
+                sha256: Some(format!(
+                    "sha256:{}",
+                    crystalline_core::provision::sha256_hex(body.as_bytes())
+                )),
+            }],
+        }
+    }
+
+    /// The session start's two round trips: no daemon is `Unknown`; a listing
+    /// whose skill a copy needs asks a second time for exactly that skill,
+    /// and a failed second round trip keeps the digests.
+    #[tokio::test]
+    async fn session_start_asks_for_bytes_only_when_a_copy_needs_them() {
+        use crystalline_core::harness::HarnessKind;
+        use crystalline_core::provision::EngramSkills;
+        use std::sync::Mutex;
+        let dir = tempfile::tempdir().unwrap();
+        let receipt = dir.path().join("provisions.json");
+        let codex = [HarnessKind::Codex];
+
+        let none = engram_skills_through(&receipt, &codex, &[], |_| async { None }).await;
+        assert_eq!(none, EngramSkills::Unknown);
+
+        let asked: Mutex<Vec<Vec<(String, String)>>> = Mutex::new(Vec::new());
+        let fetched = engram_skills_through(&receipt, &codex, &[], |pairs| {
+            let with_bytes = !pairs.is_empty();
+            asked.lock().unwrap().push(pairs);
+            async move { Some(vec![release_checks(with_bytes)]) }
+        })
+        .await;
+        assert_eq!(
+            *asked.lock().unwrap(),
+            [
+                vec![],
+                vec![("harbor".to_string(), "release-checks".to_string())]
+            ]
+        );
+        assert_eq!(fetched, EngramSkills::Known(vec![release_checks(true)]));
+
+        let calls = Mutex::new(0);
+        let kept = engram_skills_through(&receipt, &codex, &[], |_| {
+            let first = {
+                let mut n = calls.lock().unwrap();
+                *n += 1;
+                *n == 1
+            };
+            async move { first.then(|| vec![release_checks(false)]) }
+        })
+        .await;
+        assert_eq!(kept, EngramSkills::Known(vec![release_checks(false)]));
+    }
 
     /// M3: one field of an unexpected type keeps the rest of the payload.
     /// The subagent id still silences the start, a `cursor_version` number

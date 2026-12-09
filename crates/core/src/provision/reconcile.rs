@@ -111,6 +111,9 @@ pub trait McpRunner {
 pub struct ArtifactAction {
     /// The file path (files) or server name (MCP) the action concerns.
     pub target: String,
+    /// The domain the artifact comes from, so a report to one caller can
+    /// leave out a domain that caller may not see.
+    pub domain: String,
     /// What happened.
     pub status: ActionStatus,
 }
@@ -255,16 +258,20 @@ fn apply_desired_file(
     actions: &mut Vec<ArtifactAction>,
     notices: &mut Vec<String>,
 ) {
+    if want.payload == DesiredPayload::Unfetched {
+        keep_unfetched(key, target, want, state, actions);
+        return;
+    }
     let owned = state.files.get(key).cloned();
     match std::fs::read(target) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // Absent locally, recorded or not: an explicit reconcile writes it.
             // A file missing on disk is not read as a deletion here; that
             // session-start nuance arrives in a later milestone.
-            match write_payload(target, &want.payload) {
+            match write_payload(target, want) {
                 Ok(sha) => {
                     record_file(state, key, want, sha);
-                    actions.push(file_action(target, ActionStatus::Installed));
+                    actions.push(file_action(target, &want.domain, ActionStatus::Installed));
                 }
                 Err(msg) => notices.push(msg),
             }
@@ -277,12 +284,17 @@ fn apply_desired_file(
                 // actually moved on.
                 Some(installed) if installed.sha256 == local_sha => {
                     if local_sha == want.sha256 {
+                        keep_executable(target, want, notices);
                         record_file(state, key, want, want.sha256.clone());
                     } else {
-                        match write_payload(target, &want.payload) {
+                        match write_payload(target, want) {
                             Ok(sha) => {
                                 record_file(state, key, want, sha);
-                                actions.push(file_action(target, ActionStatus::Updated));
+                                actions.push(file_action(
+                                    target,
+                                    &want.domain,
+                                    ActionStatus::Updated,
+                                ));
                             }
                             Err(msg) => notices.push(msg),
                         }
@@ -294,10 +306,14 @@ fn apply_desired_file(
                         notices.push(msg);
                         return;
                     }
-                    match write_payload(target, &want.payload) {
+                    match write_payload(target, want) {
                         Ok(sha) => {
                             record_file(state, key, want, sha);
-                            actions.push(file_action(target, ActionStatus::UpdatedBackup));
+                            actions.push(file_action(
+                                target,
+                                &want.domain,
+                                ActionStatus::UpdatedBackup,
+                            ));
                         }
                         Err(msg) => notices.push(msg),
                     }
@@ -305,15 +321,41 @@ fn apply_desired_file(
                 // Not ours: adopt a byte-identical file, otherwise never touch.
                 None => {
                     if local_sha == want.sha256 {
+                        keep_executable(target, want, notices);
                         record_file(state, key, want, want.sha256.clone());
-                        actions.push(file_action(target, ActionStatus::Adopted));
+                        actions.push(file_action(target, &want.domain, ActionStatus::Adopted));
                     } else {
                         notices.push(foreign_kept_notice(harness, target, &want.domain));
-                        actions.push(file_action(target, ActionStatus::ForeignKept));
+                        actions.push(file_action(target, &want.domain, ActionStatus::ForeignKept));
                     }
                 }
             }
         }
+    }
+}
+
+/// A desired file whose bytes this run does not have
+/// ([`DesiredPayload::Unfetched`]): nothing is written. A copy on disk that
+/// already holds the desired digest is recorded (adopted when it was not
+/// recorded yet); a missing or different copy, and its row, are left as they
+/// are for a run that has the bytes.
+fn keep_unfetched(
+    key: &str,
+    target: &Path,
+    want: &DesiredFile,
+    state: &mut HarnessState,
+    actions: &mut Vec<ArtifactAction>,
+) {
+    let Ok(local) = std::fs::read(target) else {
+        return;
+    };
+    if sha256_hex(&local) != want.sha256 {
+        return;
+    }
+    let owned = state.files.contains_key(key);
+    record_file(state, key, want, want.sha256.clone());
+    if !owned {
+        actions.push(file_action(target, &want.domain, ActionStatus::Adopted));
     }
 }
 
@@ -346,7 +388,11 @@ fn retire_file(
                             prune_empty_dirs(base, parent);
                         }
                         state.files.remove(key);
-                        actions.push(file_action(target, ActionStatus::Removed));
+                        actions.push(file_action(
+                            target,
+                            &installed.domain,
+                            ActionStatus::Removed,
+                        ));
                     }
                     Err(e) => notices.push(remove_error_notice(target, &e)),
                 }
@@ -355,7 +401,11 @@ fn retire_file(
                 match rename_to_backup(target) {
                     Ok(()) => {
                         state.files.remove(key);
-                        actions.push(file_action(target, ActionStatus::RetiredBackup));
+                        actions.push(file_action(
+                            target,
+                            &installed.domain,
+                            ActionStatus::RetiredBackup,
+                        ));
                     }
                     Err(msg) => notices.push(msg),
                 }
@@ -386,24 +436,24 @@ fn reconcile_mcps(
                 } => {
                     notices.extend(add_notices);
                     record_mcp(state, name, &want.domain, &want.sha256);
-                    actions.push(mcp_action(name, ActionStatus::McpAdded));
+                    actions.push(mcp_action(name, &want.domain, ActionStatus::McpAdded));
                 }
                 McpOutcome::AlreadyExists => {
                     notices.push(mcp_already_exists_notice(harness, name, &want.domain));
-                    actions.push(mcp_action(name, ActionStatus::McpSkipped));
+                    actions.push(mcp_action(name, &want.domain, ActionStatus::McpSkipped));
                 }
                 McpOutcome::Failed { manual } => {
                     notices.push(mcp_add_failed_notice(harness, name, &manual));
-                    actions.push(mcp_action(name, ActionStatus::McpFailed));
+                    actions.push(mcp_action(name, &want.domain, ActionStatus::McpFailed));
                 }
                 McpOutcome::Unsupported => {
                     notices.push(mcp_unsupported_notice(harness, name));
-                    actions.push(mcp_action(name, ActionStatus::McpSkipped));
+                    actions.push(mcp_action(name, &want.domain, ActionStatus::McpSkipped));
                 }
                 // Deferred: like a failed add for state (nothing recorded),
                 // but silent - the caller raises one line for the whole run.
                 McpOutcome::Deferred => {
-                    actions.push(mcp_action(name, ActionStatus::McpDeferred));
+                    actions.push(mcp_action(name, &want.domain, ActionStatus::McpDeferred));
                 }
             },
             // Ours and unchanged: nothing to do, keep the record.
@@ -416,7 +466,7 @@ fn reconcile_mcps(
                 // raise no notice, the same silent, state-preserving deferral
                 // the add path takes.
                 if removed == McpOutcome::Deferred {
-                    actions.push(mcp_action(name, ActionStatus::McpDeferred));
+                    actions.push(mcp_action(name, &want.domain, ActionStatus::McpDeferred));
                     continue;
                 }
                 let McpOutcome::Applied {
@@ -428,7 +478,7 @@ fn reconcile_mcps(
                         name,
                         outcome_manual(&removed),
                     ));
-                    actions.push(mcp_action(name, ActionStatus::McpFailed));
+                    actions.push(mcp_action(name, &want.domain, ActionStatus::McpFailed));
                     continue;
                 };
                 notices.extend(remove_notices);
@@ -438,10 +488,10 @@ fn reconcile_mcps(
                     } => {
                         notices.extend(add_notices);
                         record_mcp(state, name, &want.domain, &want.sha256);
-                        actions.push(mcp_action(name, ActionStatus::McpUpdated));
+                        actions.push(mcp_action(name, &want.domain, ActionStatus::McpUpdated));
                     }
                     McpOutcome::Deferred => {
-                        actions.push(mcp_action(name, ActionStatus::McpDeferred));
+                        actions.push(mcp_action(name, &want.domain, ActionStatus::McpDeferred));
                     }
                     other => {
                         notices.push(mcp_update_failed_notice(
@@ -449,7 +499,7 @@ fn reconcile_mcps(
                             name,
                             outcome_manual(&other),
                         ));
-                        actions.push(mcp_action(name, ActionStatus::McpFailed));
+                        actions.push(mcp_action(name, &want.domain, ActionStatus::McpFailed));
                     }
                 }
             }
@@ -463,26 +513,31 @@ fn reconcile_mcps(
         .cloned()
         .collect();
     for name in undesired {
+        let domain = state
+            .mcps
+            .get(&name)
+            .map(|row| row.domain.clone())
+            .unwrap_or_default();
         match mcp.remove(harness, &name) {
             McpOutcome::Applied {
                 notices: remove_notices,
             } => {
                 notices.extend(remove_notices);
                 state.mcps.remove(&name);
-                actions.push(mcp_action(&name, ActionStatus::McpRemoved));
+                actions.push(mcp_action(&name, &domain, ActionStatus::McpRemoved));
             }
             // Deferred: keep the record until an explicit provision run
             // deregisters it, and stay silent - one aggregated line covers it.
             McpOutcome::Deferred => {
-                actions.push(mcp_action(&name, ActionStatus::McpDeferred));
+                actions.push(mcp_action(&name, &domain, ActionStatus::McpDeferred));
             }
             McpOutcome::Failed { manual } => {
                 notices.push(mcp_remove_failed_notice(harness, &name, &manual));
-                actions.push(mcp_action(&name, ActionStatus::McpFailed));
+                actions.push(mcp_action(&name, &domain, ActionStatus::McpFailed));
             }
             McpOutcome::AlreadyExists | McpOutcome::Unsupported => {
                 notices.push(mcp_remove_failed_notice(harness, &name, ""));
-                actions.push(mcp_action(&name, ActionStatus::McpFailed));
+                actions.push(mcp_action(&name, &domain, ActionStatus::McpFailed));
             }
         }
     }
@@ -574,20 +629,76 @@ fn payload_bytes(target: &Path, payload: &DesiredPayload) -> Result<Vec<u8>, Str
             )
         }),
         DesiredPayload::Rendered(bytes) => Ok(bytes.clone()),
+        // `apply_desired_file` never writes one; kept as a notice, not a
+        // panic, should a caller ever get here.
+        DesiredPayload::Unfetched => Err(format!(
+            "the bytes for `{}` were not fetched - leaving it as it is.",
+            target.display()
+        )),
     }
 }
 
-/// Write a desired file's bytes to `target` atomically (creating parent dirs)
-/// and return their hash, or a notice string on any read or write error.
-fn write_payload(target: &Path, payload: &DesiredPayload) -> Result<String, String> {
-    let bytes = payload_bytes(target, payload)?;
-    config::save_bytes(target, &bytes).map_err(|e| {
+/// Write a desired file's bytes to `target` atomically (creating parent dirs),
+/// make it executable when it asks to be (unix only), and return the bytes'
+/// hash, or a notice string on any read or write error.
+fn write_payload(target: &Path, want: &DesiredFile) -> Result<String, String> {
+    let bytes = payload_bytes(target, &want.payload)?;
+    let failed = |e: &dyn std::fmt::Display| {
         format!(
             "could not write `{}` ({e}) - leaving it as it is.",
             target.display()
         )
-    })?;
+    };
+    config::save_bytes(target, &bytes).map_err(|e| failed(&e))?;
+    if want.executable {
+        make_executable(target).map_err(|e| failed(&e))?;
+    }
     Ok(sha256_hex(&bytes))
+}
+
+/// Give a copy that already holds the desired bytes its executable bit when
+/// the desired file asks for one and the copy lacks it (a copy written before
+/// the bit was carried, or one someone changed the mode of). Unix only.
+fn keep_executable(target: &Path, want: &DesiredFile, notices: &mut Vec<String>) {
+    if !want.executable || is_executable(target) {
+        return;
+    }
+    if let Err(e) = make_executable(target) {
+        notices.push(format!(
+            "could not make `{}` executable ({e}) - leaving it as it is.",
+            target.display()
+        ));
+    }
+}
+
+/// Whether `target` has any executable bit. Off unix: always, so nothing is
+/// changed there.
+fn is_executable(target: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(target).is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        true
+    }
+}
+
+/// Set `target` to mode 0755. Off unix the flag means nothing and this does
+/// nothing.
+fn make_executable(target: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o755))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        Ok(())
+    }
 }
 
 /// Copy `local` bytes to `target`'s `.bak` sibling, overwriting any existing
@@ -646,15 +757,17 @@ fn record_mcp(state: &mut HarnessState, name: &str, domain: &str, sha: &str) {
 
 // --- action and notice construction ------------------------------------------
 
-fn file_action(target: &Path, status: ActionStatus) -> ArtifactAction {
+fn file_action(target: &Path, domain: &str, status: ActionStatus) -> ArtifactAction {
     ArtifactAction {
+        domain: domain.to_string(),
         target: target.display().to_string(),
         status,
     }
 }
 
-fn mcp_action(name: &str, status: ActionStatus) -> ArtifactAction {
+fn mcp_action(name: &str, domain: &str, status: ActionStatus) -> ArtifactAction {
     ArtifactAction {
+        domain: domain.to_string(),
         target: name.to_string(),
         status,
     }
@@ -822,6 +935,7 @@ mod tests {
             domain: "harbor".to_string(),
             payload: DesiredPayload::File(src),
             sha256: sha256_hex(content.as_bytes()),
+            executable: false,
         }
     }
 
@@ -833,6 +947,7 @@ mod tests {
             domain: "harbor".to_string(),
             payload: DesiredPayload::Rendered(content.as_bytes().to_vec()),
             sha256: sha256_hex(content.as_bytes()),
+            executable: false,
         }
     }
 
