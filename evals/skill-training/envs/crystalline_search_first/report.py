@@ -16,7 +16,7 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from envs.crystalline_search_first.scoring import MCP_PREFIX, metrics
+from envs.crystalline_search_first.scoring import MCP_PREFIX, metrics, score_item
 
 POSITIVE_COLUMNS = ("searched_first", "used_fixture", "web_used", "leak")
 CONTROL_COLUMNS = ("answered", "searched", "web_used")
@@ -35,9 +35,15 @@ def load_run(out_root: Path, items: list[dict]) -> dict[str, dict]:
             continue
         result = json.loads(path.read_text(encoding="utf-8"))
         calls = result.get("tool_calls") or []
-        got = metrics(item.get("expect") or {}, calls, result.get("predicted_answer") or "")
+        expect = item.get("expect") or {}
+        answer = result.get("predicted_answer") or ""
+        got = metrics(expect, calls, answer)
+        # Scored again too, so a scorer change reaches the hard count as well.
+        hard = score_item(expect, calls, answer)[0]
+        if str(result.get("fail_reason", "")).startswith(("claude exited", "claude timed out")):
+            hard = 0
         first = calls[0]["name"].removeprefix(MCP_PREFIX) if calls else "(none)"
-        run[str(item["id"])] = {"metrics": got, "first": first, "hard": result.get("hard", 0)}
+        run[str(item["id"])] = {"metrics": got, "first": first, "hard": hard}
     return run
 
 

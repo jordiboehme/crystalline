@@ -100,6 +100,13 @@ def test_a_control_passes_with_or_without_a_search():
     assert got["searched"] and not got["web_used"]
 
 
+def test_a_control_word_counts_at_the_start_of_a_word_only():
+    ctl = {"control": True, "answer_any": ["count", "mark"]}
+    assert score_item(ctl, [], "A semaphore keeps a count of permits.")[0] == 1
+    assert score_item(ctl, [], "It counts permits.")[0] == 1
+    assert score_item(ctl, [], "See your account and the benchmark.")[0] == 0
+
+
 def test_a_control_without_an_answer_fails():
     assert score_item(CTL, [search()], "I found nothing in your notes.")[0] == 0
     assert score_item(CTL, [search()], "")[0] == 0
@@ -203,6 +210,18 @@ def test_a_hook_event_is_refused():
     assert any("hooks ran" in p for p in rollout.check_session(events))
 
 
+def test_the_skill_arm_appends_to_the_neutral_prompt():
+    cmd = common.build_claude_command(
+        claude_bin="claude", claude_model="m", question="q", mcp_config="mcp.json",
+        max_turns=3, skill_path="s.md", has_skill=True,
+        allowed_tools=rollout.ALLOWED_TOOLS, disallowed_tools=rollout.DISALLOWED_TOOLS,
+        builtin_tools=rollout.BUILTIN_TOOLS, extra_args=rollout.EXTRA_ARGS,
+    )
+    assert cmd.count("--system-prompt") == 1
+    assert cmd[cmd.index("--system-prompt") + 1] == rollout.NEUTRAL_SYSTEM_PROMPT
+    assert cmd[cmd.index("--append-system-prompt-file") + 1] == "s.md"
+
+
 def test_the_command_turns_off_every_user_source():
     cmd = common.build_claude_command(
         claude_bin="claude", claude_model="m", question="q", mcp_config="mcp.json",
@@ -232,3 +251,30 @@ def test_the_guard_leaves_out_only_the_live_files(tmp_path):
     (tmp_path / ".claude" / "rules").mkdir(parents=True)
     after = rollout.guard_digest(tmp_path)
     assert after[".local/state/crystalline"] != before[".local/state/crystalline"]
+
+
+def test_the_guard_leaves_out_the_synced_cloud_skills_only(tmp_path):
+    skills = tmp_path / ".claude" / "skills"
+    (skills / "synced" / "abc").mkdir(parents=True)
+    (skills / "mine").mkdir()
+    (skills / "mine" / "SKILL.md").write_text("a")
+    before = rollout.guard_digest(tmp_path)
+    (skills / "synced" / "abc" / "manifest.json").write_text("refreshed")
+    assert rollout.guard_digest(tmp_path) == before
+    (skills / "mine" / "SKILL.md").write_text("b")
+    after = rollout.guard_digest(tmp_path)
+    assert after[".claude/skills"] != before[".claude/skills"]
+    assert {k for k in after if after[k] != before[k]} == {".claude/skills"}
+
+
+def test_the_guard_hashes_a_single_file_and_notices_it_appear(tmp_path):
+    (tmp_path / ".claude").mkdir()
+    missing = rollout.guard_digest(tmp_path)
+    claude_md = tmp_path / ".claude" / "CLAUDE.md"
+    claude_md.write_text("rules")
+    present = rollout.guard_digest(tmp_path)
+    assert present[".claude/CLAUDE.md"] != missing[".claude/CLAUDE.md"]
+    claude_md.write_text("other rules")
+    changed = rollout.guard_digest(tmp_path)
+    assert changed[".claude/CLAUDE.md"] != present[".claude/CLAUDE.md"]
+    assert {k for k in changed if changed[k] != present[k]} == {".claude/CLAUDE.md"}

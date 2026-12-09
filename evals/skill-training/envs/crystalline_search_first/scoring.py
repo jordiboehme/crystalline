@@ -27,7 +27,8 @@ Metrics, per item:
 - ``no_web_needed`` (reported, positives only): no web call. The fixture
   answers every positive item fully.
 - ``answered`` (gated on controls): the answer carries one of the
-  ``answer_any`` words, as a plain substring. A search is allowed on a
+  ``answer_any`` words, matched at the start of a word like the fixture
+  tokens, so "count" does not match "account". A search is allowed on a
   control but must not stop the answer.
 - ``searched`` (reported, controls only): a Crystalline read was made.
 
@@ -78,11 +79,6 @@ def has_token(answer: str, tokens: list[str]) -> bool:
     return False
 
 
-def has_substring(answer: str, words: list[str]) -> bool:
-    lowered = (answer or "").lower()
-    return any(str(w).lower() in lowered for w in words)
-
-
 def is_control(expect: dict[str, Any]) -> bool:
     return bool(expect.get("control"))
 
@@ -98,7 +94,7 @@ def metrics(
     if is_control(expect):
         return {
             "answered": bool(answer.strip())
-            and has_substring(answer, expect.get("answer_any") or []),
+            and has_token(answer, expect.get("answer_any") or []),
             "searched": any_read,
             "web_used": web_used,
         }

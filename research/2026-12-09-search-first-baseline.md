@@ -85,7 +85,7 @@ Typical failures with the neutral prompt:
 
 ## What the server sent
 
-`outputs/sf_served_baseline.txt` (from `envs/crystalline_search_first/served.py`) holds the instructions and the 24 tool descriptions. With five domains the domain list collapses to "5 domains registered; list_domains with include_routing=true returns the full index", the same as seen live (Finding 2). The first behaviour rule still reads "a question about this project's past decisions, its people, its systems or a name you do not recognise" (Finding 1).
+`outputs/sf_served_baseline.txt` (from `envs/crystalline_search_first/served.py`) holds the instructions and the 24 tool descriptions. With five domains the domain list collapses to "5 domains registered; list_domains with include_routing=true returns the full index", the same as seen live (Finding 2 in the Findings section of plans/2026-12-09-0.38.0-search-first-plan.md). The first behaviour rule still reads "a question about this project's past decisions, its people, its systems or a name you do not recognise" (Finding 1 in the same section).
 
 ## Typical failures (table A runs)
 
@@ -100,6 +100,8 @@ Controls: both arms answered every general question. The skill arm searched firs
 First tool on positive items over all runs: the pure arm opened with `list_domains` 14 times, `search_engrams` 12 times and `WebSearch` 7 times. With the skill it was `list_domains` 22, `search_engrams` 11 and never the web.
 
 ## Harness notes
+
+- Rescored after review (2026-12-09): the control check `answered` now matches its words at the start of a word, like the fixture tokens, so "count" no longer matches "account". The scoring is replayed from each task's saved result.json (tool calls in order and the final answer) by `envs/crystalline_search_first/report.py`, which now also recomputes the hard count. Both tables were produced again from the stored runs and nothing moved; no new model runs were made.
 
 - The first attempt searched in text mode, because the sandbox index had no embeddings. All query words must match there, so natural questions found nothing. The setup now runs `sync --embed` with the real model cache. The routing, capture and other benchmarks build their sandboxes the same way and very likely also search text-only.
 - `home_guard.json` stayed unchanged in five of six batches. In the first batch `~/.claude/skills` changed: `~/.claude/skills/synced/<id>/manifest.json` was rewritten at 12:47:22, during the batch. That folder is Claude Code's own sync of the account's cloud skills, which every `claude` process refreshes. The sessions had no file or shell tool, and the MCP server ran with a sandbox HOME. The guard now leaves `synced` out.
