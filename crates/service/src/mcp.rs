@@ -5395,9 +5395,9 @@ impl McpServer {
         info
     }
 
-    /// [`McpServer::arrival_info`] over the domains `scope` may read: what
-    /// every HTTP arrival (`initialize` and `server/discover`, through
-    /// [`McpServer::http_arrival_info`]) and a limited stdio session get.
+    /// [`McpServer::arrival_info`] over the domains `scope` may read: what a
+    /// stdio `server/discover` and a limited stdio session get. An HTTP
+    /// arrival goes through [`McpServer::http_arrival_info`] instead.
     ///
     /// Only the routing block is substituted, and only when the deployment's
     /// onboarding decision left one there. Everything else - the minimal-block
@@ -5407,8 +5407,7 @@ impl McpServer {
     ///
     /// A scope that cannot be resolved is an error rather than the unfiltered
     /// block: onboarding that names a domain the caller may not see is exactly
-    /// what this exists to prevent. Over HTTP the caller turns that error into
-    /// the short pointer; a limited stdio session gets the error.
+    /// what this exists to prevent.
     async fn arrival_info_scoped(&self, scope: &Scope) -> Result<ServerConfig, ErrorData> {
         let mut info = self.arrival_info();
         if instructions_variant(self.engine.skills_serve(), self.gate.clone())
@@ -5426,40 +5425,60 @@ impl McpServer {
 
     /// The arrival info an HTTP session gets from `initialize` and from
     /// `server/discover` alike: the full block over the domains this caller
-    /// may read ([`McpServer::arrival_info_scoped`]), within `limit`.
+    /// may read, within `limit`.
     ///
-    /// Never an error and never wider than the caller. When the scope cannot
-    /// be read (the private set or a lease is unreadable) or an agent's loop
-    /// binding is refused, the session gets [`McpServer::arrival_info`], which
-    /// over HTTP is `get_info`'s pointer: it names and counts no domain. An
-    /// error here would end an `initialize` and give the caller nothing to
+    /// Never an error and never wider than the caller. The session gets
+    /// [`McpServer::arrival_info`] instead, which over HTTP is `get_info`'s
+    /// pointer (it names and counts no domain), when:
+    ///
+    /// - the deployment's onboarding decision is a short block anyway;
+    /// - the leases cannot be read, or the caller is an agent of the loops
+    ///   that may not read now (outside a run of its loop, or its loop
+    ///   binding is refused), the same test the skill list makes
+    ///   ([`McpServer::agent_read_refusal`]);
+    /// - the scope cannot be read (the private set is unreadable);
+    /// - the caller may read no domain at all, where the full block would
+    ///   say "(no domains are registered yet)", which is false for it.
+    ///
+    /// An error here would end an `initialize` and give the caller nothing to
     /// re-fetch from; the pointer keeps `list_domains` one call away, and
     /// that call is scoped. Only HTTP may take this path: on stdio
     /// [`McpServer::arrival_info`] is the unscoped block.
     async fn http_arrival_info(
         &self,
         context: &RequestContext<RoleServer>,
+        leases: &Leases,
         limit: Option<crystalline_engine::read_limit::Limit>,
     ) -> ServerConfig {
         debug_assert_eq!(self.transport, Transport::Http);
-        let pointer = self.arrival_info();
-        // A refused binding refuses every call of the session, so its
-        // onboarding names nothing either.
-        if mcp_agent(context).is_some() && self.bound_loop(context).is_err() {
-            return pointer;
+        let mut info = self.arrival_info();
+        if instructions_variant(self.engine.skills_serve(), self.gate.clone())
+            != InstructionsVariant::Full
+            || leases.is_none()
+            || self.agent_read_refusal(context, leases).is_err()
+        {
+            return info;
         }
         let scope = self.scope_of(context);
-        match crystalline_engine::read_limit::within(limit, self.arrival_info_scoped(&scope)).await
-        {
-            Ok(info) => info,
+        let model =
+            crystalline_engine::read_limit::within(limit, self.engine.routing_model_scoped(&scope))
+                .await;
+        let output = match model {
+            Ok(output) if !output.domains.is_empty() => output,
+            Ok(_) => return info,
             Err(e) => {
                 tracing::warn!(
-                    "the handshake carries the short routing pointer, the caller's domains are unreadable: {}",
-                    e.message
+                    "the handshake carries the short routing pointer, the caller's domains are unreadable: {e}"
                 );
-                pointer
+                return info;
             }
+        };
+        let mut instructions = crystalline_core::render_instructions(&output);
+        if self.engine.response_format() == ResponseFormat::Toon {
+            instructions.push_str(TOON_INSTRUCTIONS_NOTE);
         }
+        info.instructions = Some(instructions);
+        info
     }
 
     /// The routing block a scoped channel (`server/discover`, the
@@ -6546,7 +6565,7 @@ impl ServerHandler for McpServer {
             // and only those, as `server/discover` does.
             (Transport::Http, limit) => {
                 self.engine.refresh_routing_cache().await;
-                self.http_arrival_info(&context, limit).await
+                self.http_arrival_info(&context, &leases, limit).await
             }
             // A limited stdio session is onboarded to the domains it may read
             // only: the stdio block `get_info` renders names every domain.
@@ -6632,7 +6651,7 @@ impl ServerHandler for McpServer {
         let leases = self.leases_of(&context).await;
         let limit = self.read_limit(&context, &leases).await;
         let info = match self.transport {
-            Transport::Http => self.http_arrival_info(&context, limit).await,
+            Transport::Http => self.http_arrival_info(&context, &leases, limit).await,
             Transport::Stdio => {
                 crystalline_engine::read_limit::within(
                     limit,

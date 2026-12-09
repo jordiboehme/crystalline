@@ -78,9 +78,11 @@ pub struct PromptDomain {
     pub reflect_open: u64,
     /// A few words on what the domain holds, for the compact domain line the
     /// MCP instructions fall back to when the full routing lines do not fit:
-    /// the first sentence of the MANIFEST's first `## Scope` bullet. `None`
-    /// (no Scope section, a virtual or a mounted domain) falls back to the
-    /// first routing bullet. Never rendered anywhere else.
+    /// the first sentence of the MANIFEST's first `## Scope` bullet. Core
+    /// leaves it `None` for a virtual or a mounted domain; the engine fills it
+    /// from its cache or from the mount. `None` (no Scope section either)
+    /// falls back to the first routing bullet. Only the compact line renders
+    /// it, and the routing model sends it to clients.
     #[serde(skip)]
     pub hint: Option<String>,
 }
@@ -119,10 +121,10 @@ pub struct PromptOutput {
     /// `service.read_only`; a `--read-only` flag can force it on.
     pub read_only: bool,
     /// Whether the MCP instructions ([`render_instructions`]) tell the agent
-    /// to read the `skills`
-    /// tool first ([`SKILLS_HINT`]). True when built; the engine clears it
-    /// when `skills.serve` is off, since the tool is then not listed. The
-    /// session-hook block ([`render_text`]) never carries the sentence.
+    /// to read the `skills` tool first ([`SKILLS_HINT`]). True when built; the
+    /// engine clears it when `skills.serve` is off, since the tool is then not
+    /// listed. The session-hook block ([`render_text`]) never carries the
+    /// sentence.
     pub skills_tool: bool,
     /// Bytes the caller appends after the rendered MCP instructions, which
     /// [`render_instructions`] keeps free inside [`INSTRUCTIONS_BUDGET`]: the

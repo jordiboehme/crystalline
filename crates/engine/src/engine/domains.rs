@@ -960,8 +960,8 @@ impl Engine {
 
     /// The routing block's model over every registered domain except the named
     /// ones. The body of [`Engine::routing_text`] and
-    /// [`Engine::routing_text_scoped`], so a filtered block is the unfiltered one minus some bullets rather than a
-    /// second rendering.
+    /// [`Engine::routing_text_scoped`], so a filtered block is the unfiltered
+    /// one minus some bullets rather than a second rendering.
     fn routing_output(&self, hidden: &HashSet<String>) -> crystalline_core::PromptOutput {
         // (1) The effective config, composed the same way a fresh load would
         // see it. With a config path this is a fresh file read plus the overlay;
@@ -1069,15 +1069,14 @@ impl Engine {
     /// already have the files on disk.
     ///
     /// Every MCP channel over HTTP that hands out the block carries a request
-    /// context and is scoped through here: the legacy `initialize`, the era's
-    /// `server/discover` and the `onboarding` prompt. Only the stdio
+    /// context and is scoped: the legacy `initialize` and the era's
+    /// `server/discover` render [`Engine::routing_model_scoped`], the
+    /// `onboarding` prompt goes through here. Only the stdio
     /// handshake, which is the machine owner, gets the unfiltered block.
     ///
     /// Each domain this caller cannot write is marked (read-only).
     pub async fn routing_text_scoped(&self, scope: &crate::scope::Scope) -> Result<String> {
-        let hidden = self.hidden_for(scope).await?;
-        let mut output = self.routing_output(&hidden);
-        self.mark_unwritable_rows(&mut output, scope).await;
+        let output = self.routing_model_scoped(scope).await?;
         Ok(crystalline_core::render_instructions(&output))
     }
 

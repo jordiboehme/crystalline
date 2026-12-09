@@ -1136,7 +1136,7 @@ async fn a_client_that_never_discovers_can_still_pull_the_block() {
 /// it arrives through.** Claude Desktop has no skill folder Crystalline can
 /// write into, so this sentence is how it gets the current playbooks with
 /// every upgrade: stdio `initialize`, stdio `server/discover`, the HTTP
-/// handshake's counted block and the HTTP `server/discover` all carry it.
+/// handshake's scoped block and the HTTP `server/discover` all carry it.
 ///
 /// The short blocks a harness with Crystalline's session hook gets do not:
 /// that harness has the skills as files. Nor does a server whose
