@@ -36,7 +36,7 @@ use crystalline_service::SecretRoute;
 use crystalline_service::rest::{AuthStore, LINKED_BY_CLI, ReflectionLevel, Role, User};
 use crystalline_service::write_list_matches;
 
-use crate::UsersCommand;
+use crate::{UsersAddArgs, UsersCommand, UsersMcpTokenArgs};
 
 /// Run one `users` subcommand against the accounts store of the
 /// configuration: the auth database in the state directory, or on Postgres
@@ -50,7 +50,7 @@ pub async fn run(command: UsersCommand, json: bool) -> Result<()> {
     // Postgres is sealed in the database. Where that happens is decided
     // before any account is written: a refusal leaves nothing half done.
     let route = match &command {
-        UsersCommand::Add { .. } | UsersCommand::Disable { .. } | UsersCommand::Remove { .. } => {
+        UsersCommand::Add(_) | UsersCommand::Disable { .. } | UsersCommand::Remove { .. } => {
             crystalline_service::route_secret_command(&loaded.effective).await?
         }
         _ => SecretRoute::Local,
@@ -58,7 +58,7 @@ pub async fn run(command: UsersCommand, json: bool) -> Result<()> {
     let store = crystalline_service::open_accounts_for_cli(&loaded.effective).await?;
 
     match command {
-        UsersCommand::Add {
+        UsersCommand::Add(UsersAddArgs {
             name,
             display,
             email,
@@ -68,7 +68,7 @@ pub async fn run(command: UsersCommand, json: bool) -> Result<()> {
             mcp_token,
             writes,
             reflection,
-        } => {
+        }) => {
             // The login name as typed makes the better default display name:
             // the store folds the login name but keeps this one as given.
             let display = display.unwrap_or_else(|| name.trim().to_string());
@@ -266,13 +266,13 @@ pub async fn run(command: UsersCommand, json: bool) -> Result<()> {
                 println!("'{}' is now {role}.", stored_name(&name));
             }
         }
-        UsersCommand::McpToken {
+        UsersCommand::McpToken(UsersMcpTokenArgs {
             name,
             label,
             list,
             revoke,
             rotate,
-        } => {
+        }) => {
             // Issuing checks the account inside its own transaction; the
             // other three branches would otherwise answer about an account
             // that does not exist - an empty listing, or "no such token" - and

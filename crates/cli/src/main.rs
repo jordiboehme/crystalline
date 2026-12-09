@@ -101,27 +101,7 @@ struct Cli {
 enum Command {
     /// Statically verify one or more Domains against the rule catalog. No
     /// database, service or network connection is used.
-    Verify {
-        /// Domain root paths to verify. Defaults to the current directory.
-        paths: Vec<PathBuf>,
-        /// Promote every rule whose default severity is Warning to Error.
-        #[arg(long)]
-        strict: bool,
-        /// Output format: human, json or github.
-        #[arg(long, value_enum)]
-        format: Option<OutputFormat>,
-        /// Load this file as every scanned domain's verify config, instead
-        /// of each domain's own `.crystalline.yaml`.
-        #[arg(long)]
-        config: Option<PathBuf>,
-        /// Also check what the repository of a team domain must never hold:
-        /// a Reflection switched on without a home (M011), files under
-        /// reflections/ while Reflection is on (M012), and a MANIFEST
-        /// without `team: github` (M109, a warning). A domain's own
-        /// .crystalline.yaml cannot turn these rules off.
-        #[arg(long)]
-        team_repository: bool,
-    },
+    Verify(VerifyArgs),
     /// Generate a session-start knowledge routing prompt. No database,
     /// service or network connection is used.
     Prompt {
@@ -206,34 +186,7 @@ enum Command {
     /// and skills still install. `claude-desktop` is different: it builds the
     /// Claude Desktop extension on this machine, opens it in Claude Desktop
     /// and saves the skill zip to upload there (macOS and Windows only).
-    Install {
-        /// Which harness to wire up.
-        #[arg(value_enum)]
-        harness: HarnessArg,
-        /// Write into the current repository's harness config (.claude,
-        /// .codex, .agents or .github under the working directory) instead
-        /// of this user's global one. Codex and Copilot still register their
-        /// MCP server per user.
-        #[arg(long)]
-        project: bool,
-        /// Skip registering the MCP server (for claude-desktop: the
-        /// extension).
-        #[arg(long)]
-        skip_mcp: bool,
-        /// Skip installing the SessionStart, Stop and UserPromptSubmit hooks
-        /// and, for Claude Code, the SubagentStart block.
-        #[arg(long)]
-        skip_hooks: bool,
-        /// Skip copying the topical skills (for claude-desktop: the
-        /// crystalline-intelligence skill).
-        #[arg(long)]
-        skip_skills: bool,
-        /// claude-desktop only: write the extension and the skill zip and
-        /// print where to install them, without opening Claude Desktop or
-        /// showing the zip in Finder or File Explorer.
-        #[arg(long)]
-        no_open: bool,
-    },
+    Install(InstallArgs),
     /// Reverse `crystalline install` for a harness: deregister the MCP server,
     /// remove the managed hooks and drop the copied skills, leaving every
     /// hook, key and skill that is not Crystalline's own untouched. A skill a
@@ -286,60 +239,10 @@ enum Command {
         command: SkillCommand,
     },
     /// Sync one or all registered domains into the index.
-    Sync {
-        /// Sync only this domain instead of every registered domain.
-        #[arg(long)]
-        domain: Option<String>,
-        /// After syncing, embed any chunks that need it for the active model.
-        #[arg(long)]
-        embed: bool,
-        /// Force the host-lock claim in a shared database, migrating hosting of
-        /// the synced domain to this instance even when another holds a live
-        /// lock. Only meaningful on a shared database.
-        #[arg(long)]
-        take_over: bool,
-        /// After a host move on a shared database, delete the rows of the
-        /// files this disk does not have instead of keeping and reporting
-        /// them as only on the previous host. Drops only what a sync already
-        /// reported. Needs --domain.
-        #[arg(long)]
-        accept_disk: bool,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Sync(SyncArgs),
     /// Rebuild the index from the files on disk. `--full` re-reads every file
     /// and destroys nothing; `--wipe` is the corruption-recovery path.
-    Reindex {
-        /// Re-read, re-parse and re-index every file instead of only the ones
-        /// whose modification time or size moved. Destroys nothing: each domain
-        /// keeps its rows until its own rebuild commits, files gone from disk
-        /// are pruned as a sync prunes them, and a chunk whose text is
-        /// unchanged keeps the embedding it already has.
-        #[arg(long)]
-        full: bool,
-        /// Destroy the index and rebuild it from disk: every row and every
-        /// embedding is deleted first, and a database file that will not open
-        /// at all is set aside under a timestamped name and recreated - nothing
-        /// on this path is deleted from disk, so a later recovery attempt still
-        /// has the bytes. The corruption-recovery path for an embedded (turso)
-        /// index, and the only one that loses work - re-embedding a large
-        /// corpus takes hours. Needs exclusive access to the index, so stop the
-        /// daemon first; refuses while another process holds the database,
-        /// refuses on a postgres index (a shared database cannot be made
-        /// exclusive: drop and recreate it with your database tools, then
-        /// `crystalline sync`), and refuses while either this configuration or
-        /// the index names a virtual domain, since its engrams live only in the
-        /// database and no rebuild can bring them back - export them first.
-        #[arg(long, conflicts_with = "full")]
-        wipe: bool,
-        /// After reindexing, embed any chunks that need it for the active model.
-        #[arg(long)]
-        embed: bool,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Reindex(ReindexArgs),
     /// Show per-domain counts and index diagnostics.
     Status {
         /// Load the global config from this file instead of the default path.
@@ -354,55 +257,10 @@ enum Command {
     /// Import a markdown knowledge base with YAML frontmatter into a domain.
     /// Pure file transformation: never touches the index, the socket or the
     /// network.
-    Import {
-        /// The source directory to import from.
-        src: PathBuf,
-        /// The target domain. Must already be registered.
-        #[arg(long)]
-        domain: String,
-        /// Override or extend the built-in legacy type mapping with a YAML
-        /// file shaped `{ mappings: { old: new } }`.
-        #[arg(long)]
-        map: Option<PathBuf>,
-        /// The permalink prefix segment to strip. Defaults to the source
-        /// directory's own final path component.
-        #[arg(long)]
-        strip_prefix: Option<String>,
-        /// The status given to a file that has none: `stable` (the default) or
-        /// `legacy`, the rule before 0.29.0.
-        #[arg(long, value_enum, default_value_t = ImportStatus::Stable)]
-        status: ImportStatus,
-        /// Print the full change report without writing anything.
-        #[arg(long)]
-        dry_run: bool,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Import(ImportArgs),
     /// Diagnose the index, registered domains and service state, optionally
     /// repairing what can be repaired automatically.
-    Doctor {
-        /// Restrict checks to this domain instead of every registered domain.
-        #[arg(long)]
-        domain: Option<String>,
-        /// Repair what can be repaired automatically: orphan index rows and
-        /// stale service lock or socket files.
-        #[arg(long)]
-        fix: bool,
-        /// Delete the journal of a domain rename an earlier run left half
-        /// done, leaving the steps it already ran as they are. Never done by
-        /// --fix: the report names what is half moved first.
-        #[arg(long)]
-        discard_rename: bool,
-        /// With --fix: merge the private Crystalline state an old Claude
-        /// Desktop extension left inside Claude Desktop's package into this
-        /// machine's state. The folder is renamed afterwards, never deleted.
-        #[arg(long, requires = "fix")]
-        merge_desktop_state: bool,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Doctor(DoctorArgs),
     /// Probe a serving daemon's HTTP health endpoint, exiting 0 when healthy.
     /// Speaks only plain HTTP over a loopback `TcpStream` - no daemon socket,
     /// config or database is touched - so it exercises exactly the surface an
@@ -467,55 +325,7 @@ enum Command {
     /// Run the single-instance daemon: watch domains, embed and serve MCP and ctl
     /// over the socket, plus MCP, the JSON API and the web UI over HTTP at
     /// 127.0.0.1:7411 unless that is turned off.
-    Serve {
-        /// Serve MCP, the JSON API and the web UI over HTTP at this address
-        /// (on at 127.0.0.1:7411 by default; pass 'off' to disable).
-        #[arg(long)]
-        http: Option<String>,
-        /// Accept this `Host` header value for MCP and the JSON API over HTTP
-        /// (repeatable). Loopback and the host of service.public_url are
-        /// always allowed; a single `*` allows any Host (quote it).
-        /// Wins over CRYSTALLINE_SERVICE_ALLOWED_HOSTS and service.allowed_hosts.
-        #[arg(long = "allowed-host", value_name = "HOST")]
-        allowed_host: Vec<String>,
-        /// Run as a background daemon (quiet output).
-        #[arg(long)]
-        daemon: bool,
-        /// Set by the daemon spawn path, never by a person: marks this daemon
-        /// as one a client started because it found none running.
-        #[arg(long, hide = true)]
-        autostarted: bool,
-        /// Set by the Claude Desktop extension's spawn path, never by a person:
-        /// exit once no client has been connected for a few seconds, so a
-        /// daemon running from inside Claude Desktop's own extension folder
-        /// never outlives Claude Desktop.
-        #[arg(long, hide = true)]
-        exit_when_idle: bool,
-        /// Set by the daemon spawn path, never by a person: Windows refused to
-        /// let this daemon leave the job of the program that started it, so it
-        /// runs inside that job. Reported by `crystalline doctor`.
-        #[arg(long, hide = true)]
-        breakaway_refused: bool,
-        /// Started by the Windows task \Crystalline\Daemon: work in the state
-        /// folder, log to daemon.log and drop the console window. Implies
-        /// --daemon. Hidden: only the task passes it.
-        #[arg(long, hide = true)]
-        from_task: bool,
-        /// Serve the content API read-only: the five content-mutating tools are
-        /// hidden and refused, while sync, watching and embedding still run.
-        /// Overrides service.read_only when set; the mode is fixed for the
-        /// daemon's lifetime.
-        #[arg(long)]
-        read_only: bool,
-        /// Force host-lock claims for every file domain, migrating hosting to
-        /// this instance in a shared database even when another instance holds a
-        /// live lock. For a deliberate host migration.
-        #[arg(long)]
-        take_over: bool,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Serve(ServeArgs),
     /// Serve MCP over stdio for an agent: attach to (or start) the daemon, or run
     /// the full stack in-process. HTTP is served by the daemon, not this command,
     /// and a daemon this command starts opens it at 127.0.0.1:7411 by default,
@@ -555,46 +365,7 @@ enum Command {
         command: KeptCommand,
     },
     /// Capture a new engram into a domain (the body is read from --content or stdin).
-    Write {
-        /// The target domain (required; there is no default domain for writes).
-        domain: String,
-        /// The engram title.
-        title: String,
-        /// The markdown body. Read from stdin when omitted. Accepts a value that
-        /// begins with `-` so observation and relation bullets work.
-        #[arg(long, allow_hyphen_values = true)]
-        content: Option<String>,
-        /// A domain-relative subfolder.
-        #[arg(long)]
-        folder: Option<String>,
-        /// The engram type. Defaults to engram.
-        #[arg(long = "type")]
-        engram_type: Option<String>,
-        /// Comma-separated tags.
-        #[arg(long)]
-        tags: Option<String>,
-        /// The status. Defaults to stable.
-        #[arg(long)]
-        status: Option<String>,
-        /// Extra frontmatter as a JSON object.
-        #[arg(long)]
-        metadata: Option<String>,
-        /// Replace the engram that already answers to this permalink, in its
-        /// own file, whatever that file is called; an engram in another folder
-        /// is refused. Where somebody has that page open in the web editor,
-        /// the new text lands in their open document while they are looking
-        /// at it; the receipt says so and names who is in there.
-        #[arg(long)]
-        overwrite: bool,
-        /// The checksum from a prior read; an overwrite is refused as a
-        /// conflict if the engram changed or is gone since, whichever storage
-        /// kind holds it. Pass it with --overwrite. Omit for last-write-wins.
-        #[arg(long)]
-        expected_checksum: Option<String>,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Write(WriteArgs),
     /// Read an engram's markdown and metadata.
     Read {
         /// A bare permalink, title or crystalline:// URL. Without the scheme
@@ -610,128 +381,16 @@ enum Command {
         config: Option<PathBuf>,
     },
     /// Edit an engram in place.
-    Edit {
-        /// A bare permalink, title or crystalline:// URL. Without the scheme
-        /// the identifier is domain-relative: never prefix it with a domain
-        /// name. A file path is not an identifier: a miss names the permalink
-        /// it probably meant.
-        identifier: String,
-        /// The engram's domain.
-        domain: String,
-        /// One of append, prepend, find_replace, replace_section,
-        /// insert_before_section, insert_after_section, set_frontmatter.
-        operation: String,
-        /// The content to add or the replacement. For the section operations
-        /// this is the section body; the heading line stays, so never repeat
-        /// it (a repeated heading is dropped). Read from stdin when omitted,
-        /// except for set_frontmatter, which takes --key and --value (or
-        /// --values) instead. Accepts a value that begins with `-`.
-        #[arg(long, allow_hyphen_values = true)]
-        content: Option<String>,
-        /// The frontmatter field to assign, for set_frontmatter: tags or
-        /// sources (with --values), or status, valid_from, valid_to,
-        /// stale_after, source_date, resource, source_version, salience or
-        /// verified (with --value). A set_frontmatter that changes nothing
-        /// writes nothing and answers unchanged: true.
-        #[arg(long)]
-        key: Option<String>,
-        /// The value to assign, for set_frontmatter. Omit to remove the field;
-        /// omit on verified to stamp a verification as yourself.
-        #[arg(long, allow_hyphen_values = true)]
-        value: Option<String>,
-        /// The whole new list, for set_frontmatter on tags or sources,
-        /// comma-separated (--values api,retries). A location that holds a
-        /// comma cannot be passed here; set it through the edit_engram tool.
-        /// Pass --values alone to remove the key.
-        #[arg(long, num_args = 0.., value_delimiter = ',')]
-        values: Option<Vec<String>>,
-        /// The heading path for the *_section operations.
-        #[arg(long)]
-        section: Option<String>,
-        /// The text to find, for find_replace.
-        #[arg(long)]
-        find_text: Option<String>,
-        /// The exact replacement count expected, for find_replace.
-        #[arg(long)]
-        expected_replacements: Option<usize>,
-        /// Replace deeper subsections too when replacing a section.
-        #[arg(long)]
-        include_subsections: bool,
-        /// The checksum from a prior read; the edit is refused as a conflict if
-        /// the engram changed since, whichever storage kind holds it. Omit for
-        /// last-write-wins.
-        #[arg(long)]
-        expected_checksum: Option<String>,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Edit(EditArgs),
     /// Move an engram to a new path, permalink or domain. Every link,
     /// relation and crystalline:// URL that pointed at its old address is
     /// rewritten to the new one.
-    Move {
-        /// A bare permalink, title or crystalline:// URL. Without the scheme
-        /// the identifier is domain-relative: never prefix it with a domain
-        /// name. A file path is not an identifier: a miss names the permalink
-        /// it probably meant.
-        identifier: String,
-        /// The engram's current domain.
-        domain: String,
-        /// The new domain-relative path. The engram's own current path
-        /// renames only its permalink (pass --permalink with it).
-        destination: String,
-        /// Move to a different domain.
-        #[arg(long)]
-        destination_domain: Option<String>,
-        /// The permalink after the move: "path" derives it from the
-        /// destination path, "keep" keeps the current one, any other value is
-        /// the new permalink. Omitted, it follows the move when it was in step
-        /// with the old path and stays when it was a custom one.
-        #[arg(long)]
-        permalink: Option<String>,
-        /// Do not rewrite the references to the moved engram.
-        #[arg(long)]
-        no_update_links: bool,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Move(MoveArgs),
     /// Split part of an engram into a new engram of its own, wiring the
     /// derived_from and split_into pair between them. The move to make when
     /// one fact in an engram stops holding while the rest still does: split
     /// first, then retire what remains.
-    Split {
-        /// A bare permalink, title or crystalline:// URL. Without the scheme
-        /// the identifier is domain-relative: never prefix it with a domain
-        /// name. A file path is not an identifier: a miss names the permalink
-        /// it probably meant.
-        identifier: String,
-        /// The engram's domain. The new engram lands in the same domain.
-        domain: String,
-        /// The new engram's title.
-        title: String,
-        /// Observation bullets to move, by the line numbers `crystalline read`
-        /// reports. Repeat the flag or pass a comma-separated list.
-        #[arg(long)]
-        observation: Vec<String>,
-        /// A section to move, by heading path (`## Notes`). Repeat the flag for
-        /// several.
-        #[arg(long)]
-        section: Vec<String>,
-        /// A domain-relative subfolder for the new engram.
-        #[arg(long)]
-        folder: Option<String>,
-        /// The checksum from a prior read; the split is refused as a conflict if
-        /// the source changed since, whichever storage kind holds it. Omit for
-        /// last-write-wins: the split is applied to the newest text of the
-        /// source, and refused as a conflict only when the lines it moves
-        /// changed since it read them.
-        #[arg(long)]
-        expected_checksum: Option<String>,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Split(SplitArgs),
     /// Delete an engram.
     Delete {
         /// A bare permalink, title or crystalline:// URL. Without the scheme
@@ -750,76 +409,11 @@ enum Command {
         config: Option<PathBuf>,
     },
     /// Search across domains.
-    Search {
-        /// The free-text query. Omit for a filter-only search.
-        query: Option<String>,
-        /// Restrict to these domains (repeatable).
-        #[arg(long)]
-        domain: Vec<String>,
-        /// Filter by type.
-        #[arg(long = "type")]
-        engram_type: Option<String>,
-        /// Require these tags (repeatable).
-        #[arg(long)]
-        tag: Vec<String>,
-        /// Filter by status.
-        #[arg(long)]
-        status: Option<String>,
-        /// Only engrams recorded on or after this ISO date.
-        #[arg(long)]
-        after: Option<String>,
-        /// hybrid (default), text, semantic, title or permalink.
-        #[arg(long)]
-        search_type: Option<String>,
-        /// Minimum cosine similarity for a semantic hit.
-        #[arg(long)]
-        min_similarity: Option<f32>,
-        /// Page size.
-        #[arg(long)]
-        limit: Option<usize>,
-        /// One-based page number.
-        #[arg(long)]
-        page: Option<usize>,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Search(SearchArgs),
     /// Build a context graph around a crystalline:// anchor.
-    Context {
-        /// A crystalline://domain/permalink anchor; a /* suffix globs a prefix.
-        anchor: String,
-        /// Traversal depth, 1 to 3.
-        #[arg(long)]
-        depth: Option<u8>,
-        /// Restrict the neighborhood to these domains (repeatable).
-        #[arg(long)]
-        domain: Vec<String>,
-        /// Maximum related engrams beyond the anchors, keeping the top-ranked
-        /// (at most 100).
-        #[arg(long)]
-        max_related: Option<usize>,
-        /// Keep only related engrams recorded in this window, such as 7d, 2w or 1y.
-        #[arg(long)]
-        timeframe: Option<String>,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Context(ContextArgs),
     /// Show recent activity across domains.
-    Recent {
-        /// Restrict to these domains (repeatable).
-        #[arg(long)]
-        domain: Vec<String>,
-        /// A recency window such as 24h, 7d or 2w. Defaults to 7d.
-        #[arg(long)]
-        timeframe: Option<String>,
-        /// Restrict to these types (repeatable).
-        #[arg(long = "type")]
-        types: Vec<String>,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Recent(RecentArgs),
     /// Work the reflect loop headless: see what is due, run a Claude Code
     /// agent on a domain's Reflection queue, or watch and run when work
     /// comes in.
@@ -942,6 +536,618 @@ struct McpArgs {
     /// run` and `evolve run` pass it.
     #[arg(long = "loop", hide = true)]
     run_loop: Option<String>,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline reindex`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct ReindexArgs {
+    /// Re-read, re-parse and re-index every file instead of only the ones
+    /// whose modification time or size moved. Destroys nothing: each domain
+    /// keeps its rows until its own rebuild commits, files gone from disk
+    /// are pruned as a sync prunes them, and a chunk whose text is
+    /// unchanged keeps the embedding it already has.
+    #[arg(long)]
+    full: bool,
+    /// Destroy the index and rebuild it from disk: every row and every
+    /// embedding is deleted first, and a database file that will not open
+    /// at all is set aside under a timestamped name and recreated - nothing
+    /// on this path is deleted from disk, so a later recovery attempt still
+    /// has the bytes. The corruption-recovery path for an embedded (turso)
+    /// index, and the only one that loses work - re-embedding a large
+    /// corpus takes hours. Needs exclusive access to the index, so stop the
+    /// daemon first; refuses while another process holds the database,
+    /// refuses on a postgres index (a shared database cannot be made
+    /// exclusive: drop and recreate it with your database tools, then
+    /// `crystalline sync`), and refuses while either this configuration or
+    /// the index names a virtual domain, since its engrams live only in the
+    /// database and no rebuild can bring them back - export them first.
+    #[arg(long, conflicts_with = "full")]
+    wipe: bool,
+    /// After reindexing, embed any chunks that need it for the active model.
+    #[arg(long)]
+    embed: bool,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline recent`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct RecentArgs {
+    /// Restrict to these domains (repeatable).
+    #[arg(long)]
+    domain: Vec<String>,
+    /// A recency window such as 24h, 7d or 2w. Defaults to 7d.
+    #[arg(long)]
+    timeframe: Option<String>,
+    /// Restrict to these types (repeatable).
+    #[arg(long = "type")]
+    types: Vec<String>,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline import`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct ImportArgs {
+    /// The source directory to import from.
+    src: PathBuf,
+    /// The target domain. Must already be registered.
+    #[arg(long)]
+    domain: String,
+    /// Override or extend the built-in legacy type mapping with a YAML
+    /// file shaped `{ mappings: { old: new } }`.
+    #[arg(long)]
+    map: Option<PathBuf>,
+    /// The permalink prefix segment to strip. Defaults to the source
+    /// directory's own final path component.
+    #[arg(long)]
+    strip_prefix: Option<String>,
+    /// The status given to a file that has none: `stable` (the default) or
+    /// `legacy`, the rule before 0.29.0.
+    #[arg(long, value_enum, default_value_t = ImportStatus::Stable)]
+    status: ImportStatus,
+    /// Print the full change report without writing anything.
+    #[arg(long)]
+    dry_run: bool,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline install`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct InstallArgs {
+    /// Which harness to wire up.
+    #[arg(value_enum)]
+    harness: HarnessArg,
+    /// Write into the current repository's harness config (.claude,
+    /// .codex, .agents or .github under the working directory) instead
+    /// of this user's global one. Codex and Copilot still register their
+    /// MCP server per user.
+    #[arg(long)]
+    project: bool,
+    /// Skip registering the MCP server (for claude-desktop: the
+    /// extension).
+    #[arg(long)]
+    skip_mcp: bool,
+    /// Skip installing the SessionStart, Stop and UserPromptSubmit hooks
+    /// and, for Claude Code, the SubagentStart block.
+    #[arg(long)]
+    skip_hooks: bool,
+    /// Skip copying the topical skills (for claude-desktop: the
+    /// crystalline-intelligence skill).
+    #[arg(long)]
+    skip_skills: bool,
+    /// claude-desktop only: write the extension and the skill zip and
+    /// print where to install them, without opening Claude Desktop or
+    /// showing the zip in Finder or File Explorer.
+    #[arg(long)]
+    no_open: bool,
+}
+
+/// The arguments of `crystalline context`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct ContextArgs {
+    /// A crystalline://domain/permalink anchor; a /* suffix globs a prefix.
+    anchor: String,
+    /// Traversal depth, 1 to 3.
+    #[arg(long)]
+    depth: Option<u8>,
+    /// Restrict the neighborhood to these domains (repeatable).
+    #[arg(long)]
+    domain: Vec<String>,
+    /// Maximum related engrams beyond the anchors, keeping the top-ranked
+    /// (at most 100).
+    #[arg(long)]
+    max_related: Option<usize>,
+    /// Keep only related engrams recorded in this window, such as 7d, 2w or 1y.
+    #[arg(long)]
+    timeframe: Option<String>,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline verify`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct VerifyArgs {
+    /// Domain root paths to verify. Defaults to the current directory.
+    paths: Vec<PathBuf>,
+    /// Promote every rule whose default severity is Warning to Error.
+    #[arg(long)]
+    strict: bool,
+    /// Output format: human, json or github.
+    #[arg(long, value_enum)]
+    format: Option<OutputFormat>,
+    /// Load this file as every scanned domain's verify config, instead
+    /// of each domain's own `.crystalline.yaml`.
+    #[arg(long)]
+    config: Option<PathBuf>,
+    /// Also check what the repository of a team domain must never hold:
+    /// a Reflection switched on without a home (M011), files under
+    /// reflections/ while Reflection is on (M012), and a MANIFEST
+    /// without `team: github` (M109, a warning). A domain's own
+    /// .crystalline.yaml cannot turn these rules off.
+    #[arg(long)]
+    team_repository: bool,
+}
+
+/// The arguments of `crystalline sync`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct SyncArgs {
+    /// Sync only this domain instead of every registered domain.
+    #[arg(long)]
+    domain: Option<String>,
+    /// After syncing, embed any chunks that need it for the active model.
+    #[arg(long)]
+    embed: bool,
+    /// Force the host-lock claim in a shared database, migrating hosting of
+    /// the synced domain to this instance even when another holds a live
+    /// lock. Only meaningful on a shared database.
+    #[arg(long)]
+    take_over: bool,
+    /// After a host move on a shared database, delete the rows of the
+    /// files this disk does not have instead of keeping and reporting
+    /// them as only on the previous host. Drops only what a sync already
+    /// reported. Needs --domain.
+    #[arg(long)]
+    accept_disk: bool,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline doctor`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct DoctorArgs {
+    /// Restrict checks to this domain instead of every registered domain.
+    #[arg(long)]
+    domain: Option<String>,
+    /// Repair what can be repaired automatically: orphan index rows and
+    /// stale service lock or socket files.
+    #[arg(long)]
+    fix: bool,
+    /// Delete the journal of a domain rename an earlier run left half
+    /// done, leaving the steps it already ran as they are. Never done by
+    /// --fix: the report names what is half moved first.
+    #[arg(long)]
+    discard_rename: bool,
+    /// With --fix: merge the private Crystalline state an old Claude
+    /// Desktop extension left inside Claude Desktop's package into this
+    /// machine's state. The folder is renamed afterwards, never deleted.
+    #[arg(long, requires = "fix")]
+    merge_desktop_state: bool,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline users add`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct UsersAddArgs {
+    /// The login name.
+    name: String,
+    /// Human-readable name for the UI. Defaults to the login name as
+    /// typed, casing kept.
+    #[arg(long)]
+    display: Option<String>,
+    /// Contact address. Never used to sign in.
+    #[arg(long)]
+    email: Option<String>,
+    /// What the account may do. Defaults to viewer (read only).
+    #[arg(long, value_enum, default_value_t = RoleArg::Viewer)]
+    role: RoleArg,
+    /// Read the password from stdin instead of prompting, for scripts and
+    /// container provisioning. A single trailing newline is stripped.
+    #[arg(long, conflicts_with_all = ["mcp_token", "password_file"])]
+    password_stdin: bool,
+    /// Read the password from this file instead of prompting, for a
+    /// Docker secret or a provisioning script. One trailing line break
+    /// is dropped.
+    #[arg(long, value_name = "PATH", conflicts_with_all = ["mcp_token", "password_stdin"])]
+    password_file: Option<PathBuf>,
+    /// Create the account with no password and issue one personal MCP
+    /// token with this label, in one step: an account for an agent. The
+    /// token is printed once.
+    #[arg(long, value_name = "LABEL", conflicts_with_all = ["password_stdin", "password_file"])]
+    mcp_token: Option<String>,
+    /// Let the account write only to these domains: a comma-separated
+    /// list of domain names, or name prefixes ending in `*`
+    /// (`agents-*`). It still needs the role and the membership to write
+    /// there. Change it later with `crystalline users writes`.
+    #[arg(long, value_name = "DOMAINS")]
+    writes: Option<String>,
+    /// The Reflection level beside the knowledge level. Only raises what
+    /// the knowledge level gives; editors and above always curate.
+    /// Without it a new account or member starts at default, and an
+    /// existing member keeps what it has.
+    #[arg(long, value_enum)]
+    reflection: Option<ReflectionArg>,
+}
+
+/// The arguments of `crystalline users mcp-token`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct UsersMcpTokenArgs {
+    /// The account the token belongs to.
+    name: String,
+    /// What the token is for, shown in the listing. Defaults to `cli`.
+    #[arg(long, conflicts_with_all = ["list", "revoke", "rotate"])]
+    label: Option<String>,
+    /// List this account's tokens instead of issuing one. Never shows a
+    /// token: there is nothing left to show after issuance.
+    #[arg(long, conflicts_with_all = ["revoke", "rotate"])]
+    list: bool,
+    /// Revoke one of this account's tokens by id. It stops working at
+    /// once.
+    #[arg(long, value_name = "ID", conflicts_with = "rotate")]
+    revoke: Option<i64>,
+    /// Replace one of this account's tokens by id, keeping its label: the
+    /// old secret stops working and the new one is printed.
+    #[arg(long, value_name = "ID")]
+    rotate: Option<i64>,
+}
+
+/// The arguments of `crystalline serve`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct ServeArgs {
+    /// Serve MCP, the JSON API and the web UI over HTTP at this address
+    /// (on at 127.0.0.1:7411 by default; pass 'off' to disable).
+    #[arg(long)]
+    http: Option<String>,
+    /// Accept this `Host` header value for MCP and the JSON API over HTTP
+    /// (repeatable). Loopback and the host of service.public_url are
+    /// always allowed; a single `*` allows any Host (quote it).
+    /// Wins over CRYSTALLINE_SERVICE_ALLOWED_HOSTS and service.allowed_hosts.
+    #[arg(long = "allowed-host", value_name = "HOST")]
+    allowed_host: Vec<String>,
+    /// Run as a background daemon (quiet output).
+    #[arg(long)]
+    daemon: bool,
+    /// Set by the daemon spawn path, never by a person: marks this daemon
+    /// as one a client started because it found none running.
+    #[arg(long, hide = true)]
+    autostarted: bool,
+    /// Set by the Claude Desktop extension's spawn path, never by a person:
+    /// exit once no client has been connected for a few seconds, so a
+    /// daemon running from inside Claude Desktop's own extension folder
+    /// never outlives Claude Desktop.
+    #[arg(long, hide = true)]
+    exit_when_idle: bool,
+    /// Set by the daemon spawn path, never by a person: Windows refused to
+    /// let this daemon leave the job of the program that started it, so it
+    /// runs inside that job. Reported by `crystalline doctor`.
+    #[arg(long, hide = true)]
+    breakaway_refused: bool,
+    /// Started by the Windows task \Crystalline\Daemon: work in the state
+    /// folder, log to daemon.log and drop the console window. Implies
+    /// --daemon. Hidden: only the task passes it.
+    #[arg(long, hide = true)]
+    from_task: bool,
+    /// Serve the content API read-only: the five content-mutating tools are
+    /// hidden and refused, while sync, watching and embedding still run.
+    /// Overrides service.read_only when set; the mode is fixed for the
+    /// daemon's lifetime.
+    #[arg(long)]
+    read_only: bool,
+    /// Force host-lock claims for every file domain, migrating hosting to
+    /// this instance in a shared database even when another instance holds a
+    /// live lock. For a deliberate host migration.
+    #[arg(long)]
+    take_over: bool,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline write`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct WriteArgs {
+    /// The target domain (required; there is no default domain for writes).
+    domain: String,
+    /// The engram title.
+    title: String,
+    /// The markdown body. Read from stdin when omitted. Accepts a value that
+    /// begins with `-` so observation and relation bullets work.
+    #[arg(long, allow_hyphen_values = true)]
+    content: Option<String>,
+    /// A domain-relative subfolder.
+    #[arg(long)]
+    folder: Option<String>,
+    /// The engram type. Defaults to engram.
+    #[arg(long = "type")]
+    engram_type: Option<String>,
+    /// Comma-separated tags.
+    #[arg(long)]
+    tags: Option<String>,
+    /// The status. Defaults to stable.
+    #[arg(long)]
+    status: Option<String>,
+    /// Extra frontmatter as a JSON object.
+    #[arg(long)]
+    metadata: Option<String>,
+    /// Replace the engram that already answers to this permalink, in its
+    /// own file, whatever that file is called; an engram in another folder
+    /// is refused. Where somebody has that page open in the web editor,
+    /// the new text lands in their open document while they are looking
+    /// at it; the receipt says so and names who is in there.
+    #[arg(long)]
+    overwrite: bool,
+    /// The checksum from a prior read; an overwrite is refused as a
+    /// conflict if the engram changed or is gone since, whichever storage
+    /// kind holds it. Pass it with --overwrite. Omit for last-write-wins.
+    #[arg(long)]
+    expected_checksum: Option<String>,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline edit`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct EditArgs {
+    /// A bare permalink, title or crystalline:// URL. Without the scheme
+    /// the identifier is domain-relative: never prefix it with a domain
+    /// name. A file path is not an identifier: a miss names the permalink
+    /// it probably meant.
+    identifier: String,
+    /// The engram's domain.
+    domain: String,
+    /// One of append, prepend, find_replace, replace_section,
+    /// insert_before_section, insert_after_section, set_frontmatter.
+    operation: String,
+    /// The content to add or the replacement. For the section operations
+    /// this is the section body; the heading line stays, so never repeat
+    /// it (a repeated heading is dropped). Read from stdin when omitted,
+    /// except for set_frontmatter, which takes --key and --value (or
+    /// --values) instead. Accepts a value that begins with `-`.
+    #[arg(long, allow_hyphen_values = true)]
+    content: Option<String>,
+    /// The frontmatter field to assign, for set_frontmatter: tags or
+    /// sources (with --values), or status, valid_from, valid_to,
+    /// stale_after, source_date, resource, source_version, salience or
+    /// verified (with --value). A set_frontmatter that changes nothing
+    /// writes nothing and answers unchanged: true.
+    #[arg(long)]
+    key: Option<String>,
+    /// The value to assign, for set_frontmatter. Omit to remove the field;
+    /// omit on verified to stamp a verification as yourself.
+    #[arg(long, allow_hyphen_values = true)]
+    value: Option<String>,
+    /// The whole new list, for set_frontmatter on tags or sources,
+    /// comma-separated (--values api,retries). A location that holds a
+    /// comma cannot be passed here; set it through the edit_engram tool.
+    /// Pass --values alone to remove the key.
+    #[arg(long, num_args = 0.., value_delimiter = ',')]
+    values: Option<Vec<String>>,
+    /// The heading path for the *_section operations.
+    #[arg(long)]
+    section: Option<String>,
+    /// The text to find, for find_replace.
+    #[arg(long)]
+    find_text: Option<String>,
+    /// The exact replacement count expected, for find_replace.
+    #[arg(long)]
+    expected_replacements: Option<usize>,
+    /// Replace deeper subsections too when replacing a section.
+    #[arg(long)]
+    include_subsections: bool,
+    /// The checksum from a prior read; the edit is refused as a conflict if
+    /// the engram changed since, whichever storage kind holds it. Omit for
+    /// last-write-wins.
+    #[arg(long)]
+    expected_checksum: Option<String>,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline move`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct MoveArgs {
+    /// A bare permalink, title or crystalline:// URL. Without the scheme
+    /// the identifier is domain-relative: never prefix it with a domain
+    /// name. A file path is not an identifier: a miss names the permalink
+    /// it probably meant.
+    identifier: String,
+    /// The engram's current domain.
+    domain: String,
+    /// The new domain-relative path. The engram's own current path
+    /// renames only its permalink (pass --permalink with it).
+    destination: String,
+    /// Move to a different domain.
+    #[arg(long)]
+    destination_domain: Option<String>,
+    /// The permalink after the move: "path" derives it from the
+    /// destination path, "keep" keeps the current one, any other value is
+    /// the new permalink. Omitted, it follows the move when it was in step
+    /// with the old path and stays when it was a custom one.
+    #[arg(long)]
+    permalink: Option<String>,
+    /// Do not rewrite the references to the moved engram.
+    #[arg(long)]
+    no_update_links: bool,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline split`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct SplitArgs {
+    /// A bare permalink, title or crystalline:// URL. Without the scheme
+    /// the identifier is domain-relative: never prefix it with a domain
+    /// name. A file path is not an identifier: a miss names the permalink
+    /// it probably meant.
+    identifier: String,
+    /// The engram's domain. The new engram lands in the same domain.
+    domain: String,
+    /// The new engram's title.
+    title: String,
+    /// Observation bullets to move, by the line numbers `crystalline read`
+    /// reports. Repeat the flag or pass a comma-separated list.
+    #[arg(long)]
+    observation: Vec<String>,
+    /// A section to move, by heading path (`## Notes`). Repeat the flag for
+    /// several.
+    #[arg(long)]
+    section: Vec<String>,
+    /// A domain-relative subfolder for the new engram.
+    #[arg(long)]
+    folder: Option<String>,
+    /// The checksum from a prior read; the split is refused as a conflict if
+    /// the source changed since, whichever storage kind holds it. Omit for
+    /// last-write-wins: the split is applied to the newest text of the
+    /// source, and refused as a conflict only when the lines it moves
+    /// changed since it read them.
+    #[arg(long)]
+    expected_checksum: Option<String>,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline search`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct SearchArgs {
+    /// The free-text query. Omit for a filter-only search.
+    query: Option<String>,
+    /// Restrict to these domains (repeatable).
+    #[arg(long)]
+    domain: Vec<String>,
+    /// Filter by type.
+    #[arg(long = "type")]
+    engram_type: Option<String>,
+    /// Require these tags (repeatable).
+    #[arg(long)]
+    tag: Vec<String>,
+    /// Filter by status.
+    #[arg(long)]
+    status: Option<String>,
+    /// Only engrams recorded on or after this ISO date.
+    #[arg(long)]
+    after: Option<String>,
+    /// hybrid (default), text, semantic, title or permalink.
+    #[arg(long)]
+    search_type: Option<String>,
+    /// Minimum cosine similarity for a semantic hit.
+    #[arg(long)]
+    min_similarity: Option<f32>,
+    /// Page size.
+    #[arg(long)]
+    limit: Option<usize>,
+    /// One-based page number.
+    #[arg(long)]
+    page: Option<usize>,
+    /// Load the global config from this file instead of the default path.
+    #[arg(long)]
+    config: Option<PathBuf>,
+}
+
+/// The arguments of `crystalline domain add`, in a struct of their own so that clap
+/// builds them in a frame of their own (see [`McpArgs`]).
+#[derive(clap::Args, Debug)]
+struct DomainAddArgs {
+    /// The domain name used everywhere it is referenced. Adding a name
+    /// that is already registered here adopts it as it is; a new name
+    /// must follow the naming rule above. Omitted for a file domain, the
+    /// name comes from the folder's own MANIFEST.md (or its basename)
+    /// instead - point at the folder with the second positional or
+    /// `--path` in that case.
+    name: Option<String>,
+    /// The domain root directory. Omitted for a virtual domain. For a
+    /// file domain, defaults to <domains_root>/<name>
+    /// (~/.crystalline/<name> unless configured) when a name is
+    /// given and this is omitted; with `--origin` this is where the team
+    /// domain lives on this machine, and existing files there are kept.
+    /// A lone argument on the command line is always the NAME: use
+    /// `--path` instead of this position to point at a folder without
+    /// naming it.
+    // Help text, not rustdoc: clap prints the placeholders as written.
+    #[allow(rustdoc::invalid_html_tags)]
+    path: Option<PathBuf>,
+    /// Point at the domain's folder instead of naming it positionally;
+    /// the name then comes from the folder, as described above.
+    /// Conflicts with the positional path. Required, together with the
+    /// name it lets you omit, unless `--origin` is given too.
+    #[arg(long = "path", value_name = "DIR", conflicts_with = "path")]
+    path_flag: Option<PathBuf>,
+    /// Register a virtual domain: engrams live in the database, not on disk.
+    /// Incompatible with a path argument. Needs a name: there is no
+    /// folder to derive one from.
+    #[arg(long = "virtual")]
+    is_virtual: bool,
+    /// Connect to a GitHub repository: owner/repo, or owner/repo/subpath
+    /// when the team domain is a subfolder of the repository. Requires
+    /// github.enabled and either a GitHub App or a prior
+    /// `crystalline connect github`.
+    #[arg(long)]
+    origin: Option<String>,
+    /// The branch to track. Only meaningful with --origin; defaults to
+    /// the repository's default branch, asked from GitHub and recorded.
+    #[arg(long)]
+    branch: Option<String>,
+    /// Register only; skip indexing (run `crystalline sync` later). Applies
+    /// to file domains only; incompatible with --origin, which always
+    /// indexes what it downloads.
+    #[arg(long)]
+    no_sync: bool,
+    /// Register the domain private: only its owner, the accounts invited
+    /// into it and instance admins see it at all. Needs --owner, and needs
+    /// web accounts to exist (`crystalline users add`).
+    #[arg(long, requires = "owner")]
+    private: bool,
+    /// The account that owns the domain, with --private. It must already
+    /// exist and be enabled.
+    #[arg(long, value_name = "ACCOUNT")]
+    owner: Option<String>,
+    /// Who may read a team domain on an instance with a GitHub App:
+    /// shared (everyone signed in) or private (only people with access on
+    /// GitHub). Asked on a terminal when not given, and required when
+    /// nobody can be asked; --private answers private. Ignored, with a
+    /// note, on an instance without an App. Only with --origin.
+    #[arg(long, value_enum, requires = "origin", conflicts_with = "private")]
+    readers: Option<ReadersArg>,
     /// Load the global config from this file instead of the default path.
     #[arg(long)]
     config: Option<PathBuf>,
@@ -1222,46 +1428,7 @@ enum UsersCommand {
     },
     /// Create an account. The name is the login name; it is stored trimmed
     /// and lowercased, so `Ada` and `ada` are one account.
-    Add {
-        /// The login name.
-        name: String,
-        /// Human-readable name for the UI. Defaults to the login name as
-        /// typed, casing kept.
-        #[arg(long)]
-        display: Option<String>,
-        /// Contact address. Never used to sign in.
-        #[arg(long)]
-        email: Option<String>,
-        /// What the account may do. Defaults to viewer (read only).
-        #[arg(long, value_enum, default_value_t = RoleArg::Viewer)]
-        role: RoleArg,
-        /// Read the password from stdin instead of prompting, for scripts and
-        /// container provisioning. A single trailing newline is stripped.
-        #[arg(long, conflicts_with_all = ["mcp_token", "password_file"])]
-        password_stdin: bool,
-        /// Read the password from this file instead of prompting, for a
-        /// Docker secret or a provisioning script. One trailing line break
-        /// is dropped.
-        #[arg(long, value_name = "PATH", conflicts_with_all = ["mcp_token", "password_stdin"])]
-        password_file: Option<PathBuf>,
-        /// Create the account with no password and issue one personal MCP
-        /// token with this label, in one step: an account for an agent. The
-        /// token is printed once.
-        #[arg(long, value_name = "LABEL", conflicts_with_all = ["password_stdin", "password_file"])]
-        mcp_token: Option<String>,
-        /// Let the account write only to these domains: a comma-separated
-        /// list of domain names, or name prefixes ending in `*`
-        /// (`agents-*`). It still needs the role and the membership to write
-        /// there. Change it later with `crystalline users writes`.
-        #[arg(long, value_name = "DOMAINS")]
-        writes: Option<String>,
-        /// The Reflection level beside the knowledge level. Only raises what
-        /// the knowledge level gives; editors and above always curate.
-        /// Without it a new account or member starts at default, and an
-        /// existing member keeps what it has.
-        #[arg(long, value_enum)]
-        reflection: Option<ReflectionArg>,
-    },
+    Add(UsersAddArgs),
     /// List every account with its role, its Reflection level and whether it
     /// is disabled.
     List,
@@ -1326,25 +1493,7 @@ enum UsersCommand {
     /// sending it as `Authorization: Bearer <token>`, and acts as this account
     /// for as long as it does. The token is printed once and never again: only
     /// its hash is stored, so a lost one is revoked and replaced.
-    McpToken {
-        /// The account the token belongs to.
-        name: String,
-        /// What the token is for, shown in the listing. Defaults to `cli`.
-        #[arg(long, conflicts_with_all = ["list", "revoke", "rotate"])]
-        label: Option<String>,
-        /// List this account's tokens instead of issuing one. Never shows a
-        /// token: there is nothing left to show after issuance.
-        #[arg(long, conflicts_with_all = ["revoke", "rotate"])]
-        list: bool,
-        /// Revoke one of this account's tokens by id. It stops working at
-        /// once.
-        #[arg(long, value_name = "ID", conflicts_with = "rotate")]
-        revoke: Option<i64>,
-        /// Replace one of this account's tokens by id, keeping its label: the
-        /// old secret stops working and the new one is printed.
-        #[arg(long, value_name = "ID")]
-        rotate: Option<i64>,
-    },
+    McpToken(UsersMcpTokenArgs),
     /// Show, set or remove an account's write list: the domains it may write
     /// to. On every other domain it only reads, whatever its role. With no
     /// list it writes wherever its role and memberships allow. Entries are
@@ -1504,71 +1653,7 @@ enum DomainCommand {
     /// needs a name, since there is no folder to derive one from; `--origin`
     /// needs neither name nor path, since it defaults both from the
     /// repository.
-    Add {
-        /// The domain name used everywhere it is referenced. Adding a name
-        /// that is already registered here adopts it as it is; a new name
-        /// must follow the naming rule above. Omitted for a file domain, the
-        /// name comes from the folder's own MANIFEST.md (or its basename)
-        /// instead - point at the folder with the second positional or
-        /// `--path` in that case.
-        name: Option<String>,
-        /// The domain root directory. Omitted for a virtual domain. For a
-        /// file domain, defaults to <domains_root>/<name>
-        /// (~/.crystalline/<name> unless configured) when a name is
-        /// given and this is omitted; with `--origin` this is where the team
-        /// domain lives on this machine, and existing files there are kept.
-        /// A lone argument on the command line is always the NAME: use
-        /// `--path` instead of this position to point at a folder without
-        /// naming it.
-        // Help text, not rustdoc: clap prints the placeholders as written.
-        #[allow(rustdoc::invalid_html_tags)]
-        path: Option<PathBuf>,
-        /// Point at the domain's folder instead of naming it positionally;
-        /// the name then comes from the folder, as described above.
-        /// Conflicts with the positional path. Required, together with the
-        /// name it lets you omit, unless `--origin` is given too.
-        #[arg(long = "path", value_name = "DIR", conflicts_with = "path")]
-        path_flag: Option<PathBuf>,
-        /// Register a virtual domain: engrams live in the database, not on disk.
-        /// Incompatible with a path argument. Needs a name: there is no
-        /// folder to derive one from.
-        #[arg(long = "virtual")]
-        is_virtual: bool,
-        /// Connect to a GitHub repository: owner/repo, or owner/repo/subpath
-        /// when the team domain is a subfolder of the repository. Requires
-        /// github.enabled and either a GitHub App or a prior
-        /// `crystalline connect github`.
-        #[arg(long)]
-        origin: Option<String>,
-        /// The branch to track. Only meaningful with --origin; defaults to
-        /// the repository's default branch, asked from GitHub and recorded.
-        #[arg(long)]
-        branch: Option<String>,
-        /// Register only; skip indexing (run `crystalline sync` later). Applies
-        /// to file domains only; incompatible with --origin, which always
-        /// indexes what it downloads.
-        #[arg(long)]
-        no_sync: bool,
-        /// Register the domain private: only its owner, the accounts invited
-        /// into it and instance admins see it at all. Needs --owner, and needs
-        /// web accounts to exist (`crystalline users add`).
-        #[arg(long, requires = "owner")]
-        private: bool,
-        /// The account that owns the domain, with --private. It must already
-        /// exist and be enabled.
-        #[arg(long, value_name = "ACCOUNT")]
-        owner: Option<String>,
-        /// Who may read a team domain on an instance with a GitHub App:
-        /// shared (everyone signed in) or private (only people with access on
-        /// GitHub). Asked on a terminal when not given, and required when
-        /// nobody can be asked; --private answers private. Ignored, with a
-        /// note, on an instance without an App. Only with --origin.
-        #[arg(long, value_enum, requires = "origin", conflicts_with = "private")]
-        readers: Option<ReadersArg>,
-        /// Load the global config from this file instead of the default path.
-        #[arg(long)]
-        config: Option<PathBuf>,
-    },
+    Add(DomainAddArgs),
     /// List registered domains, with engram counts when the index is present.
     List {
         /// Load the global config from this file instead of the default path.
@@ -2496,13 +2581,13 @@ fn run() -> anyhow::Result<()> {
             println!();
             Ok(())
         }
-        Some(Command::Verify {
+        Some(Command::Verify(VerifyArgs {
             paths,
             strict,
             format,
             config,
             team_repository,
-        }) => run_verify(paths, strict, team_repository, format, config, cli.json),
+        })) => run_verify(paths, strict, team_repository, format, config, cli.json),
         Some(Command::Prompt { kind }) => match kind {
             PromptKind::System {
                 workspace,
@@ -2571,14 +2656,14 @@ fn run() -> anyhow::Result<()> {
         Some(Command::Disconnect { target }) => {
             on_runtime(move || sources::disconnect_server(target, cli.json))
         }
-        Some(Command::Install {
+        Some(Command::Install(InstallArgs {
             harness,
             project,
             skip_mcp,
             skip_hooks,
             skip_skills,
             no_open,
-        }) => match harness.harness() {
+        })) => match harness.harness() {
             None => {
                 if project {
                     anyhow::bail!(install_desktop::PROJECT_REFUSAL);
@@ -2650,13 +2735,13 @@ fn run() -> anyhow::Result<()> {
                 json: cli.json,
             })
         }),
-        Some(Command::Sync {
+        Some(Command::Sync(SyncArgs {
             domain,
             embed,
             take_over,
             accept_disk,
             config,
-        }) => on_runtime(move || {
+        })) => on_runtime(move || {
             sync_dispatch(
                 domain,
                 cmd::SyncFlags {
@@ -2669,12 +2754,12 @@ fn run() -> anyhow::Result<()> {
                 cli.json,
             )
         }),
-        Some(Command::Reindex {
+        Some(Command::Reindex(ReindexArgs {
             full,
             wipe,
             embed,
             config,
-        }) => on_runtime(move || reindex_dispatch(full, wipe, embed, config, cli.db, cli.json)),
+        })) => on_runtime(move || reindex_dispatch(full, wipe, embed, config, cli.db, cli.json)),
         Some(Command::Status { config }) => {
             on_runtime_current_thread(move || status_dispatch(config, cli.db, cli.json))
         }
@@ -2686,7 +2771,7 @@ fn run() -> anyhow::Result<()> {
                 )
             }
         },
-        Some(Command::Import {
+        Some(Command::Import(ImportArgs {
             src,
             domain,
             map,
@@ -2694,7 +2779,7 @@ fn run() -> anyhow::Result<()> {
             status,
             dry_run,
             config,
-        }) => cmd::import(
+        })) => cmd::import(
             &src,
             &domain,
             map.as_deref(),
@@ -2707,13 +2792,13 @@ fn run() -> anyhow::Result<()> {
             config.as_deref(),
             cli.json,
         ),
-        Some(Command::Doctor {
+        Some(Command::Doctor(DoctorArgs {
             domain,
             fix,
             discard_rename,
             merge_desktop_state,
             config,
-        }) => on_runtime(move || {
+        })) => on_runtime(move || {
             run_doctor(
                 domain,
                 fix,
@@ -2763,7 +2848,7 @@ fn run() -> anyhow::Result<()> {
             database_only,
         }) => hold_lock(secs, standalone.as_deref(), database_only),
         Some(Command::DaemonTask { action }) => daemon_task_command(action),
-        Some(Command::Serve {
+        Some(Command::Serve(ServeArgs {
             http,
             allowed_host,
             daemon,
@@ -2774,7 +2859,7 @@ fn run() -> anyhow::Result<()> {
             read_only,
             take_over,
             config,
-        }) => {
+        })) => {
             // The daemon never runs with an app package's identity: every
             // file it wrote under AppData would land in the package's private
             // copy. Refused before anything else, the scratch folder included.
@@ -2876,17 +2961,14 @@ fn run() -> anyhow::Result<()> {
         }),
         Some(
             cmd @ (Command::Read { .. }
-            | Command::Search { .. }
-            | Command::Context { .. }
-            | Command::Recent { .. }
+            | Command::Search(_)
+            | Command::Context(_)
+            | Command::Recent(_)
             | Command::Evolve { .. }
             | Command::Vocabulary { .. }),
         ) => on_runtime_current_thread(move || run_data(cmd, cli.db, cli.json)),
         Some(
-            cmd @ (Command::Write { .. }
-            | Command::Edit { .. }
-            | Command::Move { .. }
-            | Command::Split { .. }),
+            cmd @ (Command::Write(_) | Command::Edit(_) | Command::Move(_) | Command::Split(_)),
         ) => on_runtime(move || run_data(cmd, cli.db, cli.json)),
         Some(Command::Delete {
             identifier,
@@ -2927,18 +3009,18 @@ fn hints_after(command: Option<&Command>, json: bool) -> bool {
         && command.is_some_and(|command| {
             !matches!(
                 command,
-                Command::Verify { .. }
+                Command::Verify(_)
                     | Command::Prompt { .. }
-                    | Command::Install { .. }
+                    | Command::Install(_)
                     | Command::Uninstall { .. }
                     | Command::Status { .. }
-                    | Command::Doctor { .. }
+                    | Command::Doctor(_)
                     | Command::Healthcheck { .. }
                     | Command::Update { .. }
                     | Command::HoldLock { .. }
                     | Command::DesktopBundle { .. }
                     | Command::DaemonTask { .. }
-                    | Command::Serve { .. }
+                    | Command::Serve(_)
                     | Command::Mcp(_)
                     | Command::Ctl { .. }
                     | Command::Hook { .. }
@@ -2956,7 +3038,7 @@ fn packaged_setup_step(command: &Command) -> Option<&'static str> {
     match command {
         Command::Connect { .. } => Some("connect"),
         Command::Disconnect { .. } => Some("disconnect"),
-        Command::Install { .. } => Some("install"),
+        Command::Install(_) => Some("install"),
         Command::Uninstall { .. } => Some("uninstall"),
         Command::DaemonTask {
             action: DaemonTaskAction::Register { .. },
@@ -2981,16 +3063,16 @@ fn packaged_setup_step(command: &Command) -> Option<&'static str> {
         Command::Model {
             command: ModelCommand::Download { .. },
         } => Some("model download"),
-        Command::Doctor {
+        Command::Doctor(DoctorArgs {
             merge_desktop_state: false,
             discard_rename: true,
             ..
-        } => Some("doctor --discard-rename"),
-        Command::Doctor {
+        }) => Some("doctor --discard-rename"),
+        Command::Doctor(DoctorArgs {
             merge_desktop_state: false,
             fix: true,
             ..
-        } => Some("doctor --fix"),
+        }) => Some("doctor --fix"),
         _ => None,
     }
 }
@@ -3153,7 +3235,11 @@ fn command_label(words: &[String]) -> String {
 fn is_report(command: Option<&Command>) -> bool {
     matches!(
         command,
-        Some(Command::Status { .. } | Command::Prompt { .. } | Command::Doctor { fix: false, .. })
+        Some(
+            Command::Status { .. }
+                | Command::Prompt { .. }
+                | Command::Doctor(DoctorArgs { fix: false, .. })
+        )
     )
 }
 
@@ -4835,7 +4921,7 @@ async fn run_ctl(command: CtlCommand, json: bool) -> anyhow::Result<()> {
 async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
     use serde_json::json;
     let (tool, args, config): (&str, serde_json::Value, Option<PathBuf>) = match command {
-        Command::Write {
+        Command::Write(WriteArgs {
             domain,
             title,
             content,
@@ -4847,7 +4933,7 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             overwrite,
             expected_checksum,
             config,
-        } => {
+        }) => {
             let body = content_or_stdin(content)?;
             let metadata = match metadata {
                 Some(m) => Some(
@@ -4882,7 +4968,7 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             json!({ "identifier": identifier, "domain": domain }),
             config,
         ),
-        Command::Edit {
+        Command::Edit(EditArgs {
             identifier,
             domain,
             operation,
@@ -4896,7 +4982,7 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             include_subsections,
             expected_checksum,
             config,
-        } => {
+        }) => {
             // set_frontmatter takes a key and a value, so it must never block
             // on stdin waiting for content it does not use.
             let body = if operation == "set_frontmatter" {
@@ -4923,7 +5009,7 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
                 config,
             )
         }
-        Command::Move {
+        Command::Move(MoveArgs {
             identifier,
             domain,
             destination,
@@ -4931,7 +5017,7 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             permalink,
             no_update_links,
             config,
-        } => (
+        }) => (
             "move_engram",
             json!({
                 "identifier": identifier,
@@ -4943,7 +5029,7 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             }),
             config,
         ),
-        Command::Split {
+        Command::Split(SplitArgs {
             identifier,
             domain,
             title,
@@ -4952,7 +5038,7 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             folder,
             expected_checksum,
             config,
-        } => (
+        }) => (
             "split_engram",
             json!({
                 "identifier": identifier,
@@ -4965,7 +5051,7 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             }),
             config,
         ),
-        Command::Search {
+        Command::Search(SearchArgs {
             query,
             domain,
             engram_type,
@@ -4977,7 +5063,7 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             limit,
             page,
             config,
-        } => (
+        }) => (
             "search_engrams",
             json!({
                 "query": query,
@@ -4993,14 +5079,14 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             }),
             config,
         ),
-        Command::Context {
+        Command::Context(ContextArgs {
             anchor,
             depth,
             domain,
             max_related,
             timeframe,
             config,
-        } => (
+        }) => (
             "build_context",
             json!({
                 "anchor": anchor,
@@ -5011,12 +5097,12 @@ async fn run_data(command: Command, db: Option<PathBuf>, json: bool) -> anyhow::
             }),
             config,
         ),
-        Command::Recent {
+        Command::Recent(RecentArgs {
             domain,
             timeframe,
             types,
             config,
-        } => (
+        }) => (
             "recent_activity",
             json!({
                 "domains": opt_vec(domain),
@@ -5248,7 +5334,7 @@ fn private_on_adopted_message(name: &str, owner: &str) -> String {
 fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow::Result<()> {
     match command {
         DomainCommand::Init { path, name } => cmd::domain_init(&path, name.as_deref(), json),
-        DomainCommand::Add {
+        DomainCommand::Add(DomainAddArgs {
             name,
             path,
             path_flag,
@@ -5260,7 +5346,7 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             owner,
             readers,
             config,
-        } => on_runtime(move || async move {
+        }) => on_runtime(move || async move {
             // The positional path and `--path` are two spellings of the same
             // value, mutually exclusive at the clap level (`conflicts_with`),
             // so at most one is ever set here.
@@ -6419,7 +6505,7 @@ fn daemon_task_command(action: DaemonTaskAction) -> anyhow::Result<()> {
 fn init_cli_tracing(command: Option<&Command>) {
     use tracing_subscriber::EnvFilter;
     let filter = match command {
-        Some(Command::Serve { .. } | Command::Mcp(_)) => return,
+        Some(Command::Serve(_) | Command::Mcp(_)) => return,
         Some(Command::Hook { .. }) => match EnvFilter::try_from_default_env() {
             Ok(filter) => filter,
             Err(_) => return,
@@ -7541,6 +7627,31 @@ mod tests {
         (proposal, direct)
     }
 
+    /// clap builds the whole command tree on the thread that parses, and an
+    /// unoptimized build gives every builder temporary of a variant's inline
+    /// fields its own stack slot, so the deepest chain of derived frames
+    /// grows with each inline flag. A test thread has 2 MiB on every
+    /// platform, and the Windows leg overflowed it at 2006 KiB, a size that
+    /// still fit on macOS, so the tree must build and parse in 1.5 MiB here
+    /// (about 1.1 MiB on an aarch64 macOS debug build in 0.38.0). When this
+    /// fails, move the fields of the largest variants into an `Args` struct,
+    /// as [`McpArgs`] does.
+    #[test]
+    fn the_command_tree_builds_and_parses_on_a_small_stack() {
+        std::thread::Builder::new()
+            .stack_size(1536 * 1024)
+            .spawn(|| {
+                let cli = Cli::try_parse_from(["crystalline", "domain", "add", "eng"]).unwrap();
+                assert!(matches!(cli.command, Some(Command::Domain { .. })));
+                let err =
+                    Cli::try_parse_from(["crystalline", "origin", "share", "--proposal", "kb"]);
+                assert!(err.is_err());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     /// `--proposal` alone asks for a proposal, `--proposal 4` amends #4 as it
     /// always did, `--direct` asks for the direct commit only.
     #[test]
@@ -7991,12 +8102,12 @@ mod tests {
         let cli = Cli::try_parse_from(["crystalline", "domain", "add", "eng"]).unwrap();
         let Some(Command::Domain {
             command:
-                DomainCommand::Add {
+                DomainCommand::Add(DomainAddArgs {
                     name,
                     path,
                     path_flag,
                     ..
-                },
+                }),
         }) = cli.command
         else {
             panic!("expected `domain add`");
@@ -8034,12 +8145,12 @@ mod tests {
             Cli::try_parse_from(["crystalline", "domain", "add", "--path", "./notes"]).unwrap();
         let Some(Command::Domain {
             command:
-                DomainCommand::Add {
+                DomainCommand::Add(DomainAddArgs {
                     name,
                     path,
                     path_flag,
                     ..
-                },
+                }),
         }) = cli.command
         else {
             panic!("expected `domain add`");
