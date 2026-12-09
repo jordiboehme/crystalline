@@ -827,7 +827,8 @@ pub fn render_instructions(output: &PromptOutput) -> String {
 /// the same number of leading words, the largest number that fits, so words
 /// are dropped before any name is; a cut hint does not end on a filler word
 /// or on punctuation ([`cut_hint`]), an uncut one not on [`HINT_CLOSERS`]
-/// (the full stop of an abbreviation such as `etc.` stays), and a `; ` inside a hint becomes `, `.
+/// (the full stop of an abbreviation such as `etc.` stays), and a `; ` inside
+/// a hint becomes `, `.
 /// Words are whole, so a multibyte MANIFEST is never cut inside a character.
 /// `None` when even the bare names do not fit, which leaves the count line.
 fn compact_domain_line(output: &PromptOutput, room: usize) -> Option<String> {
