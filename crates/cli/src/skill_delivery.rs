@@ -47,8 +47,6 @@ pub(crate) fn session_harness(
     Some(kind)
 }
 
-/// Whether `ANTHROPIC_BASE_URL` is set for this session. An empty value
-/// counts as not set. The MCP bridge reads it the same way.
 /// A `skills/list` recorded less than this many seconds before a session
 /// start (or stamped after it) may have landed after that session's MCP
 /// bridge read the receipt: the harness opens its MCP connection while its
@@ -69,6 +67,23 @@ pub(crate) enum Withdraw {
     NextStart,
 }
 
+/// What one counted session start did for a harness.
+#[derive(Debug, Default)]
+pub(crate) struct SessionStep {
+    /// The notice lines. [`decide_and_apply`] gives them without the
+    /// `[crystalline] ` prefix, [`session_start`] with it.
+    pub(crate) notices: Vec<String>,
+    /// The harness reads skills over MCP from now on, but this start held its
+    /// files back ([`Withdraw::NextStart`] or
+    /// [`Withdraw::NotWhileBaseUrlSet`]): this session reads no MCP skills.
+    /// Its provisioned domain skill files and skill engram copies stay for
+    /// this start too, so it never ends up with no skills at all. The next
+    /// start that may remove files removes them all.
+    pub(crate) files_held: bool,
+}
+
+/// Whether `ANTHROPIC_BASE_URL` is set for this session. An empty value
+/// counts as not set. The MCP bridge reads it the same way.
 pub(crate) fn anthropic_base_url_set() -> bool {
     crystalline_core::harness::skill_delivery::anthropic_base_url_set(
         std::env::var_os(ANTHROPIC_BASE_URL).as_deref(),
@@ -89,8 +104,10 @@ pub(crate) fn anthropic_base_url_set() -> bool {
 /// replaced, since it no longer holds. Files are removed only while
 /// `ANTHROPIC_BASE_URL` is not set. No user row means nothing to do.
 ///
-/// Returns the notice lines without the `[crystalline] ` prefix; there is a
-/// line only when something changed on disk or the delivery moved.
+/// Returns the notice lines without the `[crystalline] ` prefix (there is a
+/// line only when something changed on disk or the delivery moved) and
+/// whether this start held the files of a harness on MCP back
+/// ([`SessionStep::files_held`]).
 pub(crate) fn decide_and_apply(
     book: &mut Receipt,
     kind: HarnessKind,
@@ -98,9 +115,9 @@ pub(crate) fn decide_and_apply(
     base_url_set: bool,
     now: Stamp,
     folders: &Folders<'_>,
-) -> Vec<String> {
+) -> SessionStep {
     let Some(mut row) = book.find(kind.id(), "user", None).cloned() else {
-        return Vec::new();
+        return SessionStep::default();
     };
     // The same decision the MCP bridge reads for this session's list.
     let decision = session_decision(
@@ -154,7 +171,19 @@ pub(crate) fn decide_and_apply(
     } else {
         Withdraw::Now
     };
-    apply_delivery(book, kind, decided, why, withdraw, folders)
+    let was_mcp = row.skills_delivery == Some(SkillDelivery::Mcp);
+    let notices = apply_delivery(book, kind, decided, why, withdraw, folders);
+    // Held back: a move to MCP in this start, or a row on MCP whose files an
+    // earlier start held back and that still lists them. A row on MCP whose
+    // files are gone holds nothing, so a session with ANTHROPIC_BASE_URL set
+    // brings no file back.
+    let files_held = decided == SkillDelivery::Mcp
+        && withdraw != Withdraw::Now
+        && (!was_mcp || book.find(kind.id(), "user", None).is_some_and(lists_files));
+    SessionStep {
+        notices,
+        files_held,
+    }
 }
 
 /// The session step of `crystalline prompt system`: [`decide_and_apply`]
@@ -166,13 +195,14 @@ pub(crate) fn decide_and_apply(
 /// receipt that is broken or in an unknown format give no line, only a debug
 /// log. A failure after the decision ran (the write of the receipt) is one
 /// notice line, after the lines about files that moved. The lines carry the
-/// `[crystalline] ` prefix and go to stderr.
-pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<String> {
+/// `[crystalline] ` prefix and go to stderr. [`SessionStep::files_held`]
+/// tells provisioning to leave this harness's files for this start.
+pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> SessionStep {
     let Ok(path) = receipt::receipt_path() else {
-        return Vec::new();
+        return SessionStep::default();
     };
     let base_url_set = anthropic_base_url_set();
-    let mut notices = Vec::new();
+    let mut step = SessionStep::default();
     let mut ran = false;
     let saved = receipt::update(&path, |book| {
         ran = true;
@@ -181,10 +211,11 @@ pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<Str
             home: &home,
             copilot_home: &copilot_home,
         };
-        notices = decide_and_apply(book, kind, global, base_url_set, time::now(), &folders);
+        step = decide_and_apply(book, kind, global, base_url_set, time::now(), &folders);
         book.find(kind.id(), "user", None).is_some()
     });
-    let mut lines: Vec<String> = notices
+    let mut lines: Vec<String> = step
+        .notices
         .into_iter()
         .map(|n| format!("[crystalline] {n}"))
         .collect();
@@ -198,7 +229,10 @@ pub(crate) fn session_start(kind: HarnessKind, global: &GlobalConfig) -> Vec<Str
             kind.display_name()
         )),
     }
-    lines
+    SessionStep {
+        notices: lines,
+        files_held: step.files_held,
+    }
 }
 
 /// Carry out `decided` for `kind`'s user-scope row in `book` and on disk.
@@ -1155,7 +1189,8 @@ mod tests {
                 false,
                 now(),
                 &h.folders(),
-            );
+            )
+            .notices;
             assert!(notices.is_empty(), "{yaml}: {notices:?}");
             assert_eq!(entries(&h.claude()), managed().len(), "{yaml}");
             let r = row(&b, "claude-code");
@@ -1181,7 +1216,8 @@ mod tests {
             false,
             now(),
             &h.folders(),
-        );
+        )
+        .notices;
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert_eq!(entries(&h.claude()), managed().len());
         let r = row(&b, "claude-code");
@@ -1204,7 +1240,7 @@ mod tests {
         let mut b = book(vec![start]);
         let global = GlobalConfig::default();
         let run = |b: &mut Receipt, at: Stamp| {
-            decide_and_apply(b, HarnessKind::ClaudeCode, &global, false, at, &h.folders())
+            decide_and_apply(b, HarnessKind::ClaudeCode, &global, false, at, &h.folders()).notices
         };
 
         // The first session after it is one session since the list, so
@@ -1263,7 +1299,8 @@ mod tests {
                 base_url,
                 now(),
                 &h.folders(),
-            );
+            )
+            .notices;
             let r = row(&b, "claude-code");
             assert_eq!(r.last_session_start, Some(now()));
             assert_eq!(r.sessions_since_seen, 1);
@@ -1299,7 +1336,7 @@ mod tests {
         // The list this session's own bridge recorded, seconds ago.
         start.skills_list_seen_at = Some(now() - saturating_seconds(5));
         let mut b = book(vec![start, user_row("cursor", vec![marker("claude-code")])]);
-        let notices = decide_and_apply(
+        let step = decide_and_apply(
             &mut b,
             HarnessKind::ClaudeCode,
             &GlobalConfig::default(),
@@ -1307,6 +1344,8 @@ mod tests {
             now(),
             &h.folders(),
         );
+        assert!(step.files_held, "provisioning leaves the files too");
+        let notices = step.notices;
         let r = row(&b, "claude-code");
         assert_eq!(r.skills_delivery, Some(SkillDelivery::Mcp));
         assert_eq!(r.skills_delivery_why.as_deref(), Some(why::WHY_LISTED));
@@ -1320,7 +1359,7 @@ mod tests {
         );
 
         let next = now() + saturating_seconds(3_600);
-        let notices = decide_and_apply(
+        let step = decide_and_apply(
             &mut b,
             HarnessKind::ClaudeCode,
             &GlobalConfig::default(),
@@ -1328,6 +1367,8 @@ mod tests {
             next,
             &h.folders(),
         );
+        assert!(!step.files_held, "the next start removes them all");
+        let notices = step.notices;
         let r = row(&b, "claude-code");
         assert_eq!(r.skills_delivery, Some(SkillDelivery::Mcp));
         assert!(r.skills.is_empty(), "{notices:?}");
@@ -1371,7 +1412,8 @@ mod tests {
             false,
             now(),
             &h.folders(),
-        );
+        )
+        .notices;
         assert!(!skill(&h.claude(), clean.0).exists(), "{notices:?}");
         assert!(!skill(&h.claude(), edited.0).exists(), "{notices:?}");
         assert!(
@@ -1413,7 +1455,8 @@ mod tests {
             false,
             now(),
             &h.folders(),
-        );
+        )
+        .notices;
         assert!(skill(&h.agents(), clean.0).is_file(), "{notices:?}");
         assert!(notices.is_empty(), "{notices:?}");
 
@@ -1446,7 +1489,7 @@ mod tests {
             start.last_session_start = Some(days_ago(1));
             start.skills_list_seen_at = Some(now() - saturating_seconds(seen_secs_ago));
             let mut b = book(vec![start]);
-            decide_and_apply(
+            let step = decide_and_apply(
                 &mut b,
                 HarnessKind::ClaudeCode,
                 &GlobalConfig::default(),
@@ -1454,6 +1497,7 @@ mod tests {
                 now(),
                 &h.folders(),
             );
+            assert_eq!(step.files_held, files_stay, "{seen_secs_ago}");
             assert_eq!(
                 row(&b, "claude-code").skills_delivery,
                 Some(SkillDelivery::Mcp),
@@ -1497,6 +1541,7 @@ mod tests {
                 now(),
                 &h.folders(),
             )
+            .notices
             .is_empty()
         );
         let r = row(&b, "codex");

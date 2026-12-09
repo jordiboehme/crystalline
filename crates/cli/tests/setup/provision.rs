@@ -1384,6 +1384,119 @@ fn status_and_doctor_mark_a_harness_that_reads_skills_over_mcp() {
     );
 }
 
+/// Stamp Claude Code's `skills/list` `secs_ago` seconds back, as its bridge
+/// records one.
+fn record_claude_list(home: &Path, secs_ago: i64) {
+    let at = crystalline_core::time::now()
+        .saturating_sub(crystalline_core::time::saturating_seconds(secs_ago));
+    assert!(
+        crystalline_core::provision::record_skills_list_seen(
+            &home.join("state/crystalline/installs.json"),
+            crystalline_core::HarnessKind::ClaudeCode,
+            at,
+        )
+        .unwrap()
+    );
+}
+
+/// One counted Claude Code session start, with `ANTHROPIC_BASE_URL` set
+/// when `base_url` is given. Returns stderr.
+fn claude_start(home: &Path, bin_dir: &Path, base_url: Option<&str>) -> String {
+    let mut cmd = provision_cmd(home, bin_dir);
+    if let Some(url) = base_url {
+        cmd.env("ANTHROPIC_BASE_URL", url);
+    }
+    let out = cmd
+        .args(["prompt", "system", "--harness", "claude-code"])
+        .write_stdin(r#"{"source":"startup","session_id":"s1"}"#)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy_owned(out.stderr);
+    assert!(out.status.success(), "prompt system must succeed: {stderr}");
+    stderr
+}
+
+/// How Claude Code's user row gets its skills.
+fn claude_delivery(home: &Path) -> Value {
+    let path = home.join("state/crystalline/installs.json");
+    let book: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    book["installs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["harness"] == "claude-code" && r["scope"] == "user")
+        .map(|r| r["skills_delivery"].clone())
+        .unwrap()
+}
+
+/// A start whose list came while it was starting keeps the built-in files
+/// for one more start. Its bridge hid the skill surface, so the domain skill
+/// files stay too: the session must not end up with no skills at all. The
+/// next start removes both.
+#[test]
+fn a_deferred_move_to_mcp_keeps_the_domain_skill_files_for_that_start() {
+    let (work, home, bin_dir, harbor_dir) = setup("deferred-move");
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    let skill = home.join(".claude/skills/tide-tables/SKILL.md");
+    assert!(skill.is_file(), "harbor's skill is provisioned");
+
+    record_claude_list(&home, 30);
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(skill.is_file(), "the file stays for this start: {err}");
+
+    // The list is still under two minutes old, but the row is on MCP now.
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "the next start removes it: {err}");
+}
+
+/// A move to MCP in a session with `ANTHROPIC_BASE_URL` set leaves every
+/// file: that session reads no MCP skills. The first start without it
+/// removes them.
+#[test]
+fn a_move_to_mcp_under_a_custom_endpoint_keeps_the_domain_skill_files() {
+    let (work, home, bin_dir, harbor_dir) = setup("endpoint-move");
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    let mut config = std::fs::read_to_string(config_file(&home)).unwrap();
+    assert!(!config.contains("skills:"), "{config}");
+    config.push_str("skills:\n  mcp:\n    claude-code: on\n");
+    std::fs::write(config_file(&home), config).unwrap();
+    let skill = home.join(".claude/skills/tide-tables/SKILL.md");
+    assert!(skill.is_file(), "harbor's skill is provisioned");
+
+    let err = claude_start(&home, &bin_dir, Some("https://gateway.invalid"));
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(skill.is_file(), "the file stays for this start: {err}");
+
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "the next start removes it: {err}");
+}
+
+/// A harness already on MCP whose files are gone gets none back in a
+/// session with `ANTHROPIC_BASE_URL` set: it stays on MCP.
+#[test]
+fn a_custom_endpoint_brings_no_domain_skill_file_back_to_an_mcp_harness() {
+    let (work, home, bin_dir, harbor_dir) = setup("endpoint-stays");
+    write_shim(&bin_dir, "claude", &work.path().join("claude.log"));
+    register_and_allow(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    let skill = home.join(".claude/skills/tide-tables/SKILL.md");
+    record_claude_list(&home, 300);
+    let err = claude_start(&home, &bin_dir, None);
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "the move removed it: {err}");
+
+    let err = claude_start(&home, &bin_dir, Some("https://gateway.invalid"));
+    assert_eq!(claude_delivery(&home), "mcp", "{err}");
+    assert!(!skill.exists(), "nothing comes back: {err}");
+}
+
 /// The number in doctor's closing "N problems remaining" line.
 fn doctor_problems(human: &str) -> usize {
     human

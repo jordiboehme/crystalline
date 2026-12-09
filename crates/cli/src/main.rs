@@ -6621,6 +6621,9 @@ fn run_prompt(
     // its skills come over MCP or as files, moving the built-in skill files
     // to match. Before provisioning, so it sees this session's delivery.
     // Best-effort, notice lines only.
+    // A harness whose files this start held back while it moved to MCP
+    // reads no MCP skills in this session; provisioning leaves its files.
+    let mut files_held_for = None;
     if let Some(kind) = skill_delivery::session_harness(
         std::io::stdin().is_terminal(),
         harness.as_deref(),
@@ -6629,7 +6632,9 @@ fn run_prompt(
             .as_ref()
             .is_some_and(SessionStartPayload::has_cursor_version),
     ) {
-        reconcile_notices.extend(skill_delivery::session_start(kind, &global));
+        let step = skill_delivery::session_start(kind, &global);
+        reconcile_notices.extend(step.notices);
+        files_held_for = step.files_held.then_some(kind);
     }
     // Named so an env-defined domain never nags the pending block for a
     // decision it can never record - see `session_notices`'s doc comment.
@@ -6652,9 +6657,12 @@ fn run_prompt(
         .map(|(receipt, install_receipt)| {
             let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
             // This session's delivery, as the step above left it: a harness
-            // that reads skills over MCP gets no skill files.
-            let skills_over_mcp =
+            // that reads skills over MCP gets no skill files. One whose files
+            // the step held back keeps them, domain skills and skill engram
+            // copies included, until the next start removes them all.
+            let mut skills_over_mcp =
                 crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
+            skills_over_mcp.retain(|kind| Some(*kind) != files_held_for);
             // Skill engrams come from a daemon that is already running, under
             // the same conditions as the new-skill notice below, and only when
             // the answer could change a copy; otherwise every copy already
