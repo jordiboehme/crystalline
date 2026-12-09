@@ -277,7 +277,7 @@ describe("the engram page", () => {
     expect(await screen.findByText("read-only")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "its owner switches read_only off in the domain policies",
+        "its owner or a manager switches read_only off in the domain policies",
       ),
     ).toBeInTheDocument();
     expect(
@@ -312,7 +312,7 @@ describe("the engram page", () => {
     expect(screen.queryByText("read-only")).not.toBeInTheDocument();
     expect(
       screen.queryByText(
-        "its owner switches read_only off in the domain policies",
+        "its owner or a manager switches read_only off in the domain policies",
       ),
     ).not.toBeInTheDocument();
   });

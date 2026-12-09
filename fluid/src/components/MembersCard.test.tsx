@@ -325,6 +325,58 @@ describe("the members card", () => {
     expect(within(card).getByRole("button", { name: "Invite" })).toBeVisible();
   });
 
+  it("shows a manager who is an instance viewer the invite form and the level controls", async () => {
+    serve(
+      {
+        "/domains/eng/members": () =>
+          membersResponse({
+            owner: "grace",
+            visibility: "private",
+            members: [
+              memberFixture({ principal: "mgr", level: "manager" }),
+              memberFixture({ principal: "mem", level: "viewer" }),
+            ],
+          }),
+      },
+      "mgr",
+      "viewer",
+    );
+
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+
+    expect(within(card).getByRole("button", { name: "Invite" })).toBeVisible();
+    expect(
+      within(card).getByRole("combobox", { name: "Level for mem" }),
+    ).toBeEnabled();
+  });
+
+  it("shows a viewer member of the domain no invite form and no level control", async () => {
+    serve(
+      {
+        "/domains/eng/members": () =>
+          membersResponse({
+            owner: "grace",
+            visibility: "private",
+            members: [
+              memberFixture({ principal: "vie", level: "viewer" }),
+              memberFixture({ principal: "mem", level: "viewer" }),
+            ],
+          }),
+      },
+      "vie",
+      "viewer",
+    );
+
+    renderApp("/d/eng/settings");
+    const card = await membersCard();
+
+    expect(within(card).queryByRole("button", { name: "Invite" })).toBeNull();
+    expect(
+      within(card).queryByRole("combobox", { name: "Level for mem" }),
+    ).toBeNull();
+  });
+
   it("shows no visibility control to a manager, though it may invite, relevel and remove", async () => {
     serve(
       {

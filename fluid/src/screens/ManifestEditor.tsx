@@ -36,6 +36,7 @@ import {
   saveManifest,
 } from "../api/domain";
 import { useAuth } from "../auth/AuthContext";
+import { useDomainRights } from "../domainRights";
 import { Breadcrumbs, crumbsOf } from "../components/Breadcrumbs";
 import { followRename, landOnRenamed } from "../components/followRename";
 import { ManifestRenameDialog } from "../components/ManifestRenameDialog";
@@ -166,19 +167,25 @@ function seedInto(view: EditorView, text: string): void {
 
 export default function ManifestEditor() {
   const { domain = "" } = useParams();
-  const { capabilities } = useAuth();
+  // The server saves a MANIFEST for the Manage right: the owner, a manager
+  // (an instance viewer included) or an instance admin. The members read
+  // that says which is the one the settings screen already makes.
+  const { manage, members } = useDomainRights(domain);
+  const mayEdit = manage;
 
   const detail = useQuery({
     queryKey: manifestDetailKey(domain),
     queryFn: () => fetchManifestDetail(domain),
-    enabled: capabilities.canAdminister,
+    enabled: mayEdit,
   });
 
-  usePageTitle(
-    capabilities.canAdminister && !detail.error ? `${domain} MANIFEST` : null,
-  );
-  if (!capabilities.canAdminister) {
-    return <NotFound />;
+  usePageTitle(mayEdit && !detail.error ? `${domain} MANIFEST` : null);
+  if (!mayEdit) {
+    return members.isPending ? (
+      <Loading label="Loading the editor" subject={`${domain} manifest`} />
+    ) : (
+      <NotFound />
+    );
   }
   if (detail.error) {
     return (
@@ -211,7 +218,7 @@ function EditorSurface({
   const { resolved } = useTheme();
   const { fullWidth } = useFullWidth();
   const { user } = useAuth();
-  // Anonymous can never reach this screen (`canAdminister` gates it above);
+  // Anonymous can never reach this screen (`mayEdit` gates it above);
   // the fallback only satisfies the types.
   const account = user?.name ?? "anonymous";
   const dark = resolved === "dark";

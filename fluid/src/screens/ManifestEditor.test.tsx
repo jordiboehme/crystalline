@@ -157,6 +157,39 @@ beforeEach(() => {
 });
 
 describe("the MANIFEST editor", () => {
+  it("opens for a manager who is an instance viewer, and is not found for an editor member", async () => {
+    const members = (level: string) => () => ({
+      owner: "grace",
+      visibility: "private",
+      members: [
+        {
+          principal: "ada",
+          level,
+          reflection: "default",
+          added_by: "grace",
+          added_at: "2026-09-01T00:00:00Z",
+        },
+      ],
+    });
+    serveEditor({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "viewer" }) }),
+      "/domains/eng/members": members("manager"),
+    });
+    const first = renderApp("/d/eng/manifest/edit");
+    expect(await screen.findByLabelText("MANIFEST source")).toBeVisible();
+    first.unmount();
+
+    serveEditor({
+      "/auth/me": () => meResponse({ user: userFixture({ role: "editor" }) }),
+      "/domains/eng/members": members("editor"),
+    });
+    renderApp("/d/eng/manifest/edit");
+    await waitFor(() => {
+      expect(screen.queryByLabelText("MANIFEST source")).toBeNull();
+      expect(screen.queryByText("Loading the editor")).toBeNull();
+    });
+  });
+
   it("keeps the findings under the buffer at full width", async () => {
     // The one thing this screen's column held, and it is never what goes: the
     // notice above the buffer names the findings, and jumping to the line a

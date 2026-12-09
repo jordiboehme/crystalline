@@ -1,15 +1,16 @@
 /**
- * Every MANIFEST configuration key, as a row the owner can change.
+ * Every MANIFEST configuration key, as a row the owner or a manager can change.
  *
  * The rows come from the server's registry (`sections.policies`), never from
  * a list kept here: a key added to the registry in core shows up with its
  * values, its default and its meaning without a line of this file changing,
  * which is the standing rule.
  *
- * Who may change a key is the server's own verdict read twice: the domain's
- * owner off the members read, which is the derivation `DangerZoneCard` makes
- * for its visibility control, and `canAdminister` for a key the registry
- * marks `admin`. A caller with neither sees the rows and no select. Read-only
+ * Who may change a key is the server's own verdict read twice: the Manage
+ * right off the members read (`mayManageDomain`: the owner, a manager, an
+ * instance viewer who manages the domain included, or an instance admin), and
+ * `canAdminister` for a key the registry marks `admin`. A caller with
+ * neither sees the rows and no select. Read-only
  * is not that kind of right: it is a certainty this side already holds, so
  * the select is drawn and disabled with the reason as its accessible
  * description rather than removed - the same trade the danger zone's controls
@@ -29,7 +30,7 @@
  *
  * A `PolicyKind::Text` row has no select at all: its value is shown, never
  * edited here. `domain_name` changes through a rename, not a PATCH, so its
- * row carries a "Change name" button - gated by the same `own` this card already derives
+ * row carries a "Change name" button - gated by the same `manage` this card already derives
  * for every select, and disabled with the same reason "Rename domain" on the
  * page itself carries (read-only, or a rename already running). Pressing it
  * does not open a dialog of its own: `onRename` is the screen's own callback,
@@ -55,19 +56,21 @@ import {
 import type { ManifestView, PolicyView } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
-import { fetchMembers, membersKey, sameAccount } from "../api/members";
+import { fetchMembers, membersKey } from "../api/members";
 import {
   REFLECTION_DOMAINS_KEY,
   reflectionStatusKey,
 } from "../api/reflectionDomains";
 import { useAuth } from "../auth/AuthContext";
 import { relativeTime } from "../format";
+import { mayManageDomain } from "../domainRights";
 import { policiesLocked } from "../domainWritable";
 import {
   DestructiveAction,
   READ_ONLY_REASON,
   RENAMING_REASON,
 } from "./DestructiveAction";
+import { DOMAIN_LOCK_LINE } from "./DomainLockChip";
 import { BUTTON, FIELD } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 
@@ -97,7 +100,7 @@ const ASKS: Record<
     value: "on",
     label: "Turn on read-only",
     say: () =>
-      "Read-only refuses every change to this domain through Crystalline, for everybody, until its owner switches it off. Updates from the team still arrive. Turn it on?",
+      "Read-only refuses every change to this domain through Crystalline, for everybody, until its owner or a manager switches it off. Updates from the team still arrive. Turn it on?",
   },
   reflection: {
     value: "on",
@@ -167,10 +170,13 @@ export function DomainPoliciesCard({
     queryKey: membersKey(domain),
     queryFn: () => fetchMembers(domain),
   });
-  const owner = members.data?.owner ?? null;
-  const own =
-    capabilities.canAdminister ||
-    (user !== null && owner !== null && sameAccount(owner, user.name));
+  // The server's Manage right, read uncapped: the domain's owner, a manager
+  // (an instance viewer included) or an instance admin.
+  const manage = mayManageDomain(
+    members.data,
+    capabilities.canAdminister,
+    user?.name ?? null,
+  );
   const locked = policiesLocked(policies);
   // Asked only while a trigger is on: the server has no delivery to show for
   // a loop whose trigger is off.
@@ -243,7 +249,7 @@ export function DomainPoliciesCard({
 
   /** Whether this caller may change this key at all, refusals aside. */
   function mayChange(row: PolicyView): boolean {
-    return row.changedBy === "admin" ? capabilities.canAdminister : own;
+    return row.changedBy === "admin" ? capabilities.canAdminister : manage;
   }
 
   function choose(row: PolicyView, value: string) {
@@ -332,7 +338,7 @@ export function DomainPoliciesCard({
                       <output aria-labelledby={rowId}>
                         {row.effective === "" ? "not set" : row.effective}
                       </output>
-                      {row.key === "domain_name" && own && (
+                      {row.key === "domain_name" && manage && (
                         <>
                           {" "}
                           <button
@@ -399,7 +405,7 @@ export function DomainPoliciesCard({
                   )}
                   {lockedOut && (
                     <span id={`${rowId}-locked`} className="sr-only">
-                      {`'${domain}' is read-only; its owner switches read_only off in the domain policies`}
+                      {`'${domain}' is read-only; ${DOMAIN_LOCK_LINE}`}
                     </span>
                   )}
                   {unrecognized && (

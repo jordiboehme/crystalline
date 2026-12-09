@@ -604,7 +604,7 @@ describe("the domain policies card", () => {
     const sharing = within(card).getByRole("combobox", { name: "sharing" });
     expect(sharing).toBeDisabled();
     expect(sharing).toHaveAccessibleDescription(
-      "'eng' is read-only; its owner switches read_only off in the domain policies",
+      "'eng' is read-only; its owner or a manager switches read_only off in the domain policies",
     );
     // A machine-local rename still works (decision D6), so the button stays.
     expect(
@@ -765,6 +765,90 @@ describe("the domain policies card", () => {
         /offers the files in reflections\/ as engram changes/,
       ),
     ).toBeVisible();
+  });
+});
+
+describe("who may change a policy", () => {
+  /** The caller `ada` at an instance role, holding `level` on `eng`. */
+  function serveAs(
+    role: "viewer" | "editor",
+    level: string,
+    rows?: ReturnType<typeof defaultPolicyRows>,
+  ) {
+    serve({
+      "/auth/me": () => meResponse({ user: userFixture({ role }) }),
+      "/domains/eng/manifest": () => ({
+        ...manifestWith({}),
+        ...(rows
+          ? { sections: manifestSectionsResponse({ policies: rows }) }
+          : {}),
+      }),
+      "/domains/eng/members": () => ({
+        owner: "somebody-else",
+        visibility: "private",
+        members: [
+          {
+            principal: "ada",
+            level,
+            reflection: "default",
+            added_by: "somebody-else",
+            added_at: "2026-09-01T00:00:00Z",
+          },
+        ],
+      }),
+    });
+  }
+
+  it("enables the rows and Change name for a manager who is an instance viewer", async () => {
+    serveAs("viewer", "manager");
+    renderApp("/d/eng/settings");
+    const card = await policiesCard();
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("combobox", { name: "sharing" }),
+      ).toBeEnabled();
+    });
+    expect(
+      within(card).getByRole("combobox", { name: "read_only" }),
+    ).toBeEnabled();
+    expect(
+      within(card).getByRole("button", { name: "Change name" }),
+    ).toBeVisible();
+  });
+
+  it("offers a viewer or an editor member of the domain nothing to change", async () => {
+    serveAs("editor", "editor");
+    const first = renderApp("/d/eng/settings");
+    let card = await policiesCard();
+    expect(within(card).getByRole("group", { name: /^sharing/ })).toBeVisible();
+    expect(within(card).queryByRole("combobox")).toBeNull();
+    expect(
+      within(card).queryByRole("button", { name: "Change name" }),
+    ).toBeNull();
+    first.unmount();
+
+    serveAs("viewer", "viewer");
+    renderApp("/d/eng/settings");
+    card = await policiesCard();
+    expect(within(card).getByRole("group", { name: /^sharing/ })).toBeVisible();
+    expect(within(card).queryByRole("combobox")).toBeNull();
+  });
+
+  it("keeps a key the registry marks admin from a manager", async () => {
+    const rows = defaultPolicyRows().map((row) =>
+      row.key === "sharing" ? { ...row, changed_by: "admin" } : row,
+    );
+    serveAs("viewer", "manager", rows);
+    renderApp("/d/eng/settings");
+    const card = await policiesCard();
+    await waitFor(() => {
+      expect(
+        within(card).getByRole("combobox", { name: "generated_indexes" }),
+      ).toBeEnabled();
+    });
+    expect(
+      within(card).queryByRole("combobox", { name: "sharing" }),
+    ).toBeNull();
   });
 });
 

@@ -259,8 +259,8 @@ export interface PolicyView {
   values: string[];
   default: string;
   meaning: string;
-  /** Who may change it: the domain's owner (or an admin), or an admin alone. */
-  changedBy: "owner" | "admin";
+  /** Who may change it: a manager of the domain (its owner and an admin included), or an admin alone. */
+  changedBy: "manager" | "admin";
 }
 
 /** A MANIFEST as the domain page reads it. */
@@ -326,7 +326,8 @@ function readPolicies(value: unknown): PolicyView[] {
         values: asStrings(record?.values),
         default: asString(record?.default) ?? effective,
         meaning: asString(record?.meaning) ?? "",
-        changedBy: asString(record?.changed_by) === "admin" ? "admin" : "owner",
+        changedBy:
+          asString(record?.changed_by) === "admin" ? "admin" : "manager",
       },
     ];
   });
