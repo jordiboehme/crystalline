@@ -1389,7 +1389,7 @@ dependencies = [
 
 [[package]]
 name = "crystalline"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1429,7 +1429,7 @@ dependencies = [
 
 [[package]]
 name = "crystalline-core"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1462,7 +1462,7 @@ dependencies = [
 
 [[package]]
 name = "crystalline-engine"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1497,7 +1497,7 @@ dependencies = [
 
 [[package]]
 name = "crystalline-identity"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1522,7 +1522,7 @@ dependencies = [
 
 [[package]]
 name = "crystalline-index"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "async-trait",
  "axum",
@@ -1554,7 +1554,7 @@ dependencies = [
 
 [[package]]
 name = "crystalline-remote"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "crystalline-rest"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -1622,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "crystalline-service"
-version = "0.38.0"
+version = "0.38.1"
 dependencies = [
  "anyhow",
  "async-trait",
