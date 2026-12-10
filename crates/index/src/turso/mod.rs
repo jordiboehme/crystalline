@@ -61,12 +61,13 @@ use crate::store::{
     FileStamp, FtsMode, GraphSlice, HostClaim, HostMove, InboundHit, InboundPage, InboundQuery,
     InboundRef, LINKS_TO, LeadVector, NamedCount, NewChunk, NewReflectionChunk, ObservationVector,
     OutboundRef, Page, RebuildKind, RecentFilter, ReferenceCandidates, ReflectionCovered,
-    ReflectionReconcile, ReflectionRow, ReflectionStamp, ScoredPair, SearchHit, SearchMode,
-    SearchQuery, SectionVector, SpellingPlan, Store, StoreInfo, StoredEngram, Vocabulary,
-    build_vocabulary, changed_spellings, count_references_to_sql, domain_url_needles, folder_slash,
-    in_transaction, names_a_domain_url, page_window, reference_match, referencing_domains_sql,
-    rename_onto_taken_row, reset_spelled_references_sql, resolve_references_to_sql,
-    resolve_spelled_references_sql, spelled_references_sql, spelling_plan,
+    ReflectionDismissal, ReflectionReconcile, ReflectionRow, ReflectionStamp, ScoredPair,
+    SearchHit, SearchMode, SearchQuery, SectionVector, SpellingPlan, Store, StoreInfo,
+    StoredEngram, Vocabulary, build_vocabulary, changed_spellings, count_references_to_sql,
+    domain_url_needles, folder_slash, in_transaction, names_a_domain_url, page_window,
+    reference_match, referencing_domains_sql, rename_onto_taken_row, reset_spelled_references_sql,
+    resolve_references_to_sql, resolve_spelled_references_sql, spelled_references_sql,
+    spelling_plan,
 };
 use crate::store::{AutomationLease, AutomationRun, LeaseClaim, LeaseHolder};
 use crate::sweep::{SpelledRef, UnresolvedRef};
@@ -3524,6 +3525,27 @@ impl ReadStore for TursoStore {
         Ok(rows.iter().filter_map(reconcile_of).collect())
     }
 
+    async fn reflection_dismissals(&self, domain: DomainId) -> Result<Vec<ReflectionDismissal>> {
+        let rows = query_all(
+            &self.conn,
+            "SELECT folder, version, dismissed_by, dismissed_at FROM reflection_dismissal \
+             WHERE domain_id=?1 ORDER BY folder",
+            vec![Value::Integer(domain.0)],
+        )
+        .await?;
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                Some(ReflectionDismissal {
+                    folder: cell_text(row, 0)?,
+                    version: cell_text(row, 1)?,
+                    by: cell_text(row, 2)?,
+                    at: cell_text(row, 3)?,
+                })
+            })
+            .collect())
+    }
+
     async fn reflection_covered(&self, domain: DomainId) -> Result<Vec<ReflectionCovered>> {
         let rows = query_all(
             &self.conn,
@@ -4034,6 +4056,7 @@ impl Store for TursoStore {
                 "DELETE FROM reflection_disclosure WHERE domain_id=?1",
                 "DELETE FROM reflection_reconcile WHERE domain_id=?1",
                 "DELETE FROM reflection_covered WHERE domain_id=?1",
+                "DELETE FROM reflection_dismissal WHERE domain_id=?1",
                 "DELETE FROM relation WHERE domain_id=?1",
                 "DELETE FROM link WHERE domain_id=?1",
                 "DELETE FROM domain WHERE id=?1",
@@ -5229,6 +5252,42 @@ impl Store for TursoStore {
             )
             .await?;
         Ok(())
+    }
+
+    async fn set_reflection_dismissal(
+        &self,
+        domain: DomainId,
+        dismissal: &ReflectionDismissal,
+    ) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO reflection_dismissal \
+                 (domain_id, folder, version, dismissed_by, dismissed_at) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(domain_id, folder) DO UPDATE SET \
+                 version=excluded.version, dismissed_by=excluded.dismissed_by, \
+                 dismissed_at=excluded.dismissed_at",
+                vec![
+                    Value::Integer(domain.0),
+                    Value::Text(dismissal.folder.clone()),
+                    Value::Text(dismissal.version.clone()),
+                    Value::Text(dismissal.by.clone()),
+                    Value::Text(dismissal.at.clone()),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
+    async fn delete_reflection_dismissal(&self, domain: DomainId, folder: &str) -> Result<bool> {
+        let gone = self
+            .conn
+            .execute(
+                "DELETE FROM reflection_dismissal WHERE domain_id=?1 AND folder=?2",
+                vec![Value::Integer(domain.0), Value::Text(folder.to_string())],
+            )
+            .await?;
+        Ok(gone > 0)
     }
 
     async fn swap_reflection_reconcile_hash(

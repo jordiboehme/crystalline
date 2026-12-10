@@ -1,8 +1,8 @@
 //! Folder names that are close to each other: the matcher behind the write
 //! receipt's `close_folders` hint and the `V112` sweep rule.
 //!
-//! An ingest that files one topic under `projects/planview-work` and minutes
-//! later under `projects/planview` has split one topic over two folders, and a
+//! An ingest that files one topic under `projects/atlas-work` and minutes
+//! later under `projects/atlas` has split one topic over two folders, and a
 //! `build_context` glob on either one misses half of it. Nothing here refuses
 //! or changes a write: the matcher only names the sibling folders whose names
 //! read as the same topic, and the caller decides.
@@ -31,11 +31,11 @@ pub struct CloseFolder {
 /// Why two folder names read as close, ordered closest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Closeness {
-    /// The names are equal once folded (`Planview` and `planview`,
+    /// The names are equal once folded (`Atlas` and `atlas`,
     /// `plan_view` and `plan-view`).
     Equal,
     /// One name's words are a leading or trailing run of the other's
-    /// (`planview` and `planview-work`).
+    /// (`atlas` and `atlas-work`).
     Words,
     /// A small Damerau-Levenshtein distance between the folded names
     /// (`note` and `notes`, `recieve` and `receive`), carried so a smaller
@@ -96,7 +96,7 @@ fn words(name: &str) -> Vec<String> {
 /// ```
 /// use crystalline_core::folders::{Closeness, closeness};
 ///
-/// assert_eq!(closeness("projects/planview", "projects/planview-work"), Some(Closeness::Words));
+/// assert_eq!(closeness("projects/atlas", "projects/atlas-work"), Some(Closeness::Words));
 /// assert_eq!(closeness("project", "projection"), None);
 /// ```
 pub fn closeness(a: &str, b: &str) -> Option<Closeness> {
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn folded_equal_names_are_close() {
-        assert_eq!(closeness("Planview", "planview"), Some(Closeness::Equal));
+        assert_eq!(closeness("Atlas", "atlas"), Some(Closeness::Equal));
         assert_eq!(closeness("plan_view", "plan-view"), Some(Closeness::Equal));
         assert_eq!(closeness("plan view", "plan.view"), Some(Closeness::Equal));
         // Short names match only this way.
@@ -268,18 +268,9 @@ mod tests {
 
     #[test]
     fn a_leading_or_trailing_word_run_is_close() {
-        assert_eq!(
-            closeness("planview", "planview-work"),
-            Some(Closeness::Words)
-        );
-        assert_eq!(
-            closeness("planview", "work-planview"),
-            Some(Closeness::Words)
-        );
-        assert_eq!(
-            closeness("planview-work", "planview"),
-            Some(Closeness::Words)
-        );
+        assert_eq!(closeness("atlas", "atlas-work"), Some(Closeness::Words));
+        assert_eq!(closeness("atlas", "work-atlas"), Some(Closeness::Words));
+        assert_eq!(closeness("atlas-work", "atlas"), Some(Closeness::Words));
         assert_eq!(
             closeness("crystal", "crystal-notes"),
             Some(Closeness::Words)
@@ -336,29 +327,29 @@ mod tests {
         assert!(!close("a", "b"));
         assert!(!close("abc", "abd"));
         // The same folder is not close to itself.
-        assert!(!close("planview", "planview"));
+        assert!(!close("atlas", "atlas"));
     }
 
     #[test]
     fn only_the_last_segment_is_compared() {
         assert_eq!(
-            closeness("projects/planview", "projects/planview-work"),
+            closeness("projects/atlas", "projects/atlas-work"),
             Some(Closeness::Words)
         );
-        assert!(!close("planview/x", "planview/y"));
+        assert!(!close("atlas/x", "atlas/y"));
     }
 
     #[test]
     fn close_folders_ranks_equal_then_words_then_distance() {
         let existing = vec![
-            ("p/planvew".to_string(), 9),
-            ("p/planview-work".to_string(), 2),
-            ("p/PlanView".to_string(), 1),
+            ("p/atls".to_string(), 9),
+            ("p/atlas-work".to_string(), 2),
+            ("p/Atlas".to_string(), 1),
             ("p/other".to_string(), 50),
         ];
-        let found = close_folders("p/planview", &existing);
+        let found = close_folders("p/atlas", &existing);
         let names: Vec<&str> = found.iter().map(|c| c.folder.as_str()).collect();
-        assert_eq!(names, vec!["p/PlanView", "p/planview-work", "p/planvew"]);
+        assert_eq!(names, vec!["p/Atlas", "p/atlas-work", "p/atls"]);
         assert_eq!(found[1].engrams, 2);
     }
 
@@ -377,9 +368,9 @@ mod tests {
 
     #[test]
     fn close_folders_is_empty_without_candidates_or_matches() {
-        assert!(close_folders("planview", &[]).is_empty());
-        assert!(close_folders("planview", &[("billing".to_string(), 3)]).is_empty());
-        assert!(close_folders("planview", &[("planview".to_string(), 3)]).is_empty());
+        assert!(close_folders("atlas", &[]).is_empty());
+        assert!(close_folders("atlas", &[("billing".to_string(), 3)]).is_empty());
+        assert!(close_folders("atlas", &[("atlas".to_string(), 3)]).is_empty());
     }
 
     #[test]
@@ -412,14 +403,14 @@ mod tests {
     #[test]
     fn siblings_are_the_folders_under_the_same_parent() {
         let counts = folder_counts([
-            "p/planview/a.md",
-            "p/planview-work/b.md",
-            "p/planview/deep/c.md",
-            "q/planview/d.md",
+            "p/atlas/a.md",
+            "p/atlas-work/b.md",
+            "p/atlas/deep/c.md",
+            "q/atlas/d.md",
         ]);
-        let mut sib = sibling_folders("p/planview-work", &counts);
+        let mut sib = sibling_folders("p/atlas-work", &counts);
         sib.sort();
-        assert_eq!(sib, vec![("p/planview".to_string(), 2)]);
+        assert_eq!(sib, vec![("p/atlas".to_string(), 2)]);
         let top = sibling_folders("q", &counts);
         assert_eq!(top, vec![("p".to_string(), 3)]);
     }

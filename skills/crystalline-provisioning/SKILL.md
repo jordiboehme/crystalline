@@ -94,6 +94,18 @@ Keys are `skills/<dir>`, `commands/<path without .md>`, `agents/<stem>` and `mcp
 
 A request to set up provisioning is not consent to allow it.
 
+`provision` `status` shows `default` for a domain whose MANIFEST says `provisioning: allow`: it is installed for everybody who made no decision, the person included. Ask nothing there. A `skip` or `take` starts from everything it allows, and `deny` opts out.
+
+## Allow it for the whole team
+
+A person who wants a domain to install for everybody without asking each one sets `provisioning: allow` in the MANIFEST frontmatter. Say first what that means: the skills, commands, agents and MCP servers the domain ships now and later, all but the optional ones, arrive on every machine whose person made no decision. Set it only after a clear yes to exactly that:
+
+```json
+{ "tool": "configure", "arguments": { "domain": "harbor", "set": { "provisioning": "allow" } } }
+```
+
+`ask`, the default, takes it back: what nobody decided to keep is removed again. Never set it on your own idea, and never because a person allowed the domain for themselves.
+
 ## Check the result
 
 After every allow or deny, call `provision` `status` again. A harness row with `covered_by` set shows zeros; its skills are counted under the harness it names. Relay every notice from the apply, such as an MCP name already registered outside Crystalline (the person removes it first) or a command to run by hand. With a shell, also run `crystalline doctor`.
@@ -110,7 +122,7 @@ Use `../` only when the person confirms the domain is a subfolder of its reposit
 
 A `../` folder is read from the team repository, not from your disk: it ships only after it is merged upstream, and `share_changes` does not carry it. Propose committing those files with git and a pull request.
 
-A separate tools repo works only as a domain of its own, which each person subscribes or registers and declares in its own MANIFEST. Every teammate still decides allow or deny on their own machine. The decision lives in `config.yaml` for this machine and the instance admin; a member of a shared server decides with `provision` in that server's own MCP session, and the decision is kept on their account there. `crystalline doctor` shows whether the artifact mirror for a `../` folder is present.
+A separate tools repo works only as a domain of its own, which each person subscribes or registers and declares in its own MANIFEST. Every teammate still decides allow or deny on their own machine, and where the MANIFEST says `provisioning: allow` the ones who decided nothing get what it ships. The decision lives in `config.yaml` for this machine and the instance admin; a member of a shared server decides with `provision` in that server's own MCP session, and the decision is kept on their account there. `crystalline doctor` shows whether the artifact mirror for a `../` folder is present.
 
 ## Never
 

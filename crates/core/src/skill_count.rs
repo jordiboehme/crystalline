@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use crate::config::GlobalConfig;
-use crate::provision::EngramSkills;
+use crate::provision::{EffectiveDecision, EngramSkills};
 use crate::served_skill::{
     SkillOrigin, SkillReach, built_in_skills, folder_skill_heads_skipping, skill_reach,
     skills_roots,
@@ -67,8 +67,8 @@ impl SkillCounts {
 /// Count the skills served over MCP to this machine's owner.
 ///
 /// Built-ins are the served built-ins. A file domain counts its folder
-/// skills that its decision in `global` selects (undecided or denied serves
-/// none); a skill whose `SKILL.md` cannot be read is skipped, as serving
+/// skills that the decision it runs on selects (the one in `global`, or the
+/// default its MANIFEST sets; undecided or denied serves none); a skill whose `SKILL.md` cannot be read is skipped, as serving
 /// skips it, and its domain is named in `unreadable`.
 /// Each domain then adds its skill engrams from a [`EngramSkills::Known`]
 /// listing, which a server already filtered by the same decision, file and
@@ -83,12 +83,13 @@ pub fn served_skill_counts(global: &GlobalConfig, engram_skills: &EngramSkills) 
         let mut names = Vec::new();
         // Read only what serving reads: nothing for a decision that serves
         // no skill, only the named folders for a pick.
-        let only = match skill_reach(entry.provision.as_ref()) {
+        let effective = EffectiveDecision::of_machine(entry);
+        let only = match skill_reach(effective.decision()) {
             SkillReach::Nothing => None,
             SkillReach::Names(names) => Some(Some(names)),
             SkillReach::Everything => Some(None),
         };
-        if let (Some(only), Some(decision)) = (only, &entry.provision)
+        if let (Some(only), Some(decision)) = (only, effective.decision())
             && !entry.is_virtual()
         {
             let (heads, skipped) =
@@ -211,6 +212,21 @@ mod tests {
 
     fn config(yaml: &str) -> GlobalConfig {
         serde_yaml_ng::from_str(yaml).unwrap()
+    }
+
+    #[test]
+    fn a_domain_on_its_default_counts_as_an_allowed_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let one = tmp.path().join("one");
+        file_domain(&one, "one", &["a", "b"]);
+        let global = config(&format!("domains:\n  one:\n    path: {}\n", one.display()));
+        let counted = || served_skill_counts(&global, &EngramSkills::Unknown).domains;
+        assert_eq!(counted(), vec![]);
+        let manifest = one.join("MANIFEST.md");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        let text = text.replace("title: one", "title: one\nprovisioning: allow");
+        std::fs::write(&manifest, text).unwrap();
+        assert_eq!(counted(), vec![("one".to_string(), 2)]);
     }
 
     #[test]

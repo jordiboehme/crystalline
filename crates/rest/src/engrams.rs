@@ -796,7 +796,7 @@ pub struct MoveBody {
                            `notices` list of sentences naming what happened \
                            and what to write instead. A create that started a \
                            new folder next to sibling folders with a close name \
-                           (planview beside planview-work, note beside notes) \
+                           (atlas beside atlas-work, note beside notes) \
                            carries `close_folders`, up to three \
                            {folder, engrams}, and a `folder_guidance` string.",
             body = Object,

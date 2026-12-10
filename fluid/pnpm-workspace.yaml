@@ -21,6 +21,10 @@ overrides:
   # minimatch(), which 11 keeps, so keep it at the fixed release. GHSA-3924-r96c-gp9w
   # is fixed in 11.0.10.
   "minimatch@<11.0.10": ^11.0.10
+  # GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f: @hey-api/shared
+  # 0.5.0 (under @hey-api/openapi-ts, build time only) pins cross-spawn 7.0.6.
+  # The fixes are in 7.1.0 and 7.1.1, in the same major, so keep it at the fixed release.
+  "cross-spawn@<7.1.1": ^7.1.2
 # @codemirror/view 6.44.2 drops the measured height of a line that holds a
 # widget when the editor's first measure refreshes its height estimates, so a
 # picture already loaded by the read view is counted at one text line's

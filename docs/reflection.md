@@ -229,7 +229,7 @@ crystalline domain members eng reflection remove ada
 | update | `source_missing` | An engram a section was built from is gone. |
 | update | `source_unavailable` | Sources of a page in a domain that cannot be checked here: the domain is not on this instance, or it is a domain of a connected server. One item per page and domain. Keep them while the domain may come back, or leave one out of its section's sources to drop it. |
 | update | `source_too_wide` | A section cites a domain fewer people may read than the page's domain. Remove that source and the text drawn from it; the page stays as it is until then, and the backup holds it back. Or a person shares it on purpose: the item carries `question`, what that person is asked. Only a caller who may open that domain gets it. See [Sources from other domains](#sources-from-other-domains) and [Sharing a source on purpose](#sharing-a-source-on-purpose). |
-| update | `unreflected` | An engram no section covers yet. |
+| update | `unreflected` | Engrams no section covers yet, one item per top-level folder, with `folder` and `version`. Cover them, or dismiss a folder that needs no page. See [Dismissing a folder](#dismissing-a-folder). |
 | update | `off_structure` | A page fits none of the pact's `## Structure` globs. |
 | update | `pact_changed` | A person changed the pact since the pages were last brought in line with it. `sections` lists the ids of the changed parts. |
 | update | `stale` | A page's freshness ran out or a person marked it not fresh, so it is brought in line with its pacts again. Only a run, or a call with `stale: true`, gets it. See [Pages that keep themselves current](#pages-that-keep-themselves-current). |
@@ -243,7 +243,13 @@ crystalline domain members eng reflection remove ada
 | update | `host_moved` | The domain moved to this instance (for example after a takeover on a PostgreSQL database), and this disk lacks files the previous host wrote. One item per domain, with the counts in `only_elsewhere`. See [One home, one backup](#one-home-one-backup). |
 | review | `thread` | A thread waits for the agent. |
 
-Items about the same section stay together. Groups come oldest first, and inside a group feedback comes before update and update before review. So the agent reads a person's change before it rewrites the section. A `stale` item waits until every group with feedback is placed, then takes its place by age among the others.
+Items about the same section stay together. Every group with feedback comes first, oldest first among them, so a person's change is the first thing the agent reads, however many older items wait. Inside a group feedback comes before update and update before review, so the agent reads a person's change before it rewrites the section. A page a person marked not fresh (`refresh_requested`, or a page it owns in `owned_marked`) is a request, not a check: it comes right after the groups with feedback, whatever its age. Every other group follows oldest first, and a `stale` item whose freshness only ran out takes its place by age among them.
+
+### Dismissing a folder
+
+Some folders need no page: the pact gives them none on purpose, for example notes kept only for the agents. Their `unreflected` item would come back on every run. The agent dismisses such a folder once with `write_reflection` action `dismiss`, the item's `folder` and its `version`. The version is the folder's set of engrams, so a version that is not the item's current one is refused: the folder changed, and the agent reads the queue again. The queue and the loop's due count then leave the folder out. It comes back when an engram is added to the folder, removed from it or cited by a page. An edit of an engram does not bring it back. Dismissing needs curate access, writes no file and is allowed in an unattended run.
+
+The `reflect` answer lists the dismissed folders under `dismissed`, each with `domain`, `folder`, `by` and `at`, so a person can see them. Action `undismiss` with `folder` takes one back. A dismissal is kept in the index only, not in a file: a `reindex --wipe` loses it, and the item comes back once.
 
 A retired page gets none of the update items above except `source_too_wide`: no source, file, link, structure, `stale` or `page_pact_changed` item. Its feedback and threads stay, because they are people's. An owned page and a retired page are never `off_structure`.
 

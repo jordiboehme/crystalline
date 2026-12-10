@@ -787,6 +787,23 @@ mod tests {
         );
     }
 
+    /// A thread entry is for a person to answer or decide, never a progress
+    /// report: a backlog starts a run every few minutes and a report per run
+    /// buries the thread.
+    #[test]
+    fn the_reflect_prompt_keeps_progress_reports_out_of_threads() {
+        let prompt = headless_prompt(Loop::Reflect, "work", 7, false);
+        for needle in [
+            "Questions for people go into a Reflection thread with `discuss`",
+            "Post in a thread only when a person must answer or decide",
+            "Never post a progress report in a thread",
+            "Progress shows on the page and in your summary",
+            "Do not post a request again that an open thread already holds",
+        ] {
+            assert!(prompt.contains(needle), "reflect prompt lacks {needle}");
+        }
+    }
+
     /// A section built from tentative engrams shows a status chip, in the
     /// update step where sections are written with their sources.
     #[test]
@@ -863,6 +880,70 @@ mod tests {
             .expect("step 1 calls reflect");
         assert!(step.contains("stale: true"), "{step}");
         assert!(step.contains("\"work\""), "{step}");
+    }
+
+    /// An unreflected folder the pact gives no page is dismissed, not left
+    /// for a person: sixteen such folders used a run's whole item cap on
+    /// every run, since they sort first and never leave the queue (an
+    /// incident on 2026-12-10).
+    #[test]
+    fn the_reflect_prompt_dismisses_a_folder_the_pact_gives_no_page() {
+        let prompt = headless_prompt(Loop::Reflect, "work", 7, false);
+        let step = prompt
+            .lines()
+            .find(|line| line.starts_with("3. Updates"))
+            .expect("step 3 works the updates");
+        for words in [
+            "`unreflected`",
+            "action `dismiss`",
+            "`folder` and `version`",
+            "instead of leaving it for a person",
+        ] {
+            assert!(step.contains(words), "{words}: {step}");
+        }
+    }
+
+    /// Step 1 reads every page of the queue before the stop rule applies:
+    /// `reflect` answers ten items a page by default, and a run that called
+    /// it again without `page` got page 1 back and stopped there, so a
+    /// marked page further down was never seen (an incident on 2026-12-10).
+    /// Each round reads again from page 1, since worked items leave the
+    /// queue and the pages shift. The evolve loop pages the same way.
+    #[test]
+    fn a_prompt_reads_every_page_before_it_stops() {
+        let step = |lp, start: &str| {
+            headless_prompt(lp, "work", 7, false)
+                .lines()
+                .find(|line| line.starts_with(start))
+                .unwrap_or_else(|| panic!("{lp}: a step starting {start}"))
+                .to_string()
+        };
+        let reflect = step(Loop::Reflect, "1. Call `reflect`");
+        for words in [
+            "`page` 1",
+            "the next `page` while `total` is larger than the items you have seen",
+            "again the same way from `page` 1",
+            "Stop only when every page returns only items you already worked or left for a person",
+        ] {
+            assert!(reflect.contains(words), "{words}: {reflect}");
+        }
+        assert!(
+            reflect.find("`total`") < reflect.find("Stop only"),
+            "{reflect}"
+        );
+        let first = step(Loop::Evolve, "1. Call `evolve_engrams`");
+        assert!(
+            first.contains(
+                "the next `page` while `total` is larger than the findings you have seen"
+            ),
+            "{first}"
+        );
+        let confirm = step(Loop::Evolve, "5. Call `evolve_engrams`");
+        assert!(
+            confirm.contains("from `page` 1 through every page"),
+            "{confirm}"
+        );
+        assert!(confirm.contains("Stop only when every page"), "{confirm}");
     }
 
     /// with the item's version, owned pages first and the owner last, each

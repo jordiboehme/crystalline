@@ -825,7 +825,8 @@ pub struct SkillClashDoctor {
 pub struct ProvisioningDomainDoctor {
     /// The domain name.
     pub name: String,
-    /// `"allowed"`, `"only"`, `"denied"` or `"undecided"`.
+    /// `"allowed"`, `"only"`, `"denied"`, `"default"` (nobody decided here and
+    /// the domain's MANIFEST allows what it ships) or `"undecided"`.
     pub decision: String,
     /// [`crystalline_core::manifest::ArtifactType::id`] to how many
     /// artifacts of that kind the domain ships.
@@ -5513,6 +5514,7 @@ fn provisioning_decision_label(decision: provision::Decision) -> &'static str {
         Allowed => "allowed",
         Only => "only",
         Denied => "denied",
+        Default => "default",
         Undecided => "undecided",
     }
 }
@@ -7323,7 +7325,7 @@ pub fn render_human(report: &DoctorReport) -> String {
                 out,
                 "  {}: {}, {}",
                 d.name,
-                d.decision,
+                crate::cmd::decision_words(&d.decision),
                 render_provision_counts(&d.counts)
             );
             if let Some(mirror) = d.mirror_present {

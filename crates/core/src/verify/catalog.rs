@@ -166,6 +166,7 @@ pub const VERIFY_RULES: &[VerifyRule] = &[
         "error",
         "evolve_home, when present, is a server address.",
     ),
+    rule("M014", "error", "provisioning is ask or allow."),
     rule("M101", "warning", "When to Use is not empty."),
     rule("M102", "warning", "Section bullets stay short."),
     rule("M103", "warning", "No section heading appears twice."),
@@ -362,7 +363,7 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(ids, sorted, "id order, each id once");
-        assert_eq!(ids.len(), 80);
+        assert_eq!(ids.len(), 81);
         for rule in VERIFY_RULES {
             assert!(
                 ["error", "warning", "info"].contains(&rule.default),

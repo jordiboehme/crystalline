@@ -17,9 +17,10 @@
  * make, and the reason `canWrite` is not consulted here (it folds `readOnly`
  * in, which would take the shut door away instead of showing it).
  *
- * Three values ask before they change: `sharing: direct` removes the review
- * step for everybody, `read_only: on` refuses every change for everybody, and
- * `reflection: on` changes what `reflections/` is. Each arms the two-step
+ * Four values ask before they change: `sharing: direct` removes the review
+ * step for everybody, `read_only: on` refuses every change for everybody,
+ * `reflection: on` changes what `reflections/` is, and `provisioning: allow`
+ * installs what the domain ships for everybody who made no decision. Each arms the two-step
  * confirmation, and the select goes back to the held value on Keep. While
  * `read_only` is on, its row is the one row that can change: every other
  * select is disabled with the read-only sentence as its description. Either
@@ -107,6 +108,12 @@ const ASKS: Record<
     label: "Turn on the Reflection",
     say: () =>
       "The Reflection keeps pages for people under reflections/ in this domain. Crystalline stops reading that folder as engrams, agents get the Reflection tools for it, and members get a Reflection mode. It waits while engrams still live in reflections/. Turn it on?",
+  },
+  provisioning: {
+    value: "allow",
+    label: "Allow for everybody",
+    say: () =>
+      "Everybody who made no decision gets the skills, commands, agents and MCP servers this domain ships, now and later, without being asked. Optional ones stay out, and each person can still skip one or deny them all. Allow it?",
   },
 };
 

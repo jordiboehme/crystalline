@@ -212,6 +212,11 @@ pub const MIGRATIONS: &[Migration] = &[
         label: "automation run failure kind",
         sql: SCHEMA_V37,
     },
+    Migration {
+        version: 38,
+        label: "reflection dismissed folders",
+        sql: SCHEMA_V38,
+    },
 ];
 
 /// A ledger and the ordered steps that raise it: the index set, and the
@@ -1038,6 +1043,24 @@ UPDATE automation_run SET failure_kind = CASE
 WHERE outcome = 'failed' AND failure_kind IS NULL;
 "#;
 
+// The unreflected folders of a Reflection an agent dismissed: the folder's
+// engrams need no page, so the reflect queue leaves out its item while the
+// folder's set of engrams is the one dismissed (`version`). One row per
+// folder, the empty name for the domain's root. Kept in the index only, an
+// optimization and not knowledge: a wipe loses it and the item comes back
+// once. Does not cascade from `domain`: `wipe()` and the empty-row drop clear
+// it by hand. Guarded, so a replay changes nothing.
+const SCHEMA_V38: &str = r#"
+CREATE TABLE IF NOT EXISTS reflection_dismissal (
+    domain_id BIGINT NOT NULL REFERENCES domain(id),
+    folder TEXT NOT NULL,
+    version TEXT NOT NULL,
+    dismissed_by TEXT NOT NULL,
+    dismissed_at TEXT NOT NULL,
+    PRIMARY KEY(domain_id, folder)
+);
+"#;
+
 const SCHEMA_V8: &str = r#"
 CREATE TABLE attachment (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -1068,7 +1091,8 @@ CREATE TABLE attachment_blob (
 /// `reflection` and `reflection_asset` reference `domain(id)` too, and so does
 /// `reflection_chunk`, which goes before `reflection`. `automation_lease` and
 /// `automation_run` reference `domain(id)` as well, and so do
-/// `reflection_disclosure`, `reflection_reconcile` and `reflection_covered`.
+/// `reflection_disclosure`, `reflection_reconcile`, `reflection_covered` and
+/// `reflection_dismissal`.
 pub const WIPE_TABLES: &[&str] = &[
     "observation_vector",
     "contradiction",
@@ -1095,6 +1119,7 @@ pub const WIPE_TABLES: &[&str] = &[
     "reflection_disclosure",
     "reflection_reconcile",
     "reflection_covered",
+    "reflection_dismissal",
     "domain_spelling",
     "domain",
 ];

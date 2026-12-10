@@ -9894,6 +9894,7 @@ mod decisions;
 pub use decisions::AGENT_DECIDES_NOTHING;
 mod delete;
 mod disclosure;
+mod dismiss;
 mod doc_file;
 mod draft_conflicts;
 pub use crate::draft_merge::DraftConflictKind;
@@ -10651,6 +10652,32 @@ pub fn decision_listing(
     }
 }
 
+/// Whether a person with no decision about `entry`'s domain runs on the
+/// default its MANIFEST sets (`provisioning: allow`). Never for a virtual
+/// domain.
+#[doc(hidden)]
+pub fn domain_default_allows(entry: &DomainEntry) -> bool {
+    crystalline_core::provision::EffectiveDecision::of(None, entry).is_default()
+}
+
+/// The refusal of a machine decision about a domain the environment variable
+/// `var` defines: the overlay builds its entry from the variable each time,
+/// so a decision in `config.yaml` would be lost. Where the domain's MANIFEST
+/// sets the default (`domain_allows`) it says so too, since that is what
+/// decides for this machine. One text for the daemon and the static fallback.
+#[doc(hidden)]
+pub fn env_domain_decision_refusal(domain: &str, var: &str, domain_allows: bool) -> String {
+    let mut text = format!(
+        "domain '{domain}' is defined by the environment variable {var}; unset it to manage this domain in the config file"
+    );
+    if domain_allows {
+        text.push_str(
+            ". Until then the domain's MANIFEST decides what this machine gets: it says `provisioning: allow`",
+        );
+    }
+    text
+}
+
 /// Record a change to `name`'s provisioning decision directly on `file`.
 ///
 /// The one seam [`Engine::provision`]'s daemon path and
@@ -10660,7 +10687,10 @@ pub fn decision_listing(
 /// [`crystalline_core::provision::change_selection`] and stores it
 /// normalized. `listing` comes from [`decision_listing`], which the caller
 /// runs before it takes any configuration lock, so no filesystem walk runs
-/// under a lock every reader waits on.
+/// under a lock every reader waits on. `domain_allows` is read before the
+/// lock too ([`domain_default_allows`]): whether the domain's MANIFEST sets
+/// the default, where a change to a domain with no stored decision starts
+/// from everything allowed, as it is installed until now.
 ///
 /// Errors with [`EngineError::UnknownDomain`] naming every domain `file` does
 /// carry when `name` is not one of them, with [`EngineError::Invalid`] when
@@ -10675,6 +10705,7 @@ pub fn set_domain_provision(
     change: SelectionChange,
     names: &[String],
     listing: &ArtifactListingReport,
+    domain_allows: bool,
 ) -> Result<SelectionOutcome> {
     let Some(entry) = file.domains.get(name) else {
         return Err(EngineError::UnknownDomain {
@@ -10685,9 +10716,13 @@ pub fn set_domain_provision(
     if entry.is_virtual() {
         return Err(virtual_decision_refusal(name));
     }
+    let current = match &entry.provision {
+        None if domain_allows => Some(Provision::all()),
+        stored => stored.clone(),
+    };
     let outcome = crystalline_core::provision::change_selection(
         name,
-        entry.provision.as_ref(),
+        current.as_ref(),
         change,
         names,
         &listing.artifacts,
@@ -10911,6 +10946,7 @@ fn decision_id(decision: crystalline_core::provision::Decision) -> &'static str 
         Allowed => "allowed",
         Only => "only",
         Denied => "denied",
+        Default => "default",
         Undecided => "undecided",
     }
 }

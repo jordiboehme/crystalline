@@ -193,6 +193,11 @@ pub const MIGRATIONS: &[Migration] = &[
         label: "automation run failure kind",
         sql: SCHEMA_V34,
     },
+    Migration {
+        version: 35,
+        label: "reflection dismissed folders",
+        sql: SCHEMA_V35,
+    },
 ];
 
 const SCHEMA_V1: &str = r#"
@@ -1042,6 +1047,24 @@ UPDATE automation_run SET failure_kind = CASE
 WHERE outcome = 'failed' AND failure_kind IS NULL;
 "#;
 
+// The unreflected folders of a Reflection an agent dismissed: the folder's
+// engrams need no page, so the reflect queue leaves out its item while the
+// folder's set of engrams is the one dismissed (`version`). One row per
+// folder, the empty name for the domain's root. Kept in the index only, an
+// optimization and not knowledge: a wipe loses it and the item comes back
+// once. Does not cascade from `domain`: `wipe()` and the empty-row drop clear
+// it by hand.
+const SCHEMA_V35: &str = r#"
+CREATE TABLE reflection_dismissal (
+    domain_id INTEGER NOT NULL REFERENCES domain(id),
+    folder TEXT NOT NULL,
+    version TEXT NOT NULL,
+    dismissed_by TEXT NOT NULL,
+    dismissed_at TEXT NOT NULL,
+    PRIMARY KEY(domain_id, folder)
+);
+"#;
+
 const SCHEMA_V9: &str = r#"
 CREATE TABLE attachment (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1071,7 +1094,8 @@ CREATE TABLE attachment_blob (
 /// before it. `reflection` and `reflection_asset` reference `domain(id)` too,
 /// and so does `reflection_chunk`, which goes before `reflection`.
 /// `automation_lease` and `automation_run` reference `domain(id)` as well, and so do
-/// `reflection_disclosure`, `reflection_reconcile` and `reflection_covered`.
+/// `reflection_disclosure`, `reflection_reconcile`, `reflection_covered` and
+/// `reflection_dismissal`.
 pub const WIPE_TABLES: &[&str] = &[
     "observation_vector",
     "contradiction",
@@ -1098,6 +1122,7 @@ pub const WIPE_TABLES: &[&str] = &[
     "reflection_disclosure",
     "reflection_reconcile",
     "reflection_covered",
+    "reflection_dismissal",
     "domain_spelling",
     "domain",
 ];

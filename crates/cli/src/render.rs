@@ -1086,10 +1086,10 @@ mod tests {
     fn write_names_close_folders_and_the_guidance() {
         let v = json!({
             "domain": "eng",
-            "permalink": "planview-work/standup",
+            "permalink": "atlas-work/standup",
             "action": "created",
             "close_folders": [
-                {"folder": "planview", "engrams": 2},
+                {"folder": "atlas", "engrams": 2},
                 {"folder": "plan-view", "engrams": 1},
             ],
             "folder_guidance": "Move it or leave it.",
@@ -1098,8 +1098,8 @@ mod tests {
         assert_eq!(
             out,
             concat!(
-                "created crystalline://eng/planview-work/standup\n",
-                "close folder: planview (2 engrams)\n",
+                "created crystalline://eng/atlas-work/standup\n",
+                "close folder: atlas (2 engrams)\n",
                 "close folder: plan-view (1 engram)\n",
                 "  Move it or leave it.\n"
             )

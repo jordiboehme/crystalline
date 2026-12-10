@@ -945,3 +945,69 @@ async fn a_caller_who_may_not_read_gets_no_clock() {
     // The machine owner still sees it.
     assert_eq!(missed(&fx).await.as_array().unwrap().len(), 1);
 }
+
+/// A folder of engrams no page covers is due work (`unreflected`), and once
+/// an agent dismissed it the loop has nothing due, so no run starts for it.
+/// A new engram in the folder makes it due again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dismissed_folder_is_not_due_until_its_engrams_change() {
+    let fx = rolling_page("2026-10-21T10:00:00+00:00").await;
+    now_at(&fx.engine, "2026-10-21T12:00:00+00:00");
+    let quiet = status_with(&fx.engine, Loop::Reflect, true).await;
+    assert_eq!(quiet["domains"][0]["due"], false, "{quiet}");
+
+    let add = |permalink: &str| {
+        let abs = fx.root.join(format!("{permalink}.md"));
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(&abs, engram(permalink, permalink, "An archived note.")).unwrap();
+    };
+    add("archive/one");
+    fx.engine.sync(None).await.unwrap();
+    let due = status_with(&fx.engine, Loop::Reflect, true).await;
+    assert_eq!(due["domains"][0]["due"], true, "{due}");
+    assert_eq!(due["domains"][0]["counts"]["updates"], 1, "{due}");
+
+    let agent = ReflectionCaller::agent(Scope::Unrestricted, "claude-code", false);
+    let queue = fx
+        .engine
+        .reflect(
+            &crystalline_service::params::ReflectParams {
+                domains: vec!["eng".into()],
+                ..Default::default()
+            },
+            &agent,
+        )
+        .await
+        .unwrap();
+    let item = queue["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["what"] == "unreflected")
+        .unwrap_or_else(|| panic!("{queue}"))
+        .clone();
+    fx.engine
+        .write_reflection(
+            &WriteReflectionParams {
+                domain: "eng".into(),
+                action: Some("dismiss".into()),
+                folder: Some("archive".into()),
+                version: item["version"].as_str().map(str::to_string),
+                ..Default::default()
+            },
+            &agent,
+        )
+        .await
+        .unwrap();
+    let dismissed = status_with(&fx.engine, Loop::Reflect, true).await;
+    assert_eq!(dismissed["domains"][0]["due"], false, "{dismissed}");
+    assert_eq!(
+        dismissed["domains"][0]["counts"]["updates"], 0,
+        "{dismissed}"
+    );
+
+    add("archive/two");
+    fx.engine.sync(None).await.unwrap();
+    let back = status_with(&fx.engine, Loop::Reflect, true).await;
+    assert_eq!(back["domains"][0]["due"], true, "{back}");
+}

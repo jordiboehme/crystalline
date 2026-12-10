@@ -55,6 +55,13 @@ pub struct ProvisionReceipt {
     /// listing without it retires it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub engram_copies: BTreeMap<String, BTreeSet<String>>,
+    /// The domains whose MANIFEST default (`provisioning: allow`) has
+    /// installed something here and was named in a notice, so the notice
+    /// comes once per domain. It also marks whose rows a session start has
+    /// to take back when a MANIFEST stops allowing. Absent until a default
+    /// applies, so a receipt without one keeps its bytes.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub default_told: BTreeSet<String>,
 }
 
 impl Default for ProvisionReceipt {
@@ -65,6 +72,7 @@ impl Default for ProvisionReceipt {
             harnesses: BTreeMap::new(),
             engram_skills: BTreeMap::new(),
             engram_copies: BTreeMap::new(),
+            default_told: BTreeSet::new(),
         }
     }
 }
@@ -116,6 +124,10 @@ impl ProvisionReceipt {
                 .entry(new.to_string())
                 .or_default()
                 .extend(keys);
+            moved = true;
+        }
+        if self.default_told.remove(old) {
+            self.default_told.insert(new.to_string());
             moved = true;
         }
         for harness in self.harnesses.values_mut() {
@@ -425,6 +437,11 @@ mod tests {
         assert_eq!(harness.mcps["eng-mcp"].domain, "platform");
         assert_eq!(harness.files["skills/ops/SKILL.md"].domain, "ops");
         assert_eq!(harness.mcps["ops-mcp"].domain, "ops");
+
+        receipt.default_told.insert("told".to_string());
+        assert!(receipt.rename_domain("told", "told-too"));
+        assert!(receipt.default_told.contains("told-too"));
+        assert!(!receipt.default_told.contains("told"));
 
         assert!(
             !receipt.rename_domain("eng", "platform"),

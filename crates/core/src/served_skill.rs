@@ -350,7 +350,9 @@ pub enum SkillReach {
     Everything,
 }
 
-/// What `decision` can serve, decided from the decision alone, so no folder
+/// What `decision`, the one in force
+/// ([`crate::provision::EffectiveDecision::decision`]), can serve, decided
+/// from the decision alone, so no folder
 /// the decision could not serve from is read. A pick keeps only its
 /// `skills/<name>` keys with a valid skill name.
 pub fn skill_reach(decision: Option<&Provision>) -> SkillReach {

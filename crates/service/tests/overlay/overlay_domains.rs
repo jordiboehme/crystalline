@@ -9502,8 +9502,8 @@ async fn the_remote_origin_status_hides_a_domain_the_account_cannot_see() {
 }
 
 /// The close-folder hint reads the writer's own view of a reviewing domain:
-/// another account's drafts in `planview` are not folders this writer can
-/// see, so their `planview-work` write carries no hint, while the author of
+/// another account's drafts in `atlas` are not folders this writer can
+/// see, so their `atlas-work` write carries no hint, while the author of
 /// those drafts is told.
 #[tokio::test]
 async fn the_close_folder_hint_never_sees_another_accounts_drafts() {
@@ -9517,7 +9517,7 @@ async fn the_close_folder_hint_never_sees_another_accounts_drafts() {
     for title in ["Roadmap", "Budget"] {
         let receipt = f
             .engine
-            .write_engram_as(&in_folder("planview", title), None, &alice)
+            .write_engram_as(&in_folder("atlas", title), None, &alice)
             .await
             .unwrap();
         assert_eq!(receipt["draft"], serde_json::json!(true), "{receipt}");
@@ -9525,7 +9525,7 @@ async fn the_close_folder_hint_never_sees_another_accounts_drafts() {
 
     let bobs = f
         .engine
-        .write_engram_as(&in_folder("planview-work", "Standup"), None, &bob)
+        .write_engram_as(&in_folder("atlas-work", "Standup"), None, &bob)
         .await
         .unwrap();
     let probe = Engine::close_folder_probe(&bobs);
@@ -9534,13 +9534,13 @@ async fn the_close_folder_hint_never_sees_another_accounts_drafts() {
 
     let alices = f
         .engine
-        .write_engram_as(&in_folder("planview-work", "Retro"), None, &alice)
+        .write_engram_as(&in_folder("atlas-work", "Retro"), None, &alice)
         .await
         .unwrap();
     let probe = Engine::close_folder_probe(&alices);
     let found = f.engine.close_folders_for(probe.as_ref(), &alice).await;
     assert_eq!(found.len(), 1, "alice sees her own drafts: {found:?}");
-    assert_eq!(found[0].folder, "planview");
+    assert_eq!(found[0].folder, "atlas");
     assert_eq!(found[0].engrams, 2);
 }
 
@@ -9748,13 +9748,13 @@ async fn the_close_folder_probe_gives_up_on_a_store_held_past_its_ceiling() {
     };
     for title in ["Roadmap", "Budget"] {
         f.engine
-            .write_engram_as(&in_folder("planview", title), None, &alice)
+            .write_engram_as(&in_folder("atlas", title), None, &alice)
             .await
             .unwrap();
     }
     let receipt = f
         .engine
-        .write_engram_as(&in_folder("planview-work", "Standup"), None, &alice)
+        .write_engram_as(&in_folder("atlas-work", "Standup"), None, &alice)
         .await
         .unwrap();
     let probe = Engine::close_folder_probe(&receipt);
@@ -9798,13 +9798,13 @@ async fn the_close_folder_probe_outwaits_an_advisory_that_used_its_whole_budget(
     };
     for title in ["Roadmap", "Budget"] {
         f.engine
-            .write_engram_as(&in_folder("planview", title), None, &alice)
+            .write_engram_as(&in_folder("atlas", title), None, &alice)
             .await
             .unwrap();
     }
     let receipt = f
         .engine
-        .write_engram_as(&in_folder("planview-work", "Standup"), None, &alice)
+        .write_engram_as(&in_folder("atlas-work", "Standup"), None, &alice)
         .await
         .unwrap();
     let probe = Engine::close_folder_probe(&receipt);
@@ -9819,7 +9819,7 @@ async fn the_close_folder_probe_outwaits_an_advisory_that_used_its_whole_budget(
         },
     );
     assert_eq!(found.len(), 1, "the hint survives the tie: {found:?}");
-    assert_eq!(found[0].folder, "planview");
+    assert_eq!(found[0].folder, "atlas");
 }
 
 /// The close-folder probe's 500 ms budget is for its own queries, not for the
@@ -9835,13 +9835,13 @@ async fn the_close_folder_budget_starts_once_the_store_lock_is_held() {
     };
     for title in ["Roadmap", "Budget"] {
         f.engine
-            .write_engram_as(&in_folder("planview", title), None, &alice)
+            .write_engram_as(&in_folder("atlas", title), None, &alice)
             .await
             .unwrap();
     }
     let receipt = f
         .engine
-        .write_engram_as(&in_folder("planview-work", "Standup"), None, &alice)
+        .write_engram_as(&in_folder("atlas-work", "Standup"), None, &alice)
         .await
         .unwrap();
     let probe = Engine::close_folder_probe(&receipt);
@@ -9860,7 +9860,7 @@ async fn the_close_folder_budget_starts_once_the_store_lock_is_held() {
         1,
         "700 ms waiting for the lock is not the probe's budget: {found:?}"
     );
-    assert_eq!(found[0].folder, "planview");
+    assert_eq!(found[0].folder, "atlas");
 }
 
 /// **Two create-only uploads of one path by one actor: exactly one lands.**

@@ -496,17 +496,34 @@ pub fn merge_evolve(parts: Vec<Part>, page: usize, limit: usize, missing: &[Miss
     with_missing(merged, missing)
 }
 
+/// Whether a `stale` item says a person marked its page not fresh: the
+/// page itself (`refresh_requested`) or a page it owns (`owned_marked`).
+/// Such a page comes right after the feedback in a reflect queue, the
+/// engine's own (`reflect::rank` in crystalline-engine) and a merged one.
+/// `item` is a queue row, or the engine's extra of a stale item; a row
+/// from an older server carries neither key and reads as not marked.
+pub fn marked_by_a_person(item: &Value) -> bool {
+    item.get("refresh_requested").is_some_and(|m| !m.is_null())
+        || item
+            .get("owned_marked")
+            .and_then(Value::as_array)
+            .is_some_and(|owned| !owned.is_empty())
+}
+
 /// The merged `reflect` answer: one queue in the engine's own order (a
-/// section's items stay together, the group with the oldest item first),
+/// section's items stay together, feedback groups first, then the group
+/// with the oldest item first),
 /// a page cut from it and renumbered, and every count added up. A part's
 /// rows arrive ranked with each group contiguous, so a group is a run of
 /// rows of one part with the same domain, path and section. The domains a
 /// part could not read (`scope.unreadable`) and those whose Reflection is
 /// pending (`scope.pending`) stay named, and each key is there only when
-/// one was left out, as in a local answer. A `stale` item comes after every
-/// group that holds a feedback item, as in the engine's own order, and the
-/// pact texts the `stale` items on the page name (`pacts`, by domain, then
-/// path) come with them, each once.
+/// one was left out, as in a local answer. Every group that holds a
+/// feedback item comes first, as in the engine's own order, a page a person
+/// marked not fresh right after them, and the pact texts the `stale` items on the page name (`pacts`, by domain, then
+/// path) come with them, each once. The unreflected folders each part
+/// dismissed (`dismissed`) are listed together, each tagged with its source,
+/// and the key is there only when one is.
 pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Missing]) -> Value {
     struct Group {
         oldest: i64,
@@ -532,9 +549,19 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
     let mut total = 0u64;
     let mut guidance = Value::Null;
     let mut scope_kinds = json!([]);
+    let mut dismissed: Vec<Value> = Vec::new();
     for (index, part) in parts.into_iter().enumerate() {
         let answer = part.answer;
         total += number(&answer, "total");
+        for mut entry in answer
+            .get("dismissed")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            tagsource(&mut entry, &part.source);
+            dismissed.push(entry);
+        }
         for (k, v) in answer
             .get("kinds")
             .and_then(Value::as_object)
@@ -621,41 +648,47 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
             .then_with(|| a.path.cmp(&b.path))
     };
     groups.sort_by(order);
-    // A stale page waits for every feedback group, however old it is, and
-    // then keeps its place by age (the engine's own rule).
+    // Every group holding feedback comes first as a block, oldest first
+    // among them; a page a person marked not fresh comes right after it,
+    // whatever its age (`marked_by_a_person`); every other group follows
+    // by age, a stale page whose freshness only ran out among them (the
+    // engine's own rule, `reflect::rank` in crystalline-engine).
     let is = |g: &Group, key: &str, value: &str| {
         g.rows
             .iter()
             .any(|row| row.get(key).and_then(Value::as_str) == Some(value))
     };
+    let (feedback, rest): (Vec<Group>, Vec<Group>) =
+        groups.into_iter().partition(|g| is(g, "kind", "feedback"));
     let (stale, rest): (Vec<Group>, Vec<Group>) =
-        groups.into_iter().partition(|g| is(g, "what", "stale"));
-    let mut feedback_left = rest.iter().filter(|g| is(g, "kind", "feedback")).count();
+        rest.into_iter().partition(|g| is(g, "what", "stale"));
+    let (marked, stale): (Vec<Group>, Vec<Group>) = stale.into_iter().partition(|g| {
+        g.rows.iter().any(|row| {
+            row.get("what").and_then(Value::as_str) == Some("stale") && marked_by_a_person(row)
+        })
+    });
     let mut stale = stale.into_iter().peekable();
-    let mut groups: Vec<Group> = Vec::new();
+    let mut groups: Vec<Group> = marked;
     for group in rest {
-        while feedback_left == 0
-            && stale
-                .peek()
-                .is_some_and(|s| order(s, &group) != std::cmp::Ordering::Greater)
+        while stale
+            .peek()
+            .is_some_and(|s| order(s, &group) != std::cmp::Ordering::Greater)
         {
             groups.extend(stale.next());
-        }
-        if is(&group, "kind", "feedback") {
-            feedback_left -= 1;
         }
         groups.push(group);
     }
     groups.extend(stale);
     // A thread on the whole page comes before the other threads of its
     // page in the same part; no other group moves (the engine's own rule,
-    // `reflect::rank` in crystalline-engine, through the same helper).
+    // `reflect::rank` in crystalline-engine, through the same helper). It
+    // applies behind the feedback block, so it never moves a group into it.
     let same_page = |a: &Group, b: &Group| {
         a.part == b.part
             && a.path == b.path
             && text(&a.rows[0], "domain") == text(&b.rows[0], "domain")
     };
-    let groups = crystalline_core::threads::page_threads_first(
+    let placed = crystalline_core::threads::page_threads_first(
         groups,
         |g: &Group| {
             g.key
@@ -665,6 +698,7 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
         |g| is(g, "what", "thread"),
         same_page,
     );
+    let groups: Vec<Group> = feedback.into_iter().chain(placed).collect();
     let start = (page - 1).saturating_mul(limit);
     let queue: Vec<Value> = groups
         .into_iter()
@@ -689,6 +723,9 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
     });
     if !unreadable.is_empty() {
         merged["scope"]["unreadable"] = Value::Array(unreadable);
+    }
+    if !dismissed.is_empty() {
+        merged["dismissed"] = Value::Array(dismissed);
     }
     if !pending.is_empty() {
         merged["scope"]["pending"] = Value::Array(pending);
@@ -793,8 +830,9 @@ mod tests {
     }
 
     /// A section thread older than the page's feedback, and a newer thread
-    /// on the whole page: the page thread moves up before the section
-    /// thread, and the feedback stays where its age put it.
+    /// on the whole page: the feedback comes first (it used to stay where
+    /// its age put it; changed on purpose in 0.38.1), and the page thread
+    /// still moves up before the section thread behind it.
     #[test]
     fn a_merged_page_thread_comes_before_an_older_section_thread() {
         let part = page_part(&[
@@ -803,7 +841,7 @@ mod tests {
             ("review", "thread", "_page", 100),
         ]);
         let merged = merge_reflect(vec![part], 1, 10, &[]);
-        let want: Vec<(String, String)> = [("w.md", "_page"), ("w.md", "s1"), ("w.md", "s0")]
+        let want: Vec<(String, String)> = [("w.md", "s0"), ("w.md", "_page"), ("w.md", "s1")]
             .iter()
             .map(|(p, s)| (p.to_string(), s.to_string()))
             .collect();
@@ -811,16 +849,17 @@ mod tests {
     }
 
     /// A thread on the whole page older than every other group of its page
-    /// stays first in a merged queue.
+    /// comes first after the feedback in a merged queue (the feedback came
+    /// last by age before 0.38.1).
     #[test]
-    fn a_merged_oldest_page_thread_stays_first() {
+    fn a_merged_oldest_page_thread_comes_first_after_the_feedback() {
         let part = page_part(&[
             ("review", "thread", "_page", 400),
             ("review", "thread", "s1", 300),
             ("feedback", "changed", "s0", 200),
         ]);
         let merged = merge_reflect(vec![part], 1, 10, &[]);
-        let want: Vec<(String, String)> = [("w.md", "_page"), ("w.md", "s1"), ("w.md", "s0")]
+        let want: Vec<(String, String)> = [("w.md", "s0"), ("w.md", "_page"), ("w.md", "s1")]
             .iter()
             .map(|(p, s)| (p.to_string(), s.to_string()))
             .collect();
@@ -868,6 +907,123 @@ mod tests {
             .map(|r| r["what"].as_str().unwrap())
             .collect();
         assert_eq!(order, ["link_broken", "stale"]);
+    }
+
+    /// Every group holding feedback comes first as a block in a merged
+    /// queue, oldest first among them and across parts, ahead of older
+    /// update groups of both parts (the engine's own rule).
+    #[test]
+    fn merged_feedback_groups_come_first_as_a_block() {
+        let row = |kind: &str, what: &str, domain: &str, path: &str, age: i64| json!({ "kind": kind, "what": what, "domain": domain, "path": path, "section": "s1", "heading": "", "age_secs": age });
+        let local = Part {
+            source: None,
+            answer: json!({ "total": 3, "queue": [
+                row("update", "source_changed", "notes", "old.md", 50_000),
+                row("feedback", "changed", "notes", "a.md", 100),
+                row("update", "source_changed", "notes", "new.md", 10),
+            ] }),
+        };
+        let remote = Part {
+            source: Some("acme".into()),
+            answer: json!({ "total": 2, "queue": [
+                row("review", "thread", "eng", "t.md", 40_000),
+                row("feedback", "changed", "eng", "b.md", 200),
+            ] }),
+        };
+        let merged = merge_reflect(vec![local, remote], 1, 10, &[]);
+        let order: Vec<&str> = merged["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(order, ["b.md", "a.md", "old.md", "t.md", "new.md"]);
+    }
+
+    /// The dismissed folders of every part are listed together, a
+    /// connected server's tagged with its source; with none the key is not
+    /// there.
+    #[test]
+    fn a_merged_reflect_lists_the_dismissed_folders_of_every_part() {
+        let local = Part {
+            source: None,
+            answer: json!({ "total": 0, "queue": [], "dismissed": [
+                { "domain": "notes", "folder": "archive", "by": "ada", "at": "2026-12-10T10:00:00Z" },
+            ] }),
+        };
+        let remote = Part {
+            source: Some("acme".into()),
+            answer: json!({ "total": 0, "queue": [], "dismissed": [
+                { "domain": "eng", "folder": "", "by": "grace", "at": "2026-12-10T11:00:00Z" },
+            ] }),
+        };
+        let merged = merge_reflect(vec![local, remote], 1, 10, &[]);
+        assert_eq!(
+            merged["dismissed"],
+            json!([
+                { "domain": "notes", "folder": "archive", "by": "ada", "at": "2026-12-10T10:00:00Z" },
+                { "domain": "eng", "folder": "", "by": "grace", "at": "2026-12-10T11:00:00Z", "source": "acme" },
+            ]),
+            "{merged}"
+        );
+        let none = merge_reflect(
+            vec![Part {
+                source: None,
+                answer: json!({ "total": 0, "queue": [] }),
+            }],
+            1,
+            10,
+            &[],
+        );
+        assert!(none.get("dismissed").is_none(), "{none}");
+    }
+
+    /// A page a person marked not fresh on a connected server comes right
+    /// after the feedback of every part, ahead of older update groups of
+    /// both parts; a stale page whose freshness only ran out keeps its
+    /// place by age.
+    #[test]
+    fn a_merged_marked_page_comes_right_after_the_feedback() {
+        let unreflected = |domain: &str, folder: &str, age: i64| json!({ "kind": "update", "what": "unreflected", "domain": domain, "path": "", "section": null, "heading": "", "age_secs": age, "folder": folder });
+        let stale = |path: &str, age: i64, marked: bool| json!({ "kind": "update", "what": "stale", "domain": "eng", "path": path, "section": null, "heading": "", "age_secs": age, "refresh_requested": if marked { json!({ "at": "2026-12-10T09:22:00+00:00", "by": "jordi" }) } else { Value::Null }, "owned_marked": [] });
+        let owner = json!({ "kind": "update", "what": "stale", "domain": "eng", "path": "owner.md", "section": null, "heading": "", "age_secs": 30, "refresh_requested": null, "owned_marked": ["owner/child.md"] });
+        let feedback = json!({ "kind": "feedback", "what": "changed", "domain": "notes", "path": "b.md", "section": "s1", "heading": "", "age_secs": 20_000 });
+        let mut local: Vec<Value> = vec![feedback];
+        local.extend((0..8).map(|n| unreflected("notes", &format!("f{n}"), 10_000 + n)));
+        let mut remote: Vec<Value> = (0..8)
+            .map(|n| unreflected("eng", &format!("g{n}"), 10_100 + n))
+            .collect();
+        remote.push(stale("week.md", 10_050, false));
+        remote.push(stale("roadmap.md", 60, true));
+        remote.push(owner);
+        let parts = vec![
+            Part {
+                source: None,
+                answer: json!({ "total": local.len(), "queue": local }),
+            },
+            Part {
+                source: Some("acme".into()),
+                answer: json!({ "total": remote.len(), "queue": remote }),
+            },
+        ];
+        let merged = merge_reflect(parts, 1, 20, &[]);
+        let order: Vec<(&str, &str)> = merged["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["what"].as_str().unwrap(), r["path"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            order[..3],
+            [
+                ("changed", "b.md"),
+                ("stale", "roadmap.md"),
+                ("stale", "owner.md")
+            ],
+            "{merged}"
+        );
+        let week = order.iter().position(|w| *w == ("stale", "week.md"));
+        assert_eq!(week, Some(11), "{merged}");
     }
 
     /// A stale item from one part comes after the feedback of every part,
@@ -952,6 +1108,9 @@ mod tests {
         assert_eq!(merged["pacts"]["eng-acme"]["PACT.md"], "# Pact", "{merged}");
     }
 
+    /// The oldest group comes first and a group stays together. The local
+    /// group holds an update and a review item: a feedback group would come
+    /// first whatever its age (since 0.38.1), which is not what this pins.
     #[test]
     fn reflect_queues_merge_by_the_oldest_group_and_keep_a_group_together() {
         let row = |kind: &str, domain: &str, path: &str, section: &str, age: i64| json!({ "n": 1, "kind": kind, "what": "changed", "domain": domain, "path": path, "section": section, "heading": "", "age_secs": age });
@@ -961,15 +1120,15 @@ mod tests {
                     source: None,
                     answer: json!({
                         "total": 2, "page": 1, "limit": 10, "count": 2,
-                        "kinds": { "feedback": 1, "update": 1, "review": 0 },
-                        "queue": [row("feedback", "notes", "a.md", "s1", 100), row("update", "notes", "a.md", "s1", 10)],
+                        "kinds": { "feedback": 0, "update": 1, "review": 1 },
+                        "queue": [row("update", "notes", "a.md", "s1", 100), row("review", "notes", "a.md", "s1", 10)],
                         "guidance": "g", "scope": { "domains": ["notes"], "kinds": [] },
                     }),
                 },
                 Part {
                     source: Some("acme".into()),
-                    // The second row is younger than the local feedback item
-                    // and older than the update item behind it: a group kept
+                    // The second row is younger than the local update item
+                    // and older than the review item behind it: a group kept
                     // together puts it after both.
                     answer: json!({
                         "total": 2, "page": 1, "limit": 10, "count": 2,
@@ -989,7 +1148,7 @@ mod tests {
             .collect();
         assert_eq!(
             order,
-            vec![(1, "review"), (2, "feedback"), (3, "update"), (4, "review")],
+            vec![(1, "review"), (2, "update"), (3, "review"), (4, "review")],
             "the oldest group first, a group kept together"
         );
         assert_eq!(merged["queue"][0]["source"], "acme");
@@ -1001,7 +1160,7 @@ mod tests {
         assert_eq!(merged["total"], 4);
         assert_eq!(
             merged["kinds"],
-            json!({ "feedback": 1, "update": 1, "review": 2 })
+            json!({ "feedback": 0, "update": 1, "review": 3 })
         );
         assert_eq!(merged["scope"]["domains"], json!(["notes", "runbooks"]));
         assert!(

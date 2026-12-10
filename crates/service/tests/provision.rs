@@ -3423,3 +3423,581 @@ async fn an_apply_report_lists_no_action_of_a_hidden_domain() {
         "no action of the hidden domain: {text}"
     );
 }
+
+// --- the default a domain's MANIFEST sets (`provisioning: allow`) -------------
+
+/// Set the `provisioning` key of harbor's MANIFEST on disk, or take it out.
+fn set_provisioning(sandbox: &Sandbox, value: Option<&str>) {
+    let path = sandbox.harbor_dir.join("MANIFEST.md");
+    let text: String = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("provisioning:"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let head = value.map_or("title: harbor\n".to_string(), |v| {
+        format!("title: harbor\nprovisioning: {v}\n")
+    });
+    std::fs::write(&path, text.replacen("title: harbor\n", &head, 1)).unwrap();
+}
+
+/// [`served_harbor`] with nobody's decision and `provisioning: allow`.
+async fn default_harbor(sandbox: &Sandbox) -> Engine {
+    set_provisioning(sandbox, Some("allow"));
+    served_harbor(sandbox, None).await
+}
+
+async fn status_of(engine: &Engine, scope: &Scope) -> String {
+    let status = engine
+        .provision(&ProvisionAction::Status, scope)
+        .await
+        .unwrap();
+    status_decision(&status, "harbor")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_member_who_decided_nothing_is_served_what_the_domain_allows() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = default_harbor(&sandbox).await;
+    let (auth, _access) = accounts(&sandbox, &engine).await;
+    auth.add_user("bob", "bob", None, Role::Editor, "pw12345678")
+        .await
+        .unwrap();
+    for (name, by) in [("aide", "ada"), ("orphan", "gone")] {
+        auth.add_agent(
+            name,
+            None,
+            crystalline_service::rest::AgentLoops::Both,
+            by,
+            "",
+            86_400,
+        )
+        .await
+        .unwrap();
+    }
+    let ada = user("ada", false);
+    let served = |scope: Scope| {
+        let engine = &engine;
+        async move { domain_skill_names(engine, &scope).await }
+    };
+
+    assert_eq!(served(ada.clone()).await, names(&["tide-tables"]));
+    assert_eq!(status_of(&engine, &ada).await, "default");
+    assert_eq!(served(agent("aide")).await, names(&["tide-tables"]));
+    assert!(
+        auth.account_provisions("ada").await.unwrap().is_empty(),
+        "the default is never stored"
+    );
+    // A caller nobody decides for gets nothing, and its status says so.
+    assert_eq!(served(agent("orphan")).await, names(&[]));
+    assert_eq!(status_of(&engine, &agent("orphan")).await, "undecided");
+
+    // A take keeps the rest, a skip leaves one out, a deny leaves nothing.
+    for (action, left, decision) in [
+        (
+            take("harbor", &["skills/storm-charts"]),
+            vec!["storm-charts", "tide-tables"],
+            Provision::All {
+                except: vec![],
+                also: strings(&["skills/storm-charts"]),
+            },
+        ),
+        (deny("harbor"), vec![], Provision::Deny),
+    ] {
+        engine.provision(&action, &ada).await.unwrap();
+        assert_eq!(served(ada.clone()).await, names(&left), "{action:?}");
+        assert_eq!(served(agent("aide")).await, names(&left), "{action:?}");
+        assert_eq!(
+            auth.account_provision("ada", "harbor").await.unwrap(),
+            Some(decision)
+        );
+    }
+    let bob = user("bob", false);
+    assert_eq!(
+        served(bob.clone()).await,
+        names(&["tide-tables"]),
+        "bob's default is his own"
+    );
+    engine
+        .provision(&skip("harbor", &["skills/tide-tables"]), &bob)
+        .await
+        .unwrap();
+    assert_eq!(served(bob).await, names(&[]));
+    assert_eq!(
+        auth.account_provision("bob", "harbor").await.unwrap(),
+        Some(Provision::All {
+            except: strings(&["skills/tide-tables"]),
+            also: vec![],
+        }),
+        "a skip from the default keeps everything else"
+    );
+    sandbox.finish();
+}
+
+/// The person did decide, perhaps to deny, so the default must not stand in
+/// for a row that cannot be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_account_decision_that_cannot_be_read_gets_no_default() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = default_harbor(&sandbox).await;
+    let (_auth, access) = accounts(&sandbox, &engine).await;
+    let ada = user("ada", false);
+    access
+        .set_provision_decision("ada", "harbor", &Provision::Deny)
+        .await
+        .unwrap();
+    let db = turso::Builder::new_local(sandbox.work.path().join("web-auth.db").to_str().unwrap())
+        .build()
+        .await
+        .unwrap();
+    db.connect()
+        .unwrap()
+        .execute(
+            "UPDATE account_provision SET decision = '{\"newer\":1}' WHERE account = 'ada'",
+            (),
+        )
+        .await
+        .unwrap();
+    assert_eq!(domain_skill_names(&engine, &ada).await, names(&[]));
+    assert_eq!(status_of(&engine, &ada).await, "undecided");
+    sandbox.finish();
+}
+
+/// The machine: the same default, and an explicit run installs it. A change
+/// starts from everything the default brought.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_machine_runs_on_the_default_and_a_skip_keeps_the_rest() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = default_harbor(&sandbox).await;
+    save_config(&sandbox, &engine);
+    let owner = Scope::Unrestricted;
+    assert_eq!(status_of(&engine, &owner).await, "default");
+    assert_eq!(
+        domain_skill_names(&engine, &owner).await,
+        names(&["tide-tables"])
+    );
+    let report = engine
+        .provision(&ProvisionAction::Apply, &owner)
+        .await
+        .unwrap();
+    assert_eq!(report["pending"], serde_json::json!([]), "{report}");
+    let told = notices(&report);
+    assert!(
+        told.iter().any(|n| n.contains("`provisioning: allow`")
+            && n.contains("`skills/tide-tables`")
+            && n.contains("`agents/quartermaster`")),
+        "{told:?}"
+    );
+    assert!(sandbox.installed("skills/tide-tables/SKILL.md"));
+    assert!(sandbox.installed("agents/quartermaster.md"));
+    assert!(!sandbox.installed("skills/storm-charts/SKILL.md"));
+    assert_eq!(sandbox.saved_decision(), None, "never stored");
+
+    let report = engine
+        .provision(&skip("harbor", &["skills/tide-tables"]), &owner)
+        .await
+        .unwrap();
+    assert!(
+        !notices(&report)
+            .iter()
+            .any(|n| n.contains("`provisioning: allow`")),
+        "{report}"
+    );
+    assert_eq!(
+        sandbox.saved_decision(),
+        Some(Provision::All {
+            except: strings(&["skills/tide-tables"]),
+            also: vec![],
+        })
+    );
+    assert!(!sandbox.installed("skills/tide-tables/SKILL.md"));
+    assert!(sandbox.installed("agents/quartermaster.md"));
+    sandbox.finish();
+}
+
+/// The daemon and the static fallback start a pick from the same default.
+#[tokio::test]
+async fn the_fallback_starts_from_the_default_too() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    set_provisioning(&sandbox, Some("allow"));
+    let cfg = config_with_harbor(&sandbox.harbor_dir);
+    crystalline_core::config::save_yaml(&sandbox.config_path, &cfg).unwrap();
+    crystalline_service::client::provision(
+        "take",
+        Some("harbor"),
+        &strings(&["skills/storm-charts"]),
+        Some(&sandbox.config_path),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        sandbox.saved_decision(),
+        Some(Provision::All {
+            except: vec![],
+            also: strings(&["skills/storm-charts"]),
+        }),
+        "not only the one taken"
+    );
+    assert!(sandbox.installed("skills/tide-tables/SKILL.md"));
+    sandbox.finish();
+}
+
+/// `ask`, `allow`, `ask` by hand: what is served follows at the next full
+/// sync and every listener without a decision is told, while a stored deny
+/// stays as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hand_turned_key_moves_the_served_list_and_tells_the_listeners() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, None).await;
+    let (auth, access) = accounts(&sandbox, &engine).await;
+    auth.add_user("bob", "bob", None, Role::Editor, "pw12345678")
+        .await
+        .unwrap();
+    access
+        .set_provision_decision("bob", "harbor", &Provision::Deny)
+        .await
+        .unwrap();
+    let bob = user("bob", false);
+    let decided = Arc::new(CountingSink::default());
+    let _d = engine
+        .register_list_sink(decided.clone(), bob.clone())
+        .await;
+    let member = Arc::new(CountingSink::default());
+    let owner = Arc::new(CountingSink::default());
+    let _m = engine
+        .register_list_sink(member.clone(), user("ada", false))
+        .await;
+    let _o = engine
+        .register_list_sink(owner.clone(), Scope::Unrestricted)
+        .await;
+    engine.sync(None).await.unwrap();
+    assert_eq!((member.resources(), owner.resources()), (0, 0));
+
+    set_provisioning(&sandbox, Some("allow"));
+    engine.sync(None).await.unwrap();
+    assert_eq!(
+        domain_skill_names(&engine, &user("ada", false)).await,
+        names(&["tide-tables"])
+    );
+    assert_eq!((member.resources(), owner.resources()), (1, 1));
+    assert_eq!(domain_skill_names(&engine, &bob).await, names(&[]));
+
+    set_provisioning(&sandbox, Some("ask"));
+    engine
+        .sync_paths("harbor", vec!["MANIFEST.md".to_string()])
+        .await
+        .unwrap();
+    assert_eq!(
+        domain_skill_names(&engine, &user("ada", false)).await,
+        names(&[])
+    );
+    assert_eq!((member.resources(), owner.resources()), (2, 2));
+    assert_eq!(domain_skill_names(&engine, &bob).await, names(&[]));
+    assert_eq!(status_of(&engine, &bob).await, "denied");
+    assert_eq!(decided.resources(), 0, "bob's list never moved");
+    sandbox.finish();
+}
+
+/// The same through `configure`, which is how an agent or a manager in Fluid
+/// turns it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_key_turned_through_configure_is_announced() {
+    use crystalline_service::engine::PolicyEdit;
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = Arc::new(served_harbor(&sandbox, None).await);
+    // The daemon starts this watch with the first subscription.
+    Engine::watch_skill_changes(&engine);
+    let sink = Arc::new(CountingSink::default());
+    let _s = engine
+        .register_list_sink(sink.clone(), Scope::Unrestricted)
+        .await;
+    let set = |value: &str| PolicyEdit::Set {
+        key: "provisioning".to_string(),
+        value: value.to_string(),
+    };
+    engine
+        .edit_manifest_policies("harbor", &[set("allow")], &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(status_of(&engine, &Scope::Unrestricted).await, "default");
+    for _ in 0..200 {
+        if sink.resources() > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(sink.resources(), 1);
+    let err = engine
+        .edit_manifest_policies("harbor", &[set("force")], &Scope::Unrestricted)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Invalid(_)), "{err}");
+    sandbox.finish();
+}
+
+/// A run acts for nobody who could answer, and a run never takes a
+/// provisioning decision, so it cannot take one for everybody either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_cannot_turn_the_key_by_any_write() {
+    use crystalline_service::engine::PolicyEdit;
+    use crystalline_service::read_limit::{Limit, within};
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = served_harbor(&sandbox, None).await;
+    let path = sandbox.harbor_dir.join("MANIFEST.md");
+    let before = std::fs::read_to_string(&path).unwrap();
+    let edits = [PolicyEdit::Set {
+        key: "provisioning".to_string(),
+        value: "allow".to_string(),
+    }];
+    for limit in [
+        Limit {
+            unattended: true,
+            ..Default::default()
+        },
+        Limit {
+            writes: Some(vec!["harbor".to_string()]),
+            ..Default::default()
+        },
+    ] {
+        let err = within(
+            Some(limit.clone()),
+            engine.edit_manifest_policies("harbor", &edits, &Scope::Unrestricted),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("a run cannot change `provisioning`"),
+            "{err}"
+        );
+        let text = before.replacen("title: harbor\n", "title: harbor\nprovisioning: allow\n", 1);
+        let err = within(
+            Some(limit.clone()),
+            engine.refuse_policy_changes("harbor", &text, &Scope::Unrestricted),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(err, EngineError::Forbidden(_)), "{err}");
+        // The text edit has a gate of its own.
+        let edit = crystalline_service::params::EditParams {
+            identifier: "manifest".into(),
+            domain: "harbor".into(),
+            operation: "find_replace".into(),
+            find_text: Some("title: harbor\n".into()),
+            content: Some("title: harbor\nprovisioning: allow\n".into()),
+            ..Default::default()
+        };
+        let err = within(
+            Some(limit.clone()),
+            engine.edit_engram_as(&edit, None, &Scope::Unrestricted),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("a run cannot change `provisioning`"),
+            "{err}"
+        );
+        // A text that leaves the key alone is the run's to write.
+        within(
+            Some(limit),
+            engine.refuse_policy_changes("harbor", &before, &Scope::Unrestricted),
+        )
+        .await
+        .unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    sandbox.finish();
+}
+
+/// In review mode the main version decides: a draft that allows changes
+/// nothing for anybody, its author included, until it is on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_draft_manifest_that_allows_changes_nothing() {
+    use crystalline_service::engine::PolicyEdit;
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    write(
+        &sandbox.harbor_dir,
+        "skills/tide-tables/SKILL.md",
+        "---\nname: tide-tables\ndescription: Reads the harbor's tide tables.\n---\n\nTides.\n",
+    );
+    let mut cfg = config_with_harbor(&sandbox.harbor_dir);
+    cfg.domains.get_mut("harbor").unwrap().review =
+        Some(crystalline_core::config::ReviewMode::Overlay);
+    let engine = engine_at(&sandbox.config_path, cfg, false)
+        .await
+        .with_state_dir(sandbox.work.path().join("engine-state"));
+    engine.sync(None).await.unwrap();
+    let out = engine
+        .edit_manifest_policies(
+            "harbor",
+            &[PolicyEdit::Set {
+                key: "provisioning".to_string(),
+                value: "allow".to_string(),
+            }],
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(out["draft"], true, "{out}");
+    assert_eq!(status_of(&engine, &Scope::Unrestricted).await, "undecided");
+    assert_eq!(
+        domain_skill_names(&engine, &Scope::Unrestricted).await,
+        names(&[])
+    );
+    // What a merge and the next pull bring to disk.
+    set_provisioning(&sandbox, Some("allow"));
+    assert_eq!(status_of(&engine, &Scope::Unrestricted).await, "default");
+    assert_eq!(
+        domain_skill_names(&engine, &Scope::Unrestricted).await,
+        names(&["tide-tables"])
+    );
+    sandbox.finish();
+}
+
+/// A domain the environment defines runs on the default too. The machine
+/// cannot record a decision there, so its refusal says what decides; a
+/// member can, as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_env_domain_on_its_default_says_why_the_machine_cannot_decide() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    set_provisioning(&sandbox, Some("allow"));
+    write(
+        &sandbox.harbor_dir,
+        "skills/tide-tables/SKILL.md",
+        "---\nname: tide-tables\ndescription: Reads the harbor's tide tables.\n---\n\nTides.\n",
+    );
+    let overlay = EnvOverlay::from_vars(vec![(
+        "CRYSTALLINE_DOMAIN_HARBOR".to_string(),
+        sandbox.harbor_dir.display().to_string(),
+    )])
+    .unwrap();
+    let engine = engine_at(&sandbox.config_path, GlobalConfig::default(), false)
+        .await
+        .with_env_overlay(overlay);
+    engine.sync(None).await.unwrap();
+    let (_auth, _access) = accounts(&sandbox, &engine).await;
+    assert_eq!(status_of(&engine, &Scope::Unrestricted).await, "default");
+    let err = engine
+        .provision(&deny("harbor"), &Scope::Unrestricted)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "domain 'harbor' is defined by the environment variable CRYSTALLINE_DOMAIN_HARBOR; unset it to manage this domain in the config file. Until then the domain's MANIFEST decides what this machine gets: it says `provisioning: allow`"
+    );
+    set_provisioning(&sandbox, None);
+    let err = engine
+        .provision(&deny("harbor"), &Scope::Unrestricted)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().ends_with("in the config file"), "{err}");
+
+    set_provisioning(&sandbox, Some("allow"));
+    let ada = user("ada", false);
+    assert_eq!(
+        domain_skill_names(&engine, &ada).await,
+        names(&["tide-tables"])
+    );
+    engine.provision(&deny("harbor"), &ada).await.unwrap();
+    assert_eq!(domain_skill_names(&engine, &ada).await, names(&[]));
+    sandbox.finish();
+}
+
+/// A broken MANIFEST allows nothing, and a virtual domain has no MANIFEST on
+/// disk to allow anything, whatever its engrams say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broken_manifest_and_a_virtual_domain_set_no_default() {
+    let _guard = HOME_LOCK.lock().await;
+    let sandbox = Sandbox::new();
+    let engine = default_harbor(&sandbox).await;
+    assert_eq!(status_of(&engine, &Scope::Unrestricted).await, "default");
+    for value in ["force", "Allow"] {
+        set_provisioning(&sandbox, Some(value));
+        assert_eq!(status_of(&engine, &Scope::Unrestricted).await, "undecided");
+        assert_eq!(
+            domain_skill_names(&engine, &Scope::Unrestricted).await,
+            names(&[])
+        );
+    }
+    let mut cfg = GlobalConfig::default();
+    cfg.domains
+        .insert("notes".to_string(), DomainEntry::virtual_domain());
+    let engine = engine_at(&sandbox.config_path, cfg, false).await;
+    let status = engine
+        .provision(&ProvisionAction::Status, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(status_decision(&status, "notes"), "undecided", "{status}");
+    sandbox.finish();
+}
+
+/// Every change to a domain on its default, with no decision stored: each
+/// starts from everything allowed and stores only shapes 0.38.0 knows.
+#[test]
+fn every_change_starts_from_the_default() {
+    use crystalline_service::engine::{
+        SelectionChange, decision_listing, domain_default_allows, set_domain_provision,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    write_harbor(dir.path());
+    write_optional_skill(dir.path());
+    let manifest = dir.path().join("MANIFEST.md");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replacen("title: harbor\n", "title: harbor\nprovisioning: allow\n", 1),
+    )
+    .unwrap();
+    let required = ["skills/tide-tables"];
+    let optional = ["skills/storm-charts"];
+    let map = |except: &[&str], also: &[&str]| Provision::All {
+        except: strings(except),
+        also: strings(also),
+    };
+    for (change, given, expected, note) in [
+        (SelectionChange::Allow, &[][..], Provision::all(), None),
+        (SelectionChange::Deny, &[][..], Provision::Deny, None),
+        (
+            SelectionChange::Skip,
+            &required[..],
+            map(&required, &[]),
+            None,
+        ),
+        (
+            SelectionChange::Take,
+            &optional[..],
+            map(&[], &optional),
+            None,
+        ),
+        (
+            SelectionChange::Take,
+            &required[..],
+            Provision::all(),
+            Some("`skills/tide-tables` is already on"),
+        ),
+    ] {
+        let mut file = config_with_harbor(dir.path());
+        let entry = file.domains["harbor"].clone();
+        assert!(domain_default_allows(&entry));
+        let listing = decision_listing("harbor", Some(&entry), change);
+        let outcome =
+            set_domain_provision(&mut file, "harbor", change, &strings(given), &listing, true)
+                .unwrap();
+        assert_eq!(
+            file.domains["harbor"].provision,
+            Some(expected),
+            "{change:?} {given:?}"
+        );
+        assert_eq!(outcome.notes.first().map(String::as_str), note);
+    }
+}

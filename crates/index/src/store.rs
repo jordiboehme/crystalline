@@ -2698,6 +2698,25 @@ pub struct ReflectionReconcile {
     pub version: String,
 }
 
+/// A dismissed unreflected folder of a Reflection:
+/// [`ReadStore::reflection_dismissals`] and
+/// [`Store::set_reflection_dismissal`]. An agent judged that the folder's
+/// engrams need no page, so the reflect queue leaves out its `unreflected`
+/// item while the folder's set of engrams is the one dismissed (`version`).
+/// Kept in the index only: an optimization, not knowledge, so a
+/// `reindex --wipe` loses it and the item comes back once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReflectionDismissal {
+    /// The top-level folder of the engrams; empty for the domain's root.
+    pub folder: String,
+    /// The version of the `unreflected` item that was dismissed.
+    pub version: String,
+    /// Who dismissed it.
+    pub by: String,
+    /// When, RFC 3339.
+    pub at: String,
+}
+
 /// An engram of a page's own domain that a page with a freshness (or an
 /// owned page) once cited and later dropped, with the engram's checksum
 /// when the page cited it: [`ReadStore::reflection_covered`]. Such an
@@ -3616,6 +3635,10 @@ pub trait ReadStore: Send + Sync {
     /// one, sorted by path in byte order.
     async fn reflection_reconciles(&self, domain: DomainId) -> Result<Vec<ReflectionReconcile>>;
 
+    /// The dismissed unreflected folders of `domain`'s Reflection
+    /// ([`ReflectionDismissal`]), sorted by folder in byte order.
+    async fn reflection_dismissals(&self, domain: DomainId) -> Result<Vec<ReflectionDismissal>>;
+
     /// Every engram a page of `domain`'s Reflection keeps covered after it
     /// dropped it ([`ReflectionCovered`]), sorted by path, then permalink,
     /// in byte order.
@@ -4397,6 +4420,20 @@ pub trait Store: ReadStore {
         domain: DomainId,
         state: &ReflectionReconcile,
     ) -> Result<()>;
+
+    /// Record the dismissal of the unreflected folder `dismissal.folder` of
+    /// `domain`'s Reflection, replacing one recorded for that folder. It goes
+    /// with the domain row and with a wipe, and nothing else removes it but
+    /// [`Store::delete_reflection_dismissal`].
+    async fn set_reflection_dismissal(
+        &self,
+        domain: DomainId,
+        dismissal: &ReflectionDismissal,
+    ) -> Result<()>;
+
+    /// Remove the dismissal of the unreflected folder `folder` of `domain`'s
+    /// Reflection. Answers whether there was one.
+    async fn delete_reflection_dismissal(&self, domain: DomainId, folder: &str) -> Result<bool>;
 
     /// Set the stored pact hash of the page at `path` to `hash`, only while
     /// its state still holds `seen_hash` and `seen_at` (its

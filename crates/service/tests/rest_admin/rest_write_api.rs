@@ -447,7 +447,7 @@ async fn a_create_that_starts_a_close_folder_carries_the_hint() {
     };
 
     for title in ["Roadmap", "Budget"] {
-        let resp = create(title, "planview").await.unwrap();
+        let resp = create(title, "atlas").await.unwrap();
         assert_eq!(resp.status(), 201);
         let body: serde_json::Value = resp.json().await.unwrap();
         if title == "Budget" {
@@ -455,12 +455,12 @@ async fn a_create_that_starts_a_close_folder_carries_the_hint() {
             assert!(body.get("folder_guidance").is_none(), "{body}");
         }
     }
-    let resp = create("Standup", "planview-work").await.unwrap();
+    let resp = create("Standup", "atlas-work").await.unwrap();
     assert_eq!(resp.status(), 201);
     let body: serde_json::Value = resp.json().await.unwrap();
     assert_eq!(
         body["close_folders"],
-        serde_json::json!([{"folder": "planview", "engrams": 2}]),
+        serde_json::json!([{"folder": "atlas", "engrams": 2}]),
         "{body}"
     );
     assert_eq!(

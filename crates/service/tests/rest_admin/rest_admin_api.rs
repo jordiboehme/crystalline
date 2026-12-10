@@ -1397,7 +1397,8 @@ async fn the_manifest_read_carries_the_policies_and_the_patch_writes_one() {
             { "key": "reflect_trigger", "kind": "choice", "declared": null, "effective": "off", "values": ["off", "webhook"], "default": "off", "meaning": "Send a signed webhook when reflect work is waiting.", "changed_by": "manager" },
             { "key": "evolve_trigger", "kind": "choice", "declared": null, "effective": "off", "values": ["off", "webhook"], "default": "off", "meaning": "Send a signed webhook when maintenance findings pile up.", "changed_by": "manager" },
             { "key": "team", "kind": "text", "declared": null, "effective": "", "values": [], "default": "", "meaning": "Marks a team domain shared through GitHub; its Reflection is switched on only at the team server.", "changed_by": "manager" },
-            { "key": "evolve_home", "kind": "text", "declared": null, "effective": "", "values": [], "default": "", "meaning": "The address of the one server whose scheduled evolve runs work this team domain; filled in by its first scheduled evolve run.", "changed_by": "manager" }
+            { "key": "evolve_home", "kind": "text", "declared": null, "effective": "", "values": [], "default": "", "meaning": "The address of the one server whose scheduled evolve runs work this team domain; filled in by its first scheduled evolve run.", "changed_by": "manager" },
+            { "key": "provisioning", "kind": "choice", "declared": null, "effective": "ask", "values": ["ask", "allow"], "default": "ask", "meaning": "Whether people who made no decision get what this domain ships (skills, commands, agents and MCP servers) without being asked.", "changed_by": "manager" }
         ]),
         "{body}"
     );

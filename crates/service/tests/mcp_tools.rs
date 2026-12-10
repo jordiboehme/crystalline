@@ -1348,7 +1348,7 @@ async fn configure_with_a_domain_answers_the_domain_view() {
         .await
         .unwrap();
     assert_eq!(out["domain"], "eng", "{out}");
-    assert_eq!(out["policies"].as_array().unwrap().len(), 10);
+    assert_eq!(out["policies"].as_array().unwrap().len(), 11);
     assert_eq!(out["sections"].as_array().unwrap().len(), 4);
     assert_eq!(out["rules"]["available"], true);
     assert_eq!(out["how"].as_array().unwrap().len(), 4);
@@ -3996,6 +3996,123 @@ async fn build_context_is_deterministic_and_seeds_first() {
         } else {
             seen_non_seed = true;
         }
+    }
+}
+
+/// An agent that guesses `permalink` (every hit and receipt carries that name)
+/// still reaches the engram: `permalink` is an alias for `identifier`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_engram_accepts_permalink_as_an_alias_for_identifier() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let peer = client.peer();
+    call(
+        peer,
+        "write_engram",
+        json!({ "domain": "eng", "title": "Aliased", "content": "the aliased body" }),
+    )
+    .await
+    .unwrap();
+
+    let out = call(
+        peer,
+        "read_engram",
+        json!({ "domain": "eng", "permalink": "aliased" }),
+    )
+    .await
+    .unwrap();
+    assert!(out.to_string().contains("the aliased body"), "{out}");
+
+    // Both spellings at once is a duplicate field, and the error names it.
+    let err = call(
+        peer,
+        "read_engram",
+        json!({ "domain": "eng", "identifier": "aliased", "permalink": "aliased" }),
+    )
+    .await;
+    // The refusal arrives as the call's own text, not as a protocol error.
+    let err = match err {
+        Ok(v) => v.to_string(),
+        Err(e) => e,
+    };
+    assert!(err.contains("duplicate field"), "{err}");
+    assert!(err.contains("identifier"), "{err}");
+}
+
+/// The alias reaches the write verbs too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edit_and_delete_engram_accept_permalink_as_an_alias() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let peer = client.peer();
+    call(
+        peer,
+        "write_engram",
+        json!({ "domain": "eng", "title": "Victim", "content": "first body" }),
+    )
+    .await
+    .unwrap();
+
+    call(
+        peer,
+        "edit_engram",
+        json!({
+            "domain": "eng",
+            "permalink": "victim",
+            "operation": "append",
+            "content": "appended line",
+        }),
+    )
+    .await
+    .unwrap();
+    let out = call(
+        peer,
+        "read_engram",
+        json!({ "domain": "eng", "identifier": "victim" }),
+    )
+    .await
+    .unwrap();
+    assert!(out.to_string().contains("appended line"), "{out}");
+
+    call(
+        peer,
+        "delete_engram",
+        json!({ "domain": "eng", "permalink": "victim" }),
+    )
+    .await
+    .unwrap();
+    let gone = call(
+        peer,
+        "read_engram",
+        json!({ "domain": "eng", "identifier": "victim" }),
+    )
+    .await;
+    assert!(
+        gone.is_err() || gone.as_ref().unwrap().to_string().contains("not found"),
+        "{gone:?}"
+    );
+}
+
+/// The advertised schema is unchanged by the alias: `identifier` only, and
+/// still required.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_alias_does_not_reach_the_advertised_schema() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let tools = client.peer().list_all_tools().await.unwrap();
+    for name in [
+        "read_engram",
+        "edit_engram",
+        "split_engram",
+        "delete_engram",
+    ] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let schema = serde_json::to_value(&tool.input_schema).unwrap();
+        let props = schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("identifier"), "{name}: {schema}");
+        assert!(!props.contains_key("permalink"), "{name}: {schema}");
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.contains(&json!("identifier")), "{name}: {schema}");
     }
 }
 
@@ -9038,17 +9155,17 @@ async fn a_write_that_starts_a_folder_next_to_a_close_one_says_so() {
     let (client, _server) = h.connect().await;
     let peer = client.peer();
 
-    let first = write_in(peer, "projects/planview", "Roadmap").await;
+    let first = write_in(peer, "projects/atlas", "Roadmap").await;
     // The very first folder under `projects` has no sibling at all.
     assert_no_folder_hint(&first);
-    write_in(peer, "projects/planview", "Budget").await;
+    write_in(peer, "projects/atlas", "Budget").await;
     let unrelated = write_in(peer, "projects/billing", "Invoices").await;
     assert_no_folder_hint(&unrelated);
 
-    let started = write_in(peer, "projects/planview-work", "Standup").await;
+    let started = write_in(peer, "projects/atlas-work", "Standup").await;
     assert_eq!(
         started["close_folders"],
-        json!([{ "folder": "projects/planview", "engrams": 2 }]),
+        json!([{ "folder": "projects/atlas", "engrams": 2 }]),
         "{started}"
     );
     assert_eq!(
@@ -9057,10 +9174,10 @@ async fn a_write_that_starts_a_folder_next_to_a_close_one_says_so() {
     );
 
     // The second engram in the new folder does not start it.
-    let second = write_in(peer, "projects/planview-work", "Retro").await;
+    let second = write_in(peer, "projects/atlas-work", "Retro").await;
     assert_no_folder_hint(&second);
     // Nor does a write into a folder that already held engrams.
-    let existing = write_in(peer, "projects/planview", "Risks").await;
+    let existing = write_in(peer, "projects/atlas", "Risks").await;
     assert_no_folder_hint(&existing);
 }
 
@@ -9090,14 +9207,14 @@ async fn an_overwrite_never_carries_the_folder_hint() {
     let (client, _server) = h.connect().await;
     let peer = client.peer();
 
-    write_in(peer, "planview", "Roadmap").await;
-    write_in(peer, "planview-work", "Standup").await;
+    write_in(peer, "atlas", "Roadmap").await;
+    write_in(peer, "atlas-work", "Standup").await;
     let replaced = call(
         peer,
         "write_engram",
         json!({
             "domain": "eng",
-            "folder": "planview-work",
+            "folder": "atlas-work",
             "title": "Standup",
             "content": "A new body.",
             "overwrite": true
@@ -9118,20 +9235,20 @@ async fn in_review_mode_the_folder_hint_sees_the_callers_own_drafts() {
     let (client, _server) = h.connect().await;
     let peer = client.peer();
 
-    let first = write_in(peer, "planview", "Roadmap").await;
+    let first = write_in(peer, "atlas", "Roadmap").await;
     assert_eq!(first["draft"], true, "{first}");
-    write_in(peer, "planview", "Budget").await;
+    write_in(peer, "atlas", "Budget").await;
     assert!(
-        !h.root.join("eng/planview").exists(),
+        !h.root.join("eng/atlas").exists(),
         "the drafts did not move the tree"
     );
-    let started = write_in(peer, "planview-work", "Standup").await;
+    let started = write_in(peer, "atlas-work", "Standup").await;
     assert_eq!(
         started["close_folders"],
-        json!([{ "folder": "planview", "engrams": 2 }]),
+        json!([{ "folder": "atlas", "engrams": 2 }]),
         "{started}"
     );
-    let second = write_in(peer, "planview-work", "Retro").await;
+    let second = write_in(peer, "atlas-work", "Retro").await;
     assert_no_folder_hint(&second);
 }
 

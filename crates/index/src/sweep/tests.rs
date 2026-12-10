@@ -2295,9 +2295,9 @@ fn at(id: i64, path: &str) -> EngramFacts {
 #[test]
 fn v112_names_a_pair_of_close_sibling_folders_once() {
     let sweep = input(vec![
-        at(1, "projects/planview/roadmap.md"),
-        at(2, "projects/planview/budget.md"),
-        at(3, "projects/planview-work/standup.md"),
+        at(1, "projects/atlas/roadmap.md"),
+        at(2, "projects/atlas/budget.md"),
+        at(3, "projects/atlas-work/standup.md"),
         at(4, "projects/billing/invoices.md"),
     ]);
     let report = detect(&sweep);
@@ -2305,22 +2305,20 @@ fn v112_names_a_pair_of_close_sibling_folders_once() {
     assert_eq!(finding.class, Class::Judgment);
     assert_eq!(finding.family, Family::Structure);
     assert_eq!(
-        finding.permalink, "projects/planview-work/standup",
+        finding.permalink, "projects/atlas-work/standup",
         "anchored on the folder with fewer engrams"
     );
     assert!(
-        finding.finding.contains("projects/planview-work/")
-            && finding.finding.contains("projects/planview/"),
+        finding.finding.contains("projects/atlas-work/")
+            && finding.finding.contains("projects/atlas/"),
         "{}",
         finding.finding
     );
     assert!(
-        finding
-            .evidence
-            .contains("projects/planview holds 2 engrams")
+        finding.evidence.contains("projects/atlas holds 2 engrams")
             && finding
                 .evidence
-                .contains("projects/planview-work holds 1 engram"),
+                .contains("projects/atlas-work holds 1 engram"),
         "{}",
         finding.evidence
     );
@@ -2330,7 +2328,7 @@ fn v112_names_a_pair_of_close_sibling_folders_once() {
         finding.fix
     );
     assert_eq!(
-        finding.scope, "projects/planview, projects/planview-work",
+        finding.scope, "projects/atlas, projects/atlas-work",
         "the two folder paths, sorted"
     );
 }
@@ -2351,8 +2349,8 @@ fn v112_anchors_on_the_first_permalink_and_breaks_a_tie_by_the_later_name() {
 fn v112_compares_only_siblings_and_skips_reserved_files() {
     let sweep = input(vec![
         // Close names under different parents are not siblings.
-        at(1, "alpha/planview/a.md"),
-        at(2, "beta/planview-work/b.md"),
+        at(1, "alpha/atlas/a.md"),
+        at(2, "beta/atlas-work/b.md"),
         // A folder holding only a generated listing is no folder.
         at(3, "gamma/notes/one.md"),
         filed(4, "gamma/note/index", "gamma/note/index.md"),
@@ -2405,11 +2403,11 @@ fn v112_is_quiet_on_a_domain_without_close_folders() {
     assert!(!fired(&detect(&sweep)).contains(&"V112"));
 }
 
-/// The acknowledgment of the planview pair, on whichever engram carries it.
-fn planview_ack() -> AckEntry {
+/// The acknowledgment of the atlas pair, on whichever engram carries it.
+fn atlas_ack() -> AckEntry {
     ack(
         "V112",
-        Some("projects/planview, projects/planview-work"),
+        Some("projects/atlas, projects/atlas-work"),
         "two topics",
     )
 }
@@ -2418,21 +2416,21 @@ fn planview_ack() -> AckEntry {
 fn a_v112_ack_holds_for_the_pair_and_a_renamed_folder_asks_again() {
     let swept = |small: &str| {
         let mut anchor = at(3, &format!("projects/{small}/standup.md"));
-        anchor.acks = vec![planview_ack()];
+        anchor.acks = vec![atlas_ack()];
         detect(&input(vec![
-            at(1, "projects/planview/roadmap.md"),
-            at(2, "projects/planview/budget.md"),
+            at(1, "projects/atlas/roadmap.md"),
+            at(2, "projects/atlas/budget.md"),
             anchor,
         ]))
     };
 
-    let silent = swept("planview-work");
+    let silent = swept("atlas-work");
     assert!(!fired(&silent).contains(&"V112"), "{:?}", fired(&silent));
     assert_eq!(silent.acknowledged.structure, 1);
 
     // A pair-scoped rule: the renamed pair is a pair nobody answered yet, so
     // it comes back plain rather than marked stale.
-    let renamed = swept("planview-team");
+    let renamed = swept("atlas-team");
     let finding = only(&renamed, "V112");
     assert!(
         !finding.ack_stale,
@@ -2443,15 +2441,15 @@ fn a_v112_ack_holds_for_the_pair_and_a_renamed_folder_asks_again() {
 
 #[test]
 fn a_v112_ack_holds_when_the_anchor_moves_to_a_lower_permalink() {
-    let mut carrier = at(3, "projects/planview-work/standup.md");
-    carrier.acks = vec![planview_ack()];
+    let mut carrier = at(3, "projects/atlas-work/standup.md");
+    carrier.acks = vec![atlas_ack()];
     let report = detect(&input(vec![
-        at(1, "projects/planview/roadmap.md"),
-        at(2, "projects/planview/budget.md"),
+        at(1, "projects/atlas/roadmap.md"),
+        at(2, "projects/atlas/budget.md"),
         carrier,
         // Sorts before `standup`, so the finding now anchors here.
-        at(4, "projects/planview-work/agenda.md"),
-        at(5, "projects/planview/risks.md"),
+        at(4, "projects/atlas-work/agenda.md"),
+        at(5, "projects/atlas/risks.md"),
     ]));
     assert!(!fired(&report).contains(&"V112"), "{:?}", fired(&report));
     assert_eq!(report.acknowledged.structure, 1);
@@ -2459,13 +2457,13 @@ fn a_v112_ack_holds_when_the_anchor_moves_to_a_lower_permalink() {
 
 #[test]
 fn a_v112_ack_holds_when_the_smaller_folder_grows_past_the_other() {
-    let mut carrier = at(3, "projects/planview-work/standup.md");
-    carrier.acks = vec![planview_ack()];
+    let mut carrier = at(3, "projects/atlas-work/standup.md");
+    carrier.acks = vec![atlas_ack()];
     let report = detect(&input(vec![
-        at(1, "projects/planview/roadmap.md"),
+        at(1, "projects/atlas/roadmap.md"),
         carrier,
-        at(4, "projects/planview-work/retro.md"),
-        at(5, "projects/planview-work/sprint.md"),
+        at(4, "projects/atlas-work/retro.md"),
+        at(5, "projects/atlas-work/sprint.md"),
     ]));
     assert!(!fired(&report).contains(&"V112"), "{:?}", fired(&report));
     assert_eq!(report.acknowledged.structure, 1);
@@ -2505,11 +2503,11 @@ fn one_folder_close_to_two_siblings_keeps_an_ack_per_pair() {
 #[test]
 fn an_ack_outside_the_pairs_folders_does_not_silence_it() {
     let mut elsewhere = at(9, "projects/billing/invoices.md");
-    elsewhere.acks = vec![planview_ack()];
+    elsewhere.acks = vec![atlas_ack()];
     let report = detect(&input(vec![
-        at(1, "projects/planview/roadmap.md"),
-        at(2, "projects/planview/budget.md"),
-        at(3, "projects/planview-work/standup.md"),
+        at(1, "projects/atlas/roadmap.md"),
+        at(2, "projects/atlas/budget.md"),
+        at(3, "projects/atlas-work/standup.md"),
         elsewhere,
     ]));
     assert!(fired(&report).contains(&"V112"), "{:?}", fired(&report));
@@ -2520,7 +2518,7 @@ fn an_ack_outside_the_pairs_folders_does_not_silence_it() {
 /// one level up, which the engram reaches only as an ancestor.
 #[test]
 fn a_scopeless_v112_ack_silences_only_the_pairs_of_its_own_folder() {
-    let mut roadmap = at(5, "projects/planview/roadmap.md");
+    let mut roadmap = at(5, "projects/atlas/roadmap.md");
     roadmap.acks = vec![ack("V112", None, "two topics")];
     let report = detect(&input(vec![
         at(1, "meeting/kickoff.md"),
@@ -2528,8 +2526,8 @@ fn a_scopeless_v112_ack_silences_only_the_pairs_of_its_own_folder() {
         at(3, "meetings/b.md"),
         at(4, "meetings/c.md"),
         roadmap,
-        at(6, "projects/planview/budget.md"),
-        at(7, "projects/planview-work/standup.md"),
+        at(6, "projects/atlas/budget.md"),
+        at(7, "projects/atlas-work/standup.md"),
         at(8, "project/x.md"),
     ]));
     let open: Vec<&str> = report
@@ -2541,7 +2539,7 @@ fn a_scopeless_v112_ack_silences_only_the_pairs_of_its_own_folder() {
     assert_eq!(
         open,
         vec!["meeting, meetings", "project, projects"],
-        "only the planview pair is silenced: {open:?}"
+        "only the atlas pair is silenced: {open:?}"
     );
     assert_eq!(report.acknowledged.structure, 1);
 }

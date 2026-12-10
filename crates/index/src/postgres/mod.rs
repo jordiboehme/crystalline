@@ -130,13 +130,13 @@ use crate::store::{
     FileStamp, FtsMode, GraphSlice, HostClaim, HostMove, InboundHit, InboundPage, InboundQuery,
     InboundRef, LINKS_TO, LeadVector, NamedCount, NewChunk, NewReflectionChunk,
     OBSERVATION_VECTOR_CHUNK, ObservationVector, OutboundRef, Page, RebuildKind, RecentFilter,
-    ReferenceCandidates, ReflectionCovered, ReflectionReconcile, ReflectionRow, ReflectionStamp,
-    ScoredPair, SearchHit, SearchMode, SearchQuery, SectionVector, SpellingPlan, Store, StoreInfo,
-    StoredEngram, Vocabulary, build_vocabulary, changed_spellings, count_references_to_sql,
-    domain_url_needles, folder_slash, in_transaction, names_a_domain_url, page_window,
-    reference_match, referencing_domains_sql, rename_onto_taken_row, reset_spelled_references_sql,
-    resolve_references_to_sql, resolve_spelled_references_sql, spelled_references_sql,
-    spelling_plan,
+    ReferenceCandidates, ReflectionCovered, ReflectionDismissal, ReflectionReconcile,
+    ReflectionRow, ReflectionStamp, ScoredPair, SearchHit, SearchMode, SearchQuery, SectionVector,
+    SpellingPlan, Store, StoreInfo, StoredEngram, Vocabulary, build_vocabulary, changed_spellings,
+    count_references_to_sql, domain_url_needles, folder_slash, in_transaction, names_a_domain_url,
+    page_window, reference_match, referencing_domains_sql, rename_onto_taken_row,
+    reset_spelled_references_sql, resolve_references_to_sql, resolve_spelled_references_sql,
+    spelled_references_sql, spelling_plan,
 };
 use crate::store::{AutomationLease, AutomationRun, LeaseClaim, LeaseHolder};
 use crate::sweep::{SpelledRef, UnresolvedRef};
@@ -3719,6 +3719,27 @@ impl ReadStore for PostgresStore {
             .collect())
     }
 
+    async fn reflection_dismissals(&self, domain: DomainId) -> Result<Vec<ReflectionDismissal>> {
+        let mut conn = self.acquire().await?;
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT folder, version, dismissed_by, dismissed_at FROM reflection_dismissal \
+             WHERE domain_id=$1 ORDER BY folder COLLATE \"C\"",
+        )
+        .bind(domain.0)
+        .fetch_all(conn.as_mut())
+        .await
+        .map_err(IndexError::from)?;
+        Ok(rows
+            .into_iter()
+            .map(|(folder, version, by, at)| ReflectionDismissal {
+                folder,
+                version,
+                by,
+                at,
+            })
+            .collect())
+    }
+
     async fn reflection_disclosures(&self, domain: DomainId) -> Result<Vec<(String, String)>> {
         let mut conn = self.acquire().await?;
         let rows: Vec<(String, String)> = sqlx::query_as(
@@ -4213,7 +4234,8 @@ impl Store for PostgresStore {
                 return Ok(false);
             };
             // `domain_lock`, the two automation tables, `reflection_disclosure`,
-            // `reflection_reconcile` and `tag_alias` name the row without a
+            // `reflection_reconcile`, `reflection_covered`,
+            // `reflection_dismissal` and `tag_alias` name the row without a
             // cascade, and `relation` and `link` carry its id with no key at
             // all, so each is cleared before the row itself.
             for sql in [
@@ -4228,6 +4250,7 @@ impl Store for PostgresStore {
                 "DELETE FROM reflection_disclosure WHERE domain_id=$1",
                 "DELETE FROM reflection_reconcile WHERE domain_id=$1",
                 "DELETE FROM reflection_covered WHERE domain_id=$1",
+                "DELETE FROM reflection_dismissal WHERE domain_id=$1",
                 "DELETE FROM relation WHERE domain_id=$1",
                 "DELETE FROM link WHERE domain_id=$1",
                 "DELETE FROM domain WHERE id=$1",
@@ -5460,6 +5483,43 @@ impl Store for PostgresStore {
         .await
         .map_err(IndexError::from)?;
         Ok(())
+    }
+
+    async fn set_reflection_dismissal(
+        &self,
+        domain: DomainId,
+        dismissal: &ReflectionDismissal,
+    ) -> Result<()> {
+        let mut conn = self.acquire().await?;
+        sqlx::query(
+            "INSERT INTO reflection_dismissal \
+             (domain_id, folder, version, dismissed_by, dismissed_at) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (domain_id, folder) DO UPDATE SET \
+             version=excluded.version, dismissed_by=excluded.dismissed_by, \
+             dismissed_at=excluded.dismissed_at",
+        )
+        .bind(domain.0)
+        .bind(&dismissal.folder)
+        .bind(&dismissal.version)
+        .bind(&dismissal.by)
+        .bind(&dismissal.at)
+        .execute(conn.as_mut())
+        .await
+        .map_err(IndexError::from)?;
+        Ok(())
+    }
+
+    async fn delete_reflection_dismissal(&self, domain: DomainId, folder: &str) -> Result<bool> {
+        let mut conn = self.acquire().await?;
+        let gone = sqlx::query("DELETE FROM reflection_dismissal WHERE domain_id=$1 AND folder=$2")
+            .bind(domain.0)
+            .bind(folder)
+            .execute(conn.as_mut())
+            .await
+            .map_err(IndexError::from)?
+            .rows_affected();
+        Ok(gone > 0)
     }
 
     async fn swap_reflection_reconcile_hash(

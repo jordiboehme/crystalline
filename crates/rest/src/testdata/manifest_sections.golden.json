@@ -122,6 +122,19 @@
         "kind": "text",
         "meaning": "The address of the one server whose scheduled evolve runs work this team domain; filled in by its first scheduled evolve run.",
         "values": []
+      },
+      {
+        "changed_by": "manager",
+        "declared": null,
+        "default": "ask",
+        "effective": "ask",
+        "key": "provisioning",
+        "kind": "choice",
+        "meaning": "Whether people who made no decision get what this domain ships (skills, commands, agents and MCP servers) without being asked.",
+        "values": [
+          "ask",
+          "allow"
+        ]
       }
     ],
     "provisioning": null,
@@ -275,6 +288,19 @@
         "kind": "text",
         "meaning": "The address of the one server whose scheduled evolve runs work this team domain; filled in by its first scheduled evolve run.",
         "values": []
+      },
+      {
+        "changed_by": "manager",
+        "declared": null,
+        "default": "ask",
+        "effective": "ask",
+        "key": "provisioning",
+        "kind": "choice",
+        "meaning": "Whether people who made no decision get what this domain ships (skills, commands, agents and MCP servers) without being asked.",
+        "values": [
+          "ask",
+          "allow"
+        ]
       }
     ],
     "provisioning": {
@@ -486,6 +512,19 @@
         "kind": "text",
         "meaning": "The address of the one server whose scheduled evolve runs work this team domain; filled in by its first scheduled evolve run.",
         "values": []
+      },
+      {
+        "changed_by": "manager",
+        "declared": null,
+        "default": "ask",
+        "effective": "ask",
+        "key": "provisioning",
+        "kind": "choice",
+        "meaning": "Whether people who made no decision get what this domain ships (skills, commands, agents and MCP servers) without being asked.",
+        "values": [
+          "ask",
+          "allow"
+        ]
       }
     ],
     "provisioning": {
@@ -677,6 +716,19 @@
         "kind": "text",
         "meaning": "The address of the one server whose scheduled evolve runs work this team domain; filled in by its first scheduled evolve run.",
         "values": []
+      },
+      {
+        "changed_by": "manager",
+        "declared": null,
+        "default": "ask",
+        "effective": "ask",
+        "key": "provisioning",
+        "kind": "choice",
+        "meaning": "Whether people who made no decision get what this domain ships (skills, commands, agents and MCP servers) without being asked.",
+        "values": [
+          "ask",
+          "allow"
+        ]
       }
     ],
     "provisioning": null,

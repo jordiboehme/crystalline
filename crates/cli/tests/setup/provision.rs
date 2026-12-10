@@ -2348,3 +2348,62 @@ fn a_hung_daemon_never_holds_up_the_new_skill_notice_and_none_is_started() {
     let started = crate::common::processes_under(&dir).expect("the process scan runs");
     assert!(started.is_empty(), "no daemon was started: {started:?}");
 }
+
+// --- a domain that allows by default (`provisioning: allow`) ------------------
+
+/// The whole way on a person's machine: registering the domain and starting
+/// sessions installs the files and says so once, no session start runs the
+/// harness CLI, and the MCP server is registered by an explicit
+/// `crystalline provision` alone.
+#[test]
+fn a_domain_default_registers_its_mcp_server_only_with_an_explicit_run() {
+    let (work, home, bin_dir, harbor_dir) = setup("default");
+    let log = work.path().join("claude.log");
+    write_shim(&bin_dir, "claude", &log);
+    let manifest = harbor_dir.join("MANIFEST.md");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replacen("title: harbor\n", "title: harbor\nprovisioning: allow\n", 1),
+    )
+    .unwrap();
+    register_harbor(&home, &bin_dir, &harbor_dir);
+    bump_install_receipt_current(&home);
+    assert!(!home.join(".claude/agents/quartermaster.md").exists());
+
+    let (_, first) = prompt_output(&home, &bin_dir);
+    assert!(home.join(".claude/skills/tide-tables/SKILL.md").exists());
+    assert!(home.join(".claude/commands/charts/plot-route.md").exists());
+    assert!(home.join(".claude/agents/quartermaster.md").exists());
+    assert_eq!(read_log(&log), "", "a session start registers no server");
+    assert!(
+        first.contains("The `harbor` domain allows what it ships for everybody"),
+        "{first}"
+    );
+    assert!(first.contains("`mcps/lighthouse`"), "{first}");
+    assert!(first.contains("MCP server changes are waiting"), "{first}");
+    assert!(!first.contains("has no decision yet"), "{first}");
+    let (_, second) = prompt_output(&home, &bin_dir);
+    assert!(!second.contains("allows what it ships"), "{second}");
+    assert_eq!(read_log(&log), "");
+
+    let status = provision_ok(&home, &bin_dir, &["status"]);
+    assert!(
+        status.contains("harbor: allowed by the domain, "),
+        "{status}"
+    );
+    let harbor = status_json(&home, &bin_dir)["domains"][0].clone();
+    assert_eq!(harbor["decision"], "default", "{harbor}");
+    assert_eq!(harbor["selection"], Value::Null, "{harbor}");
+
+    provision_ok(&home, &bin_dir, &[]);
+    let calls = read_log(&log);
+    assert!(calls.contains("mcp add-json"), "{calls}");
+    assert!(calls.contains("lighthouse"), "{calls}");
+    let config = std::fs::read_to_string(config_file(&home)).unwrap();
+    assert!(!config.contains("provision"), "never stored: {config}");
+
+    provision_ok(&home, &bin_dir, &["deny", "harbor"]);
+    assert!(!home.join(".claude/skills/tide-tables/SKILL.md").exists());
+    assert!(read_log(&log).contains("mcp remove"), "{}", read_log(&log));
+}
