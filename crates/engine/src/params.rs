@@ -161,6 +161,7 @@ pub struct ReadParams {
     /// probably meant. The one exception is an attachment: a path under
     /// `assets/` (with `domain`) returns that file itself, its mime, size
     /// and sha256 with `text` for a text file and `base64` otherwise.
+    #[serde(alias = "permalink")]
     pub identifier: String,
     /// Restrict resolution to this domain. Required for a file under
     /// `assets/`.
@@ -200,6 +201,7 @@ pub struct EditParams {
     /// the identifier is domain-relative: never prefix it with a domain name.
     /// A file path is not an identifier: a miss names the permalink it
     /// probably meant.
+    #[serde(alias = "permalink")]
     pub identifier: String,
     /// The engram's domain.
     pub domain: String,
@@ -303,6 +305,7 @@ pub struct SaveParams {
     /// the identifier is domain-relative: never prefix it with a domain name.
     /// A file path is not an identifier: a miss names the permalink it
     /// probably meant.
+    #[serde(alias = "permalink")]
     pub identifier: String,
     /// The complete markdown text, frontmatter included, written as sent
     /// apart from its line endings, which are stored as LF.
@@ -320,6 +323,7 @@ pub struct RetireParams {
     /// The engram's domain.
     pub domain: String,
     /// A bare permalink, title or `crystalline://` URL, domain-relative.
+    #[serde(alias = "permalink")]
     pub identifier: String,
     /// The retirement status: deprecated, superseded or archived. This guided
     /// flow accepts exactly these three; any other status goes through the
@@ -345,6 +349,7 @@ pub struct SplitParams {
     pub domain: String,
     /// The source engram: a bare permalink, title or `crystalline://` URL,
     /// domain-relative.
+    #[serde(alias = "permalink")]
     pub identifier: String,
     /// The new engram's title. Slugified into its permalink, as write_engram
     /// slugifies one.
@@ -422,6 +427,7 @@ pub struct DeleteParams {
     /// the identifier is domain-relative: never prefix it with a domain name.
     /// A file path is not an identifier: a miss names the permalink it
     /// probably meant.
+    #[serde(alias = "permalink")]
     pub identifier: String,
     /// The engram's domain.
     pub domain: String,
@@ -1454,6 +1460,16 @@ mod tests {
             "eng" | "old-eng" => "eng-knowledge".to_string(),
             other => other.to_string(),
         }
+    }
+
+    #[test]
+    fn permalink_is_read_as_identifier_but_never_written() {
+        let read: ReadParams =
+            serde_json::from_value(json!({ "domain": "eng", "permalink": "runbook" })).unwrap();
+        assert_eq!(read.identifier, "runbook");
+        let value = serde_json::to_value(&read).unwrap();
+        assert_eq!(value["identifier"], "runbook");
+        assert!(value.get("permalink").is_none(), "{value}");
     }
 
     #[test]

@@ -3999,6 +3999,123 @@ async fn build_context_is_deterministic_and_seeds_first() {
     }
 }
 
+/// An agent that guesses `permalink` (every hit and receipt carries that name)
+/// still reaches the engram: `permalink` is an alias for `identifier`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn read_engram_accepts_permalink_as_an_alias_for_identifier() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let peer = client.peer();
+    call(
+        peer,
+        "write_engram",
+        json!({ "domain": "eng", "title": "Aliased", "content": "the aliased body" }),
+    )
+    .await
+    .unwrap();
+
+    let out = call(
+        peer,
+        "read_engram",
+        json!({ "domain": "eng", "permalink": "aliased" }),
+    )
+    .await
+    .unwrap();
+    assert!(out.to_string().contains("the aliased body"), "{out}");
+
+    // Both spellings at once is a duplicate field, and the error names it.
+    let err = call(
+        peer,
+        "read_engram",
+        json!({ "domain": "eng", "identifier": "aliased", "permalink": "aliased" }),
+    )
+    .await;
+    // The refusal arrives as the call's own text, not as a protocol error.
+    let err = match err {
+        Ok(v) => v.to_string(),
+        Err(e) => e,
+    };
+    assert!(err.contains("duplicate field"), "{err}");
+    assert!(err.contains("identifier"), "{err}");
+}
+
+/// The alias reaches the write verbs too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn edit_and_delete_engram_accept_permalink_as_an_alias() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let peer = client.peer();
+    call(
+        peer,
+        "write_engram",
+        json!({ "domain": "eng", "title": "Victim", "content": "first body" }),
+    )
+    .await
+    .unwrap();
+
+    call(
+        peer,
+        "edit_engram",
+        json!({
+            "domain": "eng",
+            "permalink": "victim",
+            "operation": "append",
+            "content": "appended line",
+        }),
+    )
+    .await
+    .unwrap();
+    let out = call(
+        peer,
+        "read_engram",
+        json!({ "domain": "eng", "identifier": "victim" }),
+    )
+    .await
+    .unwrap();
+    assert!(out.to_string().contains("appended line"), "{out}");
+
+    call(
+        peer,
+        "delete_engram",
+        json!({ "domain": "eng", "permalink": "victim" }),
+    )
+    .await
+    .unwrap();
+    let gone = call(
+        peer,
+        "read_engram",
+        json!({ "domain": "eng", "identifier": "victim" }),
+    )
+    .await;
+    assert!(
+        gone.is_err() || gone.as_ref().unwrap().to_string().contains("not found"),
+        "{gone:?}"
+    );
+}
+
+/// The advertised schema is unchanged by the alias: `identifier` only, and
+/// still required.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_alias_does_not_reach_the_advertised_schema() {
+    let h = Harness::new(&["eng"]).await;
+    let (client, _server) = h.connect().await;
+    let tools = client.peer().list_all_tools().await.unwrap();
+    for name in [
+        "read_engram",
+        "edit_engram",
+        "split_engram",
+        "delete_engram",
+    ] {
+        let tool = tools.iter().find(|t| t.name == name).unwrap();
+        let schema = serde_json::to_value(&tool.input_schema).unwrap();
+        let props = schema["properties"].as_object().unwrap();
+        assert!(props.contains_key("identifier"), "{name}: {schema}");
+        assert!(!props.contains_key("permalink"), "{name}: {schema}");
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.contains(&json!("identifier")), "{name}: {schema}");
+    }
+}
+
 /// read_engram enriches its response with per-reference resolution: relations
 /// and prose links each carry a `resolved` flag, a resolving reference sets it
 /// true and a dangling one false. A resolving outbound reference also earns the
