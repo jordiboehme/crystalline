@@ -9,6 +9,7 @@ mod automation;
 mod contradictions;
 mod covered;
 mod disclosures;
+mod dismissal;
 mod embed;
 mod embed_model;
 mod idle_sync;

@@ -695,12 +695,18 @@ pub struct WriteReflectionParams {
     /// (upload a file under reflections/assets/: path, and content or
     /// base64; replacing one with overwrite needs curate access), move_asset
     /// or delete_asset (move or remove a file under reflections/assets/; both
-    /// need curate access).
+    /// need curate access), dismiss (an unreflected folder whose engrams need
+    /// no page, for example one the pact gives no page on purpose: pass the
+    /// item's folder and version; the queue leaves it out until the folder's
+    /// engrams change; curate access) or undismiss (take a dismissed folder
+    /// back: folder).
     #[serde(default)]
     pub action: Option<String>,
     /// The reflection's path inside reflections/, ending in .md; for
     /// write_asset, move_asset and delete_asset the file's path inside
-    /// reflections/, for example assets/flow.png.
+    /// reflections/, for example assets/flow.png. Every action but dismiss
+    /// and undismiss needs it.
+    #[serde(default)]
     pub path: String,
     /// write: the whole markdown of the reflection. Keep the <!-- r:... -->
     /// id lines a read returned as they are; Crystalline gives a new ##
@@ -772,8 +778,14 @@ pub struct WriteReflectionParams {
     /// reconciled: the version of the stale item the reconcile settled, as
     /// the item gave it. Needed while the page is stale; a version from
     /// before the page's last reconcile is refused as an older period.
+    /// dismiss: the unreflected item's version; a version that is not the
+    /// item's current one is refused (read the queue again).
     #[serde(default)]
     pub version: Option<String>,
+    /// dismiss and undismiss: the unreflected item's folder, as the item
+    /// gave it (empty for engrams at the domain's root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// mark_stale: mark only this page, not the pages it owns.
     #[serde(default)]
     pub only_page: bool,

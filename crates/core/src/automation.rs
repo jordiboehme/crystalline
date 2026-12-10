@@ -865,6 +865,27 @@ mod tests {
         assert!(step.contains("\"work\""), "{step}");
     }
 
+    /// An unreflected folder the pact gives no page is dismissed, not left
+    /// for a person: sixteen such folders used a run's whole item cap on
+    /// every run, since they sort first and never leave the queue (an
+    /// incident on 2026-12-10).
+    #[test]
+    fn the_reflect_prompt_dismisses_a_folder_the_pact_gives_no_page() {
+        let prompt = headless_prompt(Loop::Reflect, "work", 7, false);
+        let step = prompt
+            .lines()
+            .find(|line| line.starts_with("3. Updates"))
+            .expect("step 3 works the updates");
+        for words in [
+            "`unreflected`",
+            "action `dismiss`",
+            "`folder` and `version`",
+            "instead of leaving it for a person",
+        ] {
+            assert!(step.contains(words), "{words}: {step}");
+        }
+    }
+
     /// Step 1 reads every page of the queue before the stop rule applies:
     /// `reflect` answers ten items a page by default, and a run that called
     /// it again without `page` got page 1 back and stopped there, so a

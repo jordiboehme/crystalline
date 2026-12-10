@@ -521,7 +521,9 @@ pub fn marked_by_a_person(item: &Value) -> bool {
 /// one was left out, as in a local answer. Every group that holds a
 /// feedback item comes first, as in the engine's own order, a page a person
 /// marked not fresh right after them, and the pact texts the `stale` items on the page name (`pacts`, by domain, then
-/// path) come with them, each once.
+/// path) come with them, each once. The unreflected folders each part
+/// dismissed (`dismissed`) are listed together, each tagged with its source,
+/// and the key is there only when one is.
 pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Missing]) -> Value {
     struct Group {
         oldest: i64,
@@ -547,9 +549,19 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
     let mut total = 0u64;
     let mut guidance = Value::Null;
     let mut scope_kinds = json!([]);
+    let mut dismissed: Vec<Value> = Vec::new();
     for (index, part) in parts.into_iter().enumerate() {
         let answer = part.answer;
         total += number(&answer, "total");
+        for mut entry in answer
+            .get("dismissed")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+        {
+            tagsource(&mut entry, &part.source);
+            dismissed.push(entry);
+        }
         for (k, v) in answer
             .get("kinds")
             .and_then(Value::as_object)
@@ -711,6 +723,9 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
     });
     if !unreadable.is_empty() {
         merged["scope"]["unreadable"] = Value::Array(unreadable);
+    }
+    if !dismissed.is_empty() {
+        merged["dismissed"] = Value::Array(dismissed);
     }
     if !pending.is_empty() {
         merged["scope"]["pending"] = Value::Array(pending);
@@ -923,6 +938,44 @@ mod tests {
             .map(|r| r["path"].as_str().unwrap())
             .collect();
         assert_eq!(order, ["b.md", "a.md", "old.md", "t.md", "new.md"]);
+    }
+
+    /// The dismissed folders of every part are listed together, a
+    /// connected server's tagged with its source; with none the key is not
+    /// there.
+    #[test]
+    fn a_merged_reflect_lists_the_dismissed_folders_of_every_part() {
+        let local = Part {
+            source: None,
+            answer: json!({ "total": 0, "queue": [], "dismissed": [
+                { "domain": "notes", "folder": "archive", "by": "ada", "at": "2026-12-10T10:00:00Z" },
+            ] }),
+        };
+        let remote = Part {
+            source: Some("acme".into()),
+            answer: json!({ "total": 0, "queue": [], "dismissed": [
+                { "domain": "eng", "folder": "", "by": "grace", "at": "2026-12-10T11:00:00Z" },
+            ] }),
+        };
+        let merged = merge_reflect(vec![local, remote], 1, 10, &[]);
+        assert_eq!(
+            merged["dismissed"],
+            json!([
+                { "domain": "notes", "folder": "archive", "by": "ada", "at": "2026-12-10T10:00:00Z" },
+                { "domain": "eng", "folder": "", "by": "grace", "at": "2026-12-10T11:00:00Z", "source": "acme" },
+            ]),
+            "{merged}"
+        );
+        let none = merge_reflect(
+            vec![Part {
+                source: None,
+                answer: json!({ "total": 0, "queue": [] }),
+            }],
+            1,
+            10,
+            &[],
+        );
+        assert!(none.get("dismissed").is_none(), "{none}");
     }
 
     /// A page a person marked not fresh on a connected server comes right

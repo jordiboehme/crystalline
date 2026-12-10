@@ -22,7 +22,7 @@ pub(crate) use pages::{
 };
 
 /// How an agent works the queue, returned with every page.
-pub const REFLECT_GUIDANCE: &str = "Work feedback items first: read what the person changed and decide - take it into the engrams (change them, then write_reflection the section with its sources), keep it as their text (write_reflection action=settle outcome=kept), or answer it in a thread (discuss with answers_feedback). Taking feedback into the engrams of another domain needs write access there; without it, answer in a thread or settle it as kept. When an engram write is refused in a run, answer in a thread or settle it as kept too, and say so in the run's summary. Then update items: bring changed engrams into their sections and write them with sources; for a source_too_wide item, the section cites a domain fewer people may read than the page's domain: write the section again without that source and without the text drawn from it (the check sees only named sources, so dropping the source and keeping its text still leaks it); when write_reflection refuses a source for the same reason, leave out its text as well, unless your person, asked, wants to share it on purpose (the write asks them when their client can, and Fluid's Review offers it on the item; this is a deliberate step for a person, not a guard against their own agent; an unattended run never asks, cannot read such a domain at all, and leaves the text out); cover unreflected engrams with a new section or reflection; move pages the pact's structure does not fit (its ## Structure bullets are globs, one per top-level bullet); apply a changed pact to the pages it affects, and when the pages follow the pact again, settle PACT.md (write_reflection action=settle without sections settles the whole page). A section built from tentative engrams (status draft, proposed, idea, poc or open) shows a status chip, for example :status[Proposed]{purple}. A chip is text, so it stays on a page whose PACT allows only plain text and tables, unless the PACT says no chips. When a person asks you for a page or space in a session with them, add a bullet to the pact's ## Pages (add the heading if the pact has none) with its path or glob, their request in their words, who asked and the date. Add a matching ## Structure glob and name each section's sources. To place new engrams read ## Pages, and to recreate a page rebuild it from its bullet. An unattended run (a scheduled run or an agent of the loops) writes no pact text (PACT.md or a page pact), moves no page that has its own page pact and changes no page's freshness or follows: where feedback or a thread asks for such a change, answer in the thread and leave the change to a curator, and leave an item on a pact file whose fix changes its text (a missing file, an embedded engram attachment) for a curator, asked in a thread; it still settles a pact. Files under reflections/assets/: link an unreferenced file from the section it belongs to, or remove it with write_reflection action=delete_asset (ask first: removing is irreversible); for a missing file, correct the link, or ask a person to add the file when no engram holds it; an engram attachment cannot be embedded, so copy it into reflections/assets/ yourself (read_engram with include_images: false, then write_reflection action=write_asset) and point the link there. A host_moved item means this instance took the domain over on a shared database and its disk lacks files the previous host wrote: their rows are kept and counted, never written here, so do not rewrite or delete those pages and files; ask a person to copy the domain folder over (or restore it) and sync, or to run the sync with --accept-disk if the files are gone for good. A stale item means the page's freshness ran out or a person marked it not fresh (refresh_requested, owned_marked): reconcile it with its pacts - read the pact texts the answer's pacts carries, in chain order, search the domains you may read for what changed, change only what new information requires and name every source; create the pages its pact asks for with owner set to the page, update the pages it owns and retire the obsolete ones (retire, never delete: an unattended run cannot delete); then record write_reflection action=reconciled with outcome updated or unchanged for each page, the owned pages first and the owner last (the owner with the item's version), skipping the pages in owned_reconciled. changed_engrams 0 lets a page that does not move with the calendar be recorded unchanged at once, unless the page is marked not fresh (refresh_requested, or listed in owned_marked): then read its pacts, the presentation rules and its sources and search before you record it; when a reconciled receipt names still_marked, read the queue again; null means the count is unknown. For page_pact_changed apply the changed pact, then settle the pact file; when its pacts is empty and pact_hash_changed is true, no pact text changed but the page's settings or the pages it follows did, so bring the page in line and record write_reflection action=reconciled; for owner_gone retire the page, or retire it and restore it without owner; for link_retired and link_broken correct or drop the link. Answer review threads in plain words - the people reading them may not see engrams. Answer a person's thread and leave it open. The person who opened it resolves it. A thread item carries the label of its opening comment and whether it blocks: answer blocking threads first; a praise needs no answer unless it asks something. Present every page you write with the crystalline-presentation skill (the skills tool serves it).";
+pub const REFLECT_GUIDANCE: &str = "Work feedback items first: read what the person changed and decide - take it into the engrams (change them, then write_reflection the section with its sources), keep it as their text (write_reflection action=settle outcome=kept), or answer it in a thread (discuss with answers_feedback). Taking feedback into the engrams of another domain needs write access there; without it, answer in a thread or settle it as kept. When an engram write is refused in a run, answer in a thread or settle it as kept too, and say so in the run's summary. Then update items: bring changed engrams into their sections and write them with sources; for a source_too_wide item, the section cites a domain fewer people may read than the page's domain: write the section again without that source and without the text drawn from it (the check sees only named sources, so dropping the source and keeping its text still leaks it); when write_reflection refuses a source for the same reason, leave out its text as well, unless your person, asked, wants to share it on purpose (the write asks them when their client can, and Fluid's Review offers it on the item; this is a deliberate step for a person, not a guard against their own agent; an unattended run never asks, cannot read such a domain at all, and leaves the text out); cover unreflected engrams with a new section or reflection, or, when an unreflected folder needs no page (for example the pact gives it none on purpose), dismiss it with write_reflection action=dismiss and the item's folder and version, so no run looks at it again until its engrams change (the answer's dismissed lists such folders; action=undismiss takes one back); move pages the pact's structure does not fit (its ## Structure bullets are globs, one per top-level bullet); apply a changed pact to the pages it affects, and when the pages follow the pact again, settle PACT.md (write_reflection action=settle without sections settles the whole page). A section built from tentative engrams (status draft, proposed, idea, poc or open) shows a status chip, for example :status[Proposed]{purple}. A chip is text, so it stays on a page whose PACT allows only plain text and tables, unless the PACT says no chips. When a person asks you for a page or space in a session with them, add a bullet to the pact's ## Pages (add the heading if the pact has none) with its path or glob, their request in their words, who asked and the date. Add a matching ## Structure glob and name each section's sources. To place new engrams read ## Pages, and to recreate a page rebuild it from its bullet. An unattended run (a scheduled run or an agent of the loops) writes no pact text (PACT.md or a page pact), moves no page that has its own page pact and changes no page's freshness or follows: where feedback or a thread asks for such a change, answer in the thread and leave the change to a curator, and leave an item on a pact file whose fix changes its text (a missing file, an embedded engram attachment) for a curator, asked in a thread; it still settles a pact. Files under reflections/assets/: link an unreferenced file from the section it belongs to, or remove it with write_reflection action=delete_asset (ask first: removing is irreversible); for a missing file, correct the link, or ask a person to add the file when no engram holds it; an engram attachment cannot be embedded, so copy it into reflections/assets/ yourself (read_engram with include_images: false, then write_reflection action=write_asset) and point the link there. A host_moved item means this instance took the domain over on a shared database and its disk lacks files the previous host wrote: their rows are kept and counted, never written here, so do not rewrite or delete those pages and files; ask a person to copy the domain folder over (or restore it) and sync, or to run the sync with --accept-disk if the files are gone for good. A stale item means the page's freshness ran out or a person marked it not fresh (refresh_requested, owned_marked): reconcile it with its pacts - read the pact texts the answer's pacts carries, in chain order, search the domains you may read for what changed, change only what new information requires and name every source; create the pages its pact asks for with owner set to the page, update the pages it owns and retire the obsolete ones (retire, never delete: an unattended run cannot delete); then record write_reflection action=reconciled with outcome updated or unchanged for each page, the owned pages first and the owner last (the owner with the item's version), skipping the pages in owned_reconciled. changed_engrams 0 lets a page that does not move with the calendar be recorded unchanged at once, unless the page is marked not fresh (refresh_requested, or listed in owned_marked): then read its pacts, the presentation rules and its sources and search before you record it; when a reconciled receipt names still_marked, read the queue again; null means the count is unknown. For page_pact_changed apply the changed pact, then settle the pact file; when its pacts is empty and pact_hash_changed is true, no pact text changed but the page's settings or the pages it follows did, so bring the page in line and record write_reflection action=reconciled; for owner_gone retire the page, or retire it and restore it without owner; for link_retired and link_broken correct or drop the link. Answer review threads in plain words - the people reading them may not see engrams. Answer a person's thread and leave it open. The person who opened it resolves it. A thread item carries the label of its opening comment and whether it blocks: answer blocking threads first; a praise needs no answer unless it asks something. Present every page you write with the crystalline-presentation skill (the skills tool serves it).";
 
 /// An off-structure item's hint when no Structure glob fits any page.
 pub const STRUCTURE_HINT: &str = "The pact's ## Structure bullets are read as globs, one per top-level bullet, for example - guides/*.md. None of them matches a page.";
@@ -578,15 +578,67 @@ impl Engine {
         scope: &Scope,
         stale: bool,
     ) -> Result<Vec<Item>> {
+        Ok(self
+            .detect_reflection_with_dismissed(domain, access, detail, threads, scope, stale)
+            .await?
+            .0)
+    }
+
+    /// The current version of the `unreflected` item of `folder` in
+    /// `domain`'s queue, or `None` when the queue holds none for it (no
+    /// engram there is left uncited, or the folder is dismissed with the
+    /// version it has now). What a dismiss checks the version it was sent
+    /// against.
+    pub(super) async fn unreflected_version(
+        &self,
+        domain: &str,
+        access: &ReflectionAccess,
+        threads: &[(String, th::Thread, String)],
+        caller: &ReflectionCaller,
+        folder: &str,
+    ) -> Result<Option<String>> {
+        let items = self
+            .detect_reflection(
+                domain,
+                access,
+                Detail::Updates,
+                threads,
+                &caller.scope,
+                false,
+            )
+            .await?;
+        Ok(items
+            .into_iter()
+            .find(|i| {
+                i.what == "unreflected"
+                    && i.extra.get("folder").and_then(Value::as_str) == Some(folder)
+            })
+            .map(|i| i.basis))
+    }
+
+    /// [`Engine::detect_reflection`], and beside the items the dismissals
+    /// of the domain still in effect: each folder whose `unreflected` item
+    /// was left out because its set of engrams is the one dismissed.
+    async fn detect_reflection_with_dismissed(
+        &self,
+        domain: &str,
+        access: &ReflectionAccess,
+        detail: Detail,
+        threads: &[(String, th::Thread, String)],
+        scope: &Scope,
+        stale: bool,
+    ) -> Result<(Vec<Item>, Vec<crystalline_index::ReflectionDismissal>)> {
         let full = detail == Detail::Full;
         let feedback = detail != Detail::Updates;
-        let (rows, host_move) = {
+        let (rows, host_move, dismissals) = {
             let reader = self.reader();
             (
                 reader.list_reflections(access.domain_id).await?,
                 reader.host_move(access.domain_id).await?,
+                reader.reflection_dismissals(access.domain_id).await?,
             )
         };
+        let mut dismissed = Vec::new();
         // The domain's own engrams are scanned once (the unreflected items
         // need all of them); every other domain a source names is read one
         // seek per cited permalink, for every page at once.
@@ -1214,6 +1266,18 @@ impl Engine {
                 .map(|f| secs_since_epoch(f.mtime))
                 .max()
                 .unwrap_or(0);
+            // The version is the folder's set of engrams: an engram added,
+            // removed or cited by a page moves it, an edit does not.
+            let basis = item_basis(engrams.iter().map(|f| f.permalink.as_str()));
+            // An agent judged that this set needs no page: the item stays
+            // out until the set changes.
+            if let Some(dismissal) = dismissals
+                .iter()
+                .find(|d| d.folder == folder && d.version == basis)
+            {
+                dismissed.push(dismissal.clone());
+                continue;
+            }
             items.push(Item {
                 kind: "update",
                 what: "unreflected",
@@ -1222,12 +1286,13 @@ impl Engine {
                 section: None,
                 heading: String::new(),
                 age_secs: oldest,
-                basis: item_basis(engrams.iter().map(|f| f.permalink.as_str())),
                 extra: json!({
                     "folder": folder,
                     "count": engrams.len(),
                     "engrams": engrams.iter().take(10).map(|f| f.permalink.clone()).collect::<Vec<_>>(),
+                    "version": basis,
                 }),
+                basis,
             });
         }
         for (path, thread, text) in threads.iter().filter(|_| feedback) {
@@ -1265,7 +1330,7 @@ impl Engine {
                 basis: thread_basis(thread),
             });
         }
-        Ok(items)
+        Ok((items, dismissed))
     }
 
     fn page_json(
@@ -1439,6 +1504,7 @@ impl Engine {
             crate::read_limit::current().is_some() || matches!(caller.scope, Scope::Agent { .. })
         });
         let mut items = Vec::new();
+        let mut dismissed: Vec<Value> = Vec::new();
         let mut swept = Vec::new();
         let mut visible_everywhere = true;
         let QueueScope {
@@ -1472,7 +1538,7 @@ impl Engine {
             visible_everywhere &= access.engrams_visible;
             let found = match self.all_threads(&access).await {
                 Ok(threads) => {
-                    self.detect_reflection(
+                    self.detect_reflection_with_dismissed(
                         &domain,
                         &access,
                         Detail::Full,
@@ -1485,7 +1551,12 @@ impl Engine {
                 Err(e) => Err(e),
             };
             match found {
-                Ok(found) => items.extend(found),
+                Ok((found, gone)) => {
+                    items.extend(found);
+                    dismissed.extend(gone.into_iter().map(
+                        |d| json!({ "domain": domain, "folder": d.folder, "by": d.by, "at": d.at }),
+                    ));
+                }
                 Err(e) if named => return Err(e),
                 // One domain that cannot be read never costs the whole
                 // queue: it is named in the answer and left out.
@@ -1507,6 +1578,14 @@ impl Engine {
         }
         if !waiting.is_empty() {
             value["scope"]["pending"] = json!(waiting);
+        }
+        // The unreflected folders an agent dismissed, so a person can see
+        // them and take one back (`undismiss`). A folder is engram
+        // information: left out for a caller who may not see engrams, and
+        // present only when one is dismissed, so a whole answer keeps its
+        // shape.
+        if visible_everywhere && !dismissed.is_empty() {
+            value["dismissed"] = Value::Array(dismissed);
         }
         Ok(value)
     }

@@ -1826,7 +1826,28 @@ impl Engine {
         p: &WriteReflectionParams,
         caller: &ReflectionCaller,
     ) -> Result<Value> {
-        match p.action.as_deref().unwrap_or("write") {
+        let action = p.action.as_deref().unwrap_or("write");
+        // Every action but the two on an unreflected folder names a file.
+        let names_a_file = matches!(
+            action,
+            "write"
+                | "move"
+                | "delete"
+                | "settle"
+                | "retire"
+                | "mark_stale"
+                | "restore"
+                | "reconciled"
+                | "move_asset"
+                | "delete_asset"
+                | "write_asset"
+        );
+        if p.path.is_empty() && names_a_file {
+            return Err(EngineError::Invalid(format!(
+                "{action} needs path, the file's path inside reflections/"
+            )));
+        }
+        match action {
             "write" => match self.write_reflection_text(p, caller, false).await? {
                 Written::Receipt(receipt) => Ok(receipt),
                 Written::Preview(_) => Err(EngineError::Internal(
@@ -1886,8 +1907,16 @@ impl Engine {
                 Ok(json!({ "domain": p.domain, "path": p.path, "deleted": true }))
             }
             "write_asset" => self.write_reflection_asset(p, caller).await,
+            "dismiss" => {
+                self.dismiss_folder(&p.domain, p.folder.as_deref(), p.version.as_deref(), caller)
+                    .await
+            }
+            "undismiss" => {
+                self.undismiss_folder(&p.domain, p.folder.as_deref(), caller)
+                    .await
+            }
             other => Err(EngineError::Invalid(format!(
-                "`{other}` is not a write_reflection action; use write, move, delete, settle, retire, restore, reconciled, mark_stale, write_asset, move_asset or delete_asset"
+                "`{other}` is not a write_reflection action; use write, move, delete, settle, retire, restore, reconciled, mark_stale, write_asset, move_asset, delete_asset, dismiss or undismiss"
             ))),
         }
     }

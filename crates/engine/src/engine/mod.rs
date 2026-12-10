@@ -9894,6 +9894,7 @@ mod decisions;
 pub use decisions::AGENT_DECIDES_NOTHING;
 mod delete;
 mod disclosure;
+mod dismiss;
 mod doc_file;
 mod draft_conflicts;
 pub use crate::draft_merge::DraftConflictKind;

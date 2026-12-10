@@ -243,6 +243,10 @@ pub(crate) enum RowOp<'a> {
     /// before the [`RowOp::DeletePage`] of `from`, which takes the state
     /// with the row.
     MoveReconcile { from: &'a str, to: &'a str },
+    /// An unreflected folder's dismissal, as recorded.
+    Dismiss(&'a crystalline_index::ReflectionDismissal),
+    /// An unreflected folder's dismissal goes, by folder.
+    Undismiss(&'a str),
 }
 
 /// Whether `e` is a refusal of the host-lock fence (or of the gate, whose
@@ -339,6 +343,12 @@ impl Engine {
                     }
                     RowOp::MoveReconcile { from, to } => {
                         store.move_reflection_reconcile(domain_id, from, to).await?;
+                    }
+                    RowOp::Dismiss(dismissal) => {
+                        store.set_reflection_dismissal(domain_id, dismissal).await?;
+                    }
+                    RowOp::Undismiss(folder) => {
+                        store.delete_reflection_dismissal(domain_id, folder).await?;
                     }
                     RowOp::RehashReconcile {
                         path,
