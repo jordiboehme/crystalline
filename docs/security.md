@@ -254,13 +254,28 @@ The Windows binaries and the MSI are not Authenticode signed yet. SmartScreen wa
 
 Crystalline is licensed under the Mozilla Public License 2.0 (see [LICENSE](../LICENSE)). The third-party licenses the binary may contain are the allowlist in [`deny.toml`](../deny.toml). The SBOMs list the dependencies that ship, with their versions and, where a package declares one, its license. The Rust SBOMs also name the build-time crates and mark them as excluded, because they are not part of the binary.
 
+## What a domain can install
+
+A domain can ship skills, commands, agents and MCP servers. A skill, a command and an agent are instructions your coding agent follows. An MCP server is a program your harness starts, or an address it talks to, with your rights. So whoever can change such a domain can run things on your machine.
+
+By default Crystalline installs nothing of a domain until you decide. A domain changes this for everybody who made no decision with one line in its MANIFEST, `provisioning: allow`:
+
+- It lets the domain install commands, agents and MCP servers without a question, not only skills. There is no separate switch for skills.
+- The files arrive at the next session start. MCP servers are registered only when somebody runs `crystalline provision` (or the `provision` tool with a decision or `apply`) on that machine. That run covers the whole machine, so a decision about one domain also registers the waiting MCP servers of every other domain that is allowed.
+- On a local domain, whoever can write the MANIFEST file can set it. Through Crystalline it needs the right to change the domain's policies: a domain manager, the owner or an instance admin. Without `auth.mcp` any local process can set it over MCP, like the other policy keys. An unattended run cannot set it.
+- On a team domain the MANIFEST arrives by pull. Whoever can merge to the team's branch can set the line, and can later add a new command, agent or MCP server to a domain that has it. Nobody is asked on the machines that pull. Protect the branch and review such a change like code.
+- On a shared server it also counts for the server's own machine, when the admin made no decision there. The admin's next `crystalline provision` then registers the domain's MCP servers on the server. An admin who does not want this denies the domain there.
+- The first install is named once at session start, with every MCP server. What a later pull adds is installed without a new list: the session start only counts the files and says that MCP server changes are waiting. `crystalline provision status` always shows everything.
+
+Your own decision always wins. `crystalline provision deny <domain>` before the first session keeps everything out. A domain defined by an environment variable is the exception: the machine cannot keep a decision there, so remove the variable or the domain if you do not trust it.
+
 ## Known gaps
 
 - MCP over HTTP is open to any local process by default (`auth.mcp` is `false`).
 - The Windows binaries and the MSI have no Authenticode signature.
 - On Windows the config and state folders, including the search index and the accounts database, are in the roaming profile.
 - The generated `index.md` files are rewritten and removed on their own while `index.files` is on.
-- `provision` can register MCP servers, skills and agents that a domain's MANIFEST ships into your harnesses, and the server asks for no confirmation.
+- `provision` can register MCP servers, skills and agents that a domain's MANIFEST ships into your harnesses, and the server asks for no confirmation. A MANIFEST with `provisioning: allow` installs without a decision of yours, see [What a domain can install](#what-a-domain-can-install).
 - `add_domain` accepts any folder the daemon's user can read.
 - An agent that may change settings can change every key in the settings registry that is not an operator setting, for example `github.enabled`, `evolve.contradictions` or `recall.enabled`. There is no confirmation step. The operator settings (the network, the database, sign-in, the GitHub server address and OAuth client, the automation settings, the update check and the two `reflection.*` settings, which decide what a Reflection page may carry from other domains and so what an unattended run may read) change only with the CLI, `config.yaml` or their `CRYSTALLINE_*` variables.
 - A session with a read limit (an unattended run, also one without a loop lease) cannot change an instance setting, add a domain or change what `provision` installs, so it cannot widen its own limit.
