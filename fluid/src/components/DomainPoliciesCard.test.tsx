@@ -503,6 +503,42 @@ describe("the domain policies card", () => {
     expect(handedBack).toHaveBeenCalled();
   });
 
+  it("asks before provisioning: allow installs for everybody, and turns it back without a question", async () => {
+    const patched = vi.fn(() =>
+      manifestWith({ provisioning: { declared: "allow", effective: "allow" } }),
+    );
+    serve({
+      "/domains/eng/manifest": (_path, init) =>
+        init?.method === "PATCH" ? patched() : manifestWith({}),
+    });
+
+    renderApp("/d/eng/settings");
+    const card = await policiesCard();
+    const select = within(card).getByRole("combobox", { name: "provisioning" });
+    await userEvent.selectOptions(select, "allow");
+    expect(patched).not.toHaveBeenCalled();
+    expect(
+      within(card).getByText(/^Everybody who made no decision gets/),
+    ).toBeVisible();
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Allow for everybody" }),
+    );
+    await waitFor(() => {
+      expect(patched).toHaveBeenCalledTimes(1);
+    });
+    expect(sentBody("/domains/eng/manifest", "PATCH")).toEqual({
+      provisioning: "allow",
+    });
+
+    await waitFor(() => {
+      expect(select).toHaveValue("allow");
+    });
+    await userEvent.selectOptions(select, "ask");
+    await waitFor(() => {
+      expect(patched).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("says when the write landed in a draft, and shows a refusal and reverts", async () => {
     serve({
       "/domains/eng/manifest": (_path, init) =>
