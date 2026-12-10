@@ -529,7 +529,7 @@ pub const RULES: [RuleInfo; 27] = [
         family: Family::Structure,
         base: 40,
         summary: "sibling folders with close names",
-        instruction: "Two sibling folders carry names that read as one topic (planview and planview-work, note and notes, Plan_View and plan-view), usually two captures that each started a folder of their own, so a build_context glob on either folder misses half the topic. Read both. If they hold one topic, move the engrams of the smaller folder into the other with move_engram, which rewrites every reference, and keep one folder. If the topics differ, acknowledge with evolve_ack V112; the acknowledgment holds while both folder names stay the same.",
+        instruction: "Two sibling folders carry names that read as one topic (atlas and atlas-work, note and notes, Plan_View and plan-view), usually two captures that each started a folder of their own, so a build_context glob on either folder misses half the topic. Read both. If they hold one topic, move the engrams of the smaller folder into the other with move_engram, which rewrites every reference, and keep one folder. If the topics differ, acknowledge with evolve_ack V112; the acknowledgment holds while both folder names stay the same.",
     },
     RuleInfo {
         id: "V201",

@@ -3046,14 +3046,14 @@ async fn a_cli_write_that_starts_a_close_folder_carries_the_hint() {
             None,
         )
     };
-    write("Roadmap", "planview").await.unwrap();
-    let second = write("Budget", "planview").await.unwrap();
+    write("Roadmap", "atlas").await.unwrap();
+    let second = write("Budget", "atlas").await.unwrap();
     assert!(second.get("close_folders").is_none(), "{second}");
 
-    let receipt = write("Standup", "planview-work").await.unwrap();
+    let receipt = write("Standup", "atlas-work").await.unwrap();
     assert_eq!(
         receipt["close_folders"],
-        serde_json::json!([{"folder": "planview", "engrams": 2}]),
+        serde_json::json!([{"folder": "atlas", "engrams": 2}]),
         "{receipt}"
     );
     assert_eq!(

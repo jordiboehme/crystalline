@@ -833,7 +833,7 @@ async fn the_evolve_queue_names_no_hidden_domain() {
 
     // V112 names folders, so two close folders inside the hidden domain are
     // named to a caller who sees it and never to one who does not.
-    for (folder, title) in [("planview", "Roadmap"), ("planview-work", "Standup")] {
+    for (folder, title) in [("atlas", "Roadmap"), ("atlas-work", "Standup")] {
         let written = boss
             .post_json(
                 "/api/v1/domains/lab/engrams",
@@ -852,7 +852,7 @@ async fn the_evolve_queue_names_no_hidden_domain() {
     assert!(v112_in_lab(&swept), "{swept}");
     let scoped = out.get_json("/api/v1/evolve?rules=V112&limit=100").await;
     assert!(!v112_in_lab(&scoped), "{scoped}");
-    assert!(!scoped.to_string().contains("planview"), "{scoped}");
+    assert!(!scoped.to_string().contains("atlas"), "{scoped}");
 }
 
 /// **Privatizing a domain that is already private changes nothing.**

@@ -9155,17 +9155,17 @@ async fn a_write_that_starts_a_folder_next_to_a_close_one_says_so() {
     let (client, _server) = h.connect().await;
     let peer = client.peer();
 
-    let first = write_in(peer, "projects/planview", "Roadmap").await;
+    let first = write_in(peer, "projects/atlas", "Roadmap").await;
     // The very first folder under `projects` has no sibling at all.
     assert_no_folder_hint(&first);
-    write_in(peer, "projects/planview", "Budget").await;
+    write_in(peer, "projects/atlas", "Budget").await;
     let unrelated = write_in(peer, "projects/billing", "Invoices").await;
     assert_no_folder_hint(&unrelated);
 
-    let started = write_in(peer, "projects/planview-work", "Standup").await;
+    let started = write_in(peer, "projects/atlas-work", "Standup").await;
     assert_eq!(
         started["close_folders"],
-        json!([{ "folder": "projects/planview", "engrams": 2 }]),
+        json!([{ "folder": "projects/atlas", "engrams": 2 }]),
         "{started}"
     );
     assert_eq!(
@@ -9174,10 +9174,10 @@ async fn a_write_that_starts_a_folder_next_to_a_close_one_says_so() {
     );
 
     // The second engram in the new folder does not start it.
-    let second = write_in(peer, "projects/planview-work", "Retro").await;
+    let second = write_in(peer, "projects/atlas-work", "Retro").await;
     assert_no_folder_hint(&second);
     // Nor does a write into a folder that already held engrams.
-    let existing = write_in(peer, "projects/planview", "Risks").await;
+    let existing = write_in(peer, "projects/atlas", "Risks").await;
     assert_no_folder_hint(&existing);
 }
 
@@ -9207,14 +9207,14 @@ async fn an_overwrite_never_carries_the_folder_hint() {
     let (client, _server) = h.connect().await;
     let peer = client.peer();
 
-    write_in(peer, "planview", "Roadmap").await;
-    write_in(peer, "planview-work", "Standup").await;
+    write_in(peer, "atlas", "Roadmap").await;
+    write_in(peer, "atlas-work", "Standup").await;
     let replaced = call(
         peer,
         "write_engram",
         json!({
             "domain": "eng",
-            "folder": "planview-work",
+            "folder": "atlas-work",
             "title": "Standup",
             "content": "A new body.",
             "overwrite": true
@@ -9235,20 +9235,20 @@ async fn in_review_mode_the_folder_hint_sees_the_callers_own_drafts() {
     let (client, _server) = h.connect().await;
     let peer = client.peer();
 
-    let first = write_in(peer, "planview", "Roadmap").await;
+    let first = write_in(peer, "atlas", "Roadmap").await;
     assert_eq!(first["draft"], true, "{first}");
-    write_in(peer, "planview", "Budget").await;
+    write_in(peer, "atlas", "Budget").await;
     assert!(
-        !h.root.join("eng/planview").exists(),
+        !h.root.join("eng/atlas").exists(),
         "the drafts did not move the tree"
     );
-    let started = write_in(peer, "planview-work", "Standup").await;
+    let started = write_in(peer, "atlas-work", "Standup").await;
     assert_eq!(
         started["close_folders"],
-        json!([{ "folder": "planview", "engrams": 2 }]),
+        json!([{ "folder": "atlas", "engrams": 2 }]),
         "{started}"
     );
-    let second = write_in(peer, "planview-work", "Retro").await;
+    let second = write_in(peer, "atlas-work", "Retro").await;
     assert_no_folder_hint(&second);
 }
 

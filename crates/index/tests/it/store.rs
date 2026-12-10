@@ -10891,8 +10891,8 @@ async fn folder_holds_other_asks_one_bounded_question(store: &dyn Store) {
     let root = dir.path();
     write(
         root,
-        "planview/a.md",
-        &engram("A", "planview/a", "engram", "", "a\n"),
+        "atlas/a.md",
+        &engram("A", "atlas/a", "engram", "", "a\n"),
     );
     write(
         root,
@@ -10939,16 +10939,13 @@ async fn folder_holds_other_asks_one_bounded_question(store: &dyn Store) {
             .await
             .unwrap()
     };
+    assert!(holds("atlas/", "atlas/new.md").await, "a row stands there");
     assert!(
-        holds("planview/", "planview/new.md").await,
-        "a row stands there"
-    );
-    assert!(
-        !holds("planview/", "planview/a.md").await,
+        !holds("atlas/", "atlas/a.md").await,
         "the excepted path is the write itself"
     );
     assert!(
-        holds("planview", "planview/new.md").await,
+        holds("atlas", "atlas/new.md").await,
         "a prefix without its slash is still the folder"
     );
     assert!(

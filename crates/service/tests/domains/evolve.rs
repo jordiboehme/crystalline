@@ -3425,9 +3425,9 @@ fn only_v112() -> EvolveParams {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v112_names_close_sibling_folders_once_and_an_ack_holds_until_a_rename() {
     let (_tmp, engine) = folder_fixture(&[
-        "projects/planview/roadmap.md",
-        "projects/planview/budget.md",
-        "projects/planview-work/standup.md",
+        "projects/atlas/roadmap.md",
+        "projects/atlas/budget.md",
+        "projects/atlas-work/standup.md",
         "projects/billing/invoices.md",
     ])
     .await;
@@ -3437,16 +3437,16 @@ async fn v112_names_close_sibling_folders_once_and_an_ack_holds_until_a_rename()
     assert_eq!(queue.len(), 1, "{v}");
     assert_eq!(queue[0]["rule"], "V112");
     assert_eq!(queue[0]["class"], "judgment");
-    assert_eq!(queue[0]["permalink"], "projects/planview-work/standup");
+    assert_eq!(queue[0]["permalink"], "projects/atlas-work/standup");
 
     let receipt = acknowledge(
         &engine,
-        "projects/planview-work/standup",
+        "projects/atlas-work/standup",
         "V112 two different topics",
     )
     .await;
     assert_eq!(
-        receipt["evolve_ack"]["scope"], "projects/planview, projects/planview-work",
+        receipt["evolve_ack"]["scope"], "projects/atlas, projects/atlas-work",
         "the evidence is the two folder paths: {receipt}"
     );
     let v = sweep(&engine, "2026-07-26", only_v112()).await;
@@ -3458,9 +3458,9 @@ async fn v112_names_close_sibling_folders_once_and_an_ack_holds_until_a_rename()
     engine
         .move_engram(
             &crystalline_service::params::MoveParams {
-                identifier: "projects/planview-work/standup".to_string(),
+                identifier: "projects/atlas-work/standup".to_string(),
                 domain: "eng".to_string(),
-                destination: "projects/planview-team/standup".to_string(),
+                destination: "projects/atlas-team/standup".to_string(),
                 destination_domain: None,
                 permalink: Some("path".to_string()),
                 update_links: None,
@@ -3472,7 +3472,7 @@ async fn v112_names_close_sibling_folders_once_and_an_ack_holds_until_a_rename()
     let v = sweep(&engine, "2026-07-26", only_v112()).await;
     let queue = v["queue"].as_array().unwrap();
     assert_eq!(queue.len(), 1, "{v}");
-    assert_eq!(queue[0]["permalink"], "projects/planview-team/standup");
+    assert_eq!(queue[0]["permalink"], "projects/atlas-team/standup");
     assert!(queue[0].get("ack_stale").is_none(), "{v}");
 }
 
@@ -3542,15 +3542,15 @@ async fn remove_v112_takes_the_pair_back_on_every_engram_of_both_folders() {
         "meetings/a.md",
         "meetings/b.md",
         "meetings/c.md",
-        "projects/planview/roadmap.md",
-        "projects/planview/budget.md",
-        "projects/planview-work/standup.md",
+        "projects/atlas/roadmap.md",
+        "projects/atlas/budget.md",
+        "projects/atlas-work/standup.md",
     ])
     .await;
     acknowledge(&engine, "meeting/kickoff", "V112 not the same topic").await;
     acknowledge(
         &engine,
-        "projects/planview-work/standup",
+        "projects/atlas-work/standup",
         "V112 two different topics",
     )
     .await;
@@ -3571,9 +3571,9 @@ async fn remove_v112_takes_the_pair_back_on_every_engram_of_both_folders() {
     let kickoff = std::fs::read_to_string(tmp.path().join("eng/meeting/kickoff.md")).unwrap();
     assert!(!kickoff.contains("evolve_ack"), "{kickoff}");
     let standup =
-        std::fs::read_to_string(tmp.path().join("eng/projects/planview-work/standup.md")).unwrap();
+        std::fs::read_to_string(tmp.path().join("eng/projects/atlas-work/standup.md")).unwrap();
     assert!(
-        standup.contains("projects/planview, projects/planview-work"),
+        standup.contains("projects/atlas, projects/atlas-work"),
         "another pair's entry stays: {standup}"
     );
     let v = sweep(&engine, "2026-07-26", only_v112()).await;
@@ -3784,16 +3784,16 @@ async fn withdrawing_v112_takes_the_pair_back_on_every_engram_of_both_folders() 
 }
 
 /// The reviewer's fixture: three close pairs, one of them (`project`,
-/// `projects`) one level above another (`projects/planview`,
-/// `projects/planview-work`), plus a folder close to nothing.
+/// `projects`) one level above another (`projects/atlas`,
+/// `projects/atlas-work`), plus a folder close to nothing.
 const THREE_PAIRS: &[&str] = &[
     "meeting/kickoff.md",
     "meetings/a.md",
     "meetings/b.md",
     "meetings/c.md",
-    "projects/planview/roadmap.md",
-    "projects/planview/budget.md",
-    "projects/planview-work/standup.md",
+    "projects/atlas/roadmap.md",
+    "projects/atlas/budget.md",
+    "projects/atlas-work/standup.md",
     "project/x.md",
     "solo/alone.md",
 ];
@@ -3837,7 +3837,7 @@ async fn a_v112_ack_off_the_anchor_records_the_pair_its_folder_is_in() {
         [
             "meeting, meetings",
             "project, projects",
-            "projects/planview, projects/planview-work"
+            "projects/atlas, projects/atlas-work"
         ],
         "{v}"
     );
@@ -3848,17 +3848,16 @@ async fn a_v112_ack_off_the_anchor_records_the_pair_its_folder_is_in() {
         "{receipt}"
     );
 
-    // Two pairs hold `projects/planview/roadmap`: its own folder's and the
+    // Two pairs hold `projects/atlas/roadmap`: its own folder's and the
     // top-level one its parent folder is in. The server does not guess.
-    let refused = ack_edit(&engine, "projects/planview/roadmap", "V112 two topics")
+    let refused = ack_edit(&engine, "projects/atlas/roadmap", "V112 two topics")
         .await
         .unwrap_err();
     assert!(
         refused.contains("more than one pair")
             && refused.contains("'project, projects'")
-            && refused.contains(
-                "'projects/planview, projects/planview-work' on 'projects/planview-work/standup'"
-            ),
+            && refused
+                .contains("'projects/atlas, projects/atlas-work' on 'projects/atlas-work/standup'"),
         "{refused}"
     );
     let refused = ack_edit(&engine, "solo/alone", "V112 two topics")
@@ -3869,10 +3868,7 @@ async fn a_v112_ack_off_the_anchor_records_the_pair_its_folder_is_in() {
     let v = sweep(&engine, "2026-07-26", only_v112()).await;
     assert_eq!(
         open_pairs(&v),
-        [
-            "project, projects",
-            "projects/planview, projects/planview-work"
-        ],
+        ["project, projects", "projects/atlas, projects/atlas-work"],
         "only the pair that was acknowledged went: {v}"
     );
     assert_eq!(v["acknowledged"]["total"], 1, "{v}");
@@ -3920,7 +3916,7 @@ async fn a_v112_ack_off_the_anchor_is_taken_back_from_the_anchor() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_v112_entry_without_a_pair_silences_only_its_own_folder_and_is_taken_back() {
     let (tmp, engine) = folder_fixture(THREE_PAIRS).await;
-    hand_ack_without_pair(&tmp, &engine, "projects/planview/roadmap.md").await;
+    hand_ack_without_pair(&tmp, &engine, "projects/atlas/roadmap.md").await;
     hand_ack_without_pair(&tmp, &engine, "meetings/a.md").await;
     let v = sweep(&engine, "2026-07-26", only_v112()).await;
     assert_eq!(
@@ -3930,14 +3926,14 @@ async fn a_v112_entry_without_a_pair_silences_only_its_own_folder_and_is_taken_b
     );
     assert_eq!(v["acknowledged"]["total"], 2, "{v}");
 
-    let receipt = acknowledge(&engine, "projects/planview-work/standup", "remove V112").await;
+    let receipt = acknowledge(&engine, "projects/atlas-work/standup", "remove V112").await;
     assert_eq!(
         receipt["evolve_ack_removed_from"],
-        serde_json::json!(["projects/planview/roadmap"]),
+        serde_json::json!(["projects/atlas/roadmap"]),
         "{receipt}"
     );
     let roadmap =
-        std::fs::read_to_string(tmp.path().join("eng/projects/planview/roadmap.md")).unwrap();
+        std::fs::read_to_string(tmp.path().join("eng/projects/atlas/roadmap.md")).unwrap();
     assert!(!roadmap.contains("evolve_ack"), "{roadmap}");
 
     // Fluid names the row's pair when it has one; the entry without one goes
@@ -3962,7 +3958,7 @@ async fn a_v112_entry_without_a_pair_silences_only_its_own_folder_and_is_taken_b
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v112_is_quiet_on_a_domain_without_close_folders() {
     let (_tmp, engine) = folder_fixture(&[
-        "projects/planview/roadmap.md",
+        "projects/atlas/roadmap.md",
         "projects/billing/invoices.md",
         "meetings/2025/kickoff.md",
         "meetings/2026/kickoff.md",
