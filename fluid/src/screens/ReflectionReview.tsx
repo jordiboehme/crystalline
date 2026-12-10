@@ -13,7 +13,9 @@
  * A person who may comment answers and resolves a thread right here, with the
  * same quiet actions the page's column draws, and the review is read again
  * after each step; the time on each card still leads to the thread on its
- * page. The one other write: a person may share a section the queue names as
+ * page. Chips above the threads narrow them by the opening comment's label,
+ * to the blocking ones, or to the threads people or an agent opened; the
+ * choice lives on this screen only. The one other write: a person may share a section the queue names as
  * citing a domain fewer people read, on purpose, after answering the
  * server's question (Share on purpose). The screen draws the server's
  * `anchor.state` as it is: it has no section text to judge an anchor against.
@@ -26,7 +28,12 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import { problemDetail } from "../api/client";
-import type { QueueItem, ReviewGroup, TreeNode } from "../api/reflection";
+import type {
+  QueueItem,
+  ReviewGroup,
+  ThreadView,
+  TreeNode,
+} from "../api/reflection";
 import {
   fetchReflectionTree,
   fetchReview,
@@ -39,12 +46,19 @@ import { atLeast } from "../api/reflectionDomains";
 import { useAuth } from "../auth/AuthContext";
 import { useReflectionStatus } from "../components/ReflectionModeSwitch";
 import { ReflectionStateNotice } from "../components/ReflectionStateNotice";
-import { OpenActions, ThreadCard } from "../components/ReflectionThreads";
+import {
+  OpenActions,
+  Switch,
+  ThreadCard,
+  openingHead,
+} from "../components/ReflectionThreads";
+import { LabelIcon } from "../components/CommentLabel";
+import { Chip as FilterChip, ChipRow } from "../components/FilterControls";
 import { SourceRow } from "../components/SourceRow";
 import { ReviewDiff } from "../components/ReviewDiff";
 import { Loading } from "../components/Loading";
 import { DiscloseDialog } from "../components/DiscloseDialog";
-import { BUTTON, Chip, RAIL_LABEL } from "../components/primitives";
+import { BUTTON, Chip, FOCUS_RING, RAIL_LABEL } from "../components/primitives";
 import { plural } from "../format";
 import { reflectionPageRoute } from "../paths";
 import { ageText } from "../reflectionText";
@@ -55,6 +69,8 @@ import {
 } from "../reflectionSources";
 import { displayFrom, personLabel } from "../people";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import type { Label } from "../markdown/conventionalComment";
+import { LABELS, isBlocking } from "../markdown/conventionalComment";
 
 const LINK =
   "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
@@ -105,6 +121,9 @@ function whatLabel(what: string): string {
 
 const MUTED = "text-sm text-muted";
 
+/** The quiet tier, as the thread actions draw it: accent text, no box. */
+const QUIET = `rounded text-[13px] font-medium text-link hover:underline ${FOCUS_RING}`;
+
 export default function ReflectionReview(): ReactElement {
   const { domain = "" } = useParams();
   const status = useReflectionStatus(domain);
@@ -148,6 +167,7 @@ export default function ReflectionReview(): ReactElement {
   }, [review.data]);
   const refresh = () =>
     refreshAfterWrite(queryClient, { queryKey: reflectionKey(domain) });
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const steps: Steps | null = mayComment
     ? {
         onAnswered: (id) => {
@@ -199,19 +219,14 @@ export default function ReflectionReview(): ReactElement {
             >
               Open threads
             </h2>
-            <Waiting
+            <OpenThreads
               domain={domain}
-              id="review-people"
-              title="Waiting for people"
-              groups={review.data.waitingForPeople}
+              people={review.data.waitingForPeople}
+              agent={review.data.waitingForTheAgent}
               steps={steps}
-            />
-            <Waiting
-              domain={domain}
-              id="review-agent"
-              title="Waiting for the agent"
-              groups={review.data.waitingForTheAgent}
-              steps={steps}
+              filters={filters}
+              onFilters={setFilters}
+              onCleared={() => threadsHeading.current?.focus()}
             />
           </section>
           <section
@@ -238,6 +253,266 @@ export default function ReflectionReview(): ReactElement {
   );
 }
 
+/** The filters over the open threads; each kind narrows what the others left. */
+interface Filters {
+  /** Opening labels to keep; a thread with any of them stays. Empty: all. */
+  labels: Label[];
+  blockingOnly: boolean;
+  /** Who opened the thread: a person, an agent, or anyone. */
+  opener: "anyone" | "people" | "agent";
+}
+
+const NO_FILTERS: Filters = {
+  labels: [],
+  blockingOnly: false,
+  opener: "anyone",
+};
+
+/** Whether an agent wrote a thread's opening entry. */
+function openedByAgent(thread: ThreadView): boolean {
+  return thread.entries[0]?.author.agent === true;
+}
+
+/**
+ * What the open threads offer to filter on: the labels their opening
+ * comments carry (with how many threads carry each), whether any blocks, and
+ * who opened them.
+ */
+function offered(threads: ThreadView[]): {
+  labels: { label: Label; count: number }[];
+  blocking: boolean;
+  people: boolean;
+  agent: boolean;
+} {
+  const counts = new Map<Label, number>();
+  let blocking = false;
+  for (const thread of threads) {
+    const head = openingHead(thread);
+    if (head !== null) {
+      counts.set(head.label, (counts.get(head.label) ?? 0) + 1);
+      blocking ||= isBlocking(head);
+    }
+  }
+  return {
+    labels: LABELS.flatMap((label) => {
+      const count = counts.get(label);
+      return count === undefined ? [] : [{ label, count }];
+    }),
+    blocking,
+    people: threads.some((thread) => !openedByAgent(thread)),
+    agent: threads.some(openedByAgent),
+  };
+}
+
+/**
+ * The filters that still hold: a filter holds only while its chip is there.
+ * A label whose last thread was resolved, the blocking switch once nothing
+ * blocks, and the opener once only one kind opened threads all let go, so
+ * a step taken here never leaves a filter on that nothing can turn off.
+ */
+function holding(filters: Filters, offer: ReturnType<typeof offered>): Filters {
+  const both = offer.people && offer.agent;
+  return {
+    labels: filters.labels.filter((label) =>
+      offer.labels.some((l) => l.label === label),
+    ),
+    blockingOnly: filters.blockingOnly && offer.blocking,
+    opener: both ? filters.opener : "anyone",
+  };
+}
+
+function isFiltering(filters: Filters): boolean {
+  return (
+    filters.labels.length > 0 ||
+    filters.blockingOnly ||
+    filters.opener !== "anyone"
+  );
+}
+
+function matches(thread: ThreadView, filters: Filters): boolean {
+  const head = openingHead(thread);
+  if (
+    filters.labels.length > 0 &&
+    (head === null || !filters.labels.includes(head.label))
+  ) {
+    return false;
+  }
+  if (filters.blockingOnly && (head === null || !isBlocking(head))) {
+    return false;
+  }
+  if (filters.opener !== "anyone") {
+    return openedByAgent(thread) === (filters.opener === "agent");
+  }
+  return true;
+}
+
+/** The groups with only the threads the filters keep; an emptied group goes. */
+function kept(groups: ReviewGroup[], filters: Filters): ReviewGroup[] {
+  return groups
+    .map((group) => ({
+      ...group,
+      threads: group.threads.filter((thread) => matches(thread, filters)),
+    }))
+    .filter((group) => group.threads.length > 0);
+}
+
+function threadsOf(groups: ReviewGroup[]): ThreadView[] {
+  return groups.flatMap((group) => group.threads);
+}
+
+/**
+ * The open threads in their two lists, under the chips that filter them. The
+ * chips are there only while there are threads, and each only while it can
+ * change what is shown.
+ */
+function OpenThreads({
+  domain,
+  people,
+  agent,
+  steps,
+  filters,
+  onFilters,
+  onCleared,
+}: {
+  domain: string;
+  people: ReviewGroup[];
+  agent: ReviewGroup[];
+  steps: Steps | null;
+  filters: Filters;
+  onFilters: (filters: Filters) => void;
+  /** After Clear filters, which goes with the words it stood in. */
+  onCleared: () => void;
+}): ReactElement {
+  const all = [...threadsOf(people), ...threadsOf(agent)];
+  const offer = offered(all);
+  const active = holding(filters, offer);
+  const filtering = isFiltering(active);
+  const keptPeople = kept(people, active);
+  const keptAgent = kept(agent, active);
+  const shown = threadsOf(keptPeople).length + threadsOf(keptAgent).length;
+  const chips =
+    all.length > 0 &&
+    (offer.labels.length > 0 ||
+      offer.blocking ||
+      (offer.people && offer.agent));
+  const set = (next: Partial<Filters>) => {
+    onFilters({ ...active, ...next });
+  };
+  const clear = (
+    <button
+      type="button"
+      onClick={() => {
+        onFilters(NO_FILTERS);
+        onCleared();
+      }}
+      className={QUIET}
+    >
+      Clear filters
+    </button>
+  );
+  return (
+    <>
+      {chips && (
+        <div
+          role="group"
+          aria-label="Filter the open threads"
+          className="flex flex-col gap-1"
+        >
+          {offer.labels.length > 0 && (
+            <ChipRow label="Label">
+              {offer.labels.map(({ label, count }) => {
+                const on = active.labels.includes(label);
+                return (
+                  <FilterChip
+                    key={label}
+                    on={on}
+                    onClick={() => {
+                      set({
+                        labels: on
+                          ? active.labels.filter((l) => l !== label)
+                          : [...active.labels, label],
+                      });
+                    }}
+                  >
+                    <span className="self-center">
+                      <LabelIcon head={{ label, decorations: [] }} size={12} />
+                    </span>
+                    {label}
+                    <span aria-hidden className="text-muted tabular-nums">
+                      {count}
+                    </span>
+                    <span className="sr-only">
+                      {`, ${plural(count, "thread", "threads")}`}
+                    </span>
+                  </FilterChip>
+                );
+              })}
+            </ChipRow>
+          )}
+          {offer.people && offer.agent && (
+            <ChipRow label="Opened by">
+              {(["people", "agent"] as const).map((who) => {
+                const on = active.opener === who;
+                return (
+                  <FilterChip
+                    key={who}
+                    on={on}
+                    onClick={() => {
+                      set({ opener: on ? "anyone" : who });
+                    }}
+                  >
+                    {who === "people" ? "People" : "Agents"}
+                  </FilterChip>
+                );
+              })}
+            </ChipRow>
+          )}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            {offer.blocking && (
+              <Switch
+                on={active.blockingOnly}
+                label="Show blocking threads only"
+                words="Blocking only"
+                onChange={(on) => {
+                  set({ blockingOnly: on });
+                }}
+              />
+            )}
+            <p role="status" className="text-caption text-muted">
+              {filtering
+                ? `${String(shown)} of ${plural(all.length, "open thread", "open threads")} shown`
+                : ""}
+            </p>
+            {filtering && shown > 0 && clear}
+          </div>
+        </div>
+      )}
+      {filtering && shown === 0 ? (
+        <p className={MUTED}>No open thread matches these filters. {clear}</p>
+      ) : (
+        <>
+          <Waiting
+            domain={domain}
+            id="review-people"
+            title="Waiting for people"
+            groups={keptPeople}
+            filteredOut={filtering && people.length > 0}
+            steps={steps}
+          />
+          <Waiting
+            domain={domain}
+            id="review-agent"
+            title="Waiting for the agent"
+            groups={keptAgent}
+            filteredOut={filtering && agent.length > 0}
+            steps={steps}
+          />
+        </>
+      )}
+    </>
+  );
+}
+
 /** What a person may do to an open thread from here, and what follows. */
 interface Steps {
   onAnswered: (id: string) => Promise<unknown>;
@@ -249,12 +524,15 @@ function Waiting({
   id,
   title,
   groups,
+  filteredOut = false,
   steps,
 }: {
   domain: string;
   id: string;
   title: string;
   groups: ReviewGroup[];
+  /** Whether the filters hid threads this list had. */
+  filteredOut?: boolean;
   /** Null for a reader who may not comment: the cards draw no actions. */
   steps: Steps | null;
 }): ReactElement {
@@ -264,7 +542,13 @@ function Waiting({
       <h3 id={id} className={`mb-1 ${RAIL_LABEL}`}>
         {title}
       </h3>
-      {groups.length === 0 && <p className={MUTED}>Nobody is waiting.</p>}
+      {groups.length === 0 && (
+        <p className={MUTED}>
+          {filteredOut
+            ? "None here matches the filters."
+            : "Nobody is waiting."}
+        </p>
+      )}
       {groups.map((group) => (
         <div key={group.path} className="flex flex-col">
           <Link

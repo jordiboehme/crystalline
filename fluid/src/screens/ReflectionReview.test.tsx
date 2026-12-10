@@ -1330,6 +1330,231 @@ describe("the review screen", () => {
     }
   });
 
+  describe("the filters over the open threads", () => {
+    /** A thread opened by `who` with `text`, waiting on `waiting`. */
+    function opened(id: string, waiting: string, agent: boolean, text: string) {
+      const base = thread(id, waiting, 3600, text);
+      return {
+        ...base,
+        entries: [
+          {
+            ...base.entries[0],
+            author: { name: agent ? "scribe" : "vera", agent },
+            text,
+          },
+        ],
+      };
+    }
+    const FILTERED = {
+      ...REVIEW,
+      waiting_for_people: [
+        {
+          path: "guides/deploying.md",
+          title: "Deploying",
+          threads: [
+            opened("t-00000011", "people", true, "question: Is 2am right?"),
+            opened("t-00000014", "people", true, "note: Run 1 done."),
+          ],
+        },
+      ],
+      waiting_for_the_agent: [
+        {
+          path: "guides/deploying.md",
+          title: "Deploying",
+          threads: [
+            opened(
+              "t-00000012",
+              "agent",
+              false,
+              "issue (blocking): Wrong time.",
+            ),
+            opened("t-00000013", "agent", false, "Typo here."),
+          ],
+        },
+      ],
+    };
+    const SUBJECTS = [
+      "Is 2am right?",
+      "Run 1 done.",
+      "Wrong time.",
+      "Typo here.",
+    ];
+
+    /** The subjects of the cards on screen, in order. */
+    function shownSubjects(): string[] {
+      const main = screen.getByRole("main");
+      return SUBJECTS.filter(
+        (subject) => within(main).queryByText(subject) !== null,
+      );
+    }
+
+    it("draws one chip per label in use, in the menu's order, with how many threads carry it", async () => {
+      serve(FILTERED);
+      renderApp("/d/eng/reflection/review");
+      const filters = await screen.findByRole("group", {
+        name: "Filter the open threads",
+      });
+      const labels = within(filters).getByRole("list", { name: "Label" });
+      expect(
+        within(labels)
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["issue1, 1 thread", "question1, 1 thread", "note1, 1 thread"]);
+      expect(
+        within(labels).getByRole("button", { name: "issue, 1 thread" }),
+      ).toHaveAttribute("aria-pressed", "false");
+      expect(
+        within(filters).getByRole("switch", {
+          name: "Show blocking threads only",
+        }),
+      ).toHaveAttribute("aria-checked", "false");
+      expect(
+        within(filters).getByRole("list", { name: "Opened by" }),
+      ).toBeVisible();
+      expect(shownSubjects()).toEqual(SUBJECTS);
+    });
+
+    it("keeps a thread with any chosen label, and narrows that by who opened it", async () => {
+      serve(FILTERED);
+      renderApp("/d/eng/reflection/review");
+      const filters = await screen.findByRole("group", {
+        name: "Filter the open threads",
+      });
+      await userEvent.click(
+        within(filters).getByRole("button", { name: "question, 1 thread" }),
+      );
+      expect(shownSubjects()).toEqual(["Is 2am right?"]);
+      expect(
+        within(
+          screen.getByRole("region", { name: "Waiting for the agent" }),
+        ).getByText("None here matches the filters."),
+      ).toBeVisible();
+      expect(within(filters).getByRole("status")).toHaveTextContent(
+        "1 of 4 open threads shown",
+      );
+      await userEvent.click(
+        within(filters).getByRole("button", { name: "note, 1 thread" }),
+      );
+      expect(shownSubjects()).toEqual(["Is 2am right?", "Run 1 done."]);
+      // Both were opened by an agent: People hides them all.
+      await userEvent.click(
+        within(filters).getByRole("button", { name: "People" }),
+      );
+      expect(shownSubjects()).toEqual([]);
+      expect(
+        screen.getByText(/No open thread matches these filters\./),
+      ).toBeVisible();
+      expect(
+        screen.queryByRole("region", { name: "Waiting for people" }),
+      ).toBeNull();
+      await userEvent.click(
+        screen.getByRole("button", { name: "Clear filters" }),
+      );
+      expect(shownSubjects()).toEqual(SUBJECTS);
+      expect(
+        within(filters).queryAllByRole("button", { pressed: true }),
+      ).toHaveLength(0);
+      expect(
+        screen.getByRole("heading", { name: "Open threads", level: 2 }),
+      ).toHaveFocus();
+    });
+
+    it("shows only the blocking threads, and the ones people opened", async () => {
+      serve(FILTERED);
+      renderApp("/d/eng/reflection/review");
+      const filters = await screen.findByRole("group", {
+        name: "Filter the open threads",
+      });
+      await userEvent.click(
+        within(filters).getByRole("switch", {
+          name: "Show blocking threads only",
+        }),
+      );
+      expect(shownSubjects()).toEqual(["Wrong time."]);
+      await userEvent.click(
+        within(filters).getByRole("switch", {
+          name: "Show blocking threads only",
+        }),
+      );
+      await userEvent.click(
+        within(filters).getByRole("button", { name: "People" }),
+      );
+      expect(shownSubjects()).toEqual(["Wrong time.", "Typo here."]);
+      const agents = within(filters).getByRole("button", { name: "Agents" });
+      await userEvent.click(agents);
+      expect(agents).toHaveAttribute("aria-pressed", "true");
+      expect(
+        within(filters).getByRole("button", { name: "People" }),
+      ).toHaveAttribute("aria-pressed", "false");
+      expect(shownSubjects()).toEqual(["Is 2am right?", "Run 1 done."]);
+      await userEvent.click(
+        within(filters).getByRole("button", { name: "Clear filters" }),
+      );
+      expect(shownSubjects()).toEqual(SUBJECTS);
+    });
+
+    it("lets a label filter go once its last thread is resolved here", async () => {
+      let resolvedYet = false;
+      const after = {
+        ...FILTERED,
+        waiting_for_the_agent: [
+          {
+            ...FILTERED.waiting_for_the_agent[0],
+            threads: [opened("t-00000013", "agent", false, "Typo here.")],
+          },
+        ],
+      };
+      serve(FILTERED, {}, [], {
+        "/domains/eng/reflection/review": () =>
+          resolvedYet ? after : FILTERED,
+        "/domains/eng/reflection/threads/t-00000012/resolve": () => {
+          resolvedYet = true;
+          return null;
+        },
+      });
+      renderApp("/d/eng/reflection/review");
+      const filters = await screen.findByRole("group", {
+        name: "Filter the open threads",
+      });
+      await userEvent.click(
+        within(filters).getByRole("button", { name: "issue, 1 thread" }),
+      );
+      expect(shownSubjects()).toEqual(["Wrong time."]);
+      const card = document.getElementById("t-00000012") as HTMLElement;
+      await userEvent.click(
+        within(card).getByRole("button", { name: "Resolve" }),
+      );
+      await userEvent.click(
+        within(card).getByRole("button", { name: "Resolve" }),
+      );
+      await waitFor(() => {
+        expect(shownSubjects()).toEqual([
+          "Is 2am right?",
+          "Run 1 done.",
+          "Typo here.",
+        ]);
+      });
+      expect(
+        within(filters).queryByRole("button", { name: /^issue/ }),
+      ).toBeNull();
+      expect(
+        within(filters).queryByRole("switch", {
+          name: "Show blocking threads only",
+        }),
+      ).toBeNull();
+      expect(screen.queryByText(/No open thread matches/)).toBeNull();
+    });
+
+    it("draws no chips when there are no open threads", async () => {
+      serve({ ...REVIEW, waiting_for_people: [], waiting_for_the_agent: [] });
+      renderApp("/d/eng/reflection/review");
+      expect(await screen.findAllByText("Nobody is waiting.")).toHaveLength(2);
+      expect(
+        screen.queryByRole("group", { name: "Filter the open threads" }),
+      ).toBeNull();
+    });
+  });
+
   it("shows the state notice instead of the review while the Reflection is off", async () => {
     serve(REVIEW, { enabled: false, state: "off" });
     renderApp("/d/eng/reflection/review");
