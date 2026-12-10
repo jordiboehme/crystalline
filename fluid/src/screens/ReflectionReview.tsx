@@ -10,18 +10,19 @@
  * page or the engram to do it. The queue's review rows are the threads
  * above, so they are not drawn twice.
  *
- * Nothing here writes but one thing: a person may share a section the queue
- * names as citing a domain fewer people read, on purpose, after answering
- * the server's question (Share on purpose). The thread cards carry no Answer
- * or Resolve. The
- * screen draws the server's `anchor.state` as it is: it has no section text
- * to judge an anchor against.
+ * A person who may comment answers and resolves a thread right here, with the
+ * same quiet actions the page's column draws, and the review is read again
+ * after each step; the time on each card still leads to the thread on its
+ * page. The one other write: a person may share a section the queue names as
+ * citing a domain fewer people read, on purpose, after answering the
+ * server's question (Share on purpose). The screen draws the server's
+ * `anchor.state` as it is: it has no section text to judge an anchor against.
  */
 
 import { usePageTitle } from "../usePageTitle";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 
 import { problemDetail } from "../api/client";
@@ -30,13 +31,15 @@ import {
   fetchReflectionTree,
   fetchReview,
   reflectionAssetUrl,
+  reflectionKey,
   reflectionReviewKey,
   reflectionTreeKey,
 } from "../api/reflection";
+import { atLeast } from "../api/reflectionDomains";
 import { useAuth } from "../auth/AuthContext";
 import { useReflectionStatus } from "../components/ReflectionModeSwitch";
 import { ReflectionStateNotice } from "../components/ReflectionStateNotice";
-import { ThreadCard } from "../components/ReflectionThreads";
+import { OpenActions, ThreadCard } from "../components/ReflectionThreads";
 import { SourceRow } from "../components/SourceRow";
 import { ReviewDiff } from "../components/ReviewDiff";
 import { Loading } from "../components/Loading";
@@ -51,6 +54,7 @@ import {
   unavailableSourcesText,
 } from "../reflectionSources";
 import { displayFrom, personLabel } from "../people";
+import { refreshAfterWrite } from "../query/refreshAfterWrite";
 
 const LINK =
   "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
@@ -117,6 +121,47 @@ export default function ReflectionReview(): ReactElement {
     queryFn: () => fetchReflectionTree(domain),
     enabled: status.data?.state === "on",
   });
+  const queryClient = useQueryClient();
+  const { user, capabilities } = useAuth();
+  // As on the page: reading and commenting are one level, the anonymous
+  // viewer never comments, and a server that serves read-only refuses every
+  // thread write.
+  const mayComment =
+    status.data !== undefined &&
+    atLeast(status.data.right, "read") &&
+    user !== null &&
+    !capabilities.readOnly;
+  const threadsHeading = useRef<HTMLHeadingElement | null>(null);
+  // The thread a person just answered. An answer can move it to the other
+  // list, which draws it anew and loses the focus: then the card takes it.
+  const answered = useRef<string | null>(null);
+  useEffect(() => {
+    const id = answered.current;
+    if (id === null) {
+      return;
+    }
+    answered.current = null;
+    const focus = document.activeElement;
+    if (focus === null || focus === document.body) {
+      document.getElementById(id)?.focus();
+    }
+  }, [review.data]);
+  const refresh = () =>
+    refreshAfterWrite(queryClient, { queryKey: reflectionKey(domain) });
+  const steps: Steps | null = mayComment
+    ? {
+        onAnswered: (id) => {
+          answered.current = id;
+          return refresh();
+        },
+        // A resolved thread leaves the list: focus waits on the heading
+        // rather than on a control that is gone.
+        onResolved: () => {
+          threadsHeading.current?.focus();
+          return refresh();
+        },
+      }
+    : null;
   return (
     <div className="flex flex-col gap-8">
       <header className="flex flex-wrap items-center justify-between gap-2">
@@ -146,7 +191,12 @@ export default function ReflectionReview(): ReactElement {
             aria-labelledby="review-threads"
             className="flex flex-col gap-6"
           >
-            <h2 id="review-threads" className="text-section">
+            <h2
+              ref={threadsHeading}
+              id="review-threads"
+              tabIndex={-1}
+              className="text-section outline-none"
+            >
               Open threads
             </h2>
             <Waiting
@@ -154,12 +204,14 @@ export default function ReflectionReview(): ReactElement {
               id="review-people"
               title="Waiting for people"
               groups={review.data.waitingForPeople}
+              steps={steps}
             />
             <Waiting
               domain={domain}
               id="review-agent"
               title="Waiting for the agent"
               groups={review.data.waitingForTheAgent}
+              steps={steps}
             />
           </section>
           <section
@@ -186,16 +238,25 @@ export default function ReflectionReview(): ReactElement {
   );
 }
 
+/** What a person may do to an open thread from here, and what follows. */
+interface Steps {
+  onAnswered: (id: string) => Promise<unknown>;
+  onResolved: () => Promise<unknown>;
+}
+
 function Waiting({
   domain,
   id,
   title,
   groups,
+  steps,
 }: {
   domain: string;
   id: string;
   title: string;
   groups: ReviewGroup[];
+  /** Null for a reader who may not comment: the cards draw no actions. */
+  steps: Steps | null;
 }): ReactElement {
   const { user } = useAuth();
   return (
@@ -220,14 +281,25 @@ function Waiting({
                 state={thread.anchor.state}
                 viewer={user?.name ?? null}
                 actions={
-                  <p className="text-caption text-muted">
-                    <Link
-                      to={`${reflectionPageRoute(domain, group.path)}#${thread.id}`}
-                      className={LINK}
-                    >
-                      {agoText(thread.ageSecs)}
-                    </Link>
-                  </p>
+                  <>
+                    {steps !== null && (
+                      <OpenActions
+                        domain={domain}
+                        path={thread.path}
+                        thread={thread}
+                        onAnswered={() => steps.onAnswered(thread.id)}
+                        onResolved={steps.onResolved}
+                      />
+                    )}
+                    <p className="text-caption text-muted">
+                      <Link
+                        to={`${reflectionPageRoute(domain, group.path)}#${thread.id}`}
+                        className={LINK}
+                      >
+                        {agoText(thread.ageSecs)}
+                      </Link>
+                    </p>
+                  </>
                 }
               />
             </div>

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiProblem, api } from "../api/client";
+import type { Answer } from "../test/harness";
 import {
   answersFor,
   meResponse,
@@ -124,6 +125,7 @@ function serve(
   review: unknown = REVIEW,
   status: Record<string, unknown> = {},
   nodes: unknown[] = [],
+  routes: Record<string, Answer> = {},
 ) {
   apiMock.mockImplementation(
     answersFor({
@@ -152,8 +154,14 @@ function serve(
         }
         return review;
       },
+      ...routes,
     }),
   );
+}
+
+/** A request's JSON body. */
+function bodyOf(init: RequestInit | undefined): unknown {
+  return JSON.parse(typeof init?.body === "string" ? init.body : "null");
 }
 
 beforeEach(() => {
@@ -1145,6 +1153,181 @@ describe("the review screen", () => {
         screen.getByRole("region", { name: "Waiting for people" }),
       ).getByRole("article"),
     ).toHaveTextContent("Waiting for people");
+  });
+
+  it("answers a thread from the review, reads the review again and keeps the keyboard on the card", async () => {
+    const opened = thread(
+      "t-00000002",
+      "people",
+      86400 * 2,
+      "Is the batch window still 2am?",
+    );
+    // Once answered, the thread waits for the agent and moves to that list.
+    const after = {
+      ...REVIEW,
+      waiting_for_people: [],
+      waiting_for_the_agent: [
+        {
+          ...REVIEW.waiting_for_the_agent[0],
+          threads: [
+            {
+              ...opened,
+              waiting_on: "agent",
+              entries: [
+                ...opened.entries,
+                {
+                  at: "2026-10-01T10:00:00Z",
+                  kind: "comment",
+                  author: { name: "vera", agent: false },
+                  text: "Yes, 2am.",
+                },
+              ],
+            },
+            ...(REVIEW.waiting_for_the_agent[0]?.threads ?? []),
+          ],
+        },
+      ],
+    };
+    let answeredYet = false;
+    const reviewRoute = vi.fn(() => (answeredYet ? after : REVIEW));
+    const answer = vi.fn((_path: string, _init?: RequestInit) => {
+      answeredYet = true;
+      return opened;
+    });
+    serve(REVIEW, {}, [], {
+      "/domains/eng/reflection/review": reviewRoute,
+      "/domains/eng/reflection/threads/t-00000002/answer": (path, init) =>
+        answer(path, init),
+    });
+    renderApp("/d/eng/reflection/review");
+    const people = await screen.findByRole("region", {
+      name: "Waiting for people",
+    });
+    const card = within(people).getByRole("article");
+    // The time still leads to the thread on its page, beside the actions.
+    expect(
+      within(card).getByRole("link", { name: "2 days ago" }),
+    ).toHaveAttribute(
+      "href",
+      "/d/eng/reflection/guides/deploying.md#t-00000002",
+    );
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    await userEvent.type(
+      within(card).getByRole("textbox", { name: "Your answer" }),
+      "Yes, 2am.",
+    );
+    const reads = reviewRoute.mock.calls.length;
+    await userEvent.click(within(card).getByRole("button", { name: "Answer" }));
+    await waitFor(() => {
+      expect(answer).toHaveBeenCalledTimes(1);
+    });
+    expect(bodyOf(answer.mock.calls[0]?.[1])).toEqual({
+      path: "guides/deploying.md",
+      text: "Yes, 2am.",
+    });
+    await waitFor(() => {
+      expect(reviewRoute.mock.calls.length).toBeGreaterThan(reads);
+    });
+    const agent = screen.getByRole("region", { name: "Waiting for the agent" });
+    await waitFor(() => {
+      expect(within(agent).getByText("Yes, 2am.")).toBeVisible();
+    });
+    expect(
+      within(
+        screen.getByRole("region", { name: "Waiting for people" }),
+      ).getByText("Nobody is waiting."),
+    ).toBeVisible();
+    // The card was drawn anew in the other list; the keyboard follows it.
+    await waitFor(() => {
+      expect(document.getElementById("t-00000002")).toHaveFocus();
+    });
+  });
+
+  it("resolves a thread from the review and puts the keyboard on the threads heading", async () => {
+    let resolvedYet = false;
+    const after = {
+      ...REVIEW,
+      waiting_for_the_agent: [
+        {
+          ...REVIEW.waiting_for_the_agent[0],
+          threads: (REVIEW.waiting_for_the_agent[0]?.threads ?? []).filter(
+            (t) => t.id !== "t-00000001",
+          ),
+        },
+      ],
+    };
+    const resolve = vi.fn((_path: string, _init?: RequestInit) => {
+      resolvedYet = true;
+      return null;
+    });
+    serve(REVIEW, {}, [], {
+      "/domains/eng/reflection/review": () => (resolvedYet ? after : REVIEW),
+      "/domains/eng/reflection/threads/t-00000001/resolve": (path, init) =>
+        resolve(path, init),
+    });
+    renderApp("/d/eng/reflection/review");
+    const agent = await screen.findByRole("region", {
+      name: "Waiting for the agent",
+    });
+    const card = within(agent)
+      .getAllByRole("article")
+      .find((article) => article.id === "t-00000001") as HTMLElement;
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Resolve" }),
+    );
+    await userEvent.type(
+      within(card).getByRole("textbox", { name: "Outcome" }),
+      "Still true.",
+    );
+    await userEvent.click(
+      within(card).getByRole("button", { name: "Resolve" }),
+    );
+    await waitFor(() => {
+      expect(resolve).toHaveBeenCalledTimes(1);
+    });
+    expect(bodyOf(resolve.mock.calls[0]?.[1])).toEqual({
+      path: "guides/deploying.md",
+      outcome: "Still true.",
+    });
+    await waitFor(() => {
+      expect(within(agent).queryByText("Still true?")).toBeNull();
+    });
+    expect(within(agent).getByText("Typo here.")).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "Open threads", level: 2 }),
+    ).toHaveFocus();
+  });
+
+  it("offers no Answer or Resolve on a server that serves read-only, and keeps the time link", async () => {
+    serve(REVIEW, {}, [], {
+      "/auth/me": () => meResponse({ user: userFixture(), read_only: true }),
+    });
+    renderApp("/d/eng/reflection/review");
+    const people = await screen.findByRole("region", {
+      name: "Waiting for people",
+    });
+    expect(
+      within(people).getByRole("link", { name: "2 days ago" }),
+    ).toBeVisible();
+    for (const name of ["Answer", "Resolve"]) {
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    }
+  });
+
+  it("offers Answer and Resolve on every open thread to a reader who may comment", async () => {
+    serve(REVIEW, { right: "read" });
+    renderApp("/d/eng/reflection/review");
+    const agent = await screen.findByRole("region", {
+      name: "Waiting for the agent",
+    });
+    for (const card of within(agent).getAllByRole("article")) {
+      expect(
+        within(card).getByRole("button", { name: "Answer" }),
+      ).toBeVisible();
+      expect(
+        within(card).getByRole("button", { name: "Resolve" }),
+      ).toBeVisible();
+    }
   });
 
   it("shows the state notice instead of the review while the Reflection is off", async () => {

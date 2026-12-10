@@ -372,6 +372,44 @@ test.describe.serial("the Reflection journeys", () => {
     ).toBeVisible();
   });
 
+  test("the review screen folds a long thread and answers it in place", async ({
+    page,
+  }) => {
+    await signIn(page, USER, PASSWORD);
+    await page.goto(`${HOME}/review`);
+    // Comment, answer, resolve and reopen: four entries, so the two in the
+    // middle wait behind a button.
+    const card = page
+      .getByRole("main")
+      .getByRole("article")
+      .filter({ hasText: "Is this still true?" });
+    await expect(card.getByText("Reopened", { exact: true })).toBeVisible();
+    const more = card.getByRole("button", { name: "Show 2 earlier replies" });
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await expect(card.getByText("Still true.", { exact: true })).toBeHidden();
+    await more.click();
+    await expect(
+      card.getByRole("button", { name: "Hide 2 earlier replies" }),
+    ).toHaveAttribute("aria-expanded", "true");
+    await expect(card.getByText("Still true.", { exact: true })).toBeVisible();
+
+    await card.getByRole("button", { name: "Answer", exact: true }).click();
+    await card
+      .getByRole("textbox", { name: "Your answer" })
+      .fill("Answered from Review.");
+    await card.getByRole("button", { name: "Answer", exact: true }).click();
+    await expect(
+      card.getByText("Answered from Review.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      card.getByRole("textbox", { name: "Your answer" }),
+    ).toHaveCount(0);
+    // The time still leads to the thread on its page.
+    await expect(
+      card.getByRole("link").filter({ hasText: /ago|just now/ }),
+    ).toHaveAttribute("href", /guides\/welcome\.md#t-/);
+  });
+
   test("on a phone the threads are a sheet behind a pill, and a tap on a quote opens it at its thread", async ({
     page,
   }) => {

@@ -232,7 +232,8 @@ function useLabel(
 }
 
 /** The label of a thread's opening comment, or null for a plain one. */
-function openingHead(thread: ThreadView): ConventionalHead | null {
+// eslint-disable-next-line react-refresh/only-export-components
+export function openingHead(thread: ThreadView): ConventionalHead | null {
   const first = thread.entries[0];
   return first?.kind === "comment" ? parseConventional(first.text) : null;
 }
@@ -278,7 +279,7 @@ function EntryWords({ entry }: { entry: ThreadView["entries"][number] }) {
  * A quiet switch with its words beside it, as the column's head draws its
  * filters.
  */
-function Switch({
+export function Switch({
   on,
   label,
   words,
@@ -1918,8 +1919,10 @@ type Step = "answer" | "resolve";
  * The write actions of an open thread: a quiet row of two buttons, each
  * opening its own form on demand. One form is open at a time, and closing it
  * (Cancel or a send that landed) returns focus to the button that opened it.
+ * Review draws it too, outside the column: there its words live in plain
+ * state, as nothing keeps them past the card.
  */
-function OpenActions({
+export function OpenActions({
   domain,
   path,
   thread,
