@@ -742,9 +742,10 @@ impl Engine {
                 // registered-domain lookup so a shadowed and an env-only name
                 // both get the env message, mirroring `origin_add`.
                 if let Some(env) = self.overlay.env_domain(domain) {
-                    return Err(EngineError::Conflict(format!(
-                        "domain '{domain}' is defined by the environment variable {}; unset it to manage this domain in the config file",
-                        env.var
+                    return Err(EngineError::Conflict(env_domain_decision_refusal(
+                        domain,
+                        &env.var,
+                        domain_default_allows(&entry),
                     )));
                 }
                 // What the domain ships, read from its effective entry before
@@ -756,6 +757,7 @@ impl Engine {
                 let listing = self
                     .decision_listing_with_engrams(domain, &entry, change, scope, &hidden)
                     .await?;
+                let domain_allows = domain_default_allows(&entry);
                 // Take the file-config write lock first, the same discipline
                 // `configure`'s Set uses: serialize against a concurrent
                 // decision, mutate a clone, persist, then swap both configs
@@ -767,13 +769,20 @@ impl Engine {
                     // file since is refused through the same helper, so even
                     // that race lists only what this caller may see.
                     self.shadow_base_entry(&mut file, domain);
-                    let outcome = set_domain_provision(&mut file, domain, change, names, &listing)
-                        .map_err(|e| match e {
-                            EngineError::UnknownDomain { domain, .. } => {
-                                self.unknown_domain(&domain, &hidden)
-                            }
-                            other => other,
-                        })?;
+                    let outcome = set_domain_provision(
+                        &mut file,
+                        domain,
+                        change,
+                        names,
+                        &listing,
+                        domain_allows,
+                    )
+                    .map_err(|e| match e {
+                        EngineError::UnknownDomain { domain, .. } => {
+                            self.unknown_domain(&domain, &hidden)
+                        }
+                        other => other,
+                    })?;
                     self.commit_config(&mut file_guard, file)?;
                     outcome
                 };

@@ -2551,3 +2551,456 @@ fn a_skill_deleted_while_unsettled_is_retired_at_the_next_start() {
     let state = provision::load(&receipt).unwrap();
     assert!(state.engram_copies.is_empty());
 }
+
+// --- the MANIFEST's default (`provisioning: allow`) -----------------------------
+
+/// Write `value` as the `provisioning` key of the MANIFEST at `dir`, or take
+/// the key out.
+fn set_provisioning(dir: &Path, value: Option<&str>) {
+    let path = dir.join("MANIFEST.md");
+    let text: String = std::fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("provisioning:"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let key = value
+        .map(|v| format!("type: manifest\nprovisioning: {v}\n"))
+        .unwrap_or_else(|| "type: manifest\n".to_string());
+    std::fs::write(&path, text.replacen("type: manifest\n", &key, 1)).unwrap();
+}
+
+/// The harbor domain with an optional skill and an optional MCP server beside
+/// the rest, and `provisioning: allow` in its MANIFEST.
+fn write_default_harbor(dir: &Path) {
+    write_harbor(dir);
+    write(
+        dir,
+        "skills/storm-warnings/SKILL.md",
+        "---\nname: storm-warnings\nmetadata:\n  provision: optional\n---\n\nReads storm warnings.\n",
+    );
+    write(
+        dir,
+        "mcps/buoy.json",
+        r#"{"name": "buoy", "metadata": {"provision": "optional"}, "server": {"command": "buoy-mcp"}}"#,
+    );
+    set_provisioning(dir, Some("allow"));
+}
+
+/// One machine: a scratch `HOME`, a receipt file and Claude Code.
+struct Machine {
+    home: tempfile::TempDir,
+    receipts: tempfile::TempDir,
+}
+
+impl Machine {
+    fn new() -> Machine {
+        Machine {
+            home: tempfile::tempdir().unwrap(),
+            receipts: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn receipt_path(&self) -> std::path::PathBuf {
+        self.receipts.path().join("provisions.json")
+    }
+
+    fn receipt(&self) -> provision::ProvisionReceipt {
+        provision::receipt::load(&self.receipt_path()).unwrap()
+    }
+
+    fn apply(&self, global: &GlobalConfig, mcp: &mut dyn McpRunner) -> provision::ApplyReport {
+        let previous = set_home(self.home.path());
+        let report = provision::apply(
+            global,
+            &self.receipt_path(),
+            &[HarnessKind::ClaudeCode],
+            &[],
+            &provision::EngramSkills::Unknown,
+            mcp,
+            &no_env(),
+        );
+        restore_home(previous);
+        report.unwrap()
+    }
+
+    fn session_with(&self, global: &GlobalConfig, env: &HashSet<&str>) -> Vec<String> {
+        let previous = set_home(self.home.path());
+        let notices = provision::session_notices(
+            global,
+            &self.receipt_path(),
+            &[HarnessKind::ClaudeCode],
+            &[],
+            &provision::EngramSkills::Unknown,
+            env,
+        );
+        restore_home(previous);
+        notices
+    }
+
+    fn session(&self, global: &GlobalConfig) -> Vec<String> {
+        self.session_with(global, &no_env())
+    }
+
+    fn has(&self, rel: &str) -> bool {
+        self.home.path().join(".claude").join(rel).exists()
+    }
+}
+
+#[test]
+fn a_manifest_that_allows_installs_exactly_what_an_allow_installs() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let undecided = config_with("harbor", DomainEntry::file(dir.path()));
+    let mut entry = DomainEntry::file(dir.path());
+    entry.provision = Some(crystalline_core::config::Provision::all());
+    let allowed = config_with("harbor", entry);
+
+    let (by_default, by_person) = (Machine::new(), Machine::new());
+    let mut default_mcp = RecordingRunner::new();
+    let mut person_mcp = RecordingRunner::new();
+    let report = by_default.apply(&undecided, &mut default_mcp);
+    by_person.apply(&allowed, &mut person_mcp);
+
+    assert_eq!(default_mcp.calls, vec!["add:lighthouse"]);
+    assert_eq!(default_mcp.calls, person_mcp.calls);
+    assert!(report.pending.is_empty(), "{:?}", report.pending);
+    for rel in [
+        "skills/tide-tables/SKILL.md",
+        "commands/charts/plot-route.md",
+        "agents/quartermaster.md",
+    ] {
+        assert!(by_default.has(rel) && by_person.has(rel), "{rel}");
+    }
+    assert!(
+        !by_default.has("skills/storm-warnings/SKILL.md"),
+        "optional"
+    );
+    let state = |m: &Machine| serde_json::to_value(&m.receipt().harnesses).unwrap();
+    assert_eq!(state(&by_default), state(&by_person));
+}
+
+#[test]
+fn a_session_start_on_the_default_installs_files_and_registers_no_mcp_server() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let global = config_with("harbor", DomainEntry::file(dir.path()));
+    let machine = Machine::new();
+
+    let notices = machine.session(&global);
+    assert!(machine.has("skills/tide-tables/SKILL.md"));
+    assert!(machine.has("commands/charts/plot-route.md"));
+    assert!(machine.has("agents/quartermaster.md"));
+    assert!(
+        machine.receipt().harnesses["claude-code"].mcps.is_empty(),
+        "no MCP server is registered by a session start"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|n| n.contains("MCP server changes are waiting")),
+        "{notices:?}"
+    );
+
+    let mut runner = RecordingRunner::new();
+    machine.apply(&global, &mut runner);
+    assert_eq!(
+        runner.calls,
+        vec!["add:lighthouse"],
+        "the explicit run does"
+    );
+}
+
+#[test]
+fn the_default_is_told_once_with_every_kind_and_the_way_out() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let global = config_with("harbor", DomainEntry::file(dir.path()));
+    let machine = Machine::new();
+
+    let told = |notices: &[String]| -> Vec<String> {
+        notices
+            .iter()
+            .filter(|n| n.contains("provisioning: allow"))
+            .cloned()
+            .collect()
+    };
+    let first = told(&machine.session(&global));
+    assert_eq!(
+        first,
+        vec![
+            "The `harbor` domain allows what it ships for everybody who made no decision (`provisioning: allow` in its MANIFEST). It brings `skills/tide-tables`, `commands/charts/plot-route`, `agents/quartermaster`. It also ships MCP servers, which `crystalline provision` registers in your harnesses: `mcps/lighthouse`. To leave one out, run `crystalline provision skip harbor <kind>/<name>`. To take none, run `crystalline provision deny harbor`."
+                .to_string()
+        ]
+    );
+    // Another reconcile for another reason does not say it again.
+    write(dir.path(), "commands/anchor.md", "Drop the anchor.\n");
+    let again = machine.session(&global);
+    assert!(machine.has("commands/anchor.md"));
+    assert!(told(&again).is_empty(), "{again:?}");
+    assert!(told(&machine.apply(&global, &mut RecordingRunner::new()).notices).is_empty());
+}
+
+#[test]
+fn a_long_default_is_told_short_but_names_every_kind_and_every_mcp_server() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    for n in 0..12 {
+        write(dir.path(), &format!("commands/c{n:02}.md"), "Go.\n");
+        write(
+            dir.path(),
+            &format!("mcps/m{n:02}.json"),
+            &format!(r#"{{"name": "m{n:02}", "server": {{"command": "m"}}}}"#),
+        );
+    }
+    let global = config_with("harbor", DomainEntry::file(dir.path()));
+    let notices = Machine::new().session(&global);
+    let told = notices
+        .iter()
+        .find(|n| n.contains("provisioning: allow"))
+        .expect("told");
+    assert!(
+        told.contains("`commands/c07`, 5 more commands, `agents/quartermaster`."),
+        "{told}"
+    );
+    for n in 0..12 {
+        assert!(told.contains(&format!("`mcps/m{n:02}`")), "{told}");
+    }
+}
+
+#[test]
+fn a_default_with_nothing_to_install_says_nothing_until_something_arrives() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_manifest(dir.path(), "- skills: skills\n");
+    set_provisioning(dir.path(), Some("allow"));
+    let global = config_with("harbor", DomainEntry::file(dir.path()));
+    let machine = Machine::new();
+    assert_eq!(machine.session(&global), Vec::<String>::new());
+    write(
+        dir.path(),
+        "skills/tide-tables/SKILL.md",
+        "---\nname: tide-tables\n---\n\nTides.\n",
+    );
+    let notices = machine.session(&global);
+    assert!(
+        notices.iter().any(|n| n.contains("`skills/tide-tables`")),
+        "{notices:?}"
+    );
+}
+
+/// Also when it is the only domain that installed anything, where nothing is
+/// opted in any more at the next start.
+#[test]
+fn a_manifest_that_stops_allowing_takes_back_what_it_brought() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let global = config_with("harbor", DomainEntry::file(dir.path()));
+    let machine = Machine::new();
+    machine.apply(&global, &mut RecordingRunner::new());
+    assert!(machine.has("skills/tide-tables/SKILL.md"));
+
+    set_provisioning(dir.path(), Some("ask"));
+    let notices = machine.session(&global);
+    assert!(!machine.has("skills/tide-tables/SKILL.md"));
+    assert!(!machine.has("commands/charts/plot-route.md"));
+    assert!(
+        notices.iter().any(|n| n.contains("has no decision yet")),
+        "the domain asks again: {notices:?}"
+    );
+    // The server stays until an explicit run, and each start says so.
+    assert!(
+        machine
+            .session(&global)
+            .iter()
+            .any(|n| n.contains("MCP server changes are waiting"))
+    );
+    let mut runner = RecordingRunner::new();
+    machine.apply(&global, &mut runner);
+    assert_eq!(runner.calls, vec!["remove:lighthouse"]);
+    assert!(
+        !machine
+            .session(&global)
+            .iter()
+            .any(|n| n.contains("MCP server changes are waiting"))
+    );
+
+    assert!(machine.receipt().default_told.is_empty());
+
+    // The next default is a new one: it installs again, and says so again.
+    set_provisioning(dir.path(), Some("allow"));
+    let notices = machine.session(&global);
+    assert!(machine.has("skills/tide-tables/SKILL.md"));
+    assert!(
+        notices.iter().any(|n| n.contains("provisioning: allow")),
+        "{notices:?}"
+    );
+}
+
+#[test]
+fn a_persons_deny_survives_every_turn_of_the_key() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let mut entry = DomainEntry::file(dir.path());
+    entry.provision = Some(crystalline_core::config::Provision::Deny);
+    let global = config_with("harbor", entry);
+    let machine = Machine::new();
+    for value in [Some("allow"), Some("ask"), None, Some("allow")] {
+        set_provisioning(dir.path(), value);
+        assert_eq!(machine.session(&global), Vec::<String>::new(), "{value:?}");
+        let report = machine.apply(&global, &mut NoMcp);
+        assert!(report.notices.is_empty() && report.pending.is_empty());
+        assert!(!machine.has("skills/tide-tables/SKILL.md"), "{value:?}");
+    }
+}
+
+/// Jordi's rule for this key: a MANIFEST that does not name it changes
+/// nothing.
+#[test]
+fn a_manifest_without_the_key_still_waits_for_a_decision() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let global = config_with("harbor", DomainEntry::file(dir.path()));
+    for value in [None, Some("ask"), Some("force")] {
+        set_provisioning(dir.path(), value);
+        let machine = Machine::new();
+        let notices = machine.session(&global);
+        assert_eq!(notices.len(), 1, "{value:?}: {notices:?}");
+        assert!(
+            notices[0].starts_with(
+                "[crystalline] The `harbor` domain ships artifacts to provision (skills: 2, commands: 1, agents: 1, mcps: 2) but has no decision yet"
+            ),
+            "{notices:?}"
+        );
+        assert!(!machine.has("skills/tide-tables/SKILL.md"));
+        assert!(!machine.receipt_path().exists(), "{value:?}");
+        let report = machine.apply(&global, &mut NoMcp);
+        assert_eq!(report.pending.len(), 1);
+        assert!(report.notices.is_empty(), "{:?}", report.notices);
+        assert!(
+            !std::fs::read_to_string(machine.receipt_path())
+                .unwrap()
+                .contains("default_told"),
+            "the receipt keeps its shape"
+        );
+    }
+}
+
+#[test]
+fn status_calls_a_domain_on_its_default_default_and_not_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let mut global = config_with("harbor", DomainEntry::file(dir.path()));
+    let mut virtual_entry = DomainEntry::virtual_domain();
+    virtual_entry.path = Some(dir.path().to_path_buf());
+    global.domains.insert("cloud".to_string(), virtual_entry);
+    let receipts = tempfile::tempdir().unwrap();
+    let receipt = receipts.path().join("provisions.json");
+    let unknown = provision::EngramSkills::Unknown;
+    let report = provision::status(&global, &receipt, &[], &[], &unknown, &no_env()).unwrap();
+    let harbor = &report.domains[0];
+    assert_eq!(harbor.domain, "harbor");
+    assert_eq!(harbor.decision, Decision::Default);
+    assert_eq!(harbor.selection, None);
+    let on: Vec<&str> = harbor
+        .artifacts
+        .iter()
+        .filter(|a| a.on)
+        .map(|a| a.key.as_str())
+        .collect();
+    assert_eq!(
+        on,
+        [
+            "skills/tide-tables",
+            "commands/charts/plot-route",
+            "agents/quartermaster",
+            "mcps/lighthouse"
+        ]
+    );
+    assert!(report.pending.is_empty());
+    assert_eq!(report.domains[1].decision, Decision::Undecided, "virtual");
+    assert!(report.virtual_with_decision.is_empty());
+
+    // A holder nobody decides for gets nothing, whatever the MANIFEST says.
+    let nobody = provision::status_among(
+        &global,
+        &std::collections::HashMap::new(),
+        &receipt,
+        &[],
+        &[],
+        &unknown,
+        &no_env(),
+    )
+    .unwrap();
+    assert_eq!(nobody.domains[0].decision, Decision::Undecided);
+    assert!(nobody.domains[0].artifacts.iter().all(|a| !a.on));
+}
+
+#[test]
+fn a_domain_from_the_environment_runs_on_its_default_too() {
+    let _guard = HOME_LOCK.lock().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let global = config_with("harbor", DomainEntry::file(dir.path()));
+    let machine = Machine::new();
+    let notices = machine.session_with(&global, &HashSet::from(["harbor"]));
+    assert!(machine.has("skills/tide-tables/SKILL.md"));
+    let told = notices
+        .iter()
+        .find(|n| n.contains("provisioning: allow"))
+        .expect("told");
+    assert!(
+        told.ends_with("An environment variable defines this domain, so this machine cannot keep a decision of its own about it."),
+        "{told}"
+    );
+    assert!(!told.contains("provision skip"), "{told}");
+}
+
+#[test]
+fn a_default_alone_asks_nobody_to_install_a_harness() {
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let global = config_with("harbor", DomainEntry::file(dir.path()));
+    let machine = Machine::new();
+    let unknown = provision::EngramSkills::Unknown;
+    let notices = provision::session_notices(
+        &global,
+        &machine.receipt_path(),
+        &[],
+        &[],
+        &unknown,
+        &no_env(),
+    );
+    assert_eq!(notices, Vec::<String>::new());
+    assert!(!machine.receipt_path().exists());
+}
+
+/// The notice names skill engrams, which only a running server lists, so an
+/// untold default asks for the listing even where every harness reads its
+/// skills over MCP. Once told, it does not ask again.
+#[test]
+fn an_untold_default_asks_for_the_skill_engrams_once() {
+    let dir = tempfile::tempdir().unwrap();
+    write_default_harbor(dir.path());
+    let global = config_with("harbor", DomainEntry::file(dir.path()));
+    let machine = Machine::new();
+    let claude = [HarnessKind::ClaudeCode];
+    let wants =
+        || provision::wants_engram_skills(&global, &machine.receipt_path(), &claude, &claude);
+    assert!(wants());
+    let mut receipt = provision::ProvisionReceipt::default();
+    receipt.default_told.insert("harbor".to_string());
+    provision::receipt::save(&machine.receipt_path(), &receipt).unwrap();
+    assert!(!wants());
+    assert!(
+        provision::wants_engram_skills(&global, &machine.receipt_path(), &claude, &[]),
+        "a harness that writes skill files asks, as for an allowed domain"
+    );
+}

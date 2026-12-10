@@ -3245,6 +3245,13 @@ pub async fn provision(
             }
             let name =
                 domain.ok_or_else(|| anyhow::anyhow!("provision {action} requires a domain"))?;
+            // Whether the domain's MANIFEST sets the default, which a change
+            // to a domain with no stored decision starts from.
+            let domain_allows = loaded
+                .effective
+                .domains
+                .get(name)
+                .is_some_and(crate::engine::domain_default_allows);
             // An env-defined domain's source of truth is its variable: the
             // overlay re-inserts a fresh entry (provision unset) on every
             // read, so a decision written to the file would be silently
@@ -3252,8 +3259,8 @@ pub async fn provision(
             // shadowed and an env-only name both get the env message.
             if let Some(env) = loaded.overlay.env_domain(name) {
                 anyhow::bail!(
-                    "domain '{name}' is defined by the environment variable {}; unset it to manage this domain in the config file",
-                    env.var
+                    "{}",
+                    crate::engine::env_domain_decision_refusal(name, &env.var, domain_allows)
                 );
             }
             let change = match action {
@@ -3268,12 +3275,18 @@ pub async fn provision(
             let listing =
                 crate::engine::decision_listing(name, loaded.effective.domains.get(name), change);
             let mut file = loaded.file.clone();
-            let outcome =
-                crate::engine::set_domain_provision(&mut file, name, change, artifacts, &listing)
-                    .map_err(|e| match &index_unasked {
-                    Some(notice) => anyhow::anyhow!("{e} {notice}"),
-                    None => anyhow::Error::from(e),
-                })?;
+            let outcome = crate::engine::set_domain_provision(
+                &mut file,
+                name,
+                change,
+                artifacts,
+                &listing,
+                domain_allows,
+            )
+            .map_err(|e| match &index_unasked {
+                Some(notice) => anyhow::anyhow!("{e} {notice}"),
+                None => anyhow::Error::from(e),
+            })?;
             save_file(&loaded.path, &file)?;
             let effective = loaded.overlay.apply(&file);
             let mut mcp = crate::harness_cli::SystemMcpRunner;

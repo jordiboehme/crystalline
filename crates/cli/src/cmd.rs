@@ -2021,7 +2021,11 @@ pub(crate) fn print_provision_status(data: &serde_json::Value, json: bool, all: 
             continue;
         }
         let decision = d["decision"].as_str().unwrap_or("undecided");
-        println!("{name}: {decision}, {}", format_counts(&d["counts"]));
+        println!(
+            "{name}: {}, {}",
+            decision_words(decision),
+            format_counts(&d["counts"])
+        );
         print_provision_artifacts(name, decision, d);
     }
     if !all {
@@ -2126,6 +2130,15 @@ fn decided_line(decided: &serde_json::Value) -> Option<String> {
     Some(line)
 }
 
+/// How `provision status` and `doctor` write a decision id. `--json` keeps
+/// the id; here `default` says whose decision it is.
+pub(crate) fn decision_words(decision: &str) -> &str {
+    match decision {
+        "default" => "allowed by the domain",
+        other => other,
+    }
+}
+
 /// The words after an artifact key in `provision status`, from the domain's
 /// decision and its `selection` lists.
 fn artifact_reason(decision: &str, selection: &serde_json::Value, a: &serde_json::Value) -> String {
@@ -2138,7 +2151,7 @@ fn artifact_reason(decision: &str, selection: &serde_json::Value, a: &serde_json
             (true, false) => String::new(),
             (false, _) => "not taken".to_string(),
         },
-        "allowed" => {
+        "allowed" | "default" => {
             if selection_names(selection, "except").contains(&key) {
                 "skipped".to_string()
             } else {

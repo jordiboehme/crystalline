@@ -2249,25 +2249,19 @@ impl DomainAccess {
         })
     }
 
-    /// Every provisioning decision `account` has made, by domain.
+    /// Every provisioning decision `account` has made, by domain; `None` for
+    /// one that was recorded and cannot be read.
     #[doc(hidden)]
-    pub async fn provision_decisions(&self, account: &str) -> Result<HashMap<String, Provision>> {
+    pub async fn provision_decisions(
+        &self,
+        account: &str,
+    ) -> Result<HashMap<String, Option<Provision>>> {
         Ok(self
             .auth
             .account_provisions(account)
             .await?
             .into_iter()
             .collect())
-    }
-
-    /// The decision `account` made for `domain`, if any.
-    #[doc(hidden)]
-    pub async fn provision_decision(
-        &self,
-        account: &str,
-        domain: &str,
-    ) -> Result<Option<Provision>> {
-        self.auth.account_provision(account, domain).await
     }
 
     /// Record `account`'s decision for `domain`.

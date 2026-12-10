@@ -89,7 +89,7 @@ const NOTICE_PART_MAX_CHARS: usize = 200;
 /// whitespace, a line break included, becomes one space, and the text is cut
 /// to [`NOTICE_PART_MAX_CHARS`] characters, with `...` when something was
 /// cut.
-fn printable_line(raw: &str) -> String {
+pub(super) fn printable_line(raw: &str) -> String {
     let mut out = String::new();
     let mut kept = 0usize;
     let mut gap = false;

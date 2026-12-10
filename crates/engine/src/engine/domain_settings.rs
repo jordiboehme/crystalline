@@ -15,6 +15,9 @@ use crystalline_core::verify::{
 pub const VIRTUAL_NO_RULES: &str =
     "A virtual domain has no .crystalline.yaml, so it has no rule overrides.";
 
+/// Why a run cannot switch a domain's provisioning default.
+const RUN_PROVISIONING_REFUSAL: &str = "a run cannot change `provisioning` in a MANIFEST: it decides for everybody who made no provisioning decision; ask a person";
+
 /// The `how` lines of the domain view, one per part.
 pub const DOMAIN_SETTINGS_HOW: [&str; 4] = [
     "Set a policy: configure with domain and set, for example { \"sharing\": \"direct\" }. unset removes the key, so the default applies. Only a person switches read_only off, in the domain policies.",
@@ -157,6 +160,15 @@ impl Engine {
         key: &str,
         scope: &crate::scope::Scope,
     ) -> Result<()> {
+        // A run never takes a provisioning decision, not even its owner's,
+        // and this key takes one for everybody who made none. Refused
+        // before anything names the domain; a person sets it.
+        if key == crystalline_core::PROVISIONING_KEY
+            && crate::read_limit::current()
+                .is_some_and(|limit| limit.unattended || limit.writes.is_some())
+        {
+            return Err(EngineError::Forbidden(RUN_PROVISIONING_REFUSAL.to_string()));
+        }
         // An admin key is an instance admin's before it is anybody's domain
         // right: after the not-found, so a stranger learns nothing, and
         // before the open tier's carve-out, which is no admin.

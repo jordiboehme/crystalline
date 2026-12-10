@@ -2346,11 +2346,39 @@ async fn an_account_decision_round_trips_every_shape() {
         );
         assert_eq!(
             store.account_provisions("ada").await.unwrap(),
-            vec![("harbor".to_string(), decision.normalized())],
+            vec![("harbor".to_string(), Some(decision.normalized()))],
             "a second set replaces the first"
         );
     }
     assert_eq!(store.account_provision("ada", "cove").await.unwrap(), None);
+}
+
+/// A lost decision is not one that was never made: the listing names its
+/// domain, so nothing a domain sets for people who decided nothing applies.
+#[tokio::test]
+async fn an_unreadable_decision_keeps_its_row_in_the_listing() {
+    use crystalline_core::config::Provision;
+    let (store, _guard) = provision_store_with_ada().await;
+    store
+        .set_account_provision("ada", "harbor", &Provision::Deny)
+        .await
+        .unwrap();
+    store
+        .db
+        .execute(
+            "UPDATE account_provision SET decision = '{\"newer\":1}' WHERE account = 'ada'",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.account_provisions("ada").await.unwrap(),
+        vec![("harbor".to_string(), None)]
+    );
+    assert_eq!(
+        store.account_provision("ada", "harbor").await.unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -2401,7 +2429,7 @@ async fn removing_an_account_or_forgetting_a_domain_drops_its_decisions() {
     }
     store.forget_domain("cove").await.unwrap();
     let left = store.account_provisions("ada").await.unwrap();
-    assert_eq!(left, vec![("harbor".to_string(), Provision::all())]);
+    assert_eq!(left, vec![("harbor".to_string(), Some(Provision::all()))]);
     store.remove_user("ada").await.unwrap();
     store
         .add_user("ada", "Ada", None, Role::Editor, "pw")
@@ -2466,7 +2494,7 @@ async fn rename_moves_account_provision_of_a_shared_domain_with_no_other_records
     );
     assert_eq!(
         store.account_provisions("carol").await.unwrap(),
-        vec![("port".to_string(), Provision::all())]
+        vec![("port".to_string(), Some(Provision::all()))]
     );
 }
 
@@ -2491,8 +2519,8 @@ async fn rename_of_a_domain_with_no_decisions_leaves_the_other_rows_alone() {
     assert_eq!(
         rows,
         vec![
-            ("dock".to_string(), Provision::Deny),
-            ("port".to_string(), decision),
+            ("dock".to_string(), Some(Provision::Deny)),
+            ("port".to_string(), Some(decision)),
         ]
     );
 }

@@ -5,7 +5,9 @@
 //! `config.yaml`, stored as the text of its own serde form (`true`,
 //! `false`, `{"except":[...],"also":[...]}`, `{"only":[...]}`). A stored
 //! decision that no longer parses reads as undecided, so one bad row never
-//! fails a listing.
+//! fails a listing. The listing still names its domain, so a caller can tell
+//! a lost decision from one that was never made: a default a domain sets for
+//! people who made no decision must not stand in for a lost one.
 
 use anyhow::{Context, Result};
 use crystalline_core::config::Provision;
@@ -14,9 +16,12 @@ use turso::Value;
 use super::{AuthStore, RefusalKind, cell_text, normalize_account_name, normalize_domain, refuse};
 
 impl AuthStore {
-    /// Every decision `account` has made, sorted by domain. A row that does
-    /// not parse is left out.
-    pub async fn account_provisions(&self, account: &str) -> Result<Vec<(String, Provision)>> {
+    /// Every decision `account` has made, sorted by domain; `None` for a row
+    /// that does not parse.
+    pub async fn account_provisions(
+        &self,
+        account: &str,
+    ) -> Result<Vec<(String, Option<Provision>)>> {
         let account = normalize_account_name(account)?;
         let context = || format!("reading the provisioning decisions of '{account}'");
         let _guard = self.lock().await;
@@ -33,9 +38,8 @@ impl AuthStore {
             let (Some(domain), Some(text)) = (cell_text(&row, 0), cell_text(&row, 1)) else {
                 continue;
             };
-            if let Some(decision) = parse_decision(&account, &domain, &text) {
-                out.push((domain, decision));
-            }
+            let decision = parse_decision(&account, &domain, &text);
+            out.push((domain, decision));
         }
         Ok(out)
     }

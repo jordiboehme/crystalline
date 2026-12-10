@@ -1,9 +1,10 @@
 //! Change one domain's provisioning decision: the pure core of
 //! `crystalline provision allow`, `deny`, `skip` and `take`.
 //!
-//! [`change_selection`] takes the decision as `config.yaml` holds it, the
-//! change and the artifact names, and what the domain ships now (the light
-//! listing, [`crate::provision::list_artifacts`]). It returns the decision to
+//! [`change_selection`] takes the decision the domain runs on (the stored
+//! one, or everything allowed where only the MANIFEST's default stands in, see
+//! [`crate::provision::EffectiveDecision`]), the change and the artifact
+//! names, and what the domain ships now (the light listing, [`crate::provision::list_artifacts`]). It returns the decision to
 //! write, always [`Provision::normalized`], plus plain sentences for names that
 //! changed nothing. It reads no file and writes none; the engine holds the
 //! configuration lock around the write.
@@ -15,6 +16,7 @@
 //! | undecided | `{except: N}` | `{only: N}` |
 //! | `false` | no change, one note | `{only: N}` |
 //! | `true` or `{except: E, also: A}` | in `A`: leaves `A`; else joins `E` | in `E`: leaves `E`; optional and not in `A`: joins `A`; else "already on" |
+//! | none, the MANIFEST allows | as `true` | as `true` |
 //! | `{only: O}` | leaves `O`; not in `O`: "already off" | joins `O` |
 //!
 //! `allow` writes plain `true`, except that it keeps the optional artifacts
@@ -60,7 +62,10 @@ impl SelectionOutcome {
 
 /// Compute `domain`'s new decision for `change`.
 ///
-/// - `current` is the decision `config.yaml` holds (`None`: undecided).
+/// - `current` is the decision the domain runs on (`None`: undecided): the
+///   stored one, or [`Provision::all`] on a domain whose MANIFEST sets the
+///   default, so a first `take` there adds to it instead of keeping only the
+///   names taken.
 /// - `names` are artifact keys (`<kind>/<name>`) for [`SelectionChange::Skip`]
 ///   and [`SelectionChange::Take`]; a repeated name counts once. `Allow` and
 ///   `Deny` ignore them.

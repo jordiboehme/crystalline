@@ -623,7 +623,8 @@ impl Engine {
 
     /// A stamp of every skill folder on disk: each registered file domain's
     /// skills roots and its `assets/skills/` folder, file by file (path,
-    /// size, modification time), each domain's decision, and today's date
+    /// size, modification time), each domain's decision and the default its
+    /// MANIFEST sets, and today's date
     /// (a skill engram whose `valid_to` passed at midnight leaves the list
     /// at the first full sync of the new day). Read from the
     /// file system's metadata only, no file is opened, so a full sync can
@@ -638,7 +639,10 @@ impl Engine {
             crystalline_core::time::today_utc().hash(&mut hasher);
             for (domain, entry) in &domains {
                 domain.hash(&mut hasher);
+                // The default beside the stored decision: it decides for a
+                // member with no row also where the machine decided.
                 format!("{:?}", entry.provision).hash(&mut hasher);
+                domain_default_allows(entry).hash(&mut hasher);
                 let mut roots = skills_roots(domain, entry);
                 if let Some(root) = entry.file_path() {
                     let assets = root.join("assets");

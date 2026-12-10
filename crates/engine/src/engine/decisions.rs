@@ -14,7 +14,8 @@ use std::path::PathBuf;
 use crystalline_core::config::{DomainEntry, Provision};
 use crystalline_core::manifest::ArtifactType;
 use crystalline_core::provision::{
-    ArtifactListing, ArtifactListingReport, SelectionChange, SkillSighting, SkillSightings,
+    ArtifactListing, ArtifactListingReport, EffectiveDecision, SelectionChange, SkillSighting,
+    SkillSightings,
 };
 use crystalline_core::served_skill::{FolderSkillHead, folder_skill_heads_in, skills_roots};
 use crystalline_core::skill_engram::{LinkAddresses, SKILL_TYPE, served_from_engram};
@@ -30,6 +31,16 @@ pub const AGENT_DECIDES_NOTHING: &str = "An agent uses its owner's provisioning 
 
 /// Why a caller no decision applies to cannot record one.
 const NOBODY_HOLDS_A_DECISION: &str = "There is no account here to keep this decision on.";
+
+/// The decision `entry`'s domain runs on for an account whose row there is
+/// `row`: `None` when it has none, `Some(None)` when its row cannot be read.
+fn account_effective(row: Option<&Option<Provision>>, entry: &DomainEntry) -> EffectiveDecision {
+    match row {
+        Some(None) => EffectiveDecision::Undecided,
+        Some(Some(decision)) => EffectiveDecision::of(Some(decision), entry),
+        None => EffectiveDecision::of(None, entry),
+    }
+}
 
 /// The notice a decision kept on `account` carries.
 fn account_decision_notice(domain: &str, account: &str) -> String {
@@ -60,70 +71,77 @@ impl Engine {
         })
     }
 
-    /// The decisions `holder` keeps, by domain: for [`DecisionHolder::Machine`]
-    /// every registered domain whose `config.yaml` entry carries a decision
-    /// (the entries serving reads, so an env-defined or virtual domain with
-    /// no decision stays undecided), for an account its own rows, for
-    /// [`DecisionHolder::Nobody`] none. A domain missing from the map is
-    /// undecided and serves no skill.
-    pub(crate) async fn decisions_for(
+    /// The decision each domain of `entries` runs on for `holder`, the
+    /// default a domain's MANIFEST sets included ([`EffectiveDecision`]).
+    /// For [`DecisionHolder::Machine`] the stored decisions are the entries'
+    /// own (`config.yaml`), so a caller that serves from the same snapshot
+    /// reads the configuration once and never weighs one entry against
+    /// another copy's decision. An account's are its own rows, read once. A
+    /// domain missing from the answer is undecided and serves no skill.
+    ///
+    /// For [`DecisionHolder::Nobody`] the answer is empty, whatever a
+    /// MANIFEST allows: the default stands in for a person who made no
+    /// decision, and nobody is no person.
+    ///
+    /// An account's answer never holds a virtual domain: no decision can be
+    /// recorded there (`set_domain_provision` refuses it, and so does a
+    /// decision on an account), so an account row that names one anyway
+    /// (written before the domain turned virtual, or through a door that
+    /// skips the check) is ignored. A member is then never served a virtual
+    /// domain's skill engrams through a row the `provision` tool could not
+    /// have written. The machine's decision there can only be written into
+    /// `config.yaml` by hand, and it is kept as written.
+    ///
+    /// An account row that cannot be read is undecided and gets no default:
+    /// the person did decide, perhaps to deny, so nothing may stand in for it.
+    pub(crate) async fn effective_among<'a>(
         &self,
         holder: &DecisionHolder,
-    ) -> Result<HashMap<String, Provision>> {
+        entries: impl IntoIterator<Item = (&'a String, &'a DomainEntry)>,
+    ) -> Result<HashMap<String, EffectiveDecision>> {
         match holder {
-            DecisionHolder::Machine => Ok(self
-                .registered_domain_entries()
+            DecisionHolder::Machine => Ok(entries
                 .into_iter()
-                .filter_map(|(domain, entry)| entry.provision.map(|p| (domain, p)))
+                .map(|(domain, entry)| (domain.clone(), EffectiveDecision::of_machine(entry)))
                 .collect()),
-            DecisionHolder::Account(account) => match self.domain_access.get() {
-                Some(access) => access
+            DecisionHolder::Account(account) => {
+                let entries: Vec<(&String, &DomainEntry)> = entries
+                    .into_iter()
+                    .filter(|(_, entry)| !entry.is_virtual())
+                    .collect();
+                // An account holder comes only from an installed store.
+                let Some(access) = self.domain_access.get() else {
+                    return Ok(HashMap::new());
+                };
+                let rows = access
                     .provision_decisions(account)
                     .await
-                    .map_err(|e| EngineError::Internal(e.to_string())),
-                // An account holder comes only from an installed store.
-                None => Ok(HashMap::new()),
-            },
+                    .map_err(|e| EngineError::Internal(e.to_string()))?;
+                Ok(entries
+                    .into_iter()
+                    .map(|(domain, entry)| {
+                        (domain.clone(), account_effective(rows.get(domain), entry))
+                    })
+                    .collect())
+            }
             DecisionHolder::Nobody => Ok(HashMap::new()),
         }
     }
 
-    /// [`Engine::decisions_for`] for a caller that already holds the domain
-    /// entries it serves from: the machine's decisions are taken from
-    /// `entries`, the same snapshot, so a call reads the configuration once
-    /// and never weighs one entry against another copy's decision. Any other
-    /// holder reads its own store once.
-    ///
-    /// An account's answer covers `entries` only, and never a virtual
-    /// domain: no decision can be recorded there (`set_domain_provision`
-    /// refuses it, and so does a decision on an account), so an account row
-    /// that names one anyway (written before the domain turned virtual, or
-    /// through a door that skips the check) is ignored. A member is then
-    /// never served a virtual domain's skill engrams through a row the
-    /// `provision` tool could not have written. The machine's decision there
-    /// can only be written into `config.yaml` by hand, and it is kept as
-    /// written.
+    /// [`Engine::effective_among`] for a caller that serves and does not ask
+    /// whose decision it is: the decisions in force, without the undecided
+    /// domains.
     pub(crate) async fn decisions_among<'a>(
         &self,
         holder: &DecisionHolder,
         entries: impl IntoIterator<Item = (&'a String, &'a DomainEntry)>,
     ) -> Result<HashMap<String, Provision>> {
-        match holder {
-            DecisionHolder::Machine => Ok(entries
-                .into_iter()
-                .filter_map(|(domain, entry)| Some((domain.clone(), entry.provision.clone()?)))
-                .collect()),
-            other => {
-                let decidable: HashSet<&String> = entries
-                    .into_iter()
-                    .filter(|(_, entry)| !entry.is_virtual())
-                    .map(|(domain, _)| domain)
-                    .collect();
-                let mut decisions = self.decisions_for(other).await?;
-                decisions.retain(|domain, _| decidable.contains(domain));
-                Ok(decisions)
-            }
-        }
+        Ok(self
+            .effective_among(holder, entries)
+            .await?
+            .into_iter()
+            .filter_map(|(domain, effective)| Some((domain, effective.decision()?.clone())))
+            .collect())
     }
 
     /// Whether `provision` has anything to decide about for `scope`: a
@@ -464,6 +482,9 @@ impl Engine {
     /// `config.yaml` cannot keep the decision, and an account row can, so
     /// the member is then served that domain's skills.
     ///
+    /// A change starts from the decision the domain runs on, so on a domain
+    /// whose MANIFEST sets the default a skip keeps the rest.
+    ///
     /// The read of the current decision and the write of the new one run
     /// under one lock per account, so two decisions of one account on this
     /// server cannot lose one another.
@@ -498,13 +519,14 @@ impl Engine {
             .unwrap()
             .get(&format!("\0provision\0{account}"));
         let guard = lock.lock_owned().await;
-        let current = access
-            .provision_decision(account, domain)
+        let rows = access
+            .provision_decisions(account)
             .await
             .map_err(|e| EngineError::Internal(e.to_string()))?;
+        let current = account_effective(rows.get(domain), &entry);
         let outcome = crystalline_core::provision::change_selection(
             domain,
-            current.as_ref(),
+            current.decision(),
             change,
             names,
             &listing.artifacts,
@@ -531,7 +553,7 @@ impl Engine {
     /// decision (undecided when it keeps none), and no harness, since its
     /// decisions install nothing here.
     ///
-    /// The decisions are the ones serving reads ([`Engine::decisions_among`]),
+    /// The decisions are the ones serving reads ([`Engine::effective_among`]),
     /// so an account row on a virtual domain shows as no decision, as it
     /// serves nothing. An account may decide on an env-defined domain, where
     /// the machine cannot, so such a domain is pending for it like any other;
@@ -547,18 +569,16 @@ impl Engine {
     ) -> Result<Value> {
         let mut config = self.config.read().unwrap().clone();
         config.domains.retain(|name, _| !hidden.contains(name));
-        let decisions = self.decisions_among(holder, config.domains.iter()).await?;
-        for (name, entry) in config.domains.iter_mut() {
-            entry.provision = decisions.get(name).cloned();
-        }
+        let decisions = self.effective_among(holder, config.domains.iter()).await?;
         let no_env_domains = HashSet::new();
         let env_domains = match holder {
             DecisionHolder::Account(_) => &no_env_domains,
             DecisionHolder::Machine | DecisionHolder::Nobody => env_domains,
         };
         // No harness is counted for an account, so no skill engram either.
-        let mut report = crystalline_core::provision::status(
+        let mut report = crystalline_core::provision::status_among(
             &config,
+            &decisions,
             receipt_path,
             &[],
             &[],

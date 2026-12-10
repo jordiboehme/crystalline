@@ -19,6 +19,7 @@
 //! stays behind the [`reconcile::McpRunner`] trait, so this crate keeps its
 //! promise never to spawn a child or depend on an async runtime.
 
+pub mod effective;
 pub mod model;
 pub mod receipt;
 pub mod reconcile;
@@ -26,6 +27,7 @@ pub mod seen_skills;
 pub mod select;
 pub(crate) mod translate;
 
+pub use effective::EffectiveDecision;
 pub use model::{
     ArtifactFile, ArtifactListing, ArtifactListingReport, DesiredFile, DesiredMcp, DesiredPayload,
     DesiredSet, DomainArtifacts, McpArtifact, artifact_key, desired_set, harness_supports,
@@ -54,7 +56,7 @@ pub use translate::{Agent, Command};
 // harness's visibility for domains that have not declared anything to
 // provision at all.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::config::{self, DomainEntry, GlobalConfig, Provision};
@@ -1070,26 +1072,56 @@ pub fn engram_skills_to_fetch(
 
 /// Whether a session start should ask a running daemon for its skill
 /// engrams: some harness among `harnesses` writes skill files (is not in
-/// `skills_over_mcp`), and some domain decided to provision something or
-/// the receipt at `receipt_path` records skill engram copies, which a
-/// listing may have to retire. Otherwise the answer could change nothing.
+/// `skills_over_mcp`), and some domain provisions something
+/// ([`EffectiveDecision::installing`]) or the receipt at `receipt_path`
+/// records skill engram copies, which a listing may have to retire.
+/// Otherwise the answer could change nothing - except the notice of a
+/// domain on its MANIFEST's default that was not told yet: its skill engrams
+/// are named there whoever serves them, so it asks even when no harness
+/// writes skill files.
 pub fn wants_engram_skills(
     global: &GlobalConfig,
     receipt_path: &Path,
     harnesses: &[HarnessKind],
     skills_over_mcp: &[HarnessKind],
 ) -> bool {
+    if !harnesses.is_empty() && default_untold(global, receipt_path) {
+        return true;
+    }
     if skill_writers(harnesses, skills_over_mcp).is_empty() {
         return false;
     }
     let decided = global
         .domains
         .values()
-        .any(|e| e.provision.as_ref().is_some_and(|p| p.includes_any()));
+        .any(|e| EffectiveDecision::of_machine(e).installing().is_some());
     decided || load(receipt_path).is_ok_and(|r| !r.engram_copies.is_empty())
 }
 
+/// Whether some domain of `global` runs on its MANIFEST's default and the
+/// receipt does not know its notice yet ([`ProvisionReceipt::default_told`]).
+fn default_untold(global: &GlobalConfig, receipt_path: &Path) -> bool {
+    let mut defaults = global
+        .domains
+        .iter()
+        .filter(|(_, entry)| EffectiveDecision::of_machine(entry).is_default())
+        .peekable();
+    if defaults.peek().is_none() {
+        return false;
+    }
+    load(receipt_path).is_ok_and(|r| defaults.any(|(name, _)| !r.default_told.contains(name)))
+}
+
 // --- shared manifest and artifact helpers ---------------------------------
+
+/// The decision each domain of `global` runs on for this machine.
+fn machine_decisions(global: &GlobalConfig) -> HashMap<String, EffectiveDecision> {
+    global
+        .domains
+        .iter()
+        .map(|(name, entry)| (name.clone(), EffectiveDecision::of_machine(entry)))
+        .collect()
+}
 
 /// Parse `entry`'s `MANIFEST.md` into a [`Manifest`], or `None` when the
 /// domain is virtual (no filesystem root) or the file is missing, unreadable
@@ -1138,11 +1170,18 @@ fn count_artifacts(artifacts: &DomainArtifacts) -> BTreeMap<String, usize> {
 /// `None` on every config read (its decision lives nowhere writable - see
 /// [`apply`]'s and [`status`]'s doc comments), so without this exclusion it
 /// would surface as awaiting a decision forever even though allow/deny both
-/// refuse it outright.
-fn collect_pending(global: &GlobalConfig, env_domains: &HashSet<&str>) -> Vec<PendingDomain> {
+/// refuse it outright. Nor does a domain whose MANIFEST sets the default
+/// ([`EffectiveDecision::Default`] in `decisions`): nothing waits there.
+fn collect_pending(
+    global: &GlobalConfig,
+    decisions: &HashMap<String, EffectiveDecision>,
+    env_domains: &HashSet<&str>,
+) -> Vec<PendingDomain> {
     let mut pending = Vec::new();
     for (name, entry) in &global.domains {
-        if entry.provision.is_some() || env_domains.contains(name.as_str()) {
+        if decisions.get(name).is_some_and(|d| d.decision().is_some())
+            || env_domains.contains(name.as_str())
+        {
             continue;
         }
         let Some(manifest) = read_manifest(entry) else {
@@ -1494,7 +1533,9 @@ pub struct ApplyReport {
 /// Reconcile every opted-in domain's declared artifacts into `harnesses`,
 /// updating the receipt at `receipt_path` to match.
 ///
-/// Opted-in domains (a decision that [`Provision::includes_any`]) are scanned
+/// Opted-in domains (a decision that [`Provision::includes_any`], the
+/// person's own or the default the domain's MANIFEST sets, see
+/// [`EffectiveDecision`]) are scanned
 /// in `global`'s own declaration order - the collision-precedence contract
 /// [`desired_set`] documents. Each scan goes through [`filter_artifacts`]
 /// before it reaches the desired sets, so an artifact the decision leaves out
@@ -1553,6 +1594,12 @@ pub struct ApplyReport {
 /// every recorded skill engram copy of a harness that reads skills from disk
 /// stays exactly as it is, rows included, and when there is one the report
 /// says so ([`ENGRAM_SKILLS_UNKNOWN_NOTICE`]).
+///
+/// The first time a domain's default installs something here, one notice
+/// names what arrives and how to opt out. The receipt remembers it
+/// ([`ProvisionReceipt::default_told`]), so it comes once, until the default
+/// ends and what it brought is gone: a MANIFEST that allows again is told
+/// again.
 pub fn apply(
     global: &GlobalConfig,
     receipt_path: &Path,
@@ -1592,11 +1639,17 @@ pub fn apply(
     // fingerprint and the optional list come from these, and the filtered
     // copy below feeds the desired sets.
     let mut domain_artifacts: Vec<(DomainArtifacts, &Provision)> = Vec::new();
+    let decisions = machine_decisions(global);
     for (name, entry) in &global.domains {
-        let Some(decision) = entry.provision.as_ref().filter(|p| p.includes_any()) else {
+        let Some(effective) = decisions.get(name) else {
             continue;
         };
-        any_opted_in = true;
+        let Some(decision) = effective.installing() else {
+            continue;
+        };
+        // A default alone asks nobody to install a harness: the person
+        // decided nothing.
+        any_opted_in |= !effective.is_default();
         if entry.is_virtual() {
             // Its skill engrams are all it can provision.
             let ships_engrams = match engram_skills {
@@ -1632,7 +1685,7 @@ pub fn apply(
 
     // Display order only: the reconcile above and below keeps the config's
     // declaration order for its collision precedence.
-    let mut pending = collect_pending(global, env_domains);
+    let mut pending = collect_pending(global, &decisions, env_domains);
     pending.sort_by_cached_key(|p| (p.domain.to_lowercase(), p.domain.clone()));
 
     if harnesses.is_empty() {
@@ -1655,6 +1708,21 @@ pub fn apply(
     for (artifacts, decision) in &domain_artifacts {
         for notice in newly_optional_notices(artifacts, decision, &receipt) {
             push_notice(&mut notices, &mut seen, notice);
+        }
+    }
+
+    // Said once per domain, and only where something arrives: a domain that
+    // ships nothing yet is told about when it does.
+    for artifacts in &selected {
+        let domain = artifacts.domain.as_str();
+        if !decisions.get(domain).is_some_and(|d| d.is_default())
+            || receipt.default_told.contains(domain)
+        {
+            continue;
+        }
+        if let Some(notice) = default_notice(artifacts, env_domains.contains(domain)) {
+            push_notice(&mut notices, &mut seen, notice);
+            receipt.default_told.insert(domain.to_string());
         }
     }
 
@@ -1777,6 +1845,13 @@ pub fn apply(
     }
     receipt.sources = sources;
 
+    // A default that ended is forgotten once nothing of it is left here, so
+    // the next one does not install in silence.
+    let held = domains_held(&receipt);
+    receipt.default_told.retain(|domain| {
+        held.contains(domain) || decisions.get(domain).is_some_and(|d| d.is_default())
+    });
+
     save(receipt_path, &receipt)?;
 
     Ok(ApplyReport {
@@ -1788,8 +1863,9 @@ pub fn apply(
 
 // --- status -------------------------------------------------------------
 
-/// Where a domain sits in the status listing: allowed (with `only` among
-/// them), undecided and denied domains that declare provisioning first, then the domains that declare
+/// Where a domain sits in the status listing: allowed (with `only` and the
+/// domains on their MANIFEST's default among them), undecided and denied
+/// domains that declare provisioning first, then the domains that declare
 /// none, then the virtual ones. Within a group the listing goes by name,
 /// case-insensitively, the same comparison `list_domains` uses.
 fn status_group(d: &DomainStatus) -> u8 {
@@ -1800,7 +1876,7 @@ fn status_group(d: &DomainStatus) -> u8 {
         return 3;
     }
     match d.decision {
-        Decision::Allowed | Decision::Only => 0,
+        Decision::Allowed | Decision::Only | Decision::Default => 0,
         Decision::Undecided => 1,
         Decision::Denied => 2,
     }
@@ -1817,18 +1893,23 @@ pub enum Decision {
     Only,
     /// `provision: false` - this domain's artifacts are never provisioned.
     Denied,
+    /// `provision` absent, and the domain's MANIFEST says
+    /// `provisioning: allow` - everything but the optional artifacts is
+    /// provisioned until the person decides.
+    Default,
     /// `provision` absent - awaiting a decision.
     Undecided,
 }
 
 impl Decision {
-    /// The decision a [`DomainEntry`]'s own `provision` field carries.
-    fn from_entry(entry: &DomainEntry) -> Decision {
-        match &entry.provision {
-            Some(Provision::All { .. }) => Decision::Allowed,
-            Some(Provision::Only(_)) => Decision::Only,
-            Some(Provision::Deny) => Decision::Denied,
-            None => Decision::Undecided,
+    /// The status word for the decision a domain runs on.
+    fn of(effective: &EffectiveDecision) -> Decision {
+        match effective {
+            EffectiveDecision::Person(Provision::All { .. }) => Decision::Allowed,
+            EffectiveDecision::Person(Provision::Only(_)) => Decision::Only,
+            EffectiveDecision::Person(Provision::Deny) => Decision::Denied,
+            EffectiveDecision::Default => Decision::Default,
+            EffectiveDecision::Undecided => Decision::Undecided,
         }
     }
 }
@@ -1851,8 +1932,8 @@ pub struct DomainStatus {
     pub counts: BTreeMap<String, usize>,
     /// How many `Provisioning` bullets failed to parse into a declaration.
     pub parse_problems: usize,
-    /// The lists of the decision, `None` for plain `true`, `false` and
-    /// undecided.
+    /// The lists of the decision, `None` for plain `true`, `false`, the
+    /// MANIFEST's default and undecided.
     pub selection: Option<Provision>,
     /// Every artifact the domain ships, one row per key in kind order and
     /// then by key, with whether this machine's decision installs it. Empty
@@ -1969,6 +2050,31 @@ pub fn status(
     engram_skills: &EngramSkills,
     env_domains: &HashSet<&str>,
 ) -> anyhow::Result<StatusReport> {
+    status_among(
+        global,
+        &machine_decisions(global),
+        receipt_path,
+        harnesses,
+        skills_over_mcp,
+        engram_skills,
+        env_domains,
+    )
+}
+
+/// [`status`] for a holder whose decisions are not the ones in `global`: an
+/// account on a shared server, or a caller nobody decides for. `decisions`
+/// holds the decision each domain runs on for that holder, the defaults
+/// resolved; a domain missing from it is undecided, whatever its MANIFEST
+/// says, and the `provision` values in `global` are not read.
+pub fn status_among(
+    global: &GlobalConfig,
+    decisions: &HashMap<String, EffectiveDecision>,
+    receipt_path: &Path,
+    harnesses: &[HarnessKind],
+    skills_over_mcp: &[HarnessKind],
+    engram_skills: &EngramSkills,
+    env_domains: &HashSet<&str>,
+) -> anyhow::Result<StatusReport> {
     let mut receipt = load(receipt_path).unwrap_or_default();
     let writers = skill_writers(harnesses, skills_over_mcp);
     // Read as `apply` would leave it, without writing: the records of a
@@ -1984,9 +2090,10 @@ pub fn status(
     // on.
     let mut opted_artifacts: Vec<DomainArtifacts> = Vec::new();
     for (name, entry) in &global.domains {
-        let decision = Decision::from_entry(entry);
+        let effective = decisions.get(name).cloned().unwrap_or_default();
+        let decision = Decision::of(&effective);
         if entry.is_virtual() {
-            if entry.provision.is_some() {
+            if effective.decision().is_some() {
                 virtual_with_decision.push(name.clone());
             }
             domains.push(DomainStatus {
@@ -1996,7 +2103,7 @@ pub fn status(
                 declares: false,
                 counts: BTreeMap::new(),
                 parse_problems: 0,
-                selection: selection_of(entry),
+                selection: selection_of(&effective),
                 artifacts: Vec::new(),
                 stale: Vec::new(),
                 malformed: Vec::new(),
@@ -2011,12 +2118,9 @@ pub fn status(
         let roots = resolve_source_roots(name, entry);
         let (artifacts, _scan_notices) = scan_domain(name, &roots);
         let (rows, stale, malformed) = if declares {
-            let rows = artifact_states(&artifacts, entry.provision.as_ref());
-            let (stale, malformed) = stale_and_malformed(
-                entry.provision.as_ref(),
-                &rows,
-                &model::present_kinds(&roots),
-            );
+            let rows = artifact_states(&artifacts, effective.decision());
+            let (stale, malformed) =
+                stale_and_malformed(effective.decision(), &rows, &model::present_kinds(&roots));
             (rows, stale, malformed)
         } else {
             (Vec::new(), Vec::new(), Vec::new())
@@ -2028,14 +2132,14 @@ pub fn status(
             declares,
             counts: count_artifacts(&artifacts),
             parse_problems,
-            selection: selection_of(entry),
+            selection: selection_of(&effective),
             artifacts: rows,
             stale,
             malformed,
         });
         // Drift and orphans are counted against what `apply` would install:
         // the decision's part of the scan, not the whole of it.
-        if let Some(provision) = entry.provision.as_ref().filter(|p| p.includes_any()) {
+        if let Some(provision) = effective.installing() {
             opted_artifacts.push(filter_artifacts(&artifacts, provision));
         }
     }
@@ -2112,7 +2216,7 @@ pub fn status(
         });
     }
 
-    let mut pending = collect_pending(global, env_domains);
+    let mut pending = collect_pending(global, decisions, env_domains);
 
     // The loop above walked the config's declaration order on purpose (it
     // feeds `opted_artifacts`); only the finished lists are put in the
@@ -2131,9 +2235,10 @@ pub fn status(
 }
 
 /// The decision's lists for [`DomainStatus::selection`]: the decision when
-/// it is a map, `None` for plain `true`, `false` and undecided.
-fn selection_of(entry: &DomainEntry) -> Option<Provision> {
-    entry.provision.clone().filter(|p| !p.is_plain_bool())
+/// it is a map, `None` for plain `true`, `false`, the MANIFEST's default and
+/// undecided.
+fn selection_of(effective: &EffectiveDecision) -> Option<Provision> {
+    effective.decision().filter(|p| !p.is_plain_bool()).cloned()
 }
 
 /// One row per artifact key of a full (unfiltered) scan, in kind order and
@@ -2294,7 +2399,8 @@ pub fn session_notices(
 ) -> Vec<String> {
     // The pending block needs neither the receipt nor any hashing (read_dir
     // counts only), so it is built first and always appended last.
-    let pending_lines = render_pending(&session_pending(global, env_domains));
+    let decisions = machine_decisions(global);
+    let pending_lines = render_pending(&session_pending(global, &decisions, env_domains));
 
     // Opted-in file domains, in config order. A virtual domain ships no
     // folder artifacts, so it is never walked here; its skill engrams come
@@ -2304,7 +2410,7 @@ pub fn session_notices(
         .iter()
         .filter(|(_, e)| !e.is_virtual())
         .filter_map(|(name, e)| {
-            let decision = e.provision.as_ref().filter(|p| p.includes_any())?;
+            let decision = decisions.get(name)?.installing()?;
             Some((name, e, decision))
         })
         .collect();
@@ -2316,7 +2422,10 @@ pub fn session_notices(
             .is_ok_and(|r| !r.engram_skills.is_empty() || !r.engram_copies.is_empty()),
         EngramSkills::Unknown => false,
     };
-    if opted.is_empty() && !engrams_in_play() {
+    // A domain whose MANIFEST stopped allowing can be the last one opted in:
+    // what its default brought here still has to go.
+    let default_withdrawn = || load(receipt_path).is_ok_and(|r| holds_told_defaults(&r));
+    if opted.is_empty() && !engrams_in_play() && !default_withdrawn() {
         return pending_lines; // nothing opted in: only the pending block, if any
     }
 
@@ -2405,6 +2514,27 @@ pub fn session_notices(
     }
     out.extend(pending_lines);
     out
+}
+
+/// Whether the receipt still records a file or an MCP server from a domain
+/// whose default once installed things here
+/// ([`ProvisionReceipt::default_told`]).
+fn holds_told_defaults(receipt: &ProvisionReceipt) -> bool {
+    !receipt.default_told.is_empty() && !domains_held(receipt).is_disjoint(&receipt.default_told)
+}
+
+/// The domains the receipt records a file or an MCP server of, in any
+/// harness.
+fn domains_held(receipt: &ProvisionReceipt) -> BTreeSet<String> {
+    receipt
+        .harnesses
+        .values()
+        .flat_map(|state| {
+            let files = state.files.values().map(|row| &row.domain);
+            files.chain(state.mcps.values().map(|row| &row.domain))
+        })
+        .cloned()
+        .collect()
 }
 
 /// The mtime (Unix seconds) and size of one source file, the stat-only
@@ -2754,11 +2884,17 @@ fn stat_agents(root: &Path, out: &mut BTreeMap<String, FileStat>) {
 /// session pending block names for the agent to raise with the user.
 /// `env_domains` is the same exclusion `collect_pending` documents: an
 /// env-defined domain is never included, since its `provision` decision can
-/// never be recorded.
-fn session_pending(global: &GlobalConfig, env_domains: &HashSet<&str>) -> Vec<PendingDomain> {
+/// never be recorded. Nor is a domain whose MANIFEST sets the default.
+fn session_pending(
+    global: &GlobalConfig,
+    decisions: &HashMap<String, EffectiveDecision>,
+    env_domains: &HashSet<&str>,
+) -> Vec<PendingDomain> {
     let mut pending = Vec::new();
     for (name, entry) in &global.domains {
-        if entry.provision.is_some() || env_domains.contains(name.as_str()) {
+        if decisions.get(name).is_some_and(|d| d.decision().is_some())
+            || env_domains.contains(name.as_str())
+        {
             continue;
         }
         let Some(manifest) = read_manifest(entry) else {
@@ -2893,6 +3029,68 @@ fn render_counts(counts: &BTreeMap<String, usize>) -> String {
         .map(|(kind, n)| format!("{kind}: {n}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The most names of one kind [`default_notice`] lists; the rest is counted.
+/// MCP servers are always listed in full.
+const DEFAULT_NOTICE_NAMES: usize = 8;
+
+/// The notice for a domain whose MANIFEST allows what it ships, the first
+/// time that installs something here: every kind with its names, the MCP
+/// servers apart since a session start never registers one, and how to opt
+/// out. `None` when nothing arrives. `by_env` is whether an environment
+/// variable defines the domain, where this machine can keep no decision.
+///
+/// The names come from a domain's files, which a teammate may have pushed,
+/// and the line is printed to a terminal, so each goes through
+/// [`printable_line`](seen_skills::printable_line).
+fn default_notice(artifacts: &DomainArtifacts, by_env: bool) -> Option<String> {
+    // Kinds in listing order, each with its keys.
+    let mut brought: BTreeMap<u8, (ArtifactType, BTreeSet<String>)> = BTreeMap::new();
+    for file in &artifacts.files {
+        brought
+            .entry(model::kind_order(file.kind))
+            .or_insert_with(|| (file.kind, BTreeSet::new()))
+            .1
+            .insert(artifact_key(file));
+    }
+    let mcps: BTreeSet<String> = artifacts.mcps.iter().map(mcp_key).collect();
+    if brought.is_empty() && mcps.is_empty() {
+        return None;
+    }
+    let shown = |key: &String| format!("`{}`", seen_skills::printable_line(key));
+    let domain = &artifacts.domain;
+    let mut out = format!(
+        "The `{domain}` domain allows what it ships for everybody who made no decision (`provisioning: allow` in its MANIFEST)."
+    );
+    if !brought.is_empty() {
+        let mut parts: Vec<String> = Vec::new();
+        for (kind, keys) in brought.values() {
+            parts.extend(keys.iter().take(DEFAULT_NOTICE_NAMES).map(shown));
+            let more = keys.len().saturating_sub(DEFAULT_NOTICE_NAMES);
+            if more > 0 {
+                parts.push(format!("{more} more {}", kind.id()));
+            }
+        }
+        out.push_str(&format!(" It brings {}.", parts.join(", ")));
+    }
+    if !mcps.is_empty() {
+        out.push_str(&format!(
+            " It also ships MCP servers, which `crystalline provision` registers in your harnesses: {}.",
+            mcps.iter().map(shown).collect::<Vec<_>>().join(", ")
+        ));
+    }
+    if by_env {
+        out.push_str(
+            " An environment variable defines this domain, so this machine cannot keep a decision of its own about it.",
+        );
+    } else {
+        out.push_str(&format!(
+            " To leave one out, run `crystalline provision skip {} <kind>/<name>`. To take none, run `crystalline provision deny {}`.",
+            artifacts.domain, artifacts.domain
+        ));
+    }
+    Some(out)
 }
 
 /// The summary line for a session that reconciled `changes` file artifacts.
