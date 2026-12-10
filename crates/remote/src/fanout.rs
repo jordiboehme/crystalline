@@ -496,6 +496,20 @@ pub fn merge_evolve(parts: Vec<Part>, page: usize, limit: usize, missing: &[Miss
     with_missing(merged, missing)
 }
 
+/// Whether a `stale` item says a person marked its page not fresh: the
+/// page itself (`refresh_requested`) or a page it owns (`owned_marked`).
+/// Such a page comes right after the feedback in a reflect queue, the
+/// engine's own (`reflect::rank` in crystalline-engine) and a merged one.
+/// `item` is a queue row, or the engine's extra of a stale item; a row
+/// from an older server carries neither key and reads as not marked.
+pub fn marked_by_a_person(item: &Value) -> bool {
+    item.get("refresh_requested").is_some_and(|m| !m.is_null())
+        || item
+            .get("owned_marked")
+            .and_then(Value::as_array)
+            .is_some_and(|owned| !owned.is_empty())
+}
+
 /// The merged `reflect` answer: one queue in the engine's own order (a
 /// section's items stay together, the group with the oldest item first),
 /// a page cut from it and renumbered, and every count added up. A part's
@@ -504,7 +518,8 @@ pub fn merge_evolve(parts: Vec<Part>, page: usize, limit: usize, missing: &[Miss
 /// part could not read (`scope.unreadable`) and those whose Reflection is
 /// pending (`scope.pending`) stay named, and each key is there only when
 /// one was left out, as in a local answer. A `stale` item comes after every
-/// group that holds a feedback item, as in the engine's own order, and the
+/// group that holds a feedback item, as in the engine's own order (a page a
+/// person marked not fresh right after the last of them), and the
 /// pact texts the `stale` items on the page name (`pacts`, by domain, then
 /// path) come with them, each once.
 pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Missing]) -> Value {
@@ -630,10 +645,22 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
     };
     let (stale, rest): (Vec<Group>, Vec<Group>) =
         groups.into_iter().partition(|g| is(g, "what", "stale"));
+    // A page a person marked not fresh comes right after the last feedback
+    // group, or first when there is none, whatever its age (the engine's
+    // own rule, `marked_by_a_person`).
+    let (marked, stale): (Vec<Group>, Vec<Group>) = stale.into_iter().partition(|g| {
+        g.rows.iter().any(|row| {
+            row.get("what").and_then(Value::as_str) == Some("stale") && marked_by_a_person(row)
+        })
+    });
     let mut feedback_left = rest.iter().filter(|g| is(g, "kind", "feedback")).count();
+    let mut marked = Some(marked);
     let mut stale = stale.into_iter().peekable();
     let mut groups: Vec<Group> = Vec::new();
     for group in rest {
+        if feedback_left == 0 {
+            groups.extend(marked.take().into_iter().flatten());
+        }
         while feedback_left == 0
             && stale
                 .peek()
@@ -646,6 +673,7 @@ pub fn merge_reflect(parts: Vec<Part>, page: usize, limit: usize, missing: &[Mis
         }
         groups.push(group);
     }
+    groups.extend(marked.into_iter().flatten());
     groups.extend(stale);
     // A thread on the whole page comes before the other threads of its
     // page in the same part; no other group moves (the engine's own rule,
@@ -868,6 +896,54 @@ mod tests {
             .map(|r| r["what"].as_str().unwrap())
             .collect();
         assert_eq!(order, ["link_broken", "stale"]);
+    }
+
+    /// A page a person marked not fresh on a connected server comes right
+    /// after the feedback of every part, ahead of older update groups of
+    /// both parts; a stale page whose freshness only ran out keeps its
+    /// place by age.
+    #[test]
+    fn a_merged_marked_page_comes_right_after_the_feedback() {
+        let unreflected = |domain: &str, folder: &str, age: i64| json!({ "kind": "update", "what": "unreflected", "domain": domain, "path": "", "section": null, "heading": "", "age_secs": age, "folder": folder });
+        let stale = |path: &str, age: i64, marked: bool| json!({ "kind": "update", "what": "stale", "domain": "eng", "path": path, "section": null, "heading": "", "age_secs": age, "refresh_requested": if marked { json!({ "at": "2026-12-10T09:22:00+00:00", "by": "jordi" }) } else { Value::Null }, "owned_marked": [] });
+        let owner = json!({ "kind": "update", "what": "stale", "domain": "eng", "path": "owner.md", "section": null, "heading": "", "age_secs": 30, "refresh_requested": null, "owned_marked": ["owner/child.md"] });
+        let feedback = json!({ "kind": "feedback", "what": "changed", "domain": "notes", "path": "b.md", "section": "s1", "heading": "", "age_secs": 20_000 });
+        let mut local: Vec<Value> = vec![feedback];
+        local.extend((0..8).map(|n| unreflected("notes", &format!("f{n}"), 10_000 + n)));
+        let mut remote: Vec<Value> = (0..8)
+            .map(|n| unreflected("eng", &format!("g{n}"), 10_100 + n))
+            .collect();
+        remote.push(stale("week.md", 10_050, false));
+        remote.push(stale("roadmap.md", 60, true));
+        remote.push(owner);
+        let parts = vec![
+            Part {
+                source: None,
+                answer: json!({ "total": local.len(), "queue": local }),
+            },
+            Part {
+                source: Some("acme".into()),
+                answer: json!({ "total": remote.len(), "queue": remote }),
+            },
+        ];
+        let merged = merge_reflect(parts, 1, 20, &[]);
+        let order: Vec<(&str, &str)> = merged["queue"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| (r["what"].as_str().unwrap(), r["path"].as_str().unwrap()))
+            .collect();
+        assert_eq!(
+            order[..3],
+            [
+                ("changed", "b.md"),
+                ("stale", "roadmap.md"),
+                ("stale", "owner.md")
+            ],
+            "{merged}"
+        );
+        let week = order.iter().position(|w| *w == ("stale", "week.md"));
+        assert_eq!(week, Some(11), "{merged}");
     }
 
     /// A stale item from one part comes after the feedback of every part,

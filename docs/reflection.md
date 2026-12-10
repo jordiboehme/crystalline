@@ -243,7 +243,7 @@ crystalline domain members eng reflection remove ada
 | update | `host_moved` | The domain moved to this instance (for example after a takeover on a PostgreSQL database), and this disk lacks files the previous host wrote. One item per domain, with the counts in `only_elsewhere`. See [One home, one backup](#one-home-one-backup). |
 | review | `thread` | A thread waits for the agent. |
 
-Items about the same section stay together. Groups come oldest first, and inside a group feedback comes before update and update before review. So the agent reads a person's change before it rewrites the section. A `stale` item waits until every group with feedback is placed, then takes its place by age among the others.
+Items about the same section stay together. Groups come oldest first, and inside a group feedback comes before update and update before review. So the agent reads a person's change before it rewrites the section. A `stale` item waits until every group with feedback is placed, then takes its place by age among the others. A page a person marked not fresh (`refresh_requested`, or a page it owns in `owned_marked`) is a request, not a check: it comes right after the last group with feedback (first when there is none), ahead of the groups behind it whatever their age.
 
 A retired page gets none of the update items above except `source_too_wide`: no source, file, link, structure, `stale` or `page_pact_changed` item. Its feedback and threads stay, because they are people's. An owned page and a retired page are never `off_structure`.
 

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crystalline_core::conventional::parse_conventional;
 use crystalline_core::reflection::{self as r, ReflectionState, Structure};
 use crystalline_core::threads::{self as th, SectionRef, ThreadStatus, Waiting};
+use crystalline_remote::fanout;
 
 use super::reflection::{
     EngramFact, ReflectionAccess, reflection_abs, source_state, source_view, thread_view,
@@ -119,8 +120,10 @@ fn thread_basis(thread: &th::Thread) -> String {
     }
 }
 
-/// Rank items: groups oldest first, feedback before update before review
-/// inside, and a blocking thread before the other threads of its group.
+/// Rank items: groups oldest first, a stale page after every feedback
+/// group (a page a person marked not fresh right after it), feedback before
+/// update before review inside, and a blocking thread before the other
+/// threads of its group.
 fn rank(items: Vec<Item>) -> Vec<Item> {
     let mut groups: Vec<Vec<Item>> = Vec::new();
     let mut index: HashMap<(String, String, SectionKey), usize> = HashMap::new();
@@ -148,15 +151,31 @@ fn rank(items: Vec<Item>) -> Vec<Item> {
     groups.sort_by(order);
     // A stale page comes after every feedback group, however old it is
     // (review I6): a person's change is worked before a scheduled check.
-    // Among the other groups it keeps its place by age.
+    // A page a person marked not fresh (`refresh_requested`, or a page it
+    // owns in `owned_marked`) is a person's request too: it comes right
+    // after the last feedback group, or first when there is none, ahead
+    // of every group behind it whatever its age, so a run that reads only
+    // the first page sees it. A feedback group stays where its age put it,
+    // so a group older than the last feedback group still comes first.
+    // A stale page whose freshness only ran out keeps its place by age
+    // among the groups after the feedback. `merge_reflect` in
+    // crystalline-remote applies the same rule to a merged queue.
     let (stale, rest): (Vec<Vec<Item>>, Vec<Vec<Item>>) = groups
         .into_iter()
         .partition(|g| g.iter().any(|i| i.what == "stale"));
+    let (marked, stale): (Vec<Vec<Item>>, Vec<Vec<Item>>) = stale.into_iter().partition(|g| {
+        g.iter()
+            .any(|i| i.what == "stale" && fanout::marked_by_a_person(&i.extra))
+    });
     let has_feedback = |g: &Vec<Item>| g.iter().any(|i| i.kind == "feedback");
     let mut feedback_left = rest.iter().filter(|g| has_feedback(g)).count();
+    let mut marked = Some(marked);
     let mut stale = stale.into_iter().peekable();
     let mut out: Vec<Vec<Item>> = Vec::new();
     for group in rest {
+        if feedback_left == 0 {
+            out.extend(marked.take().into_iter().flatten());
+        }
         while feedback_left == 0
             && stale
                 .peek()
@@ -169,6 +188,7 @@ fn rank(items: Vec<Item>) -> Vec<Item> {
         }
         out.push(group);
     }
+    out.extend(marked.into_iter().flatten());
     out.extend(stale);
     // A thread on the whole page comes before the other threads of its
     // page, so a reader's word on the page is read before the sections it
@@ -2070,6 +2090,107 @@ mod rank_tests {
                 ("w.md", "s0", 200)
             ]
         );
+    }
+
+    /// A domain's unreflected folder: no page, no section, a group of its own.
+    fn unreflected(folder: &str, age_secs: i64) -> Item {
+        Item {
+            extra: json!({ "folder": folder }),
+            ..item("unreflected", "", None, age_secs)
+        }
+    }
+
+    /// A stale page; `marked` says how a person marked it not fresh: on the
+    /// page itself (`refresh_requested`), on a page it owns (`owned_marked`)
+    /// or not at all (its freshness ran out).
+    fn stale(path: &str, age_secs: i64, marked: Option<&str>) -> Item {
+        let extra = match marked {
+            Some("page") => json!({
+                "refresh_requested": { "at": "2026-12-10T09:22:00+00:00", "by": "jordi" },
+                "owned_marked": [],
+            }),
+            Some(child) => json!({ "refresh_requested": null, "owned_marked": [child] }),
+            None => json!({ "refresh_requested": null, "owned_marked": [] }),
+        };
+        Item {
+            extra,
+            ..item("stale", path, None, age_secs)
+        }
+    }
+
+    /// What and path of each ranked item, in queue order.
+    fn whats(ranked: &[Item]) -> Vec<(&str, &str)> {
+        ranked.iter().map(|i| (i.what, i.path.as_str())).collect()
+    }
+
+    /// A page a person marked a minute ago comes before sixteen older
+    /// unreflected folders: it is a person's request, not a scheduled
+    /// check, and a run that reads only the first page must see it. A mark
+    /// on a page it owns counts the same.
+    #[test]
+    fn a_page_a_person_marked_comes_before_older_update_groups() {
+        for marked in ["page", "owned/child.md"] {
+            let mut items: Vec<Item> = (0..16)
+                .map(|n| unreflected(&format!("f{n}"), 10_000 + n))
+                .collect();
+            items.push(stale("roadmap.md", 60, Some(marked)));
+            let ranked = rank(items);
+            assert_eq!(
+                whats(&ranked)[0],
+                ("stale", "roadmap.md"),
+                "{marked}: {:?}",
+                whats(&ranked)
+            );
+        }
+    }
+
+    /// Two feedback groups stay ahead of a marked page; it comes right
+    /// after them, before the older unreflected folders.
+    #[test]
+    fn a_marked_page_comes_right_after_the_feedback() {
+        let feedback = |path: &str, age| Item {
+            kind: "feedback",
+            ..item("changed", path, Some("s1"), age)
+        };
+        let mut items: Vec<Item> = (0..16)
+            .map(|n| unreflected(&format!("f{n}"), 10_000 + n))
+            .collect();
+        items.push(stale("roadmap.md", 60, Some("page")));
+        items.push(feedback("a.md", 20_000));
+        items.push(feedback("b.md", 30_000));
+        let ranked = rank(items);
+        assert_eq!(
+            whats(&ranked)[..3],
+            [
+                ("changed", "b.md"),
+                ("changed", "a.md"),
+                ("stale", "roadmap.md")
+            ],
+            "{:?}",
+            whats(&ranked)
+        );
+    }
+
+    /// A stale page whose freshness only ran out keeps its place by age
+    /// among the update groups, behind a marked page.
+    #[test]
+    fn a_stale_page_that_is_not_marked_keeps_its_place_by_age() {
+        let ranked = rank(vec![
+            unreflected("old", 500),
+            stale("week.md", 300, None),
+            unreflected("new", 100),
+            stale("roadmap.md", 60, Some("page")),
+        ]);
+        assert_eq!(
+            whats(&ranked),
+            [
+                ("stale", "roadmap.md"),
+                ("unreflected", ""),
+                ("stale", "week.md"),
+                ("unreflected", ""),
+            ]
+        );
+        assert_eq!(ranked[1].age_secs, 500);
     }
 
     /// A page with no other threads keeps age order: the thread on the

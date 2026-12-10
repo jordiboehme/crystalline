@@ -979,6 +979,50 @@ async fn a_never_reconciled_page_keeps_its_freshness_clock_through_a_mark() {
     );
 }
 
+/// A page a person just marked is on the first page of a run's queue at
+/// the default limit, ahead of sixteen older unreflected folders. Its age
+/// is the mark's, a few seconds here, so by age alone it would come last.
+#[tokio::test]
+async fn a_just_marked_page_is_on_the_first_page_ahead_of_older_folders() {
+    let fx = reflecting().await;
+    // Written by the agent, so the page raises no feedback of its own.
+    fx.engine
+        .write_reflection(&write("roadmap.md", PAGE), &agent())
+        .await
+        .unwrap();
+    for n in 0..16 {
+        let abs = fx.root.join(format!("folder{n}/note.md"));
+        std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+        std::fs::write(
+            &abs,
+            crate::fixture::engram(
+                &format!("Note {n}"),
+                &format!("folder{n}/note"),
+                "- [fact] an older note",
+            ),
+        )
+        .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&abs)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(3 * DAY as u64))
+            .unwrap();
+    }
+    fx.engine.sync(None).await.unwrap();
+    mark(&fx, &one("roadmap.md"), &person()).await.unwrap();
+    let first = ReflectParams {
+        domains: vec!["eng".into()],
+        stale: Some(true),
+        ..Default::default()
+    };
+    let q = fx.engine.reflect(&first, &agent()).await.unwrap();
+    assert!(q["total"].as_u64().unwrap() > 16, "{q}");
+    let item = stale_of(&q, "roadmap.md").unwrap_or_else(|| panic!("on the first page: {q}"));
+    assert_eq!(item["n"], 1, "{q}");
+    assert!(item["age_secs"].as_i64().unwrap() < 60, "{item}");
+}
+
 /// Sources are engrams, never pages, so no page cites a marked page: a page
 /// that links to it gets no `source_changed` from the mark or from the
 /// reconcile that takes the mark off, and naming a page as a source is
