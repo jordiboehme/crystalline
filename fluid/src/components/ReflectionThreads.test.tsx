@@ -1456,6 +1456,83 @@ describe("comments on a reflection", () => {
     expect(first.parentElement).toHaveClass("border-t");
   });
 
+  it("shows a long thread as its opening and its latest entry, the replies between them behind a button", async () => {
+    const entries = [
+      {
+        at: "2026-09-30T10:00:00Z",
+        kind: "comment",
+        author: { name: "vera", agent: false },
+        text: "Track the nightly run here.",
+      },
+      ...[1, 2, 3, 4].map((run) => ({
+        at: `2026-10-0${String(run)}T10:00:00Z`,
+        kind: "comment",
+        author: { name: "scribe", agent: true },
+        text: `Run ${String(run)} done.`,
+      })),
+    ];
+    serve([thread("t-00000001", { entries })]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    expect(within(card).getByText("Track the nightly run here.")).toBeVisible();
+    expect(within(card).getByText("Run 4 done.")).toBeVisible();
+    for (const hidden of ["Run 1 done.", "Run 2 done.", "Run 3 done."]) {
+      expect(within(card).getByText(hidden)).not.toBeVisible();
+    }
+    const more = within(card).getByRole("button", {
+      name: "Show 3 earlier replies",
+    });
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    const earlier = document.getElementById(
+      more.getAttribute("aria-controls") ?? "",
+    );
+    expect(earlier).toHaveAttribute("aria-label", "Earlier replies");
+    // The replies open in place, between the opening and the latest entry.
+    await userEvent.click(more);
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    expect(more).toHaveAccessibleName("Hide 3 earlier replies");
+    expect(more).toHaveFocus();
+    const order = within(card)
+      .getAllByText(/^(Track the nightly run here\.|Run \d done\.)$/)
+      .map((element) => element.textContent);
+    expect(order).toEqual([
+      "Track the nightly run here.",
+      "Run 1 done.",
+      "Run 2 done.",
+      "Run 3 done.",
+      "Run 4 done.",
+    ]);
+    for (const shown of ["Run 1 done.", "Run 2 done.", "Run 3 done."]) {
+      expect(within(card).getByText(shown)).toBeVisible();
+    }
+    await userEvent.click(more);
+    expect(within(card).getByText("Run 2 done.")).not.toBeVisible();
+  });
+
+  it("shows a thread of three entries in full, with no button", async () => {
+    const entries = ["Still true?", "Checking.", "Yes, still true."].map(
+      (text, index) => ({
+        at: `2026-09-30T1${String(index)}:00:00Z`,
+        kind: "comment",
+        author: { name: index === 1 ? "scribe" : "vera", agent: index === 1 },
+        text,
+      }),
+    );
+    serve([thread("t-00000001", { entries })]);
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    const card = await screen.findByRole("article", {
+      name: "Thread on Night deploys",
+    });
+    for (const text of ["Still true?", "Checking.", "Yes, still true."]) {
+      expect(within(card).getByText(text)).toBeVisible();
+    }
+    expect(
+      within(card).queryByRole("button", { name: /earlier repl/ }),
+    ).toBeNull();
+  });
+
   it("gives the picked thread the wash and paints its quote as the active one", async () => {
     serve([
       thread("t-00000001"),

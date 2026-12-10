@@ -585,6 +585,48 @@ export function waitingWords(
   };
 }
 
+/**
+ * A thread longer than this shows only its opening comment and its latest
+ * entry until a reader asks for the rest. At three entries or fewer the one
+ * or two replies a button would hide take no more room than the button.
+ */
+const COLLAPSE_AFTER = 3;
+
+/** One entry of a thread: who wrote it, when, and the words. */
+function Entry({
+  entry,
+  now,
+}: {
+  entry: ThreadView["entries"][number];
+  now: Date;
+}): ReactElement {
+  return (
+    <li className="grid grid-cols-[22px_minmax(0,1fr)] gap-x-2.5 gap-y-0.5">
+      <Avatar
+        name={entry.author.name}
+        agent={entry.author.agent}
+        display={entry.author.display}
+      />
+      <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
+        <span className="text-ink">
+          <PersonName
+            className="font-semibold"
+            login={entry.author.name}
+            display={entry.author.display}
+          />
+          {entry.author.agent && (
+            <span className="font-normal text-muted"> (agent)</span>
+          )}
+        </span>
+        <span className="text-xs text-muted">
+          {relativeTime(entry.at, now) ?? ""}
+        </span>
+      </p>
+      <EntryWords entry={entry} />
+    </li>
+  );
+}
+
 export function ThreadCard({
   thread,
   heading,
@@ -609,6 +651,19 @@ export function ThreadCard({
   const onPage = thread.anchor.section === PAGE_ANCHOR;
   const quote = onPage ? null : quoteOf(thread.anchor.quote);
   const opening = openingHead(thread);
+  // A long thread shows its opening comment and its latest entry, with the
+  // replies between them behind one button (`COLLAPSE_AFTER`).
+  const [expanded, setExpanded] = useKept(`${thread.id}:expanded`, false);
+  const earlierId = useId();
+  const [first, ...rest] = thread.entries;
+  const long = thread.entries.length > COLLAPSE_AFTER;
+  const earlier = long ? rest.slice(0, -1) : [];
+  const shown = long ? rest.slice(-1) : rest;
+  const earlierWords = plural(
+    earlier.length,
+    "earlier reply",
+    "earlier replies",
+  );
   const cue = waitingWords(thread, viewer);
   const Icon = cue.answered ? Reply : Clock;
   const waiting =
@@ -658,33 +713,42 @@ export function ThreadCard({
         <p className="-mt-1 text-[12.5px] text-muted">The text changed.</p>
       )}
       <ol className="flex flex-col gap-2.5">
-        {thread.entries.map((entry, index) => (
-          <li
-            key={`${entry.at}-${String(index)}`}
-            className="grid grid-cols-[22px_minmax(0,1fr)] gap-x-2.5 gap-y-0.5"
-          >
-            <Avatar
-              name={entry.author.name}
-              agent={entry.author.agent}
-              display={entry.author.display}
-            />
-            <p className="flex flex-wrap items-baseline gap-x-2 text-[13px]">
-              <span className="text-ink">
-                <PersonName
-                  className="font-semibold"
-                  login={entry.author.name}
-                  display={entry.author.display}
+        {first !== undefined && <Entry entry={first} now={now} />}
+        {earlier.length > 0 && (
+          <li className="grid grid-cols-[22px_minmax(0,1fr)] gap-x-2.5">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={earlierId}
+              onClick={() => {
+                setExpanded(!expanded);
+              }}
+              className={`col-start-2 justify-self-start ${QUIET}`}
+            >
+              {expanded ? `Hide ${earlierWords}` : `Show ${earlierWords}`}
+            </button>
+            <ol
+              id={earlierId}
+              hidden={!expanded}
+              aria-label="Earlier replies"
+              className="col-span-2 mt-2.5 flex flex-col gap-2.5"
+            >
+              {earlier.map((entry, index) => (
+                <Entry
+                  key={`${entry.at}-${String(index + 1)}`}
+                  entry={entry}
+                  now={now}
                 />
-                {entry.author.agent && (
-                  <span className="font-normal text-muted"> (agent)</span>
-                )}
-              </span>
-              <span className="text-xs text-muted">
-                {relativeTime(entry.at, now) ?? ""}
-              </span>
-            </p>
-            <EntryWords entry={entry} />
+              ))}
+            </ol>
           </li>
+        )}
+        {shown.map((entry, index) => (
+          <Entry
+            key={`${entry.at}-${String(thread.entries.length - shown.length + index)}`}
+            entry={entry}
+            now={now}
+          />
         ))}
       </ol>
       {(actions !== null || waiting !== null) && (
