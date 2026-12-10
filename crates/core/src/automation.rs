@@ -787,6 +787,23 @@ mod tests {
         );
     }
 
+    /// A thread entry is for a person to answer or decide, never a progress
+    /// report: a backlog starts a run every few minutes and a report per run
+    /// buries the thread.
+    #[test]
+    fn the_reflect_prompt_keeps_progress_reports_out_of_threads() {
+        let prompt = headless_prompt(Loop::Reflect, "work", 7, false);
+        for needle in [
+            "Questions for people go into a Reflection thread with `discuss`",
+            "Post in a thread only when a person must answer or decide",
+            "Never post a progress report in a thread",
+            "Progress shows on the page and in your summary",
+            "Do not post a request again that an open thread already holds",
+        ] {
+            assert!(prompt.contains(needle), "reflect prompt lacks {needle}");
+        }
+    }
+
     /// A section built from tentative engrams shows a status chip, in the
     /// update step where sections are written with their sources.
     #[test]
