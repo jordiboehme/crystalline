@@ -1086,6 +1086,36 @@ fn a_valid_evolve_home_and_an_absent_one_are_clean() {
     }
 }
 
+#[test]
+fn a_provisioning_value_that_is_neither_word_is_m014_error() {
+    let manifest = |value: &str| {
+        manifest_declaring_team("github").replace("team: github", &format!("provisioning: {value}"))
+    };
+    let m014 = |value: &str| {
+        let dir = tempdir().unwrap();
+        write(dir.path(), "MANIFEST.md", &manifest(value));
+        verify::verify_paths([dir.path()], &VerifyOptions::default())
+            .unwrap()
+            .issues
+            .into_iter()
+            .find(|i| i.rule == "M014")
+    };
+    let issue = m014("force").expect("M014 present");
+    assert_eq!(issue.severity, Severity::Error);
+    assert_eq!(
+        issue.message,
+        "`provisioning: force` is neither `ask` nor `allow`"
+    );
+    assert_eq!(
+        issue.fix.as_deref(),
+        Some(
+            "read as `ask`, so nothing installs until each person decides; write `allow` to allow what the domain ships for everybody who made no decision"
+        )
+    );
+    assert!(m014("ask").is_none());
+    assert!(m014("allow").is_none());
+}
+
 /// The MANIFEST issue 91 left behind: `## When to Use` twice, the first one
 /// empty, which is the one routing reads.
 const DOUBLED_MANIFEST: &str = "---\ntype: manifest\ntitle: MANIFEST\npermalink: manifest\ntags:\n- manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n## Scope\n\n- Facts about the solar system\n\n## When to Use\n\n## When to Use\n\n- When asked about moons or planets\n";

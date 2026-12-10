@@ -148,6 +148,22 @@ pub const TEAM_KEY: &str = "team";
 /// The `team` value of a domain shared through GitHub.
 const TEAM_GITHUB: &str = "github";
 
+/// The MANIFEST frontmatter key that says what a person who made no
+/// provisioning decision gets. A switch, like [`SHARING_KEY`]: while it says
+/// `allow`, the domain counts as allowed for everybody who did not decide,
+/// exactly as `crystalline provision allow` would. A person's own decision
+/// always wins. Not the `## Provisioning` section, which names the folders
+/// the domain ships ([`Manifest::provisioning`]).
+pub const PROVISIONING_KEY: &str = "provisioning";
+
+/// The `provisioning` value that waits for each person's decision: the
+/// default.
+const PROVISIONING_ASK: &str = "ask";
+
+/// The `provisioning` value that allows what the domain ships until a person
+/// decides otherwise.
+const PROVISIONING_ALLOW: &str = "allow";
+
 /// The starter MANIFEST engram for a new domain: valid frontmatter and the two
 /// required routing sections (`Scope`, `When to Use`) plus a `Notes for Agents`
 /// section, all as prompts to fill in. `today` is a pre-formatted `%Y-%m-%d`
@@ -242,6 +258,9 @@ pub struct Manifest {
     /// The [`EVOLVE_HOME_KEY`] value as written, or `None` when absent.
     /// Read through [`Manifest::evolve_home`].
     evolve_home: Option<String>,
+    /// The [`PROVISIONING_KEY`] value as written, or `None` when absent.
+    /// Read through [`Manifest::provisioning_default`].
+    provisioning_default: Option<String>,
 }
 
 impl Manifest {
@@ -285,6 +304,11 @@ impl Manifest {
             .frontmatter
             .extra
             .get(EVOLVE_HOME_KEY)
+            .map(scalar_text);
+        let provisioning_default = engram
+            .frontmatter
+            .extra
+            .get(PROVISIONING_KEY)
             .map(scalar_text);
         let domain_name_extra = engram.frontmatter.extra.get(DOMAIN_NAME_KEY);
         let declared_domain_name = domain_name_extra.map(scalar_text);
@@ -339,6 +363,7 @@ impl Manifest {
             evolve_trigger,
             team,
             evolve_home,
+            provisioning_default,
         }
     }
 
@@ -571,6 +596,26 @@ impl Manifest {
         }
     }
 
+    /// The `provisioning` declaration exactly as the frontmatter writes it,
+    /// or `None` when the key is absent. For reporting only, never for
+    /// deciding behaviour: [`Manifest::provisioning_default`] decides.
+    pub fn declared_provisioning_default(&self) -> Option<&str> {
+        self.provisioning_default.as_deref()
+    }
+
+    /// What a person who made no provisioning decision gets from this domain.
+    ///
+    /// [`ProvisioningDefault::Allow`] only when the frontmatter says `allow`
+    /// in exactly that spelling. An absent key is `ask`, and so is a value
+    /// nobody recognizes, so a typo never installs anything: verify rule
+    /// `M014` reports it instead.
+    pub fn provisioning_default(&self) -> ProvisioningDefault {
+        match self.provisioning_default.as_deref() {
+            Some(PROVISIONING_ALLOW) => ProvisioningDefault::Allow,
+            _ => ProvisioningDefault::Ask,
+        }
+    }
+
     /// The `domain_name` declaration exactly as the frontmatter writes it,
     /// rendered to text whatever YAML shape it took, or `None` when the key
     /// is absent. For reporting only - a verify finding naming what a reader
@@ -710,6 +755,10 @@ impl Manifest {
             EVOLVE_HOME_KEY => Some((
                 self.declared_evolve_home(),
                 self.evolve_home().unwrap_or(""),
+            )),
+            PROVISIONING_KEY => Some((
+                self.declared_provisioning_default(),
+                self.provisioning_default().as_str(),
             )),
             _ => None,
         }
@@ -903,6 +952,38 @@ impl ReadOnly {
     }
 }
 
+/// What a person who made no provisioning decision gets from a domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProvisioningDefault {
+    /// Nothing, until the person decides. The default, including for every
+    /// MANIFEST that declares nothing.
+    #[default]
+    Ask,
+    /// Everything the domain ships except optional artifacts, as a person's
+    /// own `allow` gives it.
+    Allow,
+}
+
+impl ProvisioningDefault {
+    /// The value's spelling in the MANIFEST frontmatter.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProvisioningDefault::Ask => PROVISIONING_ASK,
+            ProvisioningDefault::Allow => PROVISIONING_ALLOW,
+        }
+    }
+
+    /// Parse a declared value, `None` when it spells neither. Exact and case
+    /// sensitive, like every other declaration a MANIFEST carries.
+    pub fn parse(value: &str) -> Option<ProvisioningDefault> {
+        match value {
+            PROVISIONING_ASK => Some(ProvisioningDefault::Ask),
+            PROVISIONING_ALLOW => Some(ProvisioningDefault::Allow),
+            _ => None,
+        }
+    }
+}
+
 /// The forge a team domain is shared through, as its MANIFEST's
 /// [`TEAM_KEY`] names it. One forge today; the key's value names it so a
 /// second one needs no new key.
@@ -1026,6 +1107,24 @@ pub fn changed_policy_keys(domain: &str, before: &str, after: &str) -> Vec<&'sta
         .filter(|(_, (b, a))| b != a)
         .map(|(spec, _)| spec.key)
         .collect()
+}
+
+/// The [`ProvisioningDefault`] the domain rooted at `root` declares in its
+/// `MANIFEST.md`. [`ProvisioningDefault::Ask`] whenever the MANIFEST is
+/// missing, unreadable, unparseable or declares nothing, so a domain that
+/// cannot say installs nothing - the shape of [`read_only_at`], with the same
+/// shortcut past the parse for a text that cannot name the key.
+pub fn provisioning_default_at(root: &Path) -> ProvisioningDefault {
+    let Ok(source) = std::fs::read_to_string(root.join("MANIFEST.md")) else {
+        return ProvisioningDefault::Ask;
+    };
+    if !source.contains(PROVISIONING_KEY) && !source.contains('\\') {
+        return ProvisioningDefault::Ask;
+    }
+    match parse_engram(&source) {
+        Ok(engram) => Manifest::from_engram(&engram, &source).provisioning_default(),
+        Err(_) => ProvisioningDefault::Ask,
+    }
 }
 
 /// The [`ReadOnly`] switch a MANIFEST source declares. [`ReadOnly::Off`]
@@ -1359,6 +1458,14 @@ pub fn policy_registry() -> &'static [PolicyKey] {
             values: &[],
             default: "",
             meaning: "The address of the one server whose scheduled evolve runs work this team domain; filled in by its first scheduled evolve run.",
+            changed_by: PolicyRole::Manager,
+        },
+        PolicyKey {
+            key: PROVISIONING_KEY,
+            kind: PolicyKind::Choice,
+            values: &[PROVISIONING_ASK, PROVISIONING_ALLOW],
+            default: PROVISIONING_ASK,
+            meaning: "Whether people who made no decision get what this domain ships (skills, commands, agents and MCP servers) without being asked.",
             changed_by: PolicyRole::Manager,
         },
     ]

@@ -2,11 +2,12 @@
 
 use crate::common::{fixtures_dir, read};
 use crystalline_core::manifest::{
-    ArtifactType, DOMAIN_NAME_KEY, EVOLVE_HOME_KEY, GeneratedIndexes, Manifest, PolicyKey,
-    PolicyKind, PolicyRole, ProblemKind, READ_ONLY_KEY, REFLECTION_HOME_KEY, REFLECTION_KEY,
-    ReadOnly, ReflectionSwitch, SHARING_KEY, Sharing, TEAM_KEY, TagAliasProblemKind, TeamForge,
-    append_tag_alias, domain_name_at, domain_name_of_source, evolve_home_at, generated_indexes_at,
-    in_root_artifact_dirs, manifest_template, policy_registry, read_only_at, read_only_of_source,
+    ArtifactType, DOMAIN_NAME_KEY, EVOLVE_HOME_KEY, GeneratedIndexes, Manifest, PROVISIONING_KEY,
+    PolicyKey, PolicyKind, PolicyRole, ProblemKind, ProvisioningDefault, READ_ONLY_KEY,
+    REFLECTION_HOME_KEY, REFLECTION_KEY, ReadOnly, ReflectionSwitch, SHARING_KEY, Sharing,
+    TEAM_KEY, TagAliasProblemKind, TeamForge, append_tag_alias, domain_name_at,
+    domain_name_of_source, evolve_home_at, generated_indexes_at, in_root_artifact_dirs,
+    manifest_template, policy_registry, provisioning_default_at, read_only_at, read_only_of_source,
     reflection_at, reflection_home_at, set_team_marker, sharing_at, starter_stanzas,
     tag_alias_pairs, team_at, team_of_source, validate_reflection_home,
 };
@@ -930,8 +931,8 @@ fn every_registry_key_answers_through_manifest_policy() {
     let silent = manifest_from_source(&manifest_declaring_sharing(None));
     assert_eq!(
         policy_registry().len(),
-        10,
-        "generated_indexes, sharing, domain_name, read_only, reflection, reflection_home, reflect_trigger, evolve_trigger, team and evolve_home"
+        11,
+        "generated_indexes, sharing, domain_name, read_only, reflection, reflection_home, reflect_trigger, evolve_trigger, team, evolve_home and provisioning"
     );
     for spec in policy_registry() {
         if spec.kind == PolicyKind::Choice {
@@ -1513,7 +1514,8 @@ fn manifest_facts_reads_every_policy_and_section() {
             "reflect_trigger",
             "evolve_trigger",
             "team",
-            "evolve_home"
+            "evolve_home",
+            "provisioning"
         ]
     );
     assert_eq!(facts.policies[1].declared.as_deref(), Some("direct"));
@@ -1561,7 +1563,7 @@ fn a_manifest_that_does_not_parse_declares_nothing() {
 #[test]
 fn policy_rows_without_a_manifest_are_the_registry_defaults() {
     let rows = policy_rows(None, "eng");
-    assert_eq!(rows.len(), 10);
+    assert_eq!(rows.len(), 11);
     assert_eq!(rows[0].effective, "local");
     assert_eq!(rows[1].effective, "proposal");
     assert!(rows.iter().all(|r| r.declared.is_none()));
@@ -1648,5 +1650,63 @@ fn changed_policy_keys_compares_what_the_domain_reads() {
     assert_eq!(
         crystalline_core::changed_policy_keys("eng", &before, &changed),
         vec![DOMAIN_NAME_KEY, REFLECTION_KEY]
+    );
+}
+
+/// `allow` allows, `ask` and an absent key do not, and anything else reads as
+/// `ask`, so a typo (or a `force`, which does not exist) installs nothing.
+#[test]
+fn provisioning_reads_allow_exactly_and_everything_else_as_ask() {
+    let spec = policy_registry()[10];
+    assert_eq!(spec.key, PROVISIONING_KEY, "appended after the evolve home");
+    assert_eq!(spec.kind, PolicyKind::Choice);
+    assert_eq!(spec.values, &["ask", "allow"]);
+    assert_eq!(spec.default, "ask");
+    assert_eq!(spec.changed_by, PolicyRole::Manager);
+
+    let read = |line: &str| manifest_from_source(&manifest_declaring_reflection(line));
+    let allow = read("provisioning: allow\n");
+    assert_eq!(allow.provisioning_default(), ProvisioningDefault::Allow);
+    assert_eq!(
+        allow.policy(PROVISIONING_KEY),
+        Some((Some("allow"), "allow"))
+    );
+    assert!(
+        allow.provisioning().is_none(),
+        "the key is not the Provisioning section"
+    );
+    for value in ["ask", "force", "Allow", "true", "[allow]", "null"] {
+        assert_eq!(
+            read(&format!("provisioning: {value}\n")).provisioning_default(),
+            ProvisioningDefault::Ask,
+            "{value}"
+        );
+    }
+    assert_eq!(read("").provisioning_default(), ProvisioningDefault::Ask);
+}
+
+#[test]
+fn provisioning_default_at_reads_the_domain_root_and_fails_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let at = |text: &str| {
+        std::fs::write(tmp.path().join("MANIFEST.md"), text).unwrap();
+        provisioning_default_at(tmp.path())
+    };
+    assert_eq!(
+        provisioning_default_at(tmp.path()),
+        ProvisioningDefault::Ask,
+        "no MANIFEST"
+    );
+    let unparseable = "---\ntype: manifest\nprovisioning: allow\n---\n\0\n";
+    assert!(parse_engram(unparseable).is_err());
+    assert_eq!(at(unparseable), ProvisioningDefault::Ask, "unparseable");
+    assert_eq!(
+        at(&manifest_declaring_reflection("")),
+        ProvisioningDefault::Ask,
+        "silent"
+    );
+    assert_eq!(
+        at(&manifest_declaring_reflection("provisioning: allow\n")),
+        ProvisioningDefault::Allow
     );
 }

@@ -215,6 +215,14 @@ export function defaultPolicyRows(): PolicyRowFixture[] {
       "off",
       "Send a signed webhook when maintenance findings pile up.",
     ),
+    policyRow(
+      "provisioning",
+      null,
+      "ask",
+      ["ask", "allow"],
+      "ask",
+      "Whether people who made no decision get what this domain ships (skills, commands, agents and MCP servers) without being asked.",
+    ),
   ];
 }
 

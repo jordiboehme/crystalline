@@ -968,7 +968,9 @@ pub struct ConfigureParams {
     /// next share from a connected instance, never set; evolve_home names
     /// the one instance whose scheduled evolve runs work a team domain, is
     /// filled in by the first scheduled evolve run there and never set, and
-    /// unset moves it), what each MANIFEST section does and its .crystalline.yaml rule
+    /// unset moves it; provisioning: ask or allow, where allow gives people
+    /// who made no provisioning decision everything the domain ships, its
+    /// commands, agents and MCP servers included), what each MANIFEST section does and its .crystalline.yaml rule
     /// overrides. set and unset then address that
     /// domain: a policy key, `rules.<rule id>` (a verify rule's severity) or
     /// token_budget. Omit it for the instance settings.
@@ -1243,7 +1245,9 @@ pub struct ProvisionParams {
     /// with whether it is installed, and installed state; "allow" or "deny"
     /// records an all or nothing decision for `domain` and applies it; "take"
     /// or "skip" installs or leaves out single artifacts of `domain` and
-    /// applies it; "apply" reconciles current decisions.
+    /// applies it; "apply" reconciles current decisions. A decision "default"
+    /// in status means the domain's MANIFEST allows what it ships for a person
+    /// who made no decision.
     pub action: String,
     /// The domain for allow, deny, take or skip. Omit for status and apply.
     #[serde(default)]
