@@ -865,6 +865,49 @@ mod tests {
         assert!(step.contains("\"work\""), "{step}");
     }
 
+    /// Step 1 reads every page of the queue before the stop rule applies:
+    /// `reflect` answers ten items a page by default, and a run that called
+    /// it again without `page` got page 1 back and stopped there, so a
+    /// marked page further down was never seen (an incident on 2026-12-10).
+    /// Each round reads again from page 1, since worked items leave the
+    /// queue and the pages shift. The evolve loop pages the same way.
+    #[test]
+    fn a_prompt_reads_every_page_before_it_stops() {
+        let step = |lp, start: &str| {
+            headless_prompt(lp, "work", 7, false)
+                .lines()
+                .find(|line| line.starts_with(start))
+                .unwrap_or_else(|| panic!("{lp}: a step starting {start}"))
+                .to_string()
+        };
+        let reflect = step(Loop::Reflect, "1. Call `reflect`");
+        for words in [
+            "`page` 1",
+            "the next `page` while `total` is larger than the items you have seen",
+            "again the same way from `page` 1",
+            "Stop only when every page returns only items you already worked or left for a person",
+        ] {
+            assert!(reflect.contains(words), "{words}: {reflect}");
+        }
+        assert!(
+            reflect.find("`total`") < reflect.find("Stop only"),
+            "{reflect}"
+        );
+        let first = step(Loop::Evolve, "1. Call `evolve_engrams`");
+        assert!(
+            first.contains(
+                "the next `page` while `total` is larger than the findings you have seen"
+            ),
+            "{first}"
+        );
+        let confirm = step(Loop::Evolve, "5. Call `evolve_engrams`");
+        assert!(
+            confirm.contains("from `page` 1 through every page"),
+            "{confirm}"
+        );
+        assert!(confirm.contains("Stop only when every page"), "{confirm}");
+    }
+
     /// with the item's version, owned pages first and the owner last, each
     /// page one item toward the cap.
     #[test]

@@ -12,11 +12,11 @@ Rules for this run:
 - Stop after {max_items} items. Each finding counts once toward the cap, also when it comes back. What you do not reach stays for the next run.
 
 The work:
-1. Call `evolve_engrams` with domains: ["{domain}"], class: "mechanical" and limit: {max_items}. Never ask it for `judgment` findings: they wait for a person.
+1. Call `evolve_engrams` with domains: ["{domain}"], class: "mechanical" and limit: {max_items}. It answers one page of findings at a time: call it with `page` 1, then with the next `page` while `total` is larger than the findings you have seen. Never ask it for `judgment` findings: they wait for a person.
 2. For each finding, read the engram and make the change its next action names, with the tool it names (mostly `edit_engram`). Change only what the finding names.
 3. When a fix would need a tool this run may not use, or the finding does not match what the engram says now, leave it for a person.
 4. Never set or remove `evolve_ack`. Only a person decides that a finding is intended.
-5. Call `evolve_engrams` the same way again to confirm your fixes. Stop when it returns only findings you already worked or left for a person, or when you reach the cap.
+5. Call `evolve_engrams` the same way again, from `page` 1 through every page, to confirm your fixes. Stop only when every page returns only findings you already worked or left for a person, or when you reach the cap.
 
 An item counts as done when its finding is gone after your fix. An item counts as left for a person when you did not fix it for one of the reasons above. An error is a tool call that failed and that you could not repair.
 
