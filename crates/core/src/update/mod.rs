@@ -148,6 +148,7 @@ mod tests {
         let key = minisign::PublicKeyBox::from_string(public)
             .and_then(|key| key.into_public_key())
             .expect("a minisign public key");
+        assert_eq!(key.algorithm(), minisign::KeyAlgorithm::Ed25519);
         let keynum: [u8; 8] = key.keynum().try_into().expect("an 8-byte keynum");
         format!("{:016X}", u64::from_le_bytes(keynum))
     }
@@ -162,7 +163,7 @@ mod tests {
     #[test]
     fn release_keys_parse() {
         for key in RELEASE_KEYS {
-            minisign_verify::PublicKey::decode(key).expect("a release key decodes");
+            verify::ed25519_key(key).expect("a release key decodes");
         }
         assert_ne!(RELEASE_KEYS[0], RELEASE_KEYS[1]);
         assert_eq!(key_id(RELEASE_KEYS[0]), "AC457F93DB463C6F", "online key");
@@ -196,7 +197,7 @@ mod tests {
             assert!(PqPublicKey::decode(key).is_none());
         }
         for key in PQ_RELEASE_KEYS {
-            assert!(minisign_verify::PublicKey::decode(key).is_err());
+            assert!(verify::ed25519_key(key).is_none());
         }
     }
 
