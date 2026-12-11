@@ -112,7 +112,7 @@ pub const VERIFY_RULES: &[VerifyRule] = &[
     rule(
         "K010",
         "warning",
-        "No skill name is served by two of the domains checked together.",
+        "No skill name is served by two of the domains checked together. An agent sees such a skill twice, and as files each copy gets its domain's name in front.",
     ),
     rule(
         "L001",
