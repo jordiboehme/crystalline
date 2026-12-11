@@ -692,7 +692,7 @@ fn a_skipped_artifact_made_optional_raises_no_newly_optional_notice_on_allow() {
 // --- collisions and notices ------------------------------------------------------
 
 #[test]
-fn a_skipped_skill_lets_another_domains_skill_win() {
+fn a_skipped_skill_gives_another_domains_skill_its_plain_name() {
     for harness in HarnessKind::ALL {
         let sandbox = Sandbox::new();
         let harbor_dir = fleet_domain(&[]);
@@ -709,24 +709,25 @@ fn a_skipped_skill_lets_another_domains_skill_win() {
         global.domains.insert("cove".to_string(), cove);
         let skill_md = skill_dir(harness, "tide-tables").join("SKILL.md");
 
-        // Control: harbor comes first in the config, so it wins the key.
+        // Control: both domains ship it, so each copy carries its domain.
         let report = apply_one(&global, &sandbox, harness, &mut RecordingRunner::new());
         assert!(
-            report.notices.iter().any(|n| n.contains("both provision")),
+            report.notices.iter().any(|n| n.contains("each ship")),
             "{harness:?}: {:?}",
             report.notices
         );
         assert!(
-            std::fs::read_to_string(&skill_md)
+            std::fs::read_to_string(skill_dir(harness, "harbor-tide-tables").join("SKILL.md"))
                 .unwrap()
                 .contains("Body of tide-tables"),
             "{harness:?}"
         );
+        assert!(!skill_md.exists(), "{harness:?}");
 
         set_decision(&mut global, "harbor", except(&["skills/tide-tables"]));
         let report = apply_one(&global, &sandbox, harness, &mut RecordingRunner::new());
         assert!(
-            !report.notices.iter().any(|n| n.contains("both provision")),
+            !report.notices.iter().any(|n| n.contains("each ship")),
             "{harness:?}: {:?}",
             report.notices
         );

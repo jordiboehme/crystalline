@@ -474,6 +474,7 @@ fn artifact(kind: ArtifactType, rel: &str) -> ArtifactFile {
         optional: false,
         generated: None,
         executable: false,
+        renamed_from: None,
     }
 }
 

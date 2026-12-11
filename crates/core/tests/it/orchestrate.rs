@@ -1765,6 +1765,10 @@ fn any_domain_declares_true_and_false_fixtures() {
 
 mod select;
 
+// --- two domains with a skill of the same name -----------------------------------
+
+mod skill_clash;
+
 // --- skill engrams as files ------------------------------------------------------
 
 use crystalline_core::served_skill::{
@@ -2120,7 +2124,7 @@ fn skill_engram_bytes_are_asked_for_only_when_a_copy_needs_them() {
     let wanted = vec![("harbor".to_string(), "release-checks".to_string())];
 
     let previous = set_home(home.path());
-    let first = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests, true);
+    let first = provision::engram_skills_to_fetch(&global, &receipt, &[Codex], &[], &digests, true);
     apply_with(
         &global,
         &receipt,
@@ -2128,11 +2132,20 @@ fn skill_engram_bytes_are_asked_for_only_when_a_copy_needs_them() {
         &[],
         &known(vec![release_checks("harbor", RELEASE_MD, true)]),
     );
-    let settled = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests, true);
-    let over_mcp = provision::engram_skills_to_fetch(&receipt, &[Codex], &[Codex], &digests, true);
-    let new_harness =
-        provision::engram_skills_to_fetch(&receipt, &[ClaudeCode, Codex], &[], &digests, true);
+    let settled =
+        provision::engram_skills_to_fetch(&global, &receipt, &[Codex], &[], &digests, true);
+    let over_mcp =
+        provision::engram_skills_to_fetch(&global, &receipt, &[Codex], &[Codex], &digests, true);
+    let new_harness = provision::engram_skills_to_fetch(
+        &global,
+        &receipt,
+        &[ClaudeCode, Codex],
+        &[],
+        &digests,
+        true,
+    );
     let changed = provision::engram_skills_to_fetch(
+        &global,
         &receipt,
         &[Codex],
         &[],
@@ -2144,9 +2157,10 @@ fn skill_engram_bytes_are_asked_for_only_when_a_copy_needs_them() {
         false,
     );
     std::fs::remove_file(home.path().join(".agents/skills/release-checks/notes.txt")).unwrap();
-    let missing = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests, true);
+    let missing =
+        provision::engram_skills_to_fetch(&global, &receipt, &[Codex], &[], &digests, true);
     let missing_at_start =
-        provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests, false);
+        provision::engram_skills_to_fetch(&global, &receipt, &[Codex], &[], &digests, false);
     restore_home(previous);
 
     assert_eq!(first, wanted, "nothing copied yet");
@@ -2183,6 +2197,7 @@ fn a_digest_only_file_is_never_written_empty() {
     );
     let written = skill.exists();
     let next = provision::engram_skills_to_fetch(
+        &global,
         &receipt,
         &[Codex],
         &[],
@@ -2226,7 +2241,7 @@ fn a_copy_whose_new_bytes_did_not_arrive_stays_without_a_daemon() {
     );
     apply_with(&global, &receipt, &[Codex], &[], &known(v2()));
     let after_v2 = std::fs::read_to_string(&md_copy).ok();
-    let wanted = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &v2(), false);
+    let wanted = provision::engram_skills_to_fetch(&global, &receipt, &[Codex], &[], &v2(), false);
     let report = apply_with(
         &global,
         &receipt,
@@ -2327,7 +2342,8 @@ fn a_foreign_file_in_the_way_asks_for_no_bytes_at_the_next_start() {
         &[],
         &known(vec![release_checks("harbor", RELEASE_MD, true)]),
     );
-    let at_start = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests(), false);
+    let at_start =
+        provision::engram_skills_to_fetch(&global, &receipt, &[Codex], &[], &digests(), false);
     let notices = provision::session_notices(
         &global,
         &receipt,
@@ -2336,7 +2352,8 @@ fn a_foreign_file_in_the_way_asks_for_no_bytes_at_the_next_start() {
         &known(digests()),
         &no_env(),
     );
-    let explicit = provision::engram_skills_to_fetch(&receipt, &[Codex], &[], &digests(), true);
+    let explicit =
+        provision::engram_skills_to_fetch(&global, &receipt, &[Codex], &[], &digests(), true);
     let mine = std::fs::read_to_string(&own).unwrap();
     restore_home(previous);
 
@@ -2452,7 +2469,8 @@ fn a_harness_that_starts_writing_skills_without_a_daemon_gets_copies_at_the_next
             &no_env(),
         );
         let without_daemon = copy.is_file();
-        let fetch = provision::engram_skills_to_fetch(&receipt, &both, &[], &digests(), false);
+        let fetch =
+            provision::engram_skills_to_fetch(&global, &receipt, &both, &[], &digests(), false);
         provision::session_notices(
             &global,
             &receipt,
@@ -2495,6 +2513,7 @@ fn a_new_files_harness_gets_copies_at_its_first_start_with_a_daemon() {
     );
     let both = [ClaudeCode, Codex];
     let fetch = provision::engram_skills_to_fetch(
+        &global,
         &receipt,
         &both,
         &[],
