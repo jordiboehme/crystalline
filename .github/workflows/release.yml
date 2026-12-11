@@ -460,7 +460,7 @@ jobs:
       - name: Install cargo-cyclonedx
         uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: cargo-cyclonedx@0.5.9
+          tool: cargo-cyclonedx@0.5.10
           fallback: none
 
       # cargo-cyclonedx writes a file next to every workspace member's
@@ -498,7 +498,7 @@ jobs:
       - name: Enable corepack
         working-directory: fluid
         run: | # zizmor: ignore[adhoc-packages]
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.36.0
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.37.0
           corepack enable pnpm
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 pnpm --version
 
@@ -617,7 +617,7 @@ jobs:
   # Signs SHA256SUMS twice, with the two online minisign keys, the only job
   # that sees MINISIGN_SECRET_KEY and MINISIGN_PQ_SECRET_KEY: minisign 0.12
   # with the Ed25519 key makes SHA256SUMS.minisig, as every release since
-  # 0.34.0 has; minisign 2.0.0 with the SLH-DSA key (SLH-DSA-SHA2-128s,
+  # 0.34.0 has; minisign 2.0.1 with the SLH-DSA key (SLH-DSA-SHA2-128s,
   # post-quantum) makes SHA256SUMS.minisig2, from 0.38.0 on. It stays small
   # on purpose: no checkout, so no build script or repository file runs next
   # to the keys; no third-party action; no token scope at all. The keys have
@@ -671,7 +671,7 @@ jobs:
             exit 1
           fi
 
-      # minisign 2.0.0 for the SLH-DSA signature, the upstream Linux build,
+      # minisign 2.0.1 for the SLH-DSA signature, the upstream Linux build,
       # pinned by its SHA-256 like 0.12 above (the archive's Ed25519
       # signature by the key above and its SLH-DSA signature by
       # U0ydTozIP3s57PgrY/1q9ZDA1h28+6Yg2Omth5KCXI18cSA/YcLZe3ks were checked
@@ -681,8 +681,8 @@ jobs:
       # what every updater since 0.34.0 reads. A new pin changes both lines.
       - name: Install minisign 2
         env:
-          MINISIGN2_VERSION: '2.0.0'
-          MINISIGN2_SHA256: 4bd0249e44dd9859f90da0b01eff8b837b34f3986bc77db35310ad370790e14f
+          MINISIGN2_VERSION: '2.0.1'
+          MINISIGN2_SHA256: a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d
         run: |
           set -euo pipefail
           dir="$RUNNER_TEMP/minisign2"
