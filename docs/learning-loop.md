@@ -222,7 +222,7 @@ The verify rules for skills are:
 | K007 | warning | The domains checked together serve at most 100 skills, built-ins included. It is reported on the first domain checked, so that domain's settings decide its severity. |
 | K008 | error | No skill engram lives inside a folder the Provisioning section declares. |
 | K009 | info | A skill engram that is not served because of its status or `valid_to`. |
-| K010 | warning | No skill name is served by two of the domains checked together. |
+| K010 | warning | No skill name is served by two of the domains checked together. An agent sees such a skill twice, and as files each copy gets its domain's name in front. |
 
 K001 is an error, so `crystalline verify` fails CI on an incomplete skill engram. A domain from before 0.38.0 that used `type: skill` for something else now fails too. Fix it in one of two ways: change the engram's type, or add the missing `name`, `description` and `version`. An edit of such an engram still lands and only notes what is missing; only a new skill engram is refused without `name` or `description`.
 
@@ -270,6 +270,17 @@ On a shared server the key counts for every member who made no decision, and it 
 `provision status` lists the allowed domains first (the ones allowed by the domain among them), then the undecided ones, then the denied ones, each group by name, and `crystalline doctor` uses the same order. Domains that declare no provisioning and virtual domains fold into one summary line each; add `--all` to list every one of them. The JSON output (and the MCP `provision` tool's `status`) always lists every domain in that order.
 
 Bare `crystalline provision` reconciles every opted-in domain into every harness this machine has onboarded. It is idempotent and safe to rerun: installing what is missing, updating what changed and retiring what a domain no longer ships. A provisioned file you edited by hand is still brought current on the next reconcile, with your edited version kept beside it as a `.bak` copy rather than lost. A foreign file Crystalline never wrote is adopted when it already matches byte for byte and otherwise left untouched, never overwritten.
+
+### Two domains with a skill of the same name
+
+Two domains can ship a skill with the same name. Over MCP both are served under their own address, as always. Copied as files they would land in one folder, so each copy gets the name of its domain in front. When `eng` and `ops` both ship `release-checks`, your harness gets `eng-release-checks` and `ops-release-checks`, each with all its files. The `name` in the copied `SKILL.md` is the new one. The skill in the domain is not changed, and its key stays `skills/release-checks` in `take`, `skip` and `status`.
+
+- This happens only while two domains really bring you the name. A skill you denied, skipped or did not decide on does not count. Upper and lower case do not make a difference.
+- The front part is the `domain_name` from the MANIFEST, or the name on this machine when there is none or when another domain here has it. It is written in lowercase letters, digits and hyphens: `Team.Design` gives `team-design-`.
+- When only one of the skills is left, it gets its plain name back at the next `crystalline provision` or session start. An edited copy is kept as `.bak`.
+- A skill is left out, with a notice, when its new name cannot be used: it is longer than 64 characters, another skill has it or a built-in skill has it. Rename the skill, or skip it.
+
+For commands, agents and MCP servers the first domain in your configuration wins, and a notice names both.
 
 ### Pick single artifacts
 
@@ -329,6 +340,8 @@ If the file that carries the mark cannot be read, the artifact counts as optiona
 If an author marks an artifact that already shipped, the next reconcile removes it for everyone who did not take it. Crystalline raises one notice with the `take` command that keeps it.
 
 ### Older versions
+
+Versions before 0.38.2 mix the files of two skills with the same name in one folder. After an upgrade the next session start repairs such a folder.
 
 Older Crystalline versions cannot read a pick, that is any decision that is not a plain `true` or `false`. This matters after a downgrade, while an old daemon still runs, with the Desktop-only macOS bundle that carries its own binary, and when an older instance reads a shared config in document mode during a rolling upgrade. Crystalline adds a notice when it writes a pick. `deny`, or `allow` when no optional artifact is taken, writes a plain value they read.
 
