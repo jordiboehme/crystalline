@@ -30,7 +30,7 @@ ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 # npm answer failed the v0.29.0 release. The pinned pnpm is fetched after the
 # COPY below, because only then is the packageManager field in sight.
 RUN for wait in 5 10 20 40 stop; do \
-      npm install --global corepack@0.36.0 && break; \
+      npm install --global corepack@0.37.0 && break; \
       [ "$wait" != stop ] || { echo "::error::npm install corepack failed after 5 tries"; exit 1; }; \
       sleep "$wait"; \
     done \

@@ -35,7 +35,7 @@ crystalline-service = { path = "crates/service" }
 
 clap = { version = "4.6.10", features = ["derive"] }
 tokio = { version = "1.54.1", features = ["full"] }
-rmcp = "3.12.0"
+rmcp = "3.13.0"
 turso = "0.8.3"
 # The allocator turso installs as the global one (its default `mimalloc`
 # feature), reached directly only for `mi_collect` on the read connections'
@@ -89,14 +89,15 @@ sha2 = "0.11.3"
 # HMAC-SHA256 over the same sha2 line.
 hmac = "0.13.0"
 # The release signature over SHA256SUMS (`crystalline_core::update::verify`):
-# verify only, no dependencies of its own.
-minisign-verify = "0.3.0"
+# verify only, no dependencies of its own. It reads SLH-DSA keys too since
+# 0.3.2; `ed25519_key` there keeps them out of the Ed25519 check.
+minisign-verify = "0.3.2"
 # The post-quantum release signature (`SHA256SUMS.minisig2`, SLH-DSA-SHA2-128s,
 # `crystalline_core::update::minisig2`): verify only, no default features, so
 # no key generation or signing code is built. See the module for the pick.
 slh-dsa = { version = "0.2.0", default-features = false }
 # Signs test fixtures in core's tests only (a dev-dependency), never shipped.
-minisign = "0.10.0"
+minisign = "0.11.0"
 # The date library behind crystalline_core::time from 0.34.0 on: no serde
 # (every date goes through a named adapter), no system time zone and no tz
 # database. Only crystalline-core names it.

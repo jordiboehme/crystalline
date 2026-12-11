@@ -294,9 +294,9 @@ pub(crate) fn verify_signature<'a>(
 ) -> Result<SignedSums<'a>, VerifyError> {
     let keys = keys
         .iter()
-        .map(|key| minisign_verify::PublicKey::decode(key))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| VerifyError::NoUsableKey)?;
+        .map(|key| ed25519_key(key))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(VerifyError::NoUsableKey)?;
     if keys.is_empty() {
         return Err(VerifyError::NoUsableKey);
     }
@@ -335,6 +335,20 @@ pub(crate) fn verify_signature<'a>(
         text,
         post_quantum: false,
     })
+}
+
+/// Reads the full text of an Ed25519 minisign `.pub` file. `None` when it
+/// does not parse or holds an SLH-DSA key: minisign-verify reads those too
+/// since 0.3.2, and one of them among the Ed25519 keys would let a release
+/// pass on SLH-DSA alone. With Ed25519 keys only, minisign-verify refuses an
+/// SLH-DSA signature itself.
+pub(crate) fn ed25519_key(text: &str) -> Option<minisign_verify::PublicKey> {
+    // The key line is the base64 of the algorithm bytes first; of the ones
+    // minisign-verify accepts (`Ed`, `ED`, `SL`), only `SL` starts with `U0`.
+    if text.lines().nth(1)?.starts_with("U0") {
+        return None;
+    }
+    minisign_verify::PublicKey::decode(text).ok()
 }
 
 /// The longest text a [`VerifyError::WrongTag`] carries.
@@ -397,21 +411,24 @@ mod tests {
         )
     }
 
-    /// Signs `data` with the fixture test key and `trusted_comment`.
+    /// Signs `data` with the Ed25519 key `secret` and `trusted_comment`.
     fn sign_with(secret: &str, data: &[u8], trusted_comment: &str) -> String {
         let sk = minisign::SecretKeyBox::from_string(secret)
             .unwrap()
             .into_unencrypted_secret_key()
             .unwrap();
+        assert_eq!(sk.algorithm(), minisign::KeyAlgorithm::Ed25519);
         minisign::sign(None, &sk, data, Some(trusted_comment), None)
             .unwrap()
             .into_string()
     }
 
-    /// A second throwaway key pair, made fresh: its `.pub` text and its
-    /// secret key text.
+    /// A second throwaway Ed25519 key pair, made fresh: its `.pub` text and
+    /// its secret key text. The algorithm is named because minisign's default
+    /// is SLH-DSA.
     fn other_key() -> (String, String) {
-        let pair = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+        let pair = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+            .unwrap();
         (
             pair.pk.to_box().unwrap().into_string(),
             pair.sk.to_box(None).unwrap().into_string(),
@@ -592,6 +609,34 @@ mod tests {
         }
     }
 
+    /// minisign-verify reads SLH-DSA keys and signatures since 0.3.2. One in
+    /// the place of the Ed25519 ones must not verify, or a release would pass
+    /// on SLH-DSA alone.
+    #[test]
+    fn an_slh_dsa_key_or_signature_never_stands_in_for_the_ed25519_one() {
+        let pq_sig = std::str::from_utf8(PQ_SIG).unwrap();
+        let key = minisign_verify::PublicKey::decode(PQ_PUB).unwrap();
+        let decoded = minisign_verify::Signature::decode(pq_sig).unwrap();
+        assert!(
+            key.verify(PQ_SUMS, &decoded, false).is_ok(),
+            "minisign-verify accepts the pair on its own"
+        );
+        let ed_sig = sign_with(TEST_KEY, PQ_SUMS, "tag:v0.0.0");
+        for sig in [pq_sig, ed_sig.as_str()] {
+            for keys in [&[PQ_PUB][..], &[TEST_PUB, PQ_PUB][..]] {
+                assert_eq!(
+                    sig_check(PQ_SUMS, sig, keys, PQ_TAG),
+                    Err(VerifyError::NoUsableKey),
+                    "{keys:?}"
+                );
+            }
+        }
+        assert_eq!(
+            sig_check(PQ_SUMS, pq_sig, &[TEST_PUB], PQ_TAG),
+            Err(VerifyError::BadSignature)
+        );
+    }
+
     #[test]
     fn a_legacy_signature_is_refused() {
         // Made with `minisign -S -l` and the test key: valid, but not
@@ -655,10 +700,14 @@ mod tests {
     #[test]
     fn a_wrong_tag_shows_only_printable_text() {
         let sums = sums_for(ASSET, BYTES);
-        let long = format!("tag:\u{1b}[31m{}", "x".repeat(200));
-        let sig = sign_with(TEST_KEY, sums.as_bytes(), &long);
+        // Over the same sums with the test key, its trusted comment
+        // `tag:<ESC>[31m` and 200 times `x`. Made with the minisign crate
+        // 0.10.0: since 0.11 its `sign` refuses a control character, which a
+        // hostile signer would not.
+        let sig = include_str!("../../tests/fixtures/update/escape-comment-SHA256SUMS.minisig");
+        assert!(sig.contains("trusted comment: tag:\u{1b}[31mxxx"));
         let Err(VerifyError::WrongTag { signed, .. }) =
-            sig_check(sums.as_bytes(), &sig, &[TEST_PUB], TAG)
+            sig_check(sums.as_bytes(), sig, &[TEST_PUB], TAG)
         else {
             panic!("expected WrongTag");
         };

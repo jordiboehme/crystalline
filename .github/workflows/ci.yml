@@ -317,10 +317,10 @@ jobs:
         if: ${{ env.IDLE != 'true' }}
         run: rustup show
 
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         if: ${{ env.IDLE != 'true' }}
         with:
-          tool: nextest@0.9.151
+          tool: nextest@0.9.152
           fallback: none
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -488,9 +488,9 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show
 
-      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
-          tool: nextest@0.9.151
+          tool: nextest@0.9.152
           fallback: none
 
       # Restores what the test legs saved on main and saves nothing.
@@ -555,7 +555,7 @@ jobs:
       # Registry fetches retry (scripts/ci/retry.sh) so one slow answer cannot fail a release.
       - name: Enable corepack
         run: | # zizmor: ignore[adhoc-packages]
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.36.0
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.37.0
           corepack enable pnpm
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 pnpm --version
 
@@ -669,7 +669,7 @@ jobs:
       # Registry fetches retry (scripts/ci/retry.sh) so one slow answer cannot fail a release.
       - name: Enable corepack
         run: | # zizmor: ignore[adhoc-packages]
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.36.0
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.37.0
           corepack enable pnpm
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 pnpm --version
 
@@ -775,7 +775,7 @@ jobs:
       # Registry fetches retry (scripts/ci/retry.sh) so one slow answer cannot fail a release.
       - name: Enable corepack
         run: | # zizmor: ignore[adhoc-packages]
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.36.0
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.37.0
           corepack enable pnpm
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 pnpm --version
 
@@ -945,7 +945,7 @@ jobs:
       # Registry fetches retry (scripts/ci/retry.sh) so one slow answer cannot fail a release.
       - name: Enable corepack
         run: | # zizmor: ignore[adhoc-packages]
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.36.0
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.37.0
           corepack enable pnpm
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 pnpm --version
         working-directory: fluid
@@ -1178,7 +1178,7 @@ jobs:
       # Registry fetches retry (scripts/ci/retry.sh) so one slow answer cannot fail a release.
       - name: Enable corepack
         run: | # zizmor: ignore[adhoc-packages]
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.36.0
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.37.0
           corepack enable pnpm
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 pnpm --version
         working-directory: fluid
@@ -1477,7 +1477,7 @@ jobs:
       # Registry fetches retry (scripts/ci/retry.sh) so one slow answer cannot fail a release.
       - name: Enable corepack
         run: | # zizmor: ignore[adhoc-packages]
-          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.36.0
+          "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 npm install --global corepack@0.37.0
           corepack enable pnpm
           "$GITHUB_WORKSPACE"/scripts/ci/retry.sh 5 pnpm --version
 

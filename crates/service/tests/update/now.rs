@@ -47,6 +47,7 @@ pub(super) fn sign(data: &[u8], trusted_comment: &str) -> String {
         .unwrap()
         .into_unencrypted_secret_key()
         .unwrap();
+    assert_eq!(sk.algorithm(), minisign::KeyAlgorithm::Ed25519);
     minisign::sign(None, &sk, data, Some(trusted_comment), None)
         .unwrap()
         .into_string()

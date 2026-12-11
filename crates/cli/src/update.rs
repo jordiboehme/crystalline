@@ -2365,6 +2365,7 @@ mod tests {
             .unwrap()
             .into_unencrypted_secret_key()
             .unwrap();
+        assert_eq!(sk.algorithm(), minisign::KeyAlgorithm::Ed25519);
         let sig = minisign::sign(
             None,
             &sk,
