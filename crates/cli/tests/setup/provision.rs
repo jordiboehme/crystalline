@@ -2407,3 +2407,234 @@ fn a_domain_default_registers_its_mcp_server_only_with_an_explicit_run() {
     assert!(!home.join(".claude/skills/tide-tables/SKILL.md").exists());
     assert!(read_log(&log).contains("mcp remove"), "{}", read_log(&log));
 }
+
+/// The `release-checks` skill of two domains: `eng` ships a `SKILL.md` alone
+/// and `ops` one with a script. Returns the two domain folders.
+fn write_clash(root: &Path) -> (PathBuf, PathBuf) {
+    let (eng, ops) = (root.join("kb-eng"), root.join("kb-ops"));
+    for (dir, who) in [(&eng, "eng"), (&ops, "ops")] {
+        write_manifest(dir, "- skills: skills\n");
+        write(
+            dir,
+            "skills/release-checks/SKILL.md",
+            &format!(
+                "---\nname: release-checks\ndescription: Checks of {who}.\n---\n\nFrom {who}.\n"
+            ),
+        );
+    }
+    write(
+        &ops,
+        "skills/release-checks/scripts/run.sh",
+        "#!/bin/sh\necho ops\n",
+    );
+    (eng, ops)
+}
+
+/// Every file below `dir`, by its path, sorted.
+fn tree(dir: &Path) -> Vec<String> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else {
+                out.push(path.strip_prefix(root).unwrap().display().to_string());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+const BOTH_PREFIXED: [&str; 3] = [
+    "eng-release-checks/SKILL.md",
+    "ops-release-checks/SKILL.md",
+    "ops-release-checks/scripts/run.sh",
+];
+
+/// Two domains ship one skill name: two whole folders, the plain name again
+/// after a deny, two folders again after an allow. No daemon runs, so every
+/// command here works in this process.
+#[test]
+fn a_skill_name_two_domains_ship_is_copied_once_per_domain() {
+    let work = tempfile::tempdir().unwrap();
+    let (home, bin_dir) = (work.path().join("home"), work.path().join("bin"));
+    write_install_receipt(&home);
+    bump_install_receipt_current(&home);
+    let (eng, ops) = write_clash(work.path());
+    for (name, dir) in [("eng", &eng), ("ops", &ops)] {
+        provision_cmd(&home, &bin_dir)
+            .args(["domain", "add", name])
+            .arg(dir)
+            .arg("--no-sync")
+            .assert()
+            .success();
+    }
+    let skills = home.join(".claude/skills");
+
+    let out = provision_ok(&home, &bin_dir, &["allow", "eng"]);
+    assert!(!out.contains("each ship a skill"), "{out}");
+    assert_eq!(tree(&skills), ["release-checks/SKILL.md"]);
+
+    let out = provision_ok(&home, &bin_dir, &["allow", "ops"]);
+    assert!(
+        out.contains("The domains `eng` and `ops` each ship a skill named `release-checks`."),
+        "{out}"
+    );
+    assert_eq!(tree(&skills), BOTH_PREFIXED);
+    let copy = std::fs::read_to_string(skills.join("ops-release-checks/SKILL.md")).unwrap();
+    assert!(copy.contains("name: ops-release-checks\n"), "{copy}");
+    assert!(copy.contains("From ops."), "{copy}");
+
+    let status = provision_ok(&home, &bin_dir, &["status"]);
+    assert!(status.contains("release-checks"), "{status}");
+    assert!(!status.contains("eng-release-checks"), "{status}");
+
+    provision_ok(&home, &bin_dir, &["deny", "ops"]);
+    assert_eq!(tree(&skills), ["release-checks/SKILL.md"]);
+    let copy = std::fs::read_to_string(skills.join("release-checks/SKILL.md")).unwrap();
+    assert!(copy.contains("name: release-checks\n"), "{copy}");
+    assert!(copy.contains("From eng."), "{copy}");
+
+    provision_ok(&home, &bin_dir, &["allow", "ops"]);
+    assert_eq!(tree(&skills), BOTH_PREFIXED);
+
+    let before = read_receipt(&home);
+    let (_, notices) = prompt_output(&home, &bin_dir);
+    assert!(!notices.contains("installed"), "nothing to do: {notices}");
+    assert_eq!(read_receipt(&home), before);
+    assert_eq!(tree(&skills), BOTH_PREFIXED);
+}
+
+/// The folder 0.38.1 mixed is repaired by the first session start: the
+/// receipt and the files here are what that version left.
+#[test]
+fn the_first_session_start_repairs_a_skill_folder_0_38_1_mixed() {
+    let work = tempfile::tempdir().unwrap();
+    let (home, bin_dir) = (work.path().join("home"), work.path().join("bin"));
+    write_install_receipt(&home);
+    bump_install_receipt_current(&home);
+    let (eng, ops) = write_clash(work.path());
+    write(
+        &home,
+        "config/crystalline/config.yaml",
+        &format!(
+            "domains:\n  eng:\n    path: {}\n    provision: true\n  ops:\n    path: {}\n    provision: true\n",
+            eng.display(),
+            ops.display()
+        ),
+    );
+    let skills = home.join(".claude/skills");
+    let (md, run) = (
+        "skills/release-checks/SKILL.md",
+        "skills/release-checks/scripts/run.sh",
+    );
+    let mut sources = json!({});
+    let mut files = json!({});
+    for (domain, dir, keys) in [("eng", &eng, vec![md]), ("ops", &ops, vec![md, run])] {
+        sources[domain] = json!({ "files": {} });
+        for key in keys {
+            use std::os::unix::fs::MetadataExt;
+            let bytes = std::fs::read(dir.join(key)).unwrap();
+            let sha = crystalline_core::provision::sha256_hex(&bytes);
+            let meta = std::fs::metadata(dir.join(key)).unwrap();
+            sources[domain]["files"][key] =
+                json!({ "mtime": meta.mtime(), "size": meta.len(), "sha256": sha });
+            if files.get(key).is_none() {
+                let copy = home.join(".claude").join(key);
+                std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+                std::fs::write(copy, &bytes).unwrap();
+                files[key] = json!({ "domain": domain, "sha256": sha });
+            }
+        }
+    }
+    write(
+        &home,
+        "state/crystalline/provisions.json",
+        &json!({
+            "format": 1,
+            "sources": sources,
+            "harnesses": { "claude-code": { "files": files, "mcps": {} } },
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        tree(&skills),
+        ["release-checks/SKILL.md", "release-checks/scripts/run.sh"],
+        "one folder with files of two domains"
+    );
+
+    let (_, notices) = prompt_output(&home, &bin_dir);
+    assert!(notices.contains("each ship a skill named"), "{notices}");
+    assert_eq!(tree(&skills), BOTH_PREFIXED);
+    let (_, notices) = prompt_output(&home, &bin_dir);
+    assert!(!notices.contains("each ship a skill named"), "{notices}");
+    assert_eq!(tree(&skills), BOTH_PREFIXED);
+}
+
+/// Through a running daemon, with a skill engram in `eng` and a skill folder
+/// in `ops`: the same two folders, by `allow`, after a deny and at a session
+/// start, and they stay when the daemon is gone.
+#[test]
+fn a_skill_engram_and_a_folder_of_one_name_are_told_apart_through_a_daemon() {
+    let mut env = crate::daemon_env::DaemonEnv::new("clash");
+    let (eng, ops) = write_clash(&env.dir);
+    std::fs::remove_dir_all(eng.join("skills")).unwrap();
+    write_manifest(&eng, "");
+    write(
+        &eng,
+        "agent-skills/release-checks.md",
+        "---\ntype: skill\ntitle: Release checks\npermalink: agent-skills/release-checks\ntags:\n- eng\nstatus: stable\nrecorded_at: 2026-12-01\nname: release-checks\ndescription: Checks of eng.\nversion: 1.0.0\n---\n\nFrom eng.\n",
+    );
+    write_install_receipt(&env.dir);
+    bump_install_receipt_current(&env.dir);
+    let config = env.config_path();
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        format!(
+            "domains:\n  eng:\n    path: {}\n  ops:\n    path: {}\nembeddings:\n  provider: openai-compatible\n  model: stub-model\n",
+            eng.display(),
+            ops.display()
+        ),
+    )
+    .unwrap();
+    let (ok, out) = env.run(&["sync"]);
+    assert!(ok, "{out}");
+    env.serve();
+    let skills = env.dir.join(".claude/skills");
+
+    let (ok, out) = env.run(&["provision", "allow", "eng"]);
+    assert!(ok, "{out}");
+    assert_eq!(tree(&skills), ["release-checks/SKILL.md"], "{out}");
+    let (ok, out) = env.run(&["provision", "allow", "ops"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("The domains `eng` and `ops` each ship a skill named `release-checks`."),
+        "{out}"
+    );
+    assert_eq!(tree(&skills), BOTH_PREFIXED);
+
+    let (ok, out) = env.run(&["provision", "deny", "ops"]);
+    assert!(ok, "{out}");
+    assert_eq!(tree(&skills), ["release-checks/SKILL.md"], "{out}");
+    let copy = std::fs::read_to_string(skills.join("release-checks/SKILL.md")).unwrap();
+    assert!(copy.contains("name: release-checks\n"), "{copy}");
+    assert!(copy.contains("From eng."), "{copy}");
+
+    // The decision comes in through the file, so the session start does it.
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, text.replace("provision: false", "provision: true")).unwrap();
+    for start in 1..=2 {
+        let (ok, out) = env.run(&["prompt", "system", "--harness", "claude-code"]);
+        assert!(ok, "{out}");
+        assert_eq!(tree(&skills), BOTH_PREFIXED, "start {start}");
+    }
+
+    env.shutdown();
+    let (ok, out) = env.run(&["prompt", "system", "--harness", "claude-code"]);
+    assert!(ok, "{out}");
+    assert_eq!(tree(&skills), BOTH_PREFIXED, "without a daemon");
+}

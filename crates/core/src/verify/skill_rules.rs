@@ -172,7 +172,7 @@ pub(crate) fn check_across(
                     rule: "K010",
                     severity: Severity::Warning,
                     message: format!(
-                        "skill `{name}` is also served by domain `{earlier}`: an agent sees it twice, as `{earlier}/{name}` and `{}/{name}`",
+                        "skill `{name}` is also served by domain `{earlier}`: an agent sees it twice, as `{earlier}/{name}` and `{}/{name}`, and as files each copy gets its domain's name in front",
                         domain.name
                     ),
                     fix: Some("rename one of the two skills, or retire one".to_string()),
@@ -1009,7 +1009,11 @@ mod tests {
         assert_eq!(k010[0].severity, Severity::Warning);
         assert_eq!(k010[0].path, crate::verify::forward_slashes(&ops));
         assert!(
-            k010[0].message.contains("`eng`") && k010[0].message.contains("`x`"),
+            k010[0].message.contains("`eng`")
+                && k010[0].message.contains("`x`")
+                && k010[0]
+                    .message
+                    .contains("each copy gets its domain's name in front"),
             "{:?}",
             k010[0]
         );

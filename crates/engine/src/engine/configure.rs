@@ -837,7 +837,9 @@ impl Engine {
             return EngramSkills::Unknown;
         };
         // An explicit apply writes a deleted copy again, as for folder skills.
+        let config = self.config.read().unwrap().clone();
         let wanted = crystalline_core::provision::engram_skills_to_fetch(
+            &config,
             receipt_path,
             harnesses,
             skills_over_mcp,

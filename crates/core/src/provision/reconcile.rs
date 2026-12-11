@@ -740,6 +740,7 @@ fn record_file(state: &mut HarnessState, key: &str, want: &DesiredFile, sha: Str
         InstalledFile {
             domain: want.domain.clone(),
             sha256: sha,
+            source: want.renamed_from.clone(),
         },
     );
 }
@@ -936,6 +937,7 @@ mod tests {
             payload: DesiredPayload::File(src),
             sha256: sha256_hex(content.as_bytes()),
             executable: false,
+            renamed_from: None,
         }
     }
 
@@ -948,6 +950,7 @@ mod tests {
             payload: DesiredPayload::Rendered(content.as_bytes().to_vec()),
             sha256: sha256_hex(content.as_bytes()),
             executable: false,
+            renamed_from: None,
         }
     }
 
@@ -955,6 +958,7 @@ mod tests {
         InstalledFile {
             domain: "harbor".to_string(),
             sha256: sha.to_string(),
+            source: None,
         }
     }
 

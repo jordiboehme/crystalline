@@ -6762,7 +6762,7 @@ fn run_prompt(
                     &harnesses,
                     &skills_over_mcp,
                 ) {
-                session_engram_skills(&receipt, &harnesses, &skills_over_mcp)
+                session_engram_skills(&global, &receipt, &harnesses, &skills_over_mcp)
             } else {
                 crystalline_core::provision::EngramSkills::Unknown
             };
@@ -7037,16 +7037,18 @@ const SERVED_SKILLS_WAIT: std::time::Duration = std::time::Duration::from_millis
 /// copy. When only the second round trip fails, the digests are used: a file
 /// whose bytes are missing is not written, and the next start asks again.
 fn session_engram_skills(
+    global: &crystalline_core::config::GlobalConfig,
     receipt: &std::path::Path,
     harnesses: &[crystalline_core::harness::HarnessKind],
     skills_over_mcp: &[crystalline_core::harness::HarnessKind],
 ) -> crystalline_core::provision::EngramSkills {
     use crystalline_core::provision::EngramSkills;
+    let global = global.clone();
     let receipt = receipt.to_path_buf();
     let harnesses = harnesses.to_vec();
     let skills_over_mcp = skills_over_mcp.to_vec();
     on_runtime_value_current_thread(move || async move {
-        engram_skills_through(&receipt, &harnesses, &skills_over_mcp, |pairs| async move {
+        engram_skills_through(&global, &receipt, &harnesses, &skills_over_mcp, |pairs| async move {
             crystalline_service::served_skills(&pairs, SERVED_SKILLS_WAIT).await
         })
         .await
@@ -7058,6 +7060,7 @@ fn session_engram_skills(
 /// answers one `served_skills` request for the `(domain, name)` pairs it is
 /// given, `None` for no daemon, a timeout or an error. A seam for tests.
 async fn engram_skills_through<F, Fut>(
+    global: &crystalline_core::config::GlobalConfig,
     receipt: &std::path::Path,
     harnesses: &[crystalline_core::harness::HarnessKind],
     skills_over_mcp: &[crystalline_core::harness::HarnessKind],
@@ -7073,6 +7076,7 @@ where
     };
     // A session start never looks at the copies on disk.
     let wanted = crystalline_core::provision::engram_skills_to_fetch(
+        global,
         receipt,
         harnesses,
         skills_over_mcp,
@@ -7455,12 +7459,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let receipt = dir.path().join("provisions.json");
         let codex = [HarnessKind::Codex];
+        let global = crystalline_core::config::GlobalConfig::default();
 
-        let none = engram_skills_through(&receipt, &codex, &[], |_| async { None }).await;
+        let none = engram_skills_through(&global, &receipt, &codex, &[], |_| async { None }).await;
         assert_eq!(none, EngramSkills::Unknown);
 
         let asked: Mutex<Vec<Vec<(String, String)>>> = Mutex::new(Vec::new());
-        let fetched = engram_skills_through(&receipt, &codex, &[], |pairs| {
+        let fetched = engram_skills_through(&global, &receipt, &codex, &[], |pairs| {
             let with_bytes = !pairs.is_empty();
             asked.lock().unwrap().push(pairs);
             async move { Some(vec![release_checks(with_bytes)]) }
@@ -7476,7 +7481,7 @@ mod tests {
         assert_eq!(fetched, EngramSkills::Known(vec![release_checks(true)]));
 
         let calls = Mutex::new(0);
-        let kept = engram_skills_through(&receipt, &codex, &[], |_| {
+        let kept = engram_skills_through(&global, &receipt, &codex, &[], |_| {
             let first = {
                 let mut n = calls.lock().unwrap();
                 *n += 1;

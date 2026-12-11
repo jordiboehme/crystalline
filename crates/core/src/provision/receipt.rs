@@ -62,6 +62,15 @@ pub struct ProvisionReceipt {
     /// applies, so a receipt without one keeps its bytes.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub default_told: BTreeSet<String>,
+    /// The skills the last apply did not copy under their own name, because
+    /// another domain ships the same one: domain name to the skill's name to
+    /// the name of its copy, `null` for a skill left out
+    /// ([`SkillNames`](crate::provision::clash::SkillNames)). A session start
+    /// works the names out again and reconciles when they differ, which also
+    /// covers a changed `domain_name` and a receipt from before 0.38.2, where
+    /// no source file moved. Absent while no name clashes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skill_names: BTreeMap<String, BTreeMap<String, Option<String>>>,
 }
 
 impl Default for ProvisionReceipt {
@@ -73,6 +82,7 @@ impl Default for ProvisionReceipt {
             engram_skills: BTreeMap::new(),
             engram_copies: BTreeMap::new(),
             default_told: BTreeSet::new(),
+            skill_names: BTreeMap::new(),
         }
     }
 }
@@ -124,6 +134,13 @@ impl ProvisionReceipt {
                 .entry(new.to_string())
                 .or_default()
                 .extend(keys);
+            moved = true;
+        }
+        if let Some(names) = self.skill_names.remove(old) {
+            let target = self.skill_names.entry(new.to_string()).or_default();
+            for (skill, copy) in names {
+                target.entry(skill).or_insert(copy);
+            }
             moved = true;
         }
         if self.default_told.remove(old) {
@@ -206,6 +223,36 @@ pub struct InstalledFile {
     pub domain: String,
     /// Lowercase hex sha256 of the file's bytes as written.
     pub sha256: String,
+    /// The source this file was copied from, when the copy carries another
+    /// name than the source ([`ProvisionReceipt::skill_names`]). Absent
+    /// means the source has this row's own key and digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<SourceFile>,
+}
+
+/// The source of a copy installed under another name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFile {
+    /// The source's own key, `skills/<name>/<path>`.
+    pub key: String,
+    /// Lowercase hex sha256 of the source's bytes. A `SKILL.md` is written
+    /// with its new name, so its copy has another digest.
+    pub sha256: String,
+}
+
+impl InstalledFile {
+    /// The key of the source this row was copied from, where `key` is the
+    /// row's own key.
+    pub fn source_key<'a>(&'a self, key: &'a str) -> &'a str {
+        self.source.as_ref().map_or(key, |s| s.key.as_str())
+    }
+
+    /// The digest of the source this row was copied from.
+    pub fn source_sha256(&self) -> &str {
+        self.source
+            .as_ref()
+            .map_or(self.sha256.as_str(), |s| s.sha256.as_str())
+    }
 }
 
 /// One installed MCP's origin domain and content hash as written.
@@ -324,6 +371,7 @@ mod tests {
                     InstalledFile {
                         domain: "harbor".to_string(),
                         sha256: sha256_hex(b"tide tables"),
+                        source: None,
                     },
                 )]),
                 mcps: BTreeMap::from([(
@@ -389,6 +437,7 @@ mod tests {
         let file = |domain: &str| InstalledFile {
             domain: domain.to_string(),
             sha256: sha256_hex(b"x"),
+            source: None,
         };
         let mcp = |domain: &str| InstalledMcp {
             domain: domain.to_string(),
@@ -525,6 +574,71 @@ mod tests {
             receipt.engram_skills["platform"]["skills/checks/SKILL.md"],
             "aa"
         );
+    }
+
+    /// The names the clash gave go with the domain, the skills left out too.
+    #[test]
+    fn renaming_moves_the_names_of_the_copied_skills() {
+        let mut receipt = ProvisionReceipt::default();
+        let names = BTreeMap::from([
+            ("checks".to_string(), Some("eng-checks".to_string())),
+            ("left-out".to_string(), None),
+        ]);
+        receipt.skill_names.insert("eng".to_string(), names.clone());
+        assert!(receipt.rename_domain("eng", "platform"));
+        assert_eq!(
+            receipt.skill_names,
+            BTreeMap::from([("platform".to_string(), names)])
+        );
+    }
+
+    /// Without a clash the receipt looks as 0.38.1 wrote it, and with one the
+    /// new fields survive a round trip.
+    #[test]
+    fn a_receipt_from_0_38_1_loads_and_the_clash_fields_are_written_only_when_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("provisions.json");
+        std::fs::write(
+            &path,
+            r#"{"format": 1, "sources": {}, "harnesses": {"codex": {"files":
+                {"skills/x/SKILL.md": {"domain": "eng", "sha256": "aa"}}, "mcps": {}}}}"#,
+        )
+        .unwrap();
+        let mut receipt = load(&path).unwrap();
+        assert!(receipt.skill_names.is_empty());
+        save(&path, &receipt).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("skill_names"), "{text}");
+        assert!(!text.contains("source\""), "{text}");
+
+        let row = receipt
+            .harnesses
+            .get_mut("codex")
+            .unwrap()
+            .files
+            .get_mut("skills/x/SKILL.md")
+            .unwrap();
+        assert_eq!(row.source_key("skills/x/SKILL.md"), "skills/x/SKILL.md");
+        assert_eq!(row.source_sha256(), "aa");
+        let source = SourceFile {
+            key: "skills/y/SKILL.md".to_string(),
+            sha256: "bb".to_string(),
+        };
+        row.source = Some(source.clone());
+        receipt.skill_names.insert(
+            "eng".to_string(),
+            BTreeMap::from([
+                ("y".to_string(), Some("x".to_string())),
+                ("z".to_string(), None),
+            ]),
+        );
+        save(&path, &receipt).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.skill_names, receipt.skill_names);
+        let row = &loaded.harnesses["codex"].files["skills/x/SKILL.md"];
+        assert_eq!(row.source, Some(source));
+        assert_eq!(row.source_key("skills/x/SKILL.md"), "skills/y/SKILL.md");
+        assert_eq!(row.source_sha256(), "bb");
     }
 
     #[test]

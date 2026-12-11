@@ -4466,7 +4466,11 @@ fn doctor_warns_about_skill_names_served_twice() {
     let (human, report) = doctor_isolated(home.path(), &config, &[]);
     let deploy: Vec<&str> = human
         .lines()
-        .filter(|l| l.contains("The skill deploy is served by one and two. Agents see it twice."))
+        .filter(|l| {
+            l.contains(
+                "The skill deploy is served by one and two. Agents see it twice. As files, each copy gets its domain's name in front.",
+            )
+        })
         .collect();
     assert_eq!(deploy.len(), 1, "{human}");
     assert!(

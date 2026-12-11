@@ -5292,6 +5292,13 @@ fn render_skills(out: &mut String, s: &SkillsDoctor) {
                 .filter(|source| *source != skill_count::BUILT_IN_SOURCE)
                 .cloned()
                 .collect();
+            // Two domains' copies are renamed, one that shares a built-in's
+            // name is not.
+            let as_files = if domains.len() > 1 {
+                " As files, each copy gets its domain's name in front."
+            } else {
+                ""
+            };
             let by = if domains.len() < clash.sources.len() {
                 format!(
                     "is built into Crystalline and also served by {}",
@@ -5301,7 +5308,7 @@ fn render_skills(out: &mut String, s: &SkillsDoctor) {
                 format!("is served by {}", join_names(&domains))
             };
             lines.push(format!(
-                "[warning] The skill {} {by}. Agents see it twice.",
+                "[warning] The skill {} {by}. Agents see it twice.{as_files}",
                 clash.name
             ));
         }

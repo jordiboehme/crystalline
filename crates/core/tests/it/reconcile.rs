@@ -42,6 +42,7 @@ fn desired_file(source_dir: &std::path::Path, name: &str, content: &str) -> Desi
         payload: DesiredPayload::File(src),
         sha256: sha256_hex(content.as_bytes()),
         executable: false,
+        renamed_from: None,
     }
 }
 

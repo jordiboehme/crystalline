@@ -34,7 +34,7 @@ Skills reach all seven harnesses in the table below. Agents and MCP servers reac
 
 ## Name things
 
-Use lowercase letters, digits and hyphens. A name never starts with `.` and never contains `/`, `\` or `:`. Never use the `crystalline-` prefix: those names belong to `crystalline install`. Do not reuse a name another domain already ships. Do not put `ns/name.md` beside `ns-name.md` in commands.
+Use lowercase letters, digits and hyphens. A name never starts with `.` and never contains `/`, `\` or `:`. Never use the `crystalline-` prefix: those names belong to `crystalline install`. Avoid a name another domain already ships: copied as files, each of two skills with one name gets its domain's name in front (`eng-release-checks`), and of two commands, agents or MCP servers only the first domain's is installed. Do not put `ns/name.md` beside `ns-name.md` in commands.
 
 ## Bring in skills you already have
 
