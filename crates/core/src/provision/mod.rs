@@ -2699,6 +2699,29 @@ pub fn session_notices(
     engram_skills: &EngramSkills,
     env_domains: &HashSet<&str>,
 ) -> Vec<String> {
+    session_notices_holding(
+        global,
+        receipt_path,
+        harnesses,
+        skills_over_mcp,
+        engram_skills,
+        env_domains,
+        &HashSet::new(),
+    )
+}
+
+/// [`session_notices`] that keeps what is installed for the `held` domains
+/// as it is ([`apply_holding`]): a held domain's rows are neither drift nor
+/// removed.
+pub fn session_notices_holding(
+    global: &GlobalConfig,
+    receipt_path: &Path,
+    harnesses: &[HarnessKind],
+    skills_over_mcp: &[HarnessKind],
+    engram_skills: &EngramSkills,
+    env_domains: &HashSet<&str>,
+    held: &HashSet<String>,
+) -> Vec<String> {
     // The pending block needs neither the receipt nor any hashing (read_dir
     // counts only), so it is built first and always appended last.
     let decisions = machine_decisions(global);
@@ -2733,7 +2756,7 @@ pub fn session_notices(
 
     // A receipt that will not load is never regenerated from a hook - that is
     // an explicit apply's job. One advisory, then only the pending block.
-    let receipt = match load(receipt_path) {
+    let mut receipt = match load(receipt_path) {
         Ok(receipt) => receipt,
         Err(_) => {
             let mut out = vec![corrupt_receipt_notice()];
@@ -2741,6 +2764,8 @@ pub fn session_notices(
             return out;
         }
     };
+    // A held domain's rows are out of the comparison: they stay as they are.
+    let _ = take_held(&mut receipt, held);
 
     // Stat-only walk of each domain's file sources (no hashing) plus a light
     // scan of its MCP configs (few, small) for the drift check below.
@@ -2784,7 +2809,7 @@ pub fn session_notices(
 
     // Something drifted: reconcile file artifacts now and defer MCP changes.
     let mut out = Vec::new();
-    match apply(
+    match apply_holding(
         global,
         receipt_path,
         harnesses,
@@ -2792,6 +2817,7 @@ pub fn session_notices(
         engram_skills,
         &mut DeferringMcpRunner,
         env_domains,
+        held,
     ) {
         Ok(report) => {
             let file_changes = report
@@ -2817,6 +2843,121 @@ pub fn session_notices(
     }
     out.extend(pending_lines);
     out
+}
+
+/// What [`take_held`] took out of a receipt: the held domains' rows, put
+/// back by [`restore_held`].
+#[derive(Debug, Default)]
+struct HeldRows {
+    sources: BTreeMap<String, DomainSources>,
+    files: Vec<(String, String, InstalledFile)>,
+    mcps: Vec<(String, String, InstalledMcp)>,
+}
+
+/// Take every row of the `held` domains out of `receipt`.
+fn take_held(receipt: &mut ProvisionReceipt, held: &HashSet<String>) -> HeldRows {
+    let mut rows = HeldRows::default();
+    if held.is_empty() {
+        return rows;
+    }
+    receipt.sources.retain(|domain, stamps| {
+        if held.contains(domain) {
+            rows.sources.insert(domain.clone(), stamps.clone());
+            false
+        } else {
+            true
+        }
+    });
+    for (harness, state) in &mut receipt.harnesses {
+        state.files.retain(|key, row| {
+            if held.contains(&row.domain) {
+                rows.files.push((harness.clone(), key.clone(), row.clone()));
+                false
+            } else {
+                true
+            }
+        });
+        state.mcps.retain(|name, row| {
+            if held.contains(&row.domain) {
+                rows.mcps.push((harness.clone(), name.clone(), row.clone()));
+                false
+            } else {
+                true
+            }
+        });
+    }
+    rows
+}
+
+/// Put the rows [`take_held`] took back into `receipt`, each where no other
+/// row took its place.
+fn restore_held(receipt: &mut ProvisionReceipt, rows: HeldRows) {
+    for (domain, stamps) in rows.sources {
+        receipt.sources.entry(domain).or_insert(stamps);
+    }
+    for (harness, key, row) in rows.files {
+        receipt
+            .harnesses
+            .entry(harness)
+            .or_default()
+            .files
+            .entry(key)
+            .or_insert(row);
+    }
+    for (harness, name, row) in rows.mcps {
+        receipt
+            .harnesses
+            .entry(harness)
+            .or_default()
+            .mcps
+            .entry(name)
+            .or_insert(row);
+    }
+}
+
+/// [`apply`] that keeps everything installed for the `held` domains as it
+/// is, files, MCP servers and stamps: a domain from a connected server whose
+/// bundle this machine cannot use right now (none fetched yet, or one that
+/// failed its check) is neither installed nor removed. Its rows are taken
+/// out of the receipt before the reconcile, so nothing of it is retired, and
+/// put back after. With no held domain this is [`apply`].
+#[allow(clippy::too_many_arguments)]
+pub fn apply_holding(
+    global: &GlobalConfig,
+    receipt_path: &Path,
+    harnesses: &[HarnessKind],
+    skills_over_mcp: &[HarnessKind],
+    engram_skills: &EngramSkills,
+    mcp: &mut dyn McpRunner,
+    env_domains: &HashSet<&str>,
+    held: &HashSet<String>,
+) -> anyhow::Result<ApplyReport> {
+    let taken = match load(receipt_path) {
+        Ok(mut receipt) if !held.is_empty() => {
+            let rows = take_held(&mut receipt, held);
+            let any = !rows.sources.is_empty() || !rows.files.is_empty() || !rows.mcps.is_empty();
+            if any {
+                save(receipt_path, &receipt)?;
+            }
+            any.then_some(rows)
+        }
+        _ => None,
+    };
+    let report = apply(
+        global,
+        receipt_path,
+        harnesses,
+        skills_over_mcp,
+        engram_skills,
+        mcp,
+        env_domains,
+    );
+    if let Some(rows) = taken {
+        let mut receipt = load(receipt_path).unwrap_or_default();
+        restore_held(&mut receipt, rows);
+        save(receipt_path, &receipt)?;
+    }
+    report
 }
 
 /// Whether the receipt still records a file or an MCP server from a domain
@@ -3337,15 +3478,23 @@ fn is_file_change(status: ActionStatus) -> bool {
 fn render_pending(pending: &[PendingDomain]) -> Vec<String> {
     pending
         .iter()
-        .map(|p| {
-            format!(
-                "[crystalline] The `{}` domain ships artifacts to provision ({}) but has no decision yet - ask the user whether to install all, none or only some of them, then apply the answer with the `provision` tool (allow, deny, take or skip) or `crystalline provision allow {}`.",
-                p.domain,
-                render_counts(&p.counts),
-                p.domain
-            )
-        })
+        .map(|p| pending_line(&p.domain, &p.counts))
         .collect()
+}
+
+/// The session-start line for one undecided domain that ships artifacts,
+/// with its per-type counts when `counts` holds any: the same words for a
+/// local domain and for a domain from a connected server, whose counts this
+/// machine does not know.
+pub fn pending_line(domain: &str, counts: &BTreeMap<String, usize>) -> String {
+    let counted = if counts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", render_counts(counts))
+    };
+    format!(
+        "[crystalline] The `{domain}` domain ships artifacts to provision{counted} but has no decision yet - ask the user whether to install all, none or only some of them, then apply the answer with the `provision` tool (allow, deny, take or skip) or `crystalline provision allow {domain}`."
+    )
 }
 
 /// A domain's artifact counts as `kind: n` pairs in [`ArtifactType`]

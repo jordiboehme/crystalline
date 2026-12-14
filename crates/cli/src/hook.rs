@@ -643,6 +643,40 @@ fn remote_backlogs(set: &crystalline_remote::SourceSet) -> RemoteBacklogs {
     out
 }
 
+/// The session-start lines for the connected domains the account has not
+/// decided on, from every source's cached maintenance status, by this
+/// machine's names, in the words a local undecided domain gets. A domain this
+/// machine does not mount is left out. Only the cache is read: session start
+/// never waits on a server.
+pub(crate) fn remote_undecided_lines(set: &crystalline_remote::SourceSet) -> Vec<String> {
+    let table = set.table();
+    let mut named: Vec<String> = Vec::new();
+    for record in set.records() {
+        let Some(cached) = crystalline_remote::read_cached(
+            &record.host_dir(set.remote_dir()),
+            crystalline_remote::HOOK_STATUS_FILE,
+            &record.account,
+        ) else {
+            continue;
+        };
+        let Ok(status) = serde_json::from_value::<maintenance::HookStatus>(cached.data) else {
+            continue;
+        };
+        let names = table.names(&record.name);
+        for remote in status.undecided {
+            if let Some(local) = names.to_local.get(&remote)
+                && !named.contains(local)
+            {
+                named.push(local.clone());
+            }
+        }
+    }
+    named
+        .iter()
+        .map(|domain| crystalline_core::provision::pending_line(domain, &BTreeMap::new()))
+        .collect()
+}
+
 /// One source's cached status added to `out`, by this machine's names: a
 /// domain this machine does not mount is left out.
 fn add_backlog(
@@ -2460,6 +2494,89 @@ mod tests {
         .unwrap();
         assert!(status.unshared.is_empty());
         assert_eq!(status.evolve.pending_domains, vec!["common-knowledge"]);
+    }
+
+    /// Task 14: a server older than 0.39.0 cached a hook status without
+    /// `undecided`; it still parses, with nothing waiting for a decision.
+    #[test]
+    fn an_old_cached_hook_status_without_undecided_still_parses() {
+        let status: maintenance::HookStatus = serde_json::from_value(serde_json::json!({
+            "evolve": { "pending_domains": ["common-knowledge"] },
+            "reflect": {},
+            "unshared": [],
+        }))
+        .unwrap();
+        assert!(status.undecided.is_empty());
+    }
+
+    /// Task 14: session start names a connected domain the account has not
+    /// decided on, from the server's cached hook status, under this
+    /// machine's name for it and in the words a local one gets; a domain
+    /// this machine does not mount is not named.
+    #[test]
+    fn session_start_names_an_undecided_connected_domain() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = crystalline_remote::SourcesFile::default();
+        file.sources.push(crystalline_remote::SourceRecord {
+            url: "https://crystalline.acme.com".into(),
+            name: "acme".into(),
+            account: "ada".into(),
+            kind: crystalline_remote::CredentialKind::Token,
+            token_endpoint: None,
+            revocation_endpoint: None,
+            connected_at: time::now(),
+            mounts: vec![crystalline_remote::MountRecord {
+                remote: "harbor".into(),
+                local: "harbor-acme".into(),
+            }],
+            domains: None,
+            from_env: false,
+        });
+        crystalline_remote::update_sources(dir.path(), |f| {
+            *f = file.clone();
+            Ok(())
+        })
+        .unwrap();
+        let host = file.sources[0].host_dir(dir.path());
+        for (name, data) in [
+            (
+                crystalline_remote::ROUTING_FILE,
+                serde_json::json!({ "domains": [{ "name": "harbor", "bullets": [] }] }),
+            ),
+            (
+                crystalline_remote::HOOK_STATUS_FILE,
+                serde_json::json!({ "undecided": ["harbor", "unmounted"] }),
+            ),
+        ] {
+            crystalline_remote::write_cached(
+                &host,
+                name,
+                &crystalline_remote::Cached {
+                    account: "ada".into(),
+                    etag: "e".into(),
+                    fetched_at: time::now(),
+                    data,
+                    last_failure: None,
+                },
+            )
+            .unwrap();
+        }
+        let set =
+            crystalline_remote::SourceSet::load(dir.path().to_path_buf(), Vec::new(), |_| None);
+        assert_eq!(
+            remote_undecided_lines(&set),
+            vec![crystalline_core::provision::pending_line(
+                "harbor-acme",
+                &BTreeMap::new()
+            )]
+        );
+        assert!(
+            remote_undecided_lines(&set)[0].contains(
+                "The `harbor-acme` domain ships artifacts to provision but has no decision yet"
+            ),
+            "{:?}",
+            remote_undecided_lines(&set)
+        );
     }
 
     /// The offline read behind the line: real work in a connected domain is

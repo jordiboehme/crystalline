@@ -21,7 +21,7 @@ use crate::mounts::{
     Announcement, Hidden, HiddenReason, LocalDomain, Mount, MountTable, RemoteDomain, assign,
     hidden_local_sentence,
 };
-use crate::server_client::{Budget, Connection, ForwardedAgent, Limits, RemoteFailure};
+use crate::server_client::{Budget, Connection, CtlAnswer, ForwardedAgent, Limits, RemoteFailure};
 use crate::source_cache::{
     Fetched, HOOK_STATUS_FILE, ROUTING_FILE, STALE_AFTER, cached_offers, fetch_cached, read_cached,
     stale_line, stale_or_missing, unchecked_line,
@@ -984,6 +984,21 @@ impl SourceSet {
         let connection = self.connection(source, deadline).await?;
         let left = deadline.saturating_sub(started.elapsed());
         connection.ctl_data_within(request, left, budget).await
+    }
+
+    /// [`SourceSet::command`] with the whole answer: the data and its etag,
+    /// or `not_modified` for a request that held the etag it still has.
+    pub async fn command_answer(
+        &self,
+        source: &str,
+        request: Value,
+        deadline: Duration,
+        budget: Budget,
+    ) -> Result<CtlAnswer, RemoteFailure> {
+        let started = std::time::Instant::now();
+        let connection = self.connection(source, deadline).await?;
+        let left = deadline.saturating_sub(started.elapsed());
+        connection.ctl_within_as(request, left, budget).await
     }
 
     /// Tell every source a call of `session` reached that the session

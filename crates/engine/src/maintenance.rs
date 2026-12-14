@@ -221,6 +221,12 @@ pub struct HookStatus {
     /// answer or cache, which reads as nothing to share.
     #[serde(default)]
     pub unshared: Vec<UnsharedDomain>,
+    /// The domains the caller may see there that ship artifacts to
+    /// provision and that the caller's account has not decided on (0.39.0),
+    /// by the server's names, for a connected machine's session start.
+    /// Absent in an older answer or cache, which reads as none.
+    #[serde(default)]
+    pub undecided: Vec<String>,
 }
 
 /// One team domain's unshared work on a server, for [`HookStatus::unshared`].
@@ -308,6 +314,8 @@ impl HookStatus {
             // Filled by the caller, which knows whose share right to narrow
             // by.
             unshared: Vec::new(),
+            // Filled by the caller, which knows whose decisions to read.
+            undecided: Vec::new(),
         }
     }
 }

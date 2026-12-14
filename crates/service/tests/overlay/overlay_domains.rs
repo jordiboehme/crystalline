@@ -8016,6 +8016,8 @@ fn every_instance_write_guard_meets_the_domain_flag() {
         // bodies behind `configure`, `provision` and their operator forms).
         ("engine.rs", "configure_frozen"),
         ("engine.rs", "provision_frozen"),
+        // A connected machine's harness decision, kept on its account here.
+        ("engine.rs", "provision_on_account"),
         // A registration, which writes the config and a MANIFEST scaffold
         // for a domain that is not read-only yet.
         ("engine.rs", "domain_add_local_as"),

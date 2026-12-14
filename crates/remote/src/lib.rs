@@ -25,6 +25,7 @@ pub mod merge;
 pub mod mounts;
 pub mod ops;
 pub mod provider;
+pub mod provision_bundle;
 pub mod reflections_backup;
 pub mod sealed;
 pub mod server_client;
@@ -70,6 +71,10 @@ pub use ops::{
 pub use provider::{
     ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
     ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeWrite, UpstreamChange,
+};
+pub use provision_bundle::{
+    BUNDLE_CAP, BUNDLE_COMMAND, BundleMeta, BundleRefresh, ConnectedProvision, connected_provision,
+    connected_provision_for, refresh_bundles, safe_relative, store_bundle, verified_bundle,
 };
 pub use server_client::{
     AGENT_FILES_CAPABILITY, AGENT_FILES_RELEASE, Budget, CONNECT_TIMEOUT, CTL_TIMEOUT,

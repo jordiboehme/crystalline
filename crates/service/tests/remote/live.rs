@@ -534,9 +534,9 @@ async fn provision_discard_and_add_domain_meet_a_mounted_domain() {
     )
     .await
     .unwrap_err();
-    assert_eq!(
-        provision,
-        "'open' comes from acme; provision acts on this machine's own domains. Disconnect the source with crystalline disconnect acme"
+    assert!(
+        provision.starts_with("No domain you can see declares a '## Provisioning' section"),
+        "since 0.39.0 the server that holds it answers, with its own refusal: {provision}"
     );
     let discard = call(
         client.peer(),

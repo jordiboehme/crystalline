@@ -3755,6 +3755,11 @@ pub async fn run_source_poller(
                     // machine with no sources is one of the changes this
                     // looks for.
                     let reloaded = sources.reload_if_changed();
+                    // A source that went (a disconnect) takes what this
+                    // machine installed from it along.
+                    if reloaded.is_some() {
+                        crate::route::retire_gone_sources(&engine).await;
+                    }
                     if sources.is_empty() {
                         return;
                     }
@@ -3772,6 +3777,12 @@ pub async fn run_source_poller(
                     crate::route::sync_local(&engine, &sources).await;
                     sources.refresh(SOURCE_POLL_DEADLINE).await;
                     sources.refresh_hook_status(SOURCE_POLL_DEADLINE).await;
+                    // The connected domains' tools: a changed bundle is
+                    // installed; a source that cannot be reached keeps what
+                    // it installed.
+                    if let Err(note) = crate::route::install_connected(&engine).await {
+                        tracing::debug!("provisioning from connected domains: {note}");
+                    }
                 }
             }
         };

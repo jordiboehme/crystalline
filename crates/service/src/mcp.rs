@@ -951,6 +951,99 @@ fn provision_role_refusal(
     instance_change()
 }
 
+/// The action a `provision` call names, or the argument error a missing
+/// domain or artifact list gets.
+fn provision_action(p: &ProvisionParams) -> Result<ProvisionAction, ErrorData> {
+    Ok(match p.action.as_str() {
+        "status" => ProvisionAction::Status,
+        "apply" => ProvisionAction::Apply,
+        "allow" | "deny" => {
+            let Some(domain) = p.domain.clone() else {
+                return Err(ErrorData::invalid_params(
+                    format!("provision {} requires domain", p.action),
+                    None,
+                ));
+            };
+            if p.action == "allow" {
+                ProvisionAction::Allow { domain }
+            } else {
+                ProvisionAction::Deny { domain }
+            }
+        }
+        "take" | "skip" => {
+            let artifacts = p.artifacts.clone();
+            let Some(domain) = p.domain.clone().filter(|_| !artifacts.is_empty()) else {
+                return Err(ErrorData::invalid_params(
+                    format!("provision {} requires domain and artifacts", p.action),
+                    None,
+                ));
+            };
+            if p.action == "take" {
+                ProvisionAction::Take { domain, artifacts }
+            } else {
+                ProvisionAction::Skip { domain, artifacts }
+            }
+        }
+        other => {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "provision action must be status, allow, deny, take, skip or apply, got '{other}'"
+                ),
+                None,
+            ));
+        }
+    })
+}
+
+/// What the `skills` tool answers: the index, or one file's text.
+pub(crate) enum SkillsAnswer {
+    /// The index rows.
+    Index(Vec<Value>),
+    /// A `SKILL.md` or one file of a skill, verbatim.
+    Text(String),
+}
+
+/// The `skills` tool's answer from the served set `skills`: the index with
+/// no name, else the named skill's `SKILL.md` or one of its files. The error
+/// is the sentence after the tool's `skills: ` prefix.
+pub(crate) fn skills_answer(
+    skills: Vec<ServedSkill>,
+    p: &SkillsParams,
+) -> Result<SkillsAnswer, String> {
+    let Some(name) = p.name.as_deref() else {
+        if p.file.is_some() {
+            return Err("file needs name: pass the skill's name with the file".to_string());
+        }
+        let index: Vec<Value> = skills
+            .iter()
+            .zip(display_names(&skills))
+            .map(|(skill, shown)| index_row(skill, &shown))
+            .collect();
+        return Ok(SkillsAnswer::Index(index));
+    };
+    let (skill, shown) = match resolve_skill(&skills, name) {
+        Ok(found) => found,
+        // The consolidated skill is no longer served, but its bare name
+        // still reads its SKILL.md, like the legacy uri.
+        // Remove in 0.39.0.
+        Err(message) => match crystalline_core::skill(name) {
+            Some(asset) => {
+                return match p.file.as_deref() {
+                    None | Some("SKILL.md") => Ok(SkillsAnswer::Text(asset.content.to_string())),
+                    Some(file) => Err(format!(
+                        "skill '{name}' has no file '{file}'; its files are SKILL.md"
+                    )),
+                };
+            }
+            None => return Err(message),
+        },
+    };
+    match p.file.as_deref() {
+        None => Ok(SkillsAnswer::Text(skill.skill_md().to_string())),
+        Some(file) => skill_file_text(skill, &shown, file).map(SkillsAnswer::Text),
+    }
+}
+
 /// What a refused `provision` action tells the caller: the thing that has to
 /// exist before it can do anything, and the read that reports the state either
 /// way.
@@ -2764,6 +2857,19 @@ impl McpServer {
             return None;
         }
         serde_json::to_value(p).ok()
+    }
+
+    /// The agent a call this session routes is forwarded for: its
+    /// `clientInfo` and its session, with no yes to any question.
+    fn forwarded_agent(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+    ) -> crystalline_remote::ForwardedAgent {
+        crystalline_remote::ForwardedAgent {
+            client: client_actor(ctx),
+            confirm: None,
+            session: self.forwarded.as_ref().map(|f| f.session.clone()),
+        }
     }
 
     /// [`McpServer::mounted`]'s routing, with `confirm` (a person's yes to
@@ -4912,6 +5018,68 @@ impl McpServer {
                 }
                 remote_verdict(self.configure_domain_core(p, &caller.scope).await)
             }),
+            // `provision` for a connected machine (0.39.0): status and the
+            // four decisions, always on the account's own rows; apply is the
+            // asking machine's.
+            "provision" => boxed(async move {
+                let mut p: ProvisionParams = remote_args(args)?;
+                if let Some(typed) = p.domain.take() {
+                    let hidden = self
+                        .engine
+                        .hidden_for(&caller.scope)
+                        .await
+                        .map_err(remote_engine)?;
+                    p.domain = Some(self.engine.localize_visible(&typed, &hidden).await);
+                }
+                let action = provision_action(&p).map_err(remote_failed)?;
+                let account = caller.account.clone().unwrap_or_default();
+                if !matches!(action, ProvisionAction::Status) && self.engine.read_only() {
+                    return Err(remote_engine(EngineError::ReadOnly));
+                }
+                if refused_provision_action(
+                    &action,
+                    self.engine.provisioning_offered(&caller.scope).await,
+                ) && !matches!(action, ProvisionAction::Apply)
+                {
+                    return Err(RemoteToolError::Refused(PROVISION_NOT_DECLARED.to_string()));
+                }
+                if let Some((domain, _, _)) = action.decision() {
+                    self.engine
+                        .require_domain(domain, &caller.scope)
+                        .await
+                        .map_err(remote_engine)?;
+                }
+                self.engine
+                    .provision_on_account(&action, &caller.scope, &account)
+                    .await
+                    .map_err(remote_engine)
+            }),
+            // The skills index or one skill's text for the account (0.39.0),
+            // the set this server serves it over MCP.
+            "skills" => boxed(async move {
+                let p: SkillsParams = remote_args(args)?;
+                let audience = if skills_extension_on(self.engine.skills_serve(), &self.gate) {
+                    SkillAudience::Reader(SkillReader {
+                        scope: caller.scope.clone(),
+                        limit: None,
+                    })
+                } else {
+                    SkillAudience::BuiltInsOnly
+                };
+                let skills = self
+                    .engine
+                    .skills_for(&audience)
+                    .await
+                    .map_err(remote_engine)?;
+                match skills_answer(listed_skills(skills), &p) {
+                    Ok(SkillsAnswer::Index(index)) => Ok(json!({ "skills": index })),
+                    Ok(SkillsAnswer::Text(text)) => Ok(json!({ "text": text })),
+                    Err(message) => Err(RemoteToolError::Failed {
+                        message: format!("skills: {message}"),
+                        invalid: true,
+                    }),
+                }
+            }),
             other => {
                 let refused = RemoteToolError::Refused(format!(
                     "the tool '{other}' {}",
@@ -6161,7 +6329,7 @@ impl McpServer {
     #[tool(
         name = "provision",
         title = "Provision harness artifacts",
-        description = "Provision the skills, commands, agents and MCP servers a domain ships into the user's coding harnesses. A domain declares artifact folders in its MANIFEST; each domain needs a decision from the user before anything installs: all (allow), none (deny) or a pick (take or skip single artifacts named kind/name, for example skills/tide-tables). A domain whose MANIFEST says provisioning: allow needs none: a person who made no decision gets what allow gives (decision default in status), and their own decision always wins. An artifact the author marks optional installs only when taken. allow installs everything except optional artifacts not taken, and keeps the ones taken; deny installs nothing; both replace a pick. skip on a domain with no decision yet installs everything else. status shows every domain's decision, each artifact as on or off with its optional mark, and pending domains; allow, deny, take and skip record the decision, and on this machine apply it; apply reconciles updates and removals. Call it when the session start names an undecided domain, when a person asks to get, drop or pick a domain's skills or tools, or after a domain's provisioned files changed. Installed artifacts update when the domain's files change and disappear when the domain is denied, removed or the artifact is skipped. On a server you sign in to, allow, deny, take and skip record your own decision on your account there, and it decides which of the domain's skills (skill engrams and skill folders) this server serves you over MCP; the instance admin decides in the server's config.yaml, and apply and the files on the server's own machine stay with the admin. Until a domain you can see declares a '## Provisioning' section in its MANIFEST or holds a skill engram, status reports an empty state and allow, deny, take, skip and apply refuse and say so.",
+        description = "Provision the skills, commands, agents and MCP servers a domain ships into the user's coding harnesses. A domain declares artifact folders in its MANIFEST; each domain needs a decision from the user before anything installs: all (allow), none (deny) or a pick (take or skip single artifacts named kind/name, for example skills/tide-tables). A domain whose MANIFEST says provisioning: allow needs none: a person who made no decision gets what allow gives (decision default in status), and their own decision always wins. An artifact the author marks optional installs only when taken. allow installs everything except optional artifacts not taken, and keeps the ones taken; deny installs nothing; both replace a pick. skip on a domain with no decision yet installs everything else. status shows every domain's decision, each artifact as on or off with its optional mark, and pending domains; allow, deny, take and skip record the decision, and on this machine apply it; apply reconciles updates and removals. Call it when the session start names an undecided domain, when a person asks to get, drop or pick a domain's skills or tools, or after a domain's provisioned files changed. Installed artifacts update when the domain's files change and disappear when the domain is denied, removed or the artifact is skipped. On a server you sign in to, allow, deny, take and skip record your own decision on your account there, and it decides which of the domain's skills (skill engrams and skill folders) this server serves you over MCP; the instance admin decides in the server's config.yaml, and apply and the files on the server's own machine stay with the admin. Connected domains are included: a domain from a connected Crystalline server is listed in status with its source, and allow, deny, take and skip on it record the decision on your account on that server, which then hands this machine the artifacts it admits to install. Until a domain you can see declares a '## Provisioning' section in its MANIFEST or holds a skill engram, status reports an empty state and allow, deny, take, skip and apply refuse and say so.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -6174,49 +6342,18 @@ impl McpServer {
         Parameters(p): Parameters<ProvisionParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        if let Some(answer) = self.mounted("provision", &p, &ctx).await {
-            return answer;
+        // A decision on a mounted domain is the server's to keep, on the
+        // connected account, and this machine's to install.
+        if let Some(args) = self.mount_args(&p)
+            && let Some(routed) =
+                crate::route::provision_mounted(&self.engine, &args, &self.forwarded_agent(&ctx))
+                    .await
+        {
+            return self.render_mounted("provision", &args, routed).await;
         }
+        let owner_session = self.mount_args(&p).is_some();
         let p = self.localized(p, &ctx).await?;
-        let action = match p.action.as_str() {
-            "status" => ProvisionAction::Status,
-            "apply" => ProvisionAction::Apply,
-            "allow" | "deny" => {
-                let Some(domain) = p.domain.clone() else {
-                    return Err(ErrorData::invalid_params(
-                        format!("provision {} requires domain", p.action),
-                        None,
-                    ));
-                };
-                if p.action == "allow" {
-                    ProvisionAction::Allow { domain }
-                } else {
-                    ProvisionAction::Deny { domain }
-                }
-            }
-            "take" | "skip" => {
-                let artifacts = p.artifacts.clone();
-                let Some(domain) = p.domain.clone().filter(|_| !artifacts.is_empty()) else {
-                    return Err(ErrorData::invalid_params(
-                        format!("provision {} requires domain and artifacts", p.action),
-                        None,
-                    ));
-                };
-                if p.action == "take" {
-                    ProvisionAction::Take { domain, artifacts }
-                } else {
-                    ProvisionAction::Skip { domain, artifacts }
-                }
-            }
-            other => {
-                return Err(ErrorData::invalid_params(
-                    format!(
-                        "provision action must be status, allow, deny, take, skip or apply, got '{other}'"
-                    ),
-                    None,
-                ));
-            }
-        };
+        let action = provision_action(&p)?;
         // Read-only first, matching `configure`, `add_domain` and
         // `remove_domain`: on an instance where nothing may be provisioned at
         // all, "this instance is read-only" is the more useful of the two true
@@ -6257,17 +6394,44 @@ impl McpServer {
                 .await
                 .map_err(to_error)?;
         }
-        self.engine
+        // An apply of this machine's owner fetches the connected domains'
+        // bundles first; a source that cannot be reached keeps its cache.
+        let fetch_notes = if owner_session && matches!(action, ProvisionAction::Apply) {
+            crate::route::refresh_connected_bundles(&self.engine).await
+        } else {
+            Vec::new()
+        };
+        let mut value = self
+            .engine
             .provision(&action, &scope)
             .await
-            .map_err(to_error)
-            .and_then(|v| self.ok_list(v))
+            .map_err(to_error)?;
+        if !fetch_notes.is_empty()
+            && let Some(object) = value.as_object_mut()
+        {
+            let notices = object.entry("notices").or_insert_with(|| json!([]));
+            if let Some(list) = notices.as_array_mut() {
+                list.extend(fetch_notes.into_iter().map(Value::String));
+            }
+        }
+        // This machine's owner sees the connected domains too.
+        let value = if owner_session && matches!(action, ProvisionAction::Status) {
+            crate::route::provision_status_with_sources(
+                &self.engine,
+                value,
+                &self.forwarded_agent(&ctx),
+            )
+            .await
+        } else {
+            value
+        };
+        self.ok_list(value)
     }
 
     #[tool(
         name = "skills",
         title = "Skills",
-        description = "List and read every agent skill this server serves you: Crystalline's own playbooks (route, capture, model schemas, collaborate, provision tools and present reflections well: callouts, status labels, diagrams, tables, math) and the skills your domains ship in their skills folders, with their scripts, templates and references. Call with no arguments for the index (name, description, domain, version, source); pass name to read a skill's SKILL.md before its kind of task; pass name and file to read one of its files. A name two domains share is written domain/name.",
+        description = "List and read every agent skill this server serves you: Crystalline's own playbooks (route, capture, model schemas, collaborate, provision tools and present reflections well: callouts, status labels, diagrams, tables, math) and the skills your domains ship in their skills folders, with their scripts, templates and references. Call with no arguments for the index (name, description, domain, version, source); pass name to read a skill's SKILL.md before its kind of task; pass name and file to read one of its files. A name two domains share is written domain/name. Connected domains are included: the skills a domain on a connected Crystalline server ships, and this machine installed for you, are listed under this machine's name for the domain.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -6282,52 +6446,23 @@ impl McpServer {
         if let Some(answer) = self.mounted("skills", &p, &ctx).await {
             return answer;
         }
-        let refused =
-            |message: String| ErrorData::invalid_params(format!("skills: {message}"), None);
-        // Markdown and scripts a model reads directly, so a read is the
-        // single text block verbatim rather than a JSON-wrapped string.
-        let text = |text: String| Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
         // The same served set as `skills/list` for this caller: built-ins
         // only while the extension is off or for an agent outside its run.
         let skills = listed_skills(self.caller_skills(&ctx).await.map_err(|e| ErrorData {
             message: format!("skills: {}", e.message).into(),
             ..e
         })?);
-        let Some(name) = p.name.as_deref() else {
-            if p.file.is_some() {
-                return Err(refused(
-                    "file needs name: pass the skill's name with the file".to_string(),
-                ));
+        match skills_answer(skills, &p) {
+            Ok(SkillsAnswer::Index(index)) => self.ok_list(json!({ "skills": index })),
+            // Markdown and scripts a model reads directly, so a read is the
+            // single text block verbatim rather than a JSON-wrapped string.
+            Ok(SkillsAnswer::Text(text)) => {
+                Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
             }
-            let index: Vec<Value> = skills
-                .iter()
-                .zip(display_names(&skills))
-                .map(|(skill, shown)| index_row(skill, &shown))
-                .collect();
-            return self.ok_list(json!({ "skills": index }));
-        };
-        let (skill, shown) = match resolve_skill(&skills, name) {
-            Ok(found) => found,
-            // The consolidated skill is no longer served, but its bare name
-            // still reads its SKILL.md, like the legacy uri.
-            // Remove in 0.39.0.
-            Err(message) => match crystalline_core::skill(name) {
-                Some(asset) => {
-                    return match p.file.as_deref() {
-                        None | Some("SKILL.md") => text(asset.content.to_string()),
-                        Some(file) => Err(refused(format!(
-                            "skill '{name}' has no file '{file}'; its files are SKILL.md"
-                        ))),
-                    };
-                }
-                None => return Err(refused(message)),
-            },
-        };
-        match p.file.as_deref() {
-            None => text(skill.skill_md().to_string()),
-            Some(file) => skill_file_text(skill, &shown, file)
-                .map_err(refused)
-                .and_then(text),
+            Err(message) => Err(ErrorData::invalid_params(
+                format!("skills: {message}"),
+                None,
+            )),
         }
     }
 }

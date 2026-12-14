@@ -249,6 +249,8 @@ pub const COLLAB_TOOLS_039: &[&str] = &[
     "withdraw_proposal",
     "discard_changes",
     "configure",
+    "skills",
+    "provision",
 ];
 
 /// The argument error [`Play::InvalidFile`] answers.
@@ -302,6 +304,11 @@ async fn record_ctl(
         .to_string();
     let refused =
         |error: &str| axum::Json(json!({ "v": 1, "ok": false, "error": error })).into_response();
+    if play == Play::Before039 && cmd == crystalline_remote::BUNDLE_COMMAND {
+        return refused(&format!(
+            "'{cmd}' is not available over a remote connection"
+        ));
+    }
     if play == Play::Before039 && cmd == "tool" {
         let tool = parsed
             .as_ref()

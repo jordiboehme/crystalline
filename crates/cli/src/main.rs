@@ -6808,17 +6808,45 @@ fn run_prompt(
             } else {
                 crystalline_core::provision::EngramSkills::Unknown
             };
-            crystalline_core::provision::session_notices(
-                &global,
+            // The domains of connected servers install from their cached
+            // bundles, and one without a usable bundle keeps what it
+            // installed: without them this reconcile would retire what a
+            // connected domain installed. Only the cache is read.
+            let mut provisioned = global.clone();
+            let connected = crystalline_remote::remote_dir()
+                .map(|dir| crystalline_remote::connected_provision_for(dir, &global))
+                .unwrap_or_default();
+            for (name, entry) in connected.entries {
+                provisioned.domains.entry(name).or_insert(entry);
+            }
+            crystalline_core::provision::session_notices_holding(
+                &provisioned,
                 &receipt,
                 &harnesses,
                 &skills_over_mcp,
                 &engram_skills,
                 &env_domains,
+                &connected.held,
             )
         })
         .unwrap_or_default();
     reconcile_notices.extend(session_notices);
+    // A connected domain the account has not decided on is named the same
+    // way, from the server's cached hook status: session start never waits
+    // on a server.
+    if config_path.is_none()
+        && db.is_none()
+        && let Ok(dir) = crystalline_remote::remote_dir()
+    {
+        let set = crystalline_remote::SourceSet::load(
+            dir,
+            sources::local_domains_of(&global),
+            crystalline_core::secret_env::process_var,
+        );
+        if !set.is_empty() {
+            reconcile_notices.extend(hook::remote_undecided_lines(&set));
+        }
+    }
 
     // Virtual domains have no MANIFEST on disk; their routing bullets come from
     // the daemon (warm) or a direct store read. The all-file common case opens

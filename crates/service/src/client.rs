@@ -3289,8 +3289,9 @@ pub async fn provision(
             })?;
             save_file(&loaded.path, &file)?;
             let effective = loaded.overlay.apply(&file);
+            let (effective, held) = with_connected(effective);
             let mut mcp = crate::harness_cli::SystemMcpRunner;
-            let report = crystalline_core::provision::apply(
+            let report = crystalline_core::provision::apply_holding(
                 &effective,
                 &receipt_path,
                 &harnesses,
@@ -3298,6 +3299,7 @@ pub async fn provision(
                 &crystalline_core::provision::EngramSkills::Unknown,
                 &mut mcp,
                 &env_domains,
+                &held,
             )?;
             let mut value = crate::engine::apply_report_json(&report);
             crate::engine::decorate_decided(&mut value, name, &outcome);
@@ -3312,15 +3314,17 @@ pub async fn provision(
             if loaded.effective.read_only() {
                 anyhow::bail!("{}", crate::engine::EngineError::ReadOnly);
             }
+            let (effective, held) = with_connected(loaded.effective.clone());
             let mut mcp = crate::harness_cli::SystemMcpRunner;
-            let report = crystalline_core::provision::apply(
-                &loaded.effective,
+            let report = crystalline_core::provision::apply_holding(
+                &effective,
                 &receipt_path,
                 &harnesses,
                 &skills_over_mcp,
                 &crystalline_core::provision::EngramSkills::Unknown,
                 &mut mcp,
                 &env_domains,
+                &held,
             )?;
             Ok(crate::engine::apply_report_json(&report))
         }
@@ -3330,6 +3334,23 @@ pub async fn provision(
             )
         }
     }
+}
+
+/// `effective` with the domains of connected servers that have a cached
+/// bundle, so a reconcile with no daemon installs from those bundles too,
+/// and the mounted domains it must hold as installed. Only the cache is
+/// read.
+fn with_connected(
+    mut effective: crystalline_core::config::GlobalConfig,
+) -> (crystalline_core::config::GlobalConfig, HashSet<String>) {
+    let Ok(dir) = crystalline_remote::remote_dir() else {
+        return (effective, HashSet::new());
+    };
+    let connected = crystalline_remote::connected_provision_for(dir, &effective);
+    for (name, entry) in connected.entries {
+        effective.domains.entry(name).or_insert(entry);
+    }
+    (effective, connected.held)
 }
 
 /// The notice a decision answered from the folders alone carries: the index

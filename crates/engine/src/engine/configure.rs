@@ -872,14 +872,23 @@ impl Engine {
         let engram_skills = self
             .engram_skills_for_apply(receipt_path, harnesses, skills_over_mcp)
             .await;
-        let config = self.config.read().unwrap().clone();
+        let mut config = self.config.read().unwrap().clone();
+        // The domains of connected servers install from their cached
+        // bundles; one without a usable bundle keeps what it installed.
+        let connected = self
+            .sources()
+            .map(|set| crystalline_remote::connected_provision(&set))
+            .unwrap_or_default();
+        for (name, entry) in connected.entries {
+            config.domains.entry(name).or_insert(entry);
+        }
         let mut mcp = crate::harness_cli::SystemMcpRunner;
         let env_domains: HashSet<&str> = self
             .overlay
             .env_domains()
             .map(|(name, _)| name.as_str())
             .collect();
-        let report = crystalline_core::provision::apply(
+        let report = crystalline_core::provision::apply_holding(
             &config,
             receipt_path,
             harnesses,
@@ -887,6 +896,7 @@ impl Engine {
             &engram_skills,
             &mut mcp,
             &env_domains,
+            &connected.held,
         )
         .map_err(|e| EngineError::Internal(e.to_string()))?;
         // The reconcile ran over the whole machine, as it must; the report goes

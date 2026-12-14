@@ -1686,8 +1686,15 @@ impl Connection {
         }
         // The request's own timeout runs until the body has finished. A file
         // answer is read up to its ceiling, never whole.
-        let text = if request.get("cmd").and_then(Value::as_str) == Some(FILE_COMMAND) {
-            read_capped(response, FILE_ANSWER_CAP, &self.source.url)
+        let cap = match request.get("cmd").and_then(Value::as_str) {
+            Some(FILE_COMMAND) => Some(FILE_ANSWER_CAP),
+            Some(crate::provision_bundle::BUNDLE_COMMAND) => {
+                Some(crate::provision_bundle::BUNDLE_CAP + crate::provision_bundle::BUNDLE_ENVELOPE)
+            }
+            _ => None,
+        };
+        let text = if let Some(cap) = cap {
+            read_capped(response, cap, &self.source.url)
                 .await
                 .map_err(|e| e.into_failure(&peer, limit))?
         } else {

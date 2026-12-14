@@ -202,7 +202,8 @@ fn the_remote_allow_lists_are_pinned() {
             "automation_share",
             "automation_runs",
             "reflect_mark_stale",
-            "session_end"
+            "session_end",
+            "provision_bundle"
         ]
     );
     assert_eq!(
@@ -235,6 +236,8 @@ fn the_remote_allow_lists_are_pinned() {
             "withdraw_proposal",
             "discard_changes",
             "configure",
+            "skills",
+            "provision",
         ]
     );
 }

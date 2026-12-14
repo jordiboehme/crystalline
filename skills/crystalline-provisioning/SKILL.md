@@ -122,7 +122,9 @@ Use `../` only when the person confirms the domain is a subfolder of its reposit
 
 A `../` folder is read from the team repository, not from your disk: it ships only after it is merged upstream, and `share_changes` does not carry it. Propose committing those files with git and a pull request.
 
-A separate tools repo works only as a domain of its own, which each person subscribes or registers and declares in its own MANIFEST. Every teammate still decides allow or deny on their own machine, and where the MANIFEST says `provisioning: allow` the ones who decided nothing get what it ships. The decision lives in `config.yaml` for this machine and the instance admin; a member of a shared server decides with `provision` in that server's own MCP session, and the decision is kept on their account there. `crystalline doctor` shows whether the artifact mirror for a `../` folder is present.
+A separate tools repo works only as a domain of its own, which each person subscribes or registers and declares in its own MANIFEST. Every teammate still decides allow or deny on their own machine, and where the MANIFEST says `provisioning: allow` the ones who decided nothing get what it ships. The decision lives in `config.yaml` for this machine and the instance admin; a member of a shared server decides with `provision` in that server's own MCP session, and the decision is kept on their account there.
+
+Connected domains are included: a domain from a connected Crystalline server shows up in `provision` `status` with its `source`, and `allow`, `deny`, `take` or `skip` on it record the decision on the person's account on that server; this machine then installs what the server admits, from a cached bundle. Ask for the decision exactly as for a local domain. `apply` fetches the bundles first; a server that cannot be reached keeps what it installed and is named in the notices. The skills of a connected domain are listed by the `skills` tool under this machine's name for the domain. `crystalline doctor` shows whether the artifact mirror for a `../` folder is present.
 
 ## Never
 

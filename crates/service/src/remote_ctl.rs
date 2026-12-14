@@ -66,10 +66,15 @@ pub const REMOTE_COMMANDS: &[&str] = &[
     "automation_runs",
     "reflect_mark_stale",
     crystalline_remote::SESSION_END_COMMAND,
+    crystalline_remote::BUNDLE_COMMAND,
 ];
 
 /// The commands whose answer carries an etag, because a client caches it.
-pub const ETAG_COMMANDS: &[&str] = &["routing_bullets", "hook_status"];
+pub const ETAG_COMMANDS: &[&str] = &[
+    "routing_bullets",
+    "hook_status",
+    crystalline_remote::BUNDLE_COMMAND,
+];
 
 /// The etag of an answer: the sha256 of its JSON. `serde_json` sorts object
 /// keys in this workspace (no `preserve_order`), so the same answer always
@@ -111,6 +116,8 @@ fn conditional(request: &Value, data: Value) -> Value {
 /// tools and `configure` (0.39.0) come last: a connected machine shares and
 /// settles a mounted domain here, and `configure` is taken only with a
 /// `domain` (this server's own settings page is never a connected machine's).
+/// `skills` and `provision` (0.39.0) follow: the account's skills index and
+/// its provisioning decisions, kept on its own rows here.
 pub const REMOTE_TOOLS: &[&str] = &[
     "write_engram",
     "read_engram",
@@ -139,6 +146,8 @@ pub const REMOTE_TOOLS: &[&str] = &[
     "withdraw_proposal",
     "discard_changes",
     "configure",
+    "skills",
+    "provision",
 ];
 
 /// The client half a remote write records when the connected machine named
@@ -287,6 +296,9 @@ pub(crate) async fn dispatch(
         "origin_status" => origin_status(engine, request, &scope).await,
         "origin_changes" => origin_changes(engine, request, identity, &scope).await,
         crystalline_remote::SESSION_END_COMMAND => Ok(session_end(engine, request, identity)),
+        crystalline_remote::BUNDLE_COMMAND => {
+            provision_bundle(engine, request, identity, &scope).await
+        }
         // The two commands that run a verb: an argument error among their
         // failures is told apart by its kind.
         "tool" => {
@@ -334,6 +346,53 @@ pub(crate) async fn dispatch(
         Err(message) => envelope_err(reader_message(identity, message)),
     }
 }
+
+/// The bundle of one domain for the account (0.39.0): every artifact its
+/// decision there admits, each file base64 with its sha256, for the
+/// connected machine to install on its own side. A bundle over
+/// [`crystalline_remote::BUNDLE_CAP`] is refused whole, never cut.
+async fn provision_bundle(
+    engine: &Arc<Engine>,
+    request: &Value,
+    identity: &McpIdentity,
+    scope: &Scope,
+) -> Result<Value, String> {
+    use base64::Engine as _;
+    let typed = request
+        .get("domain")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "provision_bundle needs a domain".to_string())?;
+    let domain = localized(engine, typed, scope).await?;
+    let bundle = engine
+        .provision_bundle(&domain, scope, &identity.name)
+        .await
+        .map_err(|e| e.to_string())?;
+    let files: Vec<Value> = bundle
+        .files
+        .iter()
+        .map(|file| {
+            json!({
+                "kind": file.kind,
+                "path": file.path,
+                "sha256": crystalline_core::provision::sha256_hex(&file.bytes),
+                "executable": file.executable,
+                "content": base64::engine::general_purpose::STANDARD.encode(&file.bytes),
+            })
+        })
+        .collect();
+    let data = json!({ "domain": typed, "keys": bundle.keys, "files": files });
+    let size = serde_json::to_vec(&data).map_or(usize::MAX, |b| b.len());
+    if size > crystalline_remote::BUNDLE_CAP {
+        return Err(format!(
+            "the provisioning bundle of '{typed}' is larger than {} MiB; take fewer of its artifacts or make them smaller",
+            crystalline_remote::BUNDLE_CAP / (1024 * 1024)
+        ));
+    }
+    Ok(data)
+}
+
+/// The bundle cap is the MCP tool body cap, on both ends.
+const _: () = assert!(crystalline_remote::BUNDLE_CAP == crate::rest::MAX_TOOL_BODY_BYTES);
 
 /// A refusal in the words of who reads it: a runner's token need not be an admin's.
 fn reader_message(identity: &McpIdentity, message: String) -> String {
@@ -522,6 +581,7 @@ async fn hook_status(
     let mut status = crate::maintenance::HookStatus::from_state(&state, &visible);
     status.reflect = crate::maintenance::ReflectStatus::from_state(&state, &curated);
     status.unshared = unshared_for(engine, identity, scope).await;
+    status.undecided = engine.undecided_for_account(scope, &identity.name).await;
     serde_json::to_value(status).map_err(|e| e.to_string())
 }
 

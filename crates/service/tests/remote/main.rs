@@ -21,6 +21,7 @@ mod live;
 pub mod local;
 mod parity;
 mod prefix;
+mod provision;
 mod revoke;
 mod routing;
 mod tool;

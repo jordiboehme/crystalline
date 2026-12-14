@@ -32,6 +32,7 @@
 //! is skipped at once and named; nothing is ever queued for later.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -666,7 +667,7 @@ fn older_server_sentence(url: &str, transfer: Transfer) -> String {
 }
 
 /// The tools a server takes from a connected machine since 0.39.0: the six
-/// collaboration tools and `configure` with a domain.
+/// collaboration tools, `configure` with a domain, `skills` and `provision`.
 const COLLAB_TOOLS_039: &[&str] = &[
     "share_changes",
     "update_domain",
@@ -675,6 +676,8 @@ const COLLAB_TOOLS_039: &[&str] = &[
     "withdraw_proposal",
     "discard_changes",
     "configure",
+    "skills",
+    "provision",
 ];
 
 /// What an agent reads when the server behind a mounted domain is older than
@@ -684,9 +687,13 @@ fn older_collab_sentence(local: &str, source: &str, tool: &str, page: Option<&st
     let needs = format!(
         "'{local}' comes from {source}, which runs an older Crystalline: {tool} on a connected domain needs 0.39.0 there."
     );
+    // Only sharing has a page to do it in meanwhile: a skill or a
+    // provisioning decision on that server serves no other machine.
     match page {
-        Some(page) => format!("{needs} Until then, share it in {source}'s web UI: {page}"),
-        None => needs,
+        Some(page) if !matches!(tool, "skills" | "provision") => {
+            format!("{needs} Until then, share it in {source}'s web UI: {page}")
+        }
+        _ => needs,
     }
 }
 
@@ -1261,6 +1268,289 @@ pub async fn origin_command_routed(
         }
         value
     }))
+}
+
+/// The cached `provision status` answer of a source, in its host folder:
+/// what `provision status` shows for that source's domains while it cannot
+/// be reached.
+pub const PROVISION_STATUS_FILE: &str = "provision_status.json";
+
+/// `provision` for this machine's owner when it names a mounted domain:
+/// allow, deny, take and skip go to the server that holds it, which keeps
+/// the decision on the connected account, and this machine then installs
+/// what the decision admits ([`decided_on_source`]). `None` for a call this
+/// machine answers itself (status, apply, a local domain, no sources).
+///
+/// A read-only instance refuses a decision here, before any server is
+/// asked, as it refuses one on a local domain: nothing may be installed.
+pub async fn provision_mounted(
+    engine: &Arc<Engine>,
+    args: &Value,
+    agent: &ForwardedAgent,
+) -> Option<Result<Value, RouteError>> {
+    let sources = engine.sources()?;
+    let domain = args.get("domain").and_then(Value::as_str)?.to_string();
+    let source = sources.routing_table().source_of(&domain)?.to_string();
+    let action = args.get("action").and_then(Value::as_str).unwrap_or("");
+    if !matches!(action, "allow" | "deny" | "take" | "skip") {
+        return None;
+    }
+    if engine.read_only() {
+        return Some(Err(RouteError::Local(EngineError::ReadOnly.into())));
+    }
+    let answer = routed(engine, "provision", args, agent, None).await?;
+    Some(match answer {
+        Ok(value) => Ok(decided_on_source(engine, &source, &domain, value).await),
+        Err(e) => Err(e),
+    })
+}
+
+/// A decision the server of `domain` kept on the account, as this machine
+/// answers it: the server's `decided` block with this machine's notice of
+/// where the decision lives in place of the server's.
+async fn decided_on_source(
+    engine: &Arc<Engine>,
+    source: &str,
+    domain: &str,
+    mut value: Value,
+) -> Value {
+    let mut notices = vec![format!(
+        "Your decision on `{domain}` is kept on your account on {source}; it decides which of the domain's skills and tools {source} gives you, and this machine installs what it admits."
+    )];
+    match install_connected(engine).await {
+        Ok(Some(applied)) => {
+            if let Some(object) = value.as_object_mut() {
+                object.insert("applied".to_string(), applied);
+            }
+        }
+        Ok(None) => {}
+        Err(note) => notices.push(note),
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.insert("notices".to_string(), json!(notices));
+    }
+    value
+}
+
+/// Fetch every connected domain's bundle and, when one changed, reconcile
+/// this machine's harnesses: the report of that apply, `None` when nothing
+/// changed, or the sentence for a source that could not be asked (what was
+/// installed from it stays). A read-only instance installs nothing.
+pub async fn install_connected(engine: &Arc<Engine>) -> Result<Option<Value>, String> {
+    let Some(sources) = engine.sources() else {
+        return Ok(None);
+    };
+    let deadline = Duration::from_millis(engine.config().remote_deadline_ms());
+    let refreshed = crystalline_remote::refresh_bundles(&sources, deadline).await;
+    let applied = if refreshed.changed && !engine.read_only() {
+        engine
+            .provision_as_operator(
+                &crate::engine::ProvisionAction::Apply,
+                &crate::scope::Scope::Unrestricted,
+            )
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+    if refreshed.changed {
+        engine.announce_skills_changed().await;
+    }
+    match refreshed.notes.is_empty() {
+        true => Ok(applied),
+        false => Err(refreshed.notes.join(" ")),
+    }
+}
+
+/// Fetch every connected domain's bundle into the cache, within
+/// `remote.deadline_ms` per source: one sentence per source that could not
+/// be asked, whose cache stays as it was. A changed bundle tells the skill
+/// list's subscribers.
+pub async fn refresh_connected_bundles(engine: &Arc<Engine>) -> Vec<String> {
+    let Some(sources) = engine.sources() else {
+        return Vec::new();
+    };
+    if sources.is_empty() {
+        return Vec::new();
+    }
+    let deadline = Duration::from_millis(engine.config().remote_deadline_ms());
+    let refreshed = crystalline_remote::refresh_bundles(&sources, deadline).await;
+    if refreshed.changed {
+        engine.announce_skills_changed().await;
+    }
+    refreshed.notes
+}
+
+/// Reconcile this machine's harnesses when its install receipt still holds
+/// artifacts of a domain that is neither a local domain nor mounted from a
+/// connected source any more: what a disconnected source installed leaves.
+/// A read-only instance installs and removes nothing.
+pub async fn retire_gone_sources(engine: &Arc<Engine>) {
+    if engine.read_only() {
+        return;
+    }
+    let Ok(receipt_path) = crystalline_core::provision::receipt_path() else {
+        return;
+    };
+    let Ok(receipt) = crystalline_core::provision::load(&receipt_path) else {
+        return;
+    };
+    let mut known: HashSet<String> = engine.config().domains.keys().cloned().collect();
+    if let Some(sources) = engine.sources() {
+        known.extend(
+            sources
+                .routing_table()
+                .mounts
+                .iter()
+                .map(|m| m.local.clone()),
+        );
+    }
+    let gone = receipt.harnesses.values().any(|state| {
+        state.files.values().any(|row| !known.contains(&row.domain))
+            || state.mcps.values().any(|row| !known.contains(&row.domain))
+    });
+    if !gone {
+        return;
+    }
+    if let Err(e) = engine
+        .provision_as_operator(
+            &crate::engine::ProvisionAction::Apply,
+            &crate::scope::Scope::Unrestricted,
+        )
+        .await
+    {
+        tracing::warn!("removing what a disconnected source installed failed: {e}");
+    }
+    engine.announce_skills_changed().await;
+}
+
+/// `provision status` with every connected server's part: `local` is this
+/// machine's own report, and each source that mounts a domain here is asked
+/// for the account's status there, within `remote.deadline_ms`. Its rows
+/// for the domains this machine mounts join `domains` (each with `source`)
+/// and `pending`, under their local names. A source that does not answer
+/// shows the rows of its last answer, and one sentence in `notices` says
+/// so; nothing of it is ever read as removed.
+pub async fn provision_status_with_sources(
+    engine: &Arc<Engine>,
+    mut local: Value,
+    agent: &ForwardedAgent,
+) -> Value {
+    let Some(sources) = engine.sources() else {
+        return local;
+    };
+    if sources.is_empty() {
+        return local;
+    }
+    sync_local(engine, &sources).await;
+    let table = sources.routing_table();
+    let deadline = Duration::from_millis(engine.config().remote_deadline_ms());
+    let mut asked = tokio::task::JoinSet::new();
+    for record in sources.records() {
+        if table.of_source(&record.name).next().is_none() {
+            continue;
+        }
+        let set = sources.clone();
+        let agent = agent.clone();
+        asked.spawn(async move {
+            let answer = set
+                .forward_as(
+                    &record.name,
+                    "provision",
+                    json!({ "action": "status" }),
+                    &agent,
+                    deadline,
+                    crystalline_remote::Budget::Own,
+                )
+                .await;
+            (record, answer)
+        });
+    }
+    let mut parts = Vec::new();
+    while let Some(done) = asked.join_next().await {
+        if let Ok(part) = done {
+            parts.push(part);
+        }
+    }
+    let order = sources.records();
+    parts.sort_by_key(|(record, _)| order.iter().position(|r| r.name == record.name));
+    let mut rows = Vec::new();
+    let mut pending = Vec::new();
+    let mut notices = Vec::new();
+    for (record, answer) in parts {
+        let names = table.names(&record.name);
+        let host_dir = record.host_dir(sources.remote_dir());
+        let (data, note) = match answer {
+            Ok(data) => {
+                let _ = crystalline_remote::write_cached(
+                    &host_dir,
+                    PROVISION_STATUS_FILE,
+                    &crystalline_remote::Cached {
+                        account: record.account.clone(),
+                        etag: String::new(),
+                        fetched_at: crystalline_core::time::now(),
+                        data: data.clone(),
+                        last_failure: None,
+                    },
+                );
+                (Some(data), None)
+            }
+            Err(failure) => {
+                let failure = within(failure, deadline, sources.limits().connect);
+                let missing = crystalline_remote::missing_from(&record.name, &failure);
+                match crystalline_remote::read_cached(
+                    &host_dir,
+                    PROVISION_STATUS_FILE,
+                    &record.account,
+                ) {
+                    Some(cached) => (
+                        Some(cached.data),
+                        Some(format!(
+                            "{} {}; its domains show the decisions from {}",
+                            record.name,
+                            missing.reason,
+                            cached.fetched_at.ymd_hm_utc()
+                        )),
+                    ),
+                    None => (None, Some(crystalline_remote::missing_note(&missing))),
+                }
+            }
+        };
+        notices.extend(note);
+        let Some(mut data) = data else {
+            continue;
+        };
+        translate_answer(&mut data, &names);
+        let mounted = |row: &Value| {
+            row["domain"]
+                .as_str()
+                .is_some_and(|d| names.to_remote.contains_key(d))
+        };
+        for mut row in data["domains"].as_array().cloned().unwrap_or_default() {
+            if mounted(&row) {
+                row["source"] = json!(record.name);
+                rows.push(row);
+            }
+        }
+        for row in data["pending"].as_array().cloned().unwrap_or_default() {
+            if mounted(&row) {
+                pending.push(row);
+            }
+        }
+    }
+    if let Some(object) = local.as_object_mut() {
+        if let Some(domains) = object.get_mut("domains").and_then(Value::as_array_mut) {
+            domains.extend(rows);
+        }
+        if let Some(list) = object.get_mut("pending").and_then(Value::as_array_mut) {
+            list.extend(pending);
+        }
+        if !notices.is_empty() {
+            object.insert("notices".to_string(), json!(notices));
+        }
+    }
+    local
 }
 
 /// `origin_changes` for a mounted domain: the server's own command, in its

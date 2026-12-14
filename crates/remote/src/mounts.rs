@@ -359,8 +359,9 @@ pub enum ToolShape {
     /// A collaboration tool: share, update, origin status, resolve,
     /// withdraw, discard. A mounted domain goes to its source.
     Collab,
-    /// A tool that acts on this machine itself. `configure` with a mounted
-    /// domain is the one exception: that domain's server answers it.
+    /// A tool that acts on this machine itself. `configure`, `provision` and
+    /// `skills` with a mounted domain are the exceptions: that domain's
+    /// server answers them. `add_domain` and `remove_domain` refuse one.
     LocalOnly,
 }
 
@@ -459,9 +460,10 @@ impl MountTable {
         let mounted: Vec<&Mount> = named.iter().filter_map(|n| self.mount(n)).collect();
         match shape {
             ToolShape::LocalOnly => match mounted.first() {
-                // `configure` with a mounted domain is about that domain, so
-                // its server answers it, under the account's own rights.
-                Some(m) if tool == "configure" => Route::Remote {
+                // `configure`, `provision` and `skills` with a mounted domain
+                // are about that domain, so its server answers them, under
+                // the account's own rights.
+                Some(m) if matches!(tool, "configure" | "provision" | "skills") => Route::Remote {
                     source: m.source.clone(),
                 },
                 Some(m) => Route::Refused(format!(
@@ -1726,10 +1728,11 @@ mod tests {
         }
     }
 
-    /// Task 13: `configure` with a mounted domain is that server's to
-    /// answer; with a local one or with none it is this machine's.
+    /// Task 13 and 14: `configure`, `provision` and `skills` with a mounted
+    /// domain are that server's to answer; with a local one or with none
+    /// they are this machine's.
     #[test]
-    fn configure_with_a_mounted_domain_goes_to_its_source_and_without_one_stays_local() {
+    fn skills_and_provision_on_a_mounted_domain_go_to_its_source() {
         let mut file = SourcesFile::default();
         file.sources.push(source("beta"));
         let (table, _) = assign(
@@ -1738,19 +1741,54 @@ mod tests {
             &served(&[("beta", vec![remote("specs", None)])]),
         );
         let n = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for tool in ["configure", "provision", "skills"] {
+            assert_eq!(
+                table.route(tool, ToolShape::LocalOnly, &n(&["specs"])),
+                Route::Remote {
+                    source: "beta".into()
+                },
+                "{tool}"
+            );
+            assert_eq!(
+                table.route(tool, ToolShape::LocalOnly, &n(&["notes"])),
+                Route::Local,
+                "{tool}"
+            );
+            assert_eq!(
+                table.route(tool, ToolShape::LocalOnly, &[]),
+                Route::Local,
+                "{tool}"
+            );
+        }
+    }
+
+    /// Task 14: `add_domain` and `remove_domain` act on this machine's own
+    /// registrations, so a mounted domain is refused there, while
+    /// `configure` with one goes to its source.
+    #[test]
+    fn add_and_remove_domain_still_refuse_a_mounted_domain() {
+        let mut file = SourcesFile::default();
+        file.sources.push(source("beta"));
+        let (table, _) = assign(
+            &mut file,
+            &[local("notes", None)],
+            &served(&[("beta", vec![remote("specs", None)])]),
+        );
+        let n = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for tool in ["add_domain", "remove_domain"] {
+            assert_eq!(
+                table.route(tool, ToolShape::LocalOnly, &n(&["specs"])),
+                Route::Refused(format!(
+                    "'specs' comes from beta; {tool} acts on this machine's own domains. Disconnect the source with crystalline disconnect beta"
+                )),
+                "{tool}"
+            );
+        }
         assert_eq!(
             table.route("configure", ToolShape::LocalOnly, &n(&["specs"])),
             Route::Remote {
                 source: "beta".into()
             }
-        );
-        assert_eq!(
-            table.route("configure", ToolShape::LocalOnly, &n(&["notes"])),
-            Route::Local
-        );
-        assert_eq!(
-            table.route("configure", ToolShape::LocalOnly, &[]),
-            Route::Local
         );
     }
 

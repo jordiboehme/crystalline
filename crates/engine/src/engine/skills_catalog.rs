@@ -228,7 +228,50 @@ impl Engine {
                 .await;
             served.extend(reading.take(&domain, skills)?);
         }
+        served.extend(self.connected_skills(scope, None).await);
         Ok(served)
+    }
+
+    /// The skills this machine installed from connected domains (0.39.0),
+    /// read from their cached bundles under this machine's names: served to
+    /// this machine's owner only, outside any read limit, as the harnesses
+    /// they were installed into hold them. Only the skill named `only` when
+    /// it is given. No server is asked.
+    async fn connected_skills(
+        &self,
+        scope: &Scope,
+        only: Option<(&str, &str)>,
+    ) -> Vec<ServedSkill> {
+        if !owner_reads_everywhere(scope, crate::read_limit::current().as_deref()) {
+            return Vec::new();
+        }
+        let Some(set) = self.sources() else {
+            return Vec::new();
+        };
+        let only = only.map(|(domain, name)| (domain.to_string(), name.to_string()));
+        tokio::task::spawn_blocking(move || {
+            let connected = crystalline_remote::connected_provision(&set);
+            let mut skills = Vec::new();
+            for (local, entry) in connected.entries {
+                let names = match &only {
+                    Some((domain, _)) if *domain != local => continue,
+                    Some((_, name)) => Some(vec![name.clone()]),
+                    None => None,
+                };
+                let Some(root) = entry.file_path() else {
+                    continue;
+                };
+                let (found, _notices) = crystalline_core::served_skill::folder_skills_in(
+                    &local,
+                    &[root.join("skills")],
+                    names.as_deref(),
+                );
+                skills.extend(found);
+            }
+            skills
+        })
+        .await
+        .unwrap_or_default()
     }
 
     /// One skill by URI prefix and name, under the same rules as
@@ -259,7 +302,12 @@ impl Engine {
             return Ok(None);
         }
         let Some(entry) = self.registered_domain_entries().shift_remove(domain) else {
-            return Ok(None);
+            // A domain from a connected server: the skill it installed here.
+            return Ok(self
+                .connected_skills(scope, Some((domain, name)))
+                .await
+                .into_iter()
+                .find(|s| s.name == name));
         };
         let holder = self.decision_holder(scope).await?;
         let decision = self
@@ -699,7 +747,7 @@ impl Engine {
     /// is read. A domain whose skill engrams cannot be
     /// listed is an `Err` naming why, for [`Reading::take`].
     #[allow(clippy::too_many_arguments)]
-    async fn domain_skills(
+    pub(super) async fn domain_skills(
         &self,
         domain: &str,
         entry: &DomainEntry,
@@ -807,7 +855,7 @@ impl Engine {
     /// The domains `scope` may read, in registration order, with the set it
     /// may not read ([`Engine::hidden_for`]), which every view of them is
     /// built with.
-    async fn skill_domains(
+    pub(super) async fn skill_domains(
         &self,
         scope: &Scope,
     ) -> Result<(HashSet<String>, Vec<(String, DomainEntry)>)> {

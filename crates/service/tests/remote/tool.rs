@@ -183,7 +183,18 @@ async fn configure_and_provision_are_refused_through_tool() {
         reply["error"],
         "configure without a domain changes the server's own settings, which a connected machine never does: name the domain"
     );
-    for name in ["provision", "add_domain", "remove_domain", "skills"] {
+    // `provision` is taken since 0.39.0, but its apply installs on the
+    // machine that runs it, never on the server.
+    let (_, reply) = server
+        .ctl(Some(&boss), tool("provision", json!({ "action": "apply" })))
+        .await;
+    assert_eq!(reply["ok"], false, "provision apply: {reply}");
+    assert_eq!(
+        reply["error"],
+        crystalline_service::REMOTE_APPLY_REFUSAL,
+        "provision apply"
+    );
+    for name in ["add_domain", "remove_domain"] {
         let (_, reply) = server
             .ctl(
                 Some(&boss),
