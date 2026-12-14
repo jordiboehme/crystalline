@@ -90,10 +90,16 @@ pub const LONG_TOOLS: &[&str] = &[
     "add_domain",
 ];
 
-/// The tools that take `server`, a connected source by its name: they create
+/// The tools that take `server`, a connected source by its name or
+/// [`crystalline_remote::LOCAL_PLACE`] for this machine: they create
 /// something or are about an instance, so no domain they name says where
-/// they go (Task 15).
-pub const PLACED_TOOLS: &[&str] = &["add_domain", "configure"];
+/// they go, or they pick one of two domains of one name (Task 15).
+pub const PLACED_TOOLS: &[&str] = &["add_domain", "configure", "remove_domain"];
+
+/// The tools that manage a domain by its name and so ask which one is meant
+/// when the name stands for a mount and for this machine's own domain the
+/// mount hides ([`place_choice`]); `server` picks one without the question.
+pub const PICKED_TOOLS: &[&str] = &["remove_domain", "configure"];
 
 /// The connected server a call names in `server`, for a tool that takes one.
 pub fn server_of<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
@@ -276,6 +282,15 @@ pub enum RouteError {
         /// What happened.
         failure: RemoteFailure,
     },
+    /// A call that manages a domain by a name that stands for two: `source`'s
+    /// domain mounted under it and this machine's own domain it hides. Said
+    /// where nobody can be asked; an MCP session asks which one is meant.
+    Ambiguous {
+        /// The name.
+        domain: String,
+        /// The source whose mount has it.
+        source: String,
+    },
 }
 
 impl std::fmt::Display for RouteError {
@@ -348,6 +363,10 @@ impl std::fmt::Display for RouteError {
                 tool,
                 failure,
             } => f.write_str(&place_failure(source, tool, failure)),
+            RouteError::Ambiguous { domain, source } => write!(
+                f,
+                "'{domain}' names two domains: this machine's own '{domain}', hidden while {source} is connected, and the one on {source}. Say which one you mean with server: \"local\" for this machine's copy or server: \"{source}\" for the one on {source}"
+            ),
         }
     }
 }
@@ -491,6 +510,10 @@ pub async fn routed(
     deadline: Option<Duration>,
 ) -> Option<Result<Value, RouteError>> {
     let server = server_of(tool, args);
+    // `local` is this machine: the call stays here.
+    if server == Some(crystalline_remote::LOCAL_PLACE) {
+        return None;
+    }
     // A call that names a server is never answered here, not even on a
     // machine with no source: that name is no place this machine knows.
     let sources = match engine.sources() {
@@ -507,6 +530,18 @@ pub async fn routed(
     // in the table before this call is planned.
     sync_local(engine, &sources).await;
     let table = sources.routing_table();
+    // One name, two domains: a call that manages one says which.
+    if server.is_none()
+        && PICKED_TOOLS.contains(&tool)
+        && let Ok(named) = named_domains(tool, args)
+        && let [name] = named.as_slice()
+        && let Some((mount, _)) = table.ambiguous(name)
+    {
+        return Some(Err(RouteError::Ambiguous {
+            domain: name.clone(),
+            source: mount.source.clone(),
+        }));
+    }
     let route = plan(tool, args, &table).ok()?;
     match route {
         Route::Local => None,
@@ -1499,43 +1534,157 @@ pub async fn origin_command_routed(
     }))
 }
 
+/// A name that stands for two domains, with what a person decides by: this
+/// machine's own domain (`local`: its kind, folder and engram count, from
+/// [`Engine::local_place_facts`]) and `source`'s domain mounted under the
+/// name, by its name there.
+#[derive(Debug, Clone)]
+pub struct PlaceChoice {
+    /// The name.
+    pub domain: String,
+    /// The source whose mount has it.
+    pub source: String,
+    /// Its name on the source.
+    pub remote: String,
+    /// The local domain's facts.
+    pub local: Value,
+}
+
+/// The [`PlaceChoice`] for `domain`, when this machine's sources make it a
+/// name of two domains ([`crystalline_remote::MountTable::ambiguous`]).
+pub async fn place_choice(engine: &Arc<Engine>, domain: &str) -> Option<PlaceChoice> {
+    let sources = engine.sources()?;
+    if sources.is_empty() {
+        return None;
+    }
+    sync_local(engine, &sources).await;
+    let table = sources.routing_table();
+    let (mount, _) = table.ambiguous(domain)?;
+    let local = engine
+        .local_place_facts(domain)
+        .await
+        .unwrap_or_else(|_| json!({}));
+    Some(PlaceChoice {
+        domain: domain.to_string(),
+        source: mount.source.clone(),
+        remote: mount.remote.clone(),
+        local,
+    })
+}
+
+impl PlaceChoice {
+    /// The local option, in a person's words.
+    pub fn local_option(&self) -> String {
+        let kind = self.local["kind"].as_str().unwrap_or("file");
+        let place = match self.local["path"].as_str() {
+            Some(path) => format!(", in the folder {path}"),
+            None if kind == "virtual" => ", in the database".to_string(),
+            None => String::new(),
+        };
+        let engrams = match self.local["engrams"].as_u64() {
+            Some(1) => ", 1 engram".to_string(),
+            Some(n) => format!(", {n} engrams"),
+            None => ", engram count unknown".to_string(),
+        };
+        format!(
+            "this machine's own '{}': a {kind} domain{place}{engrams}; hidden while {} is connected",
+            self.domain, self.source
+        )
+    }
+
+    /// The server's option, in a person's words; `removes` says what a
+    /// removal there does.
+    pub fn server_option(&self, removes: bool) -> String {
+        let named = if self.remote == self.domain {
+            String::new()
+        } else {
+            format!(" (called '{}' there)", self.remote)
+        };
+        let effect = if removes {
+            format!(
+                "; this removes it on {} for everyone who uses it",
+                self.source
+            )
+        } else {
+            String::new()
+        };
+        format!("the one on {}{named}{effect}", self.source)
+    }
+
+    /// The question, with every option and what it means.
+    pub fn question(&self, removes: bool) -> String {
+        format!(
+            "'{}' names two domains. Which one do you mean?\n- local: {}\n- {}: {}\n- cancel: change nothing",
+            self.domain,
+            self.local_option(),
+            self.source,
+            self.server_option(removes)
+        )
+    }
+}
+
+/// A server's question as this machine puts it to its person: led by the
+/// server's name, since the question speaks of "this instance" and of its
+/// disk, which is the server's and not this machine's.
+pub fn asked_on(source: &str, question: &str) -> String {
+    format!("On {source}: {question}")
+}
+
 /// `crystalline domain remove` on a mounted domain: `remove_domain` sent to
 /// the server that holds it, which decides with its owner rule. The command
-/// is the person's yes, as `origin discard` with its own question is: the
-/// server's question about the domain is answered with it, bound to what
-/// the server asked, so a change there in between makes it ask again and
-/// the removal refuses. `None` for a domain no source mounts, which the
-/// command removes here as before.
+/// alone is no yes. Without `confirm` the answer is the server's question
+/// (`confirm` with `kind`, `basis` and the question led by the server's
+/// name, see [`asked_on`]) and nothing is removed; the command puts it to
+/// its person and sends the yes back as `confirm`, bound to what the server
+/// asked, so a change there in between is asked again. A removal answers
+/// with `source`; a refusal by the server says it was the server's.
+/// `server` is the place the command picked for a name that stands for two
+/// domains ([`RouteError::Ambiguous`] without it). `None` for a domain no
+/// source mounts, which the command removes here as before.
 pub async fn remove_mounted(
     engine: &Arc<Engine>,
     domain: &str,
     purge: bool,
     end_drafts: &[String],
+    server: Option<&str>,
+    confirm: Option<crystalline_remote::Confirmation>,
 ) -> Option<Result<Value, RouteError>> {
     let sources = engine.sources()?;
-    sources.routing_table().source_of(domain)?;
-    let args = json!({ "domain": domain, "purge": purge, "end_drafts": end_drafts });
-    match routed(
-        engine,
-        "remove_domain",
-        &args,
-        &ForwardedAgent::default(),
-        None,
-    )
-    .await?
-    {
+    let source = sources.routing_table().source_of(domain)?.to_string();
+    let mut args = json!({ "domain": domain, "purge": purge, "end_drafts": end_drafts });
+    if let Some(server) = server {
+        args["server"] = json!(server);
+    }
+    let agent = ForwardedAgent {
+        confirm,
+        ..ForwardedAgent::default()
+    };
+    let answer = routed(engine, "remove_domain", &args, &agent, None).await?;
+    Some(match answer {
+        Ok(mut value) => {
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("source".into(), json!(source));
+            }
+            Ok(value)
+        }
         Err(RouteError::Source {
             failure: RemoteFailure::Confirm { question, .. },
             ..
-        }) if question.kind == crate::mcp::REMOVE_DOMAIN_KIND => {
-            let agent = ForwardedAgent {
-                confirm: Some(question.as_ref().into()),
-                ..ForwardedAgent::default()
-            };
-            routed(engine, "remove_domain", &args, &agent, None).await
-        }
-        other => Some(other),
-    }
+        }) if question.kind == crate::mcp::REMOVE_DOMAIN_KIND => Ok(json!({
+            "domain": domain,
+            "source": source,
+            "confirm": {
+                "kind": question.kind,
+                "basis": question.basis,
+                "question": asked_on(&source, &question.question),
+            },
+        })),
+        Err(RouteError::Source {
+            failure: RemoteFailure::Refused(text) | RemoteFailure::Invalid(text),
+            ..
+        }) => Err(RouteError::Refused(format!("refused by {source}: {text}"))),
+        Err(other) => Err(other),
+    })
 }
 
 /// The cached `provision status` answer of a source, in its host folder:

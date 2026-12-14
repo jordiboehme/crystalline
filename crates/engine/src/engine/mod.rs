@@ -3628,9 +3628,15 @@ impl Engine {
     /// out first. Every read answers them as unregistered, and a source that
     /// is down keeps them hidden: a hidden copy is never an offline fallback.
     pub fn shadowed_domains(&self) -> HashSet<String> {
-        self.sources()
+        let mut shadowed: HashSet<String> = self
+            .sources()
             .map(|s| s.shadowed().into_iter().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // The local copy a call picked by name is reachable for that call.
+        if let Some(picked) = crate::hidden_pick::reached() {
+            shadowed.remove(&picked);
+        }
+        shadowed
     }
 
     /// Refuse a write into a local domain a connected server hides, in the
@@ -3668,6 +3674,9 @@ impl Engine {
         }
         let names = self.name_table_now().await;
         let name = names.resolve(spelling).unwrap_or(spelling);
+        if crate::hidden_pick::reached().as_deref() == Some(name) {
+            return Ok(());
+        }
         match table.hidden(name).next() {
             Some(hidden) => Err(EngineError::Conflict(crystalline_remote::hidden_sentence(
                 hidden,

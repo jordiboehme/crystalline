@@ -1730,6 +1730,20 @@ enum DomainCommand {
         /// refusal says who, and how many drafts each of them holds.
         #[arg(long = "end-drafts", value_name = "ACTOR")]
         end_drafts: Vec<String>,
+        /// For a domain from a connected server: remove it there without
+        /// asking. Without it the command shows the server's question and
+        /// asks on the terminal.
+        #[arg(long)]
+        yes: bool,
+        /// Remove this machine's own domain of this name, also one a
+        /// connected server's domain of the same name hides. Nothing on the
+        /// server is touched.
+        #[arg(long, conflicts_with = "server")]
+        local: bool,
+        /// Remove the domain of this name that this connected server
+        /// offers, by the name `crystalline connect` gave the server.
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         /// Load the global config from this file instead of the default path.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -5552,8 +5566,18 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             name,
             purge,
             end_drafts,
+            yes,
+            local,
+            server,
             config,
-        } => on_runtime(move || domain_remove_dispatch(name, purge, end_drafts, config, db, json)),
+        } => on_runtime(move || {
+            let picked = if local {
+                Some(crystalline_remote::LOCAL_PLACE.to_string())
+            } else {
+                server
+            };
+            domain_remove_dispatch(name, purge, end_drafts, yes, picked, config, db, json)
+        }),
         DomainCommand::Rename {
             domain,
             new,
@@ -6431,33 +6455,140 @@ async fn domain_add_on_server(
         print_value(&data, true);
         return Ok(());
     }
-    let local = data["domain"].as_str().unwrap_or_default();
-    match data["note"].as_str() {
-        Some(note) => println!("{note}"),
-        None => {
-            println!("created '{local}' on {server}; it is mounted on this machine as '{local}'")
-        }
-    }
+    println!("{}", added_on_server_line(&server, &data));
     Ok(())
 }
 
+/// What `domain add --server` prints: the domain by its name on the server
+/// and, when this machine mounts it under another name, that name too.
+fn added_on_server_line(server: &str, data: &serde_json::Value) -> String {
+    if let Some(note) = data["note"].as_str() {
+        return note.to_string();
+    }
+    let local = data["domain"].as_str().unwrap_or_default();
+    match data["remote_domain"].as_str() {
+        Some(remote) => {
+            format!("created '{remote}' on {server}; it is mounted on this machine as '{local}'")
+        }
+        None => format!("created '{local}' on {server}; it is mounted on this machine"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn domain_remove_dispatch(
     name: String,
     purge: bool,
     end_drafts: Vec<String>,
+    yes: bool,
+    picked: Option<String>,
     config: Option<PathBuf>,
     db: Option<PathBuf>,
     json: bool,
 ) -> anyhow::Result<()> {
-    let report = crystalline_service::domain_remove(
-        &name,
-        purge,
-        &end_drafts,
-        db.as_deref(),
-        config.as_deref(),
-    )
-    .await?;
-    cmd::print_domain_remove(&name, &report, json);
+    // A domain from a connected server is removed there, for everyone who
+    // uses it: the server's question is shown and answered first, as
+    // `origin discard` asks before it discards. A name that also stands for
+    // this machine's own domain asks which one is meant.
+    let place = match sources::removal_place(&name, config.as_deref(), picked.as_deref())? {
+        sources::RemovalPlace::Here => picked,
+        sources::RemovalPlace::Server(source) => Some(source),
+        sources::RemovalPlace::Ambiguous {
+            source,
+            remote,
+            local,
+        } => {
+            let called = if remote == name {
+                String::new()
+            } else {
+                format!(" (called '{remote}' there)")
+            };
+            let options = format!(
+                "'{name}' names two domains:\n  1) {local}\n  2) the one on {source}{called}; this removes it on {source} for everyone who uses it\n  3) cancel: change nothing"
+            );
+            if json || !std::io::stdin().is_terminal() {
+                anyhow::bail!(
+                    "{options}\nSay which one with --local for this machine's copy or --server {source} for the one on {source}"
+                );
+            }
+            println!("{options}");
+            print!("Which one? [1/2/3] ");
+            std::io::stdout().flush()?;
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            match answer.trim() {
+                "1" => Some(crystalline_remote::LOCAL_PLACE.to_string()),
+                "2" => Some(source),
+                _ => {
+                    println!("cancelled: nothing changed");
+                    return Ok(());
+                }
+            }
+        }
+    };
+    let on_server = place
+        .as_deref()
+        .is_some_and(|p| p != crystalline_remote::LOCAL_PLACE);
+    if on_server && json && !yes {
+        anyhow::bail!("--json requires --yes");
+    }
+    let remove = |confirm: Option<crystalline_remote::Confirmation>| {
+        let (name, end_drafts, db, config, place) = (&name, &end_drafts, &db, &config, &place);
+        async move {
+            crystalline_service::domain_remove(
+                name,
+                purge,
+                end_drafts,
+                place.as_deref(),
+                confirm.as_ref(),
+                db.as_deref(),
+                config.as_deref(),
+            )
+            .await
+        }
+    };
+    let mut report = remove(None).await?;
+    if let Some(asked) = report.get("confirm").filter(|c| c.is_object()).cloned() {
+        let source = report["source"]
+            .as_str()
+            .unwrap_or("the server")
+            .to_string();
+        if !json {
+            println!("{}", asked["question"].as_str().unwrap_or_default());
+        }
+        if !yes {
+            if std::io::stdin().is_terminal() {
+                print!("Remove '{name}' on {source}? [y/N] ");
+                std::io::stdout().flush()?;
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim(), "y" | "Y") {
+                    println!("aborted");
+                    return Ok(());
+                }
+            } else {
+                anyhow::bail!("not a terminal; pass --yes");
+            }
+        }
+        let confirm: crystalline_remote::Confirmation = serde_json::from_value(asked)?;
+        report = remove(Some(confirm)).await?;
+        if report
+            .get("confirm")
+            .is_some_and(serde_json::Value::is_object)
+        {
+            anyhow::bail!(
+                "{source} asked again: what it asked about changed in the meantime, so nothing was removed; run the command again"
+            );
+        }
+    }
+    match report["source"].as_str() {
+        Some(source) if !json => {
+            println!("removed '{name}' on {source}; it is no longer mounted on this machine");
+            if let Some(note) = report["note"].as_str() {
+                println!("note: {note}");
+            }
+        }
+        _ => cmd::print_domain_remove(&name, &report, json),
+    }
     Ok(())
 }
 
@@ -8387,6 +8518,23 @@ mod tests {
                 "--no-sync"
             ])
             .is_err()
+        );
+    }
+
+    /// Task 15: `domain add --server` names the domain by its name on the
+    /// server, and the local name only when it differs.
+    #[test]
+    fn domain_add_on_a_server_names_both_names_only_when_they_differ() {
+        assert_eq!(
+            added_on_server_line("pi", &json!({ "domain": "specs", "source": "pi" })),
+            "created 'specs' on pi; it is mounted on this machine"
+        );
+        assert_eq!(
+            added_on_server_line(
+                "pi",
+                &json!({ "domain": "specs-pi", "remote_domain": "specs", "source": "pi" })
+            ),
+            "created 'specs' on pi; it is mounted on this machine as 'specs-pi'"
         );
     }
 

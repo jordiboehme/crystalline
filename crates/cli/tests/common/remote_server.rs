@@ -213,6 +213,20 @@ impl CliServer {
             .token
     }
 
+    /// A live personal MCP token for `boss`, an instance admin made on the
+    /// first call.
+    pub fn admin_token(&self) -> String {
+        self.runtime.block_on(async {
+            if self.auth.user("boss").await.ok().flatten().is_none() {
+                self.auth
+                    .add_user("boss", "boss", None, Role::Admin, "pw12345678")
+                    .await
+                    .unwrap();
+            }
+        });
+        self.token_for("boss")
+    }
+
     /// The token of a new token-only account (no password) named `name`, an
     /// editor: what an agent connects with.
     pub fn agent_token(&self, name: &str) -> String {

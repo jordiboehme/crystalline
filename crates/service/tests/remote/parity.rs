@@ -592,6 +592,10 @@ async fn a_modern_client_is_asked_with_input_required_and_a_yes_lands_the_write(
         .as_str()
         .unwrap();
     assert!(message.contains("lab"), "{message}");
+    assert!(
+        message.starts_with("On acme: "),
+        "the question names the server it is about: {message}"
+    );
     let state = first["result"]["requestState"]
         .as_str()
         .unwrap()

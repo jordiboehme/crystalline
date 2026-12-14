@@ -550,24 +550,43 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 })
                 .unwrap_or_default();
             // A mounted domain is removed by its server (Task 15).
-            if let Some(routed) =
-                crate::route::remove_mounted(&shared.engine, domain, purge, &end_drafts).await
+            // The person's yes to the server's question, bound to it.
+            let confirm = req
+                .get("confirm")
+                .and_then(|c| serde_json::from_value(c.clone()).ok());
+            // The place `--local` or `--server` picked for a name of two
+            // domains: `local` is this machine's own, also a hidden one.
+            let server = req.get("server").and_then(Value::as_str);
+            let local = req.get("local").and_then(Value::as_bool) == Some(true)
+                || server == Some(crystalline_remote::LOCAL_PLACE);
+            if !local
+                && let Some(routed) = crate::route::remove_mounted(
+                    &shared.engine,
+                    domain,
+                    purge,
+                    &end_drafts,
+                    server,
+                    confirm,
+                )
+                .await
             {
                 return match routed {
                     Ok(data) => (envelope_ok(data), false),
                     Err(e) => (envelope_err(e.to_string()), false),
                 };
             }
-            match shared
-                .engine
-                .unregister_domain(
-                    domain,
-                    &crate::scope::Scope::Unrestricted,
-                    purge,
-                    &end_drafts,
-                )
-                .await
-            {
+            let work = shared.engine.unregister_domain(
+                domain,
+                &crate::scope::Scope::Unrestricted,
+                purge,
+                &end_drafts,
+            );
+            let removed = if local {
+                crystalline_engine::hidden_pick::reaching(domain, work).await
+            } else {
+                work.await
+            };
+            match removed {
                 Ok(data) => (envelope_ok(data), false),
                 Err(e) => (envelope_err(e.to_string()), false),
             }

@@ -178,6 +178,28 @@ async fn add_domain_on_a_server_with_chosen_domains_takes_the_new_one_too() {
     assert_eq!(mounted_from(&machine, "lab"), None, "nothing else is taken");
 }
 
+/// A team domain created on a server from here: the server clones it, and
+/// the answer names it as this machine mounts it.
+#[tokio::test]
+async fn add_domain_team_on_a_server_creates_it_there_and_mounts_it_here() {
+    let (server, machine) = connected_with(Options::TOKENS.with_forge(), "boss").await;
+    let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+    let added = call(
+        client.peer(),
+        "add_domain",
+        json!({ "domain": "specs", "repo": "acme/specs", "server": "acme" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(added["domain"], "specs", "{added}");
+    assert_eq!(added["source"], "acme", "{added}");
+    assert!(on_server(&server, "specs"));
+    assert_eq!(mounted_from(&machine, "specs").as_deref(), Some("acme"));
+    let sent = tool_requests(&server, "add_domain");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["args"]["repo"], "acme/specs", "{sent:?}");
+}
+
 #[tokio::test]
 async fn add_domain_folder_with_a_server_is_refused() {
     let (server, machine) = connected("boss").await;
@@ -275,7 +297,10 @@ async fn remove_domain_on_a_mounted_domain_asks_locally_first() {
     );
     let question = &first["result"]["inputRequests"]["confirm"]["params"];
     let message = question["message"].as_str().unwrap();
-    assert!(message.contains("'open'"), "{message}");
+    assert!(
+        message.starts_with("On acme: Remove the domain 'open'"),
+        "{message}"
+    );
     assert_eq!(
         question["requestedSchema"]["properties"]["confirm"]["default"],
         json!(true),
@@ -536,6 +561,10 @@ async fn server_over_http_mcp_is_refused() {
             json!({ "domain": "specs", "virtual": true, "server": "acme" }),
         ),
         ("configure", json!({ "server": "acme" })),
+        (
+            "remove_domain",
+            json!({ "domain": "notes", "server": "acme" }),
+        ),
     ] {
         let refused = call(client.peer(), tool, args).await.unwrap_err();
         assert_eq!(
@@ -551,6 +580,14 @@ async fn server_over_http_mcp_is_refused() {
             .local_domains()
             .iter()
             .any(|d| d.name == "specs")
+    );
+    assert!(
+        machine
+            .engine
+            .local_domains()
+            .iter()
+            .any(|d| d.name == "notes"),
+        "a server name never removes a local domain of that name"
     );
 }
 
@@ -597,12 +634,369 @@ async fn crystalline_configure_with_server_forwards() {
 #[tokio::test]
 async fn crystalline_domain_remove_on_a_mounted_domain_forwards() {
     let (server, machine) = connected("boss").await;
+    // The command alone is no yes: the first answer is the server's
+    // question, naming the server, and nothing is removed.
+    let asked = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "domain_remove", "domain": "open" }),
+    )
+    .await;
+    assert_eq!(asked["ok"], true, "{asked}");
+    let confirm = &asked["data"]["confirm"];
+    assert_eq!(confirm["kind"], "remove_domain", "{asked}");
+    assert_eq!(asked["data"]["source"], "acme", "{asked}");
+    assert!(
+        confirm["question"]
+            .as_str()
+            .unwrap()
+            .starts_with("On acme: Remove the domain 'open'"),
+        "{asked}"
+    );
+    assert!(on_server(&server, "open"), "nothing removed before the yes");
+    // The yes, bound to what was asked.
+    let reply = ctl(
+        &machine,
+        json!({
+            "v": 1, "cmd": "domain_remove", "domain": "open",
+            "confirm": { "kind": confirm["kind"], "basis": confirm["basis"] },
+        }),
+    )
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["data"]["source"], "acme", "{reply}");
+    assert!(!on_server(&server, "open"));
+    assert_eq!(mounted_from(&machine, "open"), None);
+}
+
+/// A yes bound to another question removes nothing: the server asks again.
+#[tokio::test]
+async fn crystalline_domain_remove_with_a_stale_yes_is_asked_again() {
+    let (server, machine) = connected("boss").await;
+    let reply = ctl(
+        &machine,
+        json!({
+            "v": 1, "cmd": "domain_remove", "domain": "open",
+            "confirm": { "kind": "remove_domain", "basis": "0".repeat(64) },
+        }),
+    )
+    .await;
+    assert_eq!(reply["data"]["confirm"]["kind"], "remove_domain", "{reply}");
+    assert!(on_server(&server, "open"));
+}
+
+/// A refusal by the server says so.
+#[tokio::test]
+async fn crystalline_domain_remove_refused_by_the_server_says_so() {
+    let (server, machine) = connected("keeper").await;
     let reply = ctl(
         &machine,
         json!({ "v": 1, "cmd": "domain_remove", "domain": "open" }),
     )
     .await;
-    assert_eq!(reply["ok"], true, "{reply}");
-    assert!(!on_server(&server, "open"));
-    assert_eq!(mounted_from(&machine, "open"), None);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("refused by acme: unregistering domain 'open'"),
+        "{reply}"
+    );
+    assert!(on_server(&server, "open"));
+}
+
+// Two domains, one name (Task 15 amendment). A team domain this machine
+// cloned and the same domain on acme are one domain: the mount takes the
+// name and hides the local copy. A call that manages a domain by that name
+// (remove_domain, configure with a domain) asks which one is meant, with
+// facts to decide by, and acts on the answer; `server: "local"` or
+// `server: "acme"` picks one without the question.
+
+/// A machine with its own copy of `platform` that acme's `platform` hides,
+/// connected as `account`.
+async fn ambiguous_machine(account: &str) -> (RemoteServer, LocalMachine) {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let machine = LocalMachine::start(true).await;
+    machine.connect(&server, "acme", account).await;
+    machine.mount();
+    let sources = machine.engine.sources().unwrap();
+    let table = sources.routing_table();
+    assert!(
+        table.ambiguous("platform").is_some(),
+        "one name, two domains"
+    );
+    (server, machine)
+}
+
+/// Whether this machine still registers its own `platform`.
+fn local_copy(machine: &LocalMachine) -> bool {
+    machine
+        .engine
+        .local_domains()
+        .iter()
+        .any(|d| d.name == "platform")
+}
+
+/// A 2026-07-28 `tools/call` that can be asked.
+fn modern_call(id: u32, tool: &str, args: Value, extra: Value) -> Value {
+    let mut params = json!({ "name": tool, "arguments": args });
+    for (key, value) in extra.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {} } },
+        "io.modelcontextprotocol/clientInfo": { "name": "places-test", "version": "1.0.0" },
+    });
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params })
+}
+
+/// Ask `tool` about `platform` and answer the place question with `pick`:
+/// the first answer (the question) and the second (the result).
+async fn pick_place(machine: &LocalMachine, tool: &str, pick: &str) -> (Value, Value) {
+    let mut wire = Wire::over(McpServer::new(machine.engine.clone()));
+    let args = json!({ "domain": "platform" });
+    let first = wire
+        .call(modern_call(1, tool, args.clone(), json!({})))
+        .await;
+    assert_eq!(
+        first["result"]["resultType"],
+        json!("input_required"),
+        "{first}"
+    );
+    let state = first["result"]["requestState"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let done = wire
+        .call(modern_call(
+            2,
+            tool,
+            args,
+            json!({
+                "inputResponses": {
+                    "place": { "action": "accept", "content": { "place": pick } }
+                },
+                "requestState": state,
+            }),
+        ))
+        .await;
+    (first, done)
+}
+
+fn succeeded(done: &Value) -> bool {
+    done["error"].is_null() && done["result"]["isError"] != json!(true)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ambiguous_remove_asks_which_one_with_facts_to_decide_by() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let (first, _) = pick_place(&machine, "remove_domain", "cancel").await;
+    let question = &first["result"]["inputRequests"]["place"]["params"];
+    let message = question["message"].as_str().unwrap();
+    for part in [
+        "'platform' names two domains",
+        "this machine's own 'platform'",
+        "team domain",
+        "hidden while acme is connected",
+        "on acme",
+        "removes it on acme for everyone who uses it",
+        "cancel",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    let place = &question["requestedSchema"]["properties"]["place"];
+    let values: Vec<&str> = place["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["const"].as_str().unwrap())
+        .collect();
+    assert_eq!(values, ["local", "acme", "cancel"], "{place}");
+    assert!(on_server(&server, "platform"));
+    assert!(local_copy(&machine), "a cancel changes nothing");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ambiguous_remove_answered_local_removes_only_the_local_copy() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let (_, done) = pick_place(&machine, "remove_domain", "local").await;
+    assert!(succeeded(&done), "{done}");
+    assert!(!local_copy(&machine), "the local copy is unregistered");
+    assert!(
+        machine
+            .tmp
+            .path()
+            .join("platform")
+            .join("local-note.md")
+            .is_file(),
+        "its files stay on disk"
+    );
+    assert!(on_server(&server, "platform"), "nothing on acme changed");
+    // acme was asked for its question when the choice was put, and never
+    // got a yes.
+    assert!(
+        tool_requests(&server, "remove_domain")
+            .iter()
+            .all(|r| r.get("confirm").is_none()),
+        "no yes went to acme"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ambiguous_remove_answered_with_the_server_removes_it_there() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let (_, done) = pick_place(&machine, "remove_domain", "acme").await;
+    assert!(succeeded(&done), "{done}");
+    assert!(!on_server(&server, "platform"), "removed on acme");
+    assert!(local_copy(&machine), "the local copy stays");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ambiguous_remove_answered_cancel_changes_nothing() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let (_, done) = pick_place(&machine, "remove_domain", "cancel").await;
+    assert!(succeeded(&done), "{done}");
+    assert!(on_server(&server, "platform"));
+    assert!(local_copy(&machine));
+}
+
+/// A client that cannot be asked gets the options and how to pick one.
+#[tokio::test]
+async fn an_ambiguous_remove_without_anybody_to_ask_lists_the_options() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+    let refused = call(
+        client.peer(),
+        "remove_domain",
+        json!({ "domain": "platform" }),
+    )
+    .await
+    .unwrap_err();
+    for part in [
+        "'platform' names two domains",
+        "hidden while acme is connected",
+        "server: \"local\"",
+        "server: \"acme\"",
+    ] {
+        assert!(refused.contains(part), "{part}: {refused}");
+    }
+    assert!(on_server(&server, "platform"));
+    assert!(local_copy(&machine));
+}
+
+/// An explicit pick asks no place question: `local` reaches the hidden copy
+/// and nothing goes to acme.
+#[tokio::test]
+async fn an_explicit_local_pick_removes_the_hidden_copy_without_the_question() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+    let removed = call(
+        client.peer(),
+        "remove_domain",
+        json!({ "domain": "platform", "server": "local" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(removed["domain"], "platform", "{removed}");
+    assert!(!local_copy(&machine));
+    assert!(on_server(&server, "platform"));
+    assert!(tool_requests(&server, "remove_domain").is_empty());
+}
+
+/// An explicit server pick asks no place question, and the removal still
+/// asks its own question, naming the server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_explicit_server_pick_asks_only_the_removal_question() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let mut wire = Wire::over(McpServer::new(machine.engine.clone()));
+    let first = wire
+        .call(modern_call(
+            1,
+            "remove_domain",
+            json!({ "domain": "platform", "server": "acme" }),
+            json!({}),
+        ))
+        .await;
+    let requests = &first["result"]["inputRequests"];
+    assert!(requests["place"].is_null(), "{first}");
+    let message = requests["confirm"]["params"]["message"].as_str().unwrap();
+    assert!(message.starts_with("On acme: "), "{message}");
+    assert!(on_server(&server, "platform"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ambiguous_configure_asks_and_reads_the_picked_one() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let (first, done) = pick_place(&machine, "configure", "local").await;
+    let message = first["result"]["inputRequests"]["place"]["params"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(
+        message.contains("'platform' names two domains"),
+        "{message}"
+    );
+    assert!(!message.contains("for everyone"), "{message}");
+    assert!(succeeded(&done), "{done}");
+    assert!(
+        tool_requests(&server, "configure").is_empty(),
+        "the local copy answered"
+    );
+    let (_, done) = pick_place(&machine, "configure", "acme").await;
+    assert!(succeeded(&done), "{done}");
+    assert_eq!(
+        tool_requests(&server, "configure").len(),
+        1,
+        "acme answered"
+    );
+}
+
+#[tokio::test]
+async fn an_explicit_local_configure_reads_the_hidden_copy() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+    let view = call(
+        client.peer(),
+        "configure",
+        json!({ "domain": "platform", "server": "local" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(view["domain"], "platform", "{view}");
+    assert!(tool_requests(&server, "configure").is_empty());
+}
+
+/// `crystalline domain remove --local` through the control socket reaches
+/// the hidden copy, and `--server acme` goes to acme without the place
+/// question.
+#[tokio::test]
+async fn crystalline_domain_remove_picks_a_place() {
+    let (server, machine) = ambiguous_machine("boss").await;
+    let options = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "domain_remove", "domain": "platform" }),
+    )
+    .await;
+    assert_eq!(options["ok"], false, "{options}");
+    assert!(
+        options["error"]
+            .as_str()
+            .unwrap()
+            .contains("'platform' names two domains"),
+        "{options}"
+    );
+    let asked = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "domain_remove", "domain": "platform", "server": "acme" }),
+    )
+    .await;
+    assert_eq!(asked["data"]["confirm"]["kind"], "remove_domain", "{asked}");
+    assert!(on_server(&server, "platform"));
+    let removed = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "domain_remove", "domain": "platform", "local": true }),
+    )
+    .await;
+    assert_eq!(removed["ok"], true, "{removed}");
+    assert!(!local_copy(&machine));
+    assert!(on_server(&server, "platform"));
 }

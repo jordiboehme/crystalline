@@ -303,6 +303,16 @@ fn home_with_a_team_copy(home: &Path) -> std::path::PathBuf {
 }
 
 /// [`bin`] reading the home's own configuration file.
+fn status_json_cfg(home: &Path) -> Value {
+    let out = bin_cfg(home).args(["status", "--json"]).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
 fn bin_cfg(home: &Path) -> Command {
     let mut cmd = bin(home);
     cmd.env("CRYSTALLINE_CONFIG", home.join("config.yaml"));
@@ -338,9 +348,9 @@ fn a_hidden_copy_is_warned_about_and_cannot_be_removed_or_renamed() {
         assert!(!out.status.success(), "{args:?} went through: {stderr}");
         assert!(stderr.contains(hidden), "{args:?}: {stderr}");
     };
-    // The mount took the copy's name, and the mounted name wins: a remove of
-    // that name goes to the server, which decides with its owner rule
-    // (keeper is no admin there), and the hidden copy is never touched.
+    // The mount took the copy's name, so the name stands for two domains:
+    // without a terminal and without a pick the command lists both, with
+    // what each is, and the flags that pick one. Nothing is removed.
     let out = bin_cfg(home.path())
         .args(["status", "--json"])
         .output()
@@ -356,17 +366,24 @@ fn a_hidden_copy_is_warned_about_and_cannot_be_removed_or_renamed() {
         serde_json::json!(["team-platform"]),
         "{status}"
     );
-    let server_refused = |args: &[&str]| {
+    let shadowed = |args: &[&str]| {
         let out = bin_cfg(home.path()).args(args).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).to_string();
         assert!(!out.status.success(), "{args:?} went through: {stderr}");
-        assert!(
-            stderr.contains("unregistering domain 'platform' is for an instance admin"),
-            "{args:?}: {stderr}"
-        );
+        for part in [
+            "'team-platform' names two domains",
+            "this machine's own 'team-platform': a team domain, in the folder",
+            "hidden while acme is connected",
+            "the one on acme (called 'platform' there); this removes it on acme for everyone who uses it",
+            "cancel: change nothing",
+            "--local",
+            "--server acme",
+        ] {
+            assert!(stderr.contains(part), "{args:?}: {part}: {stderr}");
+        }
     };
-    server_refused(&["domain", "remove", "team-platform"]);
-    server_refused(&["domain", "remove", "team-platform", "--purge"]);
+    shadowed(&["domain", "remove", "team-platform"]);
+    shadowed(&["domain", "remove", "team-platform", "--purge", "--yes"]);
     // Once the mount has a name of its own, the copy is reached by its name
     // alone, and still refused.
     bin_cfg(home.path())
@@ -420,6 +437,156 @@ fn a_hidden_copy_is_warned_about_and_cannot_be_removed_or_renamed() {
     let _ = bin_cfg(home.path()).args(["ctl", "shutdown"]).output();
     let _ = daemon.wait();
     assert!(dir.join("local-note.md").is_file(), "the files stay");
+}
+
+/// Task 15: `domain remove` on a mounted domain asks first, as `origin
+/// discard` does: without a terminal it needs `--yes`, and nothing is
+/// removed; with it the server removes the domain and the answer names it.
+#[test]
+fn a_mounted_domain_is_removed_on_its_server_only_after_a_yes() {
+    let server = CliServer::start();
+    let home = tempfile::tempdir().unwrap();
+    let out = bin(home.path())
+        .args(["connect", &server.origin, "--name", "acme", "--token"])
+        .write_stdin(format!("{}\n", server.admin_token()))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = bin(home.path())
+        .args(["domain", "remove", "open"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!out.status.success(), "removed without a yes: {stdout}");
+    assert!(stderr.contains("not a terminal; pass --yes"), "{stderr}");
+    assert!(
+        stdout.contains("On acme: Remove the domain 'open'"),
+        "the question names the server: {stdout}"
+    );
+    assert!(
+        mounts(&status_json(home.path())["sources"][0])
+            .contains(&("open".to_string(), "open".to_string())),
+        "still mounted"
+    );
+    let out = bin(home.path())
+        .args(["domain", "remove", "open", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("--json requires --yes"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = bin(home.path())
+        .args(["domain", "remove", "open", "--yes"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(stdout.contains("removed 'open' on acme"), "{stdout}");
+    assert!(
+        !mounts(&status_json(home.path())["sources"][0])
+            .iter()
+            .any(|(local, _)| local == "open"),
+        "the mount is gone"
+    );
+}
+
+/// Task 15: a server's refusal of `domain remove` says that it was the
+/// server that refused.
+#[test]
+fn a_mounted_domain_the_account_may_not_remove_is_refused_by_its_server() {
+    let server = CliServer::start();
+    let home = tempfile::tempdir().unwrap();
+    connect(&server, home.path(), "acme");
+    let out = bin(home.path())
+        .args(["domain", "remove", "open", "--yes"])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("refused by acme: unregistering domain 'open' is for an instance admin"),
+        "{stderr}"
+    );
+}
+
+/// Task 15: a name of two domains is removed where the pick says:
+/// `--local` unregisters this machine's own copy the mount hides, keeps its
+/// files and touches nothing on the server; `--server acme` goes to acme,
+/// whose refusal says it is acme's.
+#[test]
+fn domain_remove_picks_the_local_copy_or_the_servers_domain() {
+    let server = CliServer::start_full(&[], &[("platform", "acme/platform")]);
+    let home = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let _leftovers = crate::common::Leftovers(home.path().to_path_buf());
+    let dir = home_with_a_team_copy(home.path());
+    let out = bin_cfg(home.path())
+        .args(["connect", &server.origin, "--name", "acme", "--token"])
+        .write_stdin(format!("{}\n", server.token_for("keeper")))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = bin_cfg(home.path())
+        .args([
+            "domain",
+            "remove",
+            "team-platform",
+            "--server",
+            "acme",
+            "--yes",
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(!out.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("refused by acme: unregistering domain 'platform'"),
+        "{stderr}"
+    );
+    let out = bin_cfg(home.path())
+        .args(["domain", "remove", "team-platform", "--server", "beta"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no connected server named 'beta'"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = bin_cfg(home.path())
+        .args(["domain", "remove", "team-platform", "--local"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let config = std::fs::read_to_string(home.path().join("config.yaml")).unwrap();
+    assert!(!config.contains("team-platform"), "unregistered: {config}");
+    assert!(dir.join("local-note.md").is_file(), "the files stay");
+    let status = status_json_cfg(home.path());
+    assert!(
+        mounts(&status["sources"][0])
+            .contains(&("team-platform".to_string(), "platform".to_string())),
+        "acme's domain is still mounted: {status}"
+    );
 }
 
 /// Review M1: the note about a sign-in the server could not end is printed.

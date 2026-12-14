@@ -204,7 +204,7 @@ async fn discard_changes_on_a_mounted_domain_asks_locally_first() {
     let question = &first["result"]["inputRequests"]["confirm"]["params"];
     let message = question["message"].as_str().unwrap();
     assert!(
-        message.starts_with("Undo 1 unshared change in 'common'?"),
+        message.starts_with("On acme: Undo 1 unshared change in 'common'?"),
         "{message}"
     );
     assert!(message.contains("added-note.md"), "{message}");

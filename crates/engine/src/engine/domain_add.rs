@@ -536,6 +536,29 @@ impl Engine {
         }
     }
 
+    /// What a person reads about this machine's own domain `name` when the
+    /// name also stands for a connected server's domain (Task 15): its kind,
+    /// its folder (none for a virtual domain) and how many engrams the index
+    /// holds for it (`null` when the index could not say). Read whether or
+    /// not a mount hides it.
+    pub async fn local_place_facts(&self, name: &str) -> Result<Value> {
+        let entry = self.domain_entry(name)?;
+        let store = self.store.lock().await;
+        let stats = store.domain_stats().await;
+        drop(store);
+        let engrams = stats
+            .ok()
+            .and_then(|rows| rows.iter().find(|d| d.name == name).map(|d| d.engrams));
+        let path = (!entry.is_virtual())
+            .then(|| entry.path.as_ref().map(|p| p.display().to_string()))
+            .flatten();
+        Ok(json!({
+            "kind": Engine::removal_kind(&entry),
+            "path": path,
+            "engrams": engrams,
+        }))
+    }
+
     /// How many engrams the index holds for `name`, refusing a virtual domain
     /// that holds knowledge unless `purge` says the loss was intended.
     ///

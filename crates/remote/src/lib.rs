@@ -56,9 +56,9 @@ pub use github::app_store::{AppCredentials, AppLookup, AppStore, AppStoreLock, r
 pub use github::auth::{DeviceFlowStart, DevicePoll, GITHUB_CLIENT_ID, GithubUser, UserTokenGrant};
 pub use github::{validate_repo, validate_repo_path};
 pub use mounts::{
-    Announcement, Hidden, HiddenReason, LocalDomain, Mount, MountTable, NameMap, OriginIdentity,
-    RemoteDomain, Route, SERVER_NOT_ROUTED, SkipReason, Skipped, ToolShape, Unoffered, assign,
-    no_server_sentence, translate_address_to, translate_answer,
+    Announcement, Hidden, HiddenReason, LOCAL_PLACE, LocalDomain, Mount, MountTable, NameMap,
+    OriginIdentity, RemoteDomain, Route, SERVER_NOT_ROUTED, SkipReason, Skipped, ToolShape,
+    Unoffered, assign, no_server_sentence, translate_address_to, translate_answer,
 };
 pub use ops::{
     ChangeSides, CommitReport, DIRECT_NO_AMEND, DiscardBase, DiscardRefusal, DiscardReport,

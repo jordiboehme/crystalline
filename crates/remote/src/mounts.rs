@@ -412,6 +412,18 @@ impl MountTable {
         self.mounts.iter().find(|m| m.local == local)
     }
 
+    /// A name that stands for two domains: a mount, and this machine's own
+    /// domain of the same name that the mount hides. A call that manages a
+    /// domain by such a name asks which one is meant (Task 15).
+    pub fn ambiguous(&self, name: &str) -> Option<(&Mount, &Hidden)> {
+        let mount = self.mount(name)?;
+        let hidden = self
+            .shadowed
+            .iter()
+            .find(|h| h.local == name && h.by == name && h.source == mount.source)?;
+        Some((mount, hidden))
+    }
+
     /// Whether a local domain is hidden.
     pub fn is_hidden(&self, local: &str) -> bool {
         self.shadowed.iter().any(|h| h.local == local)
@@ -462,7 +474,8 @@ impl MountTable {
     /// call routes as [`MountTable::route`] does. A server that mounts
     /// nothing yet is still a place: the first domain there is created this
     /// way. A call that also names a domain must name one of that server's,
-    /// since a domain already says where it is.
+    /// since a domain already says where it is, or say [`LOCAL_PLACE`] for
+    /// this machine's own domain of a name a mount also has.
     pub fn route_at(
         &self,
         tool: &str,
@@ -473,6 +486,11 @@ impl MountTable {
         let Some(server) = server else {
             return self.route(tool, shape, named);
         };
+        // `local` is this machine: a call that says so never routes, even
+        // for a name a mount also has (a source is never called `local`).
+        if server == LOCAL_PLACE {
+            return Route::Local;
+        }
         if !self.sources.iter().any(|s| s == server) {
             return Route::Refused(no_server_sentence(server));
         }
@@ -590,6 +608,10 @@ impl MountTable {
 /// MCP session, the JSON API and an unattended session. Only a local
 /// session on this machine reaches a connected server.
 pub const SERVER_NOT_ROUTED: &str = "server names a connected server, and only a local session on this machine reaches one; this session never does, so leave server out";
+
+/// The place name for this machine in a `server` argument: a call with it
+/// stays here. No source can have this name ([`crate::LOCAL_SUFFIX`]).
+pub const LOCAL_PLACE: &str = crate::LOCAL_SUFFIX;
 
 /// What a call that names an unknown `server` reads.
 pub fn no_server_sentence(server: &str) -> String {
@@ -1904,6 +1926,39 @@ mod tests {
 
     /// Task 15: without a server, `add_domain` and a bare `configure` stay
     /// this machine's, as before anything was connected.
+    /// Task 15: `server: "local"` keeps a call on this machine, even for a
+    /// name a mount has; and a mount that took the name of the local copy it
+    /// hides makes that name ambiguous.
+    #[test]
+    fn local_picks_this_machine_and_a_hidden_namesake_is_ambiguous() {
+        let table = places_table();
+        assert_eq!(
+            table.route_at(
+                "remove_domain",
+                ToolShape::LocalOnly,
+                &["specs".to_string()],
+                Some(LOCAL_PLACE)
+            ),
+            Route::Local
+        );
+        assert!(table.ambiguous("specs").is_none(), "nothing hidden yet");
+        let mut table = table;
+        table.shadowed.push(Hidden {
+            local: "specs".into(),
+            source: "beta".into(),
+            reason: HiddenReason::Copy,
+            by: "specs".into(),
+        });
+        let (mount, hidden) = table.ambiguous("specs").expect("two domains, one name");
+        assert_eq!(mount.source, "beta");
+        assert_eq!(hidden.local, "specs");
+        table.shadowed[0].by = "specs-beta".into();
+        assert!(
+            table.ambiguous("specs").is_none(),
+            "a copy hidden under another name is not this name"
+        );
+    }
+
     #[test]
     fn add_domain_without_a_server_stays_local() {
         let table = places_table();

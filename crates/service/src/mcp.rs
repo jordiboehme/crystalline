@@ -530,6 +530,78 @@ fn confirmation_supported(context: &RequestContext<RoleServer>) -> bool {
 /// use this are stateless by construction - the client echoes the original
 /// arguments on the retry and its answer is the whole of the state - which is
 /// why the `request-state` feature is not enabled on rmcp.
+/// The input a person answers the place question in, and the property
+/// that holds their pick (Task 15).
+const PLACE_KEY: &str = "place";
+
+/// What a person picked for a name of two domains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacePick {
+    /// This machine's own domain.
+    Local,
+    /// The connected server's domain.
+    Server,
+    /// Neither: nothing changes.
+    Cancel,
+}
+
+/// Where the place question stands for one call.
+enum PlaceStep {
+    /// The person picked, with the server's removal question that was asked
+    /// beside it, bound, for a pick of the server.
+    Picked(PlacePick, Option<crystalline_remote::Confirmation>),
+    /// The answer to send now: the question, or the refusal that lists the
+    /// options when nobody can be asked.
+    Answer(Result<CallToolResponse, ErrorData>),
+}
+
+/// The form the place question is answered in: one choice of `local`, the
+/// server's name or `cancel`, each titled with what it means.
+fn place_schema(choice: &crate::route::PlaceChoice, removes: bool) -> ElicitationSchema {
+    let values = vec![
+        crystalline_remote::LOCAL_PLACE.to_string(),
+        choice.source.clone(),
+        "cancel".to_string(),
+    ];
+    let titles = vec![
+        choice.local_option(),
+        choice.server_option(removes),
+        "Cancel: change nothing".to_string(),
+    ];
+    let place = rmcp::model::EnumSchema::builder(values)
+        .enum_titles(titles)
+        .expect("one title per place")
+        .description("Which domain the name means")
+        .build();
+    ElicitationSchema::builder()
+        .required_enum_schema(PLACE_KEY, place)
+        .build()
+        .expect("the place schema names the property it requires")
+}
+
+/// A person's answer to the place question: an accept that names a place,
+/// anything else a cancel.
+fn place_pick(answer: &Value, source: &str) -> PlacePick {
+    if answer["action"] != "accept" {
+        return PlacePick::Cancel;
+    }
+    match answer["content"][PLACE_KEY].as_str() {
+        Some(crystalline_remote::LOCAL_PLACE) => PlacePick::Local,
+        Some(place) if place == source => PlacePick::Server,
+        _ => PlacePick::Cancel,
+    }
+}
+
+/// What a cancelled place question answers: nothing changed.
+fn place_cancelled(domain: &str) -> Result<CallToolResponse, ErrorData> {
+    ok(json!({
+        "domain": domain,
+        "changed": false,
+        "note": "cancelled: nothing changed",
+    }))
+    .map(CallToolResponse::from)
+}
+
 fn confirm_question(message: String) -> InputRequiredResult {
     let requested_schema = ElicitationSchema::builder()
         .required_bool_property(CONFIRM_KEY, |schema| {
@@ -3048,7 +3120,13 @@ impl McpServer {
             let answer = if !may_ask || rounds > CONFIRM_ROUNDS {
                 PeerAnswer::No
             } else {
-                self.ask_peer_to_confirm(&question, &key, ctx).await
+                // The server's question speaks of "this instance": the person
+                // reads which one.
+                let asked = crystalline_remote::Question {
+                    question: crate::route::asked_on(&source, &question.question),
+                    ..question.as_ref().clone()
+                };
+                self.ask_peer_to_confirm(&asked, &key, ctx).await
             };
             match answer {
                 PeerAnswer::Ask(input) => return Some(Ok(input.into())),
@@ -3066,6 +3144,119 @@ impl McpServer {
                 }
             }
         }
+    }
+
+    /// Ask which of two domains a name means (Task 15): this machine's own
+    /// domain or `choice.source`'s, mounted under the same name. Asked as the
+    /// server's questions are: `input_required` for a 2026-07-28 peer that
+    /// can ask, bound to a single-use state for these arguments, and an
+    /// elicitation request for a legacy peer that declared forms. A session
+    /// that cannot ask (an unattended one, a run, a client without forms) is
+    /// refused with the options and the `server` value that picks each.
+    /// `removes` says the call removes a domain: the server's own question
+    /// about the removal is asked for first, and a pick of the server is the
+    /// yes to it, bound to what it asked.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask_place(
+        &self,
+        tool: &str,
+        args: &Value,
+        choice: &crate::route::PlaceChoice,
+        removes: bool,
+        responses: &Option<rmcp::model::InputResponses>,
+        state: &Option<String>,
+        ctx: &RequestContext<RoleServer>,
+    ) -> PlaceStep {
+        let key = forwarded_key(&format!("{tool}#{PLACE_KEY}"), args);
+        if let Some(basis) = state
+            .as_deref()
+            .and_then(|state| take_forwarded_state(state, &key))
+        {
+            let answer = responses
+                .as_ref()
+                .and_then(|r| r.get(PLACE_KEY))
+                .map(|a| serde_json::to_value(a).unwrap_or_default())
+                .unwrap_or_default();
+            let bound = serde_json::from_str(&basis).ok();
+            return PlaceStep::Picked(place_pick(&answer, &choice.source), bound);
+        }
+        let refusal = || {
+            PlaceStep::Answer(
+                refuse(format!(
+                    "{}\nCall again with server: \"{}\" for this machine's copy or server: \"{}\" for the one on {}.",
+                    choice.question(removes),
+                    crystalline_remote::LOCAL_PLACE,
+                    choice.source,
+                    choice.source
+                ))
+                .map(CallToolResponse::from),
+            )
+        };
+        let caller = self.reflection_caller(ctx);
+        if self.gate.unattended
+            || self
+                .engine
+                .acts_for_a_run(&caller.scope)
+                .await
+                .unwrap_or(true)
+        {
+            return refusal();
+        }
+        // The server's own question about the removal, so a pick of it is a
+        // yes to exactly that.
+        let bound = if removes {
+            let mut on_server = args.clone();
+            on_server["server"] = json!(choice.source);
+            match self.route_mounted(tool, &on_server, ctx, None).await {
+                Some(Err(crate::route::RouteError::Source {
+                    failure: crystalline_remote::RemoteFailure::Confirm { question, .. },
+                    ..
+                })) => Some(crystalline_remote::Confirmation::from(question.as_ref())),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let params = ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message: choice.question(removes),
+            requested_schema: place_schema(choice, removes),
+        };
+        if peer_gets_cache_hints(ctx) {
+            if !confirmation_supported(ctx) {
+                return refusal();
+            }
+            let mut requests = InputRequests::new();
+            requests.insert(
+                PLACE_KEY.to_string(),
+                InputRequest::Elicitation(ElicitRequest::new(params)),
+            );
+            let basis = serde_json::to_string(&bound).unwrap_or_default();
+            return PlaceStep::Answer(Ok(InputRequiredResult::new(
+                Some(requests),
+                Some(disclosure_state(key, basis)),
+            )
+            .into()));
+        }
+        if !ctx
+            .peer
+            .supported_elicitation_modes()
+            .contains(&rmcp::service::ElicitationMode::Form)
+        {
+            return refusal();
+        }
+        let answer = match ctx
+            .peer
+            .create_elicitation_with_timeout(params, Some(DISCLOSURE_WAIT))
+            .await
+        {
+            Ok(answer) => serde_json::to_value(&answer).unwrap_or_default(),
+            Err(e) => {
+                tracing::debug!("the place question got no answer: {e}");
+                Value::Null
+            }
+        };
+        PlaceStep::Picked(place_pick(&answer, &choice.source), bound)
     }
 
     /// Put a server's `question` about a forwarded call to this session's
@@ -5379,6 +5570,9 @@ impl McpServer {
                     .localized_for(&p, &caller.scope)
                     .await
                     .map_err(remote_engine)?;
+                if run_writes_limited() {
+                    return Err(RemoteToolError::Refused(RUN_INSTANCE_REFUSAL.to_string()));
+                }
                 if self.engine.read_only() {
                     return Err(remote_engine(EngineError::ReadOnly));
                 }
@@ -6156,7 +6350,7 @@ impl McpServer {
     #[tool(
         name = "configure",
         title = "Configure Crystalline",
-        description = "View and adjust Crystalline's settings, like an app's preferences page: call with no arguments to see them, set to change them (for example github.enabled to turn on team collaboration) and connect to link your GitHub account with a short code you confirm in the browser. With a token it accepts a personal access token instead. On an instance with a GitHub App, connect (without a token) links the person's own account instead and needs no admin rights: it answers a single-use link in url to relay to the person, who opens it in a browser signed in here as the same account; it works once, within ten minutes. A local stdio session is told the command to run instead (crystalline connect github --personal). The App replaces the instance's own GitHub sign-in there; an admin sets the App with crystalline github app set. Connecting works before or after enabling; only team domains need github.enabled turned on. Call it with domain to see and change how one domain behaves: its domain policies (the MANIFEST keys sharing, direct or proposal, generated_indexes, local or shared, and read_only, off or on, and domain_name, the name links from other domains use, and reflection, off or on (on makes reflections/ the domain's Reflection and is refused while engrams live there; reflection_home is filled in, never set), team (marks a domain shared through GitHub; added by the next share from a connected instance, never set), evolve_home (the one instance whose scheduled evolve runs work a team domain; filled in by the first scheduled evolve run at an instance with service.public_url, never set; unset it at the instance that should run evolve to move the home), provisioning, ask or allow (allow gives everybody who made no provisioning decision what the domain ships, its commands, agents and MCP servers included, so set it only when the user asks), and reflect_trigger and evolve_trigger, off or webhook (webhook makes the instance send a signed webhook when reflect or evolve work is due, so an outside runner such as n8n starts without polling)), what each MANIFEST section does, and its rule overrides in .crystalline.yaml (a verify rule's severity, off, error, warning or info, and the token budget). With domain, set and unset change that domain, for example set { \"sharing\": \"direct\" } to allow direct commits or { \"rules.E007\": \"off\" } to turn a rule off. read_only: on refuses every write to the domain; switch it on when the user asks. Call it with domain whenever the user wants a domain to commit directly or open proposals, to share or keep its generated indexes, or to silence or raise a rule. With domain it refuses these: switching read_only off (only a person does that, in the domain policies), any other change on a read-only domain, a rule override in a domain that reviews changes (.crystalline.yaml is not an engram, so change the file in the domain), and a rule override in a virtual domain (it has no .crystalline.yaml). A domain from a connected server is answered by that server, under its own rules and your account's rights there. Without a domain configure is this machine's own settings; pass server (a connected server by the name crystalline connect gave it, for example pi) to see that server's instance settings, change them where your account there is an admin, or connect github there for your own single-use GitHub link on that server. In a domain that reviews changes a policy change becomes your draft. The github block also reports this instance's GitHub App read only (github.app: whether one is configured, its source, app id, client id and slug, whether the client secret and the webhook secret are set, and an error when the App cannot be used, for example a keychain that could not be read); check it when GitHub reads, pulls or shares fail. No secret is ever shown, and the App is never set or removed here: the operator runs crystalline github app set or remove. The instance's network, database and sign-in and the two reflection settings (reflection.cite_shared, reflection.backup_sources) are not listed here: the operator sets them with the crystalline CLI.",
+        description = "View and adjust Crystalline's settings, like an app's preferences page: call with no arguments to see them, set to change them (for example github.enabled to turn on team collaboration) and connect to link your GitHub account with a short code you confirm in the browser. With a token it accepts a personal access token instead. On an instance with a GitHub App, connect (without a token) links the person's own account instead and needs no admin rights: it answers a single-use link in url to relay to the person, who opens it in a browser signed in here as the same account; it works once, within ten minutes. A local stdio session is told the command to run instead (crystalline connect github --personal). The App replaces the instance's own GitHub sign-in there; an admin sets the App with crystalline github app set. Connecting works before or after enabling; only team domains need github.enabled turned on. Call it with domain to see and change how one domain behaves: its domain policies (the MANIFEST keys sharing, direct or proposal, generated_indexes, local or shared, and read_only, off or on, and domain_name, the name links from other domains use, and reflection, off or on (on makes reflections/ the domain's Reflection and is refused while engrams live there; reflection_home is filled in, never set), team (marks a domain shared through GitHub; added by the next share from a connected instance, never set), evolve_home (the one instance whose scheduled evolve runs work a team domain; filled in by the first scheduled evolve run at an instance with service.public_url, never set; unset it at the instance that should run evolve to move the home), provisioning, ask or allow (allow gives everybody who made no provisioning decision what the domain ships, its commands, agents and MCP servers included, so set it only when the user asks), and reflect_trigger and evolve_trigger, off or webhook (webhook makes the instance send a signed webhook when reflect or evolve work is due, so an outside runner such as n8n starts without polling)), what each MANIFEST section does, and its rule overrides in .crystalline.yaml (a verify rule's severity, off, error, warning or info, and the token budget). With domain, set and unset change that domain, for example set { \"sharing\": \"direct\" } to allow direct commits or { \"rules.E007\": \"off\" } to turn a rule off. read_only: on refuses every write to the domain; switch it on when the user asks. Call it with domain whenever the user wants a domain to commit directly or open proposals, to share or keep its generated indexes, or to silence or raise a rule. With domain it refuses these: switching read_only off (only a person does that, in the domain policies), any other change on a read-only domain, a rule override in a domain that reviews changes (.crystalline.yaml is not an engram, so change the file in the domain), and a rule override in a virtual domain (it has no .crystalline.yaml). A domain from a connected server is answered by that server, under its own rules and your account's rights there. When a domain's name stands for two domains, a connected server's domain and this machine's own domain it hides, the call asks which one is meant; server: \"local\" or the server's name picks one without the question. Without a domain configure is this machine's own settings; pass server (a connected server by the name crystalline connect gave it, for example pi) to see that server's instance settings, change them where your account there is an admin, or connect github there for your own single-use GitHub link on that server. In a domain that reviews changes a policy change becomes your draft. The github block also reports this instance's GitHub App read only (github.app: whether one is configured, its source, app id, client id and slug, whether the client secret and the webhook secret are set, and an error when the App cannot be used, for example a keychain that could not be read); check it when GitHub reads, pulls or shares fail. No secret is ever shown, and the App is never set or removed here: the operator runs crystalline github app set or remove. The instance's network, database and sign-in and the two reflection settings (reflection.cite_shared, reflection.backup_sources) are not listed here: the operator sets them with the crystalline CLI.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -6167,9 +6361,79 @@ impl McpServer {
     async fn configure(
         &self,
         Parameters(p): Parameters<ConfigureParams>,
+        responses: InputResponses,
+        state: RequestState,
         ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        // `server: "local"` is this machine, also for its own domain a
+        // mount of the same name hides: answered here, nothing routes.
+        if p.server.as_deref() == Some(crystalline_remote::LOCAL_PLACE) {
+            let mut p = p;
+            p.server = None;
+            return match p.domain.clone() {
+                Some(domain) => {
+                    crystalline_engine::hidden_pick::reaching(
+                        &domain,
+                        self.configure_here(p, false, &ctx),
+                    )
+                    .await
+                }
+                None => self.configure_here(p, false, &ctx).await,
+            }
+            .map(CallToolResponse::from);
+        }
+        // One name, two domains: ask which one is meant (Task 15).
+        if p.server.is_none()
+            && let Some(domain) = p.domain.clone()
+            && let Some(choice) = crate::route::place_choice(&self.engine, &domain).await
+        {
+            let args = serde_json::to_value(&p).unwrap_or_default();
+            return match self
+                .ask_place(
+                    "configure",
+                    &args,
+                    &choice,
+                    false,
+                    &responses.0,
+                    &state.0,
+                    &ctx,
+                )
+                .await
+            {
+                PlaceStep::Answer(answer) => answer,
+                PlaceStep::Picked(PlacePick::Cancel, _) => place_cancelled(&domain),
+                PlaceStep::Picked(PlacePick::Local, _) => {
+                    crystalline_engine::hidden_pick::reaching(
+                        &domain,
+                        self.configure_here(p, false, &ctx),
+                    )
+                    .await
+                    .map(CallToolResponse::from)
+                }
+                PlaceStep::Picked(PlacePick::Server, _) => {
+                    let mut p = p;
+                    p.server = Some(choice.source.clone());
+                    self.configure_here(p, true, &ctx)
+                        .await
+                        .map(CallToolResponse::from)
+                }
+            };
+        }
+        self.configure_here(p, true, &ctx)
+            .await
+            .map(CallToolResponse::from)
+    }
+
+    /// `configure` once its place is known: routed to a mounted domain's
+    /// server when `route`, and otherwise this machine's own answer.
+    async fn configure_here(
+        &self,
+        p: ConfigureParams,
+        route: bool,
+        ctx: &RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        if let Some(answer) = self.mounted("configure", &p, &ctx).await {
+        let ctx = ctx.clone();
+        if route && let Some(answer) = self.mounted("configure", &p, &ctx).await {
             return answer;
         }
         if p.server.is_some() {
@@ -6247,7 +6511,7 @@ impl McpServer {
     #[tool(
         name = "remove_domain",
         title = "Remove domain",
-        description = "Unregister a domain when its knowledge no longer belongs on this instance - the counterpart to add_domain, and the way to remove, unregister, drop or disconnect a domain the agent should stop learning from and searching. What goes is the registration and the search index rows, not the knowledge: a local folder domain is unregistered and its markdown files stay exactly where they are on disk, so pointing add_domain at that folder again re-adopts them; a team domain is unregistered with its local folder left in place and its GitHub repository never touched, so nothing is removed for the rest of the team. A virtual domain is the exception, because its engrams live in the database and ARE its knowledge: it refuses unless you pass purge: true, and there is no folder left to re-adopt afterwards, so export or share what is worth keeping first. Any open co-editing rooms in the domain are saved and closed before it goes; rooms_closed counts them. Private drafts go too: an overlay draft of a path lives in this instance's index and its journal alone, so unregistering the domain ends every actor's unshared drafts in it and nothing brings them back. Drafts that are not yours are named rather than assumed: a domain where somebody else is drafting refuses until end_drafts lists each of them, and the refusal says who and how many drafts each holds (never what is in them). Your own drafts need no naming, and naming yourself as well is accepted and changes nothing, so the actor list a refusal or the confirmation question reports can be sent straight back. On a 2026-07-28 peer that declared an elicitation capability the first call removes nothing and answers input_required instead: a confirmation question naming the domain, how many engrams it holds, what happens to its files and how many private drafts each actor would lose, with one checkbox that is checked by default, so Accept alone removes it; the client puts it to the user and answers by re-sending the same call with the answer. An accept removes the domain unless the box was unchecked; a decline or a cancel removes nothing. A local session is the machine owner and may remove any domain; over HTTP this is for an instance admin, or for the owner of a private domain, and a caller who may not see a domain is answered exactly as if nobody had registered it. A domain defined by an environment variable belongs to that variable: unset it instead. Refuses on a read-only instance, like every mutating tool. A domain from a connected server (list_domains names its source) is removed on that server under its owner rule, after the same confirmation, and then unmounted here; a mounted domain's name wins over a local domain it hides, as everywhere else. To drop a whole connected server, run crystalline disconnect instead.",
+        description = "Unregister a domain when its knowledge no longer belongs on this instance - the counterpart to add_domain, and the way to remove, unregister, drop or disconnect a domain the agent should stop learning from and searching. What goes is the registration and the search index rows, not the knowledge: a local folder domain is unregistered and its markdown files stay exactly where they are on disk, so pointing add_domain at that folder again re-adopts them; a team domain is unregistered with its local folder left in place and its GitHub repository never touched, so nothing is removed for the rest of the team. A virtual domain is the exception, because its engrams live in the database and ARE its knowledge: it refuses unless you pass purge: true, and there is no folder left to re-adopt afterwards, so export or share what is worth keeping first. Any open co-editing rooms in the domain are saved and closed before it goes; rooms_closed counts them. Private drafts go too: an overlay draft of a path lives in this instance's index and its journal alone, so unregistering the domain ends every actor's unshared drafts in it and nothing brings them back. Drafts that are not yours are named rather than assumed: a domain where somebody else is drafting refuses until end_drafts lists each of them, and the refusal says who and how many drafts each holds (never what is in them). Your own drafts need no naming, and naming yourself as well is accepted and changes nothing, so the actor list a refusal or the confirmation question reports can be sent straight back. On a 2026-07-28 peer that declared an elicitation capability the first call removes nothing and answers input_required instead: a confirmation question naming the domain, how many engrams it holds, what happens to its files and how many private drafts each actor would lose, with one checkbox that is checked by default, so Accept alone removes it; the client puts it to the user and answers by re-sending the same call with the answer. An accept removes the domain unless the box was unchecked; a decline or a cancel removes nothing. A local session is the machine owner and may remove any domain; over HTTP this is for an instance admin, or for the owner of a private domain, and a caller who may not see a domain is answered exactly as if nobody had registered it. A domain defined by an environment variable belongs to that variable: unset it instead. Refuses on a read-only instance, like every mutating tool. A domain from a connected server (list_domains names its source) is removed on that server under its owner rule, after the same confirmation, which names the server, and then unmounted here. When a name stands for two domains, a connected server's domain and this machine's own domain it hides, the call asks which one is meant, with what each is, and acts on the answer; pass server: \"local\" for this machine's copy or server with the server's name to pick one without that question. To drop a whole connected server, run crystalline disconnect instead.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -6262,6 +6526,77 @@ impl McpServer {
         state: RequestState,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        // `server: "local"` picks this machine's own domain, also one a mount
+        // of the same name hides: it is removed here, and nothing routes.
+        if p.server.as_deref() == Some(crystalline_remote::LOCAL_PLACE) {
+            let mut p = p;
+            p.server = None;
+            let domain = p.domain.clone();
+            return crystalline_engine::hidden_pick::reaching(
+                &domain,
+                self.remove_domain_here(p, &responses.0, false, &ctx),
+            )
+            .await;
+        }
+        // One name, two domains: ask which one is meant (Task 15).
+        if p.server.is_none()
+            && let Some(choice) = crate::route::place_choice(&self.engine, &p.domain).await
+        {
+            let args = serde_json::to_value(&p).unwrap_or_default();
+            return match self
+                .ask_place(
+                    "remove_domain",
+                    &args,
+                    &choice,
+                    true,
+                    &responses.0,
+                    &state.0,
+                    &ctx,
+                )
+                .await
+            {
+                PlaceStep::Answer(answer) => answer,
+                PlaceStep::Picked(PlacePick::Cancel, _) => place_cancelled(&p.domain),
+                // The pick was made knowing what it removes: it is the yes.
+                PlaceStep::Picked(PlacePick::Local, _) => {
+                    let domain = p.domain.clone();
+                    crystalline_engine::hidden_pick::reaching(
+                        &domain,
+                        self.remove_domain_here(p, &None, true, &ctx),
+                    )
+                    .await
+                }
+                PlaceStep::Picked(PlacePick::Server, bound) => {
+                    let mut on_server = args;
+                    on_server["server"] = json!(choice.source);
+                    match self
+                        .route_mounted("remove_domain", &on_server, &ctx, bound)
+                        .await
+                    {
+                        Some(Err(crate::route::RouteError::Source {
+                            failure: crystalline_remote::RemoteFailure::Confirm { message, .. },
+                            ..
+                        })) => refuse(format!(
+                            "{message}; what {} asked about changed after the choice, so call remove_domain again",
+                            choice.source
+                        ))
+                        .map(CallToolResponse::from),
+                        routed => self
+                            .render_mounted(
+                                "remove_domain",
+                                &on_server,
+                                routed.unwrap_or_else(|| {
+                                    Err(crate::route::RouteError::Refused(
+                                        crystalline_remote::no_server_sentence(&choice.source),
+                                    ))
+                                }),
+                            )
+                            .await
+                            .map(CallToolResponse::from),
+                    }
+                }
+            };
+        }
         // A mounted domain is removed by its server, under its owner rule:
         // the server asks its question back, and this session puts it to its
         // own person as a direct session would (Task 15).
@@ -6276,6 +6611,25 @@ impl McpServer {
             .await
         {
             return answer;
+        }
+        self.remove_domain_here(p, &responses.0, false, &ctx).await
+    }
+
+    /// `remove_domain` on this machine's own domain: its gates, its
+    /// question (unless `asked`, a person's pick already made with what it
+    /// removes in view) and the removal.
+    async fn remove_domain_here(
+        &self,
+        p: RemoveDomainParams,
+        responses: &Option<rmcp::model::InputResponses>,
+        asked: bool,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let ctx = ctx.clone();
+        // A server name that did not route (a session that never routes)
+        // never removes a domain of this machine in its place.
+        if p.server.is_some() {
+            return refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from);
         }
         let p = self.localized(p, &ctx).await?;
         if run_writes_limited() {
@@ -6303,8 +6657,8 @@ impl McpServer {
             Ok(preview) => preview,
             Err(e) => return refusal_or_error(e),
         };
-        if confirmation_supported(&ctx) {
-            match confirmed(&responses.0) {
+        if !asked && confirmation_supported(&ctx) {
+            match confirmed(responses) {
                 None => {
                     return Ok(confirm_question(remove_domain_question(&preview)).into());
                 }
@@ -8642,6 +8996,7 @@ fn routed_file_error(e: crate::route::RouteError) -> ErrorData {
                 | crystalline_remote::RemoteFailure::Invalid(_),
             ..
         } => ErrorData::invalid_params(e.to_string(), None),
+        RouteError::Ambiguous { .. } => ErrorData::invalid_params(e.to_string(), None),
         RouteError::Source { .. } | RouteError::Local(_) | RouteError::Place { .. } => {
             ErrorData::internal_error(e.to_string(), None)
         }

@@ -1028,7 +1028,9 @@ pub struct ConfigureParams {
     /// account there, under the connected account's rights on that server.
     /// Only a local session on this machine reaches a connected server.
     /// Omit it for this machine. A call that names a domain already goes
-    /// where that domain lives.
+    /// where that domain lives; when the name stands for a connected
+    /// server's domain and this machine's own domain it hides, `local` picks
+    /// this machine's copy and the server's name picks the server's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
 }
@@ -1139,6 +1141,12 @@ pub struct RemoveDomainParams {
     /// refusal reports can be sent back as it stands.
     #[serde(default)]
     pub end_drafts: Vec<String>,
+    /// Which place the name means, when this machine's own domain and a
+    /// connected server's domain have it: `local` for this machine's copy,
+    /// or the server's name (as `crystalline connect` gave it). Leave it out
+    /// otherwise; an ambiguous name without it asks which one is meant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 /// Parameters for `share_changes`.

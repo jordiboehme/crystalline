@@ -534,6 +534,137 @@ pub async fn rename_mounted(
     Some(Ok(()))
 }
 
+/// Where `domain remove` of a name goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemovalPlace {
+    /// This machine's own domain (no source mounts the name, or `--local`).
+    Here,
+    /// The domain a source mounts under the name, removed on that source.
+    Server(String),
+    /// The name stands for two domains: a source's mount and this machine's
+    /// own domain it hides. The person says which one.
+    Ambiguous {
+        /// The source whose mount has the name.
+        source: String,
+        /// Its name on the source.
+        remote: String,
+        /// What this machine's own domain is, in a person's words.
+        local: String,
+    },
+}
+
+/// Where `domain remove <domain>` goes, given the place `picked` with
+/// `--local` (`local`) or `--server`. A name a source mounts is removed on
+/// that source; one that also stands for this machine's own domain the
+/// mount hides is [`RemovalPlace::Ambiguous`] until a place is picked. A
+/// picked server must be the one that mounts the name.
+pub fn removal_place(
+    domain: &str,
+    config: Option<&std::path::Path>,
+    picked: Option<&str>,
+) -> anyhow::Result<RemovalPlace> {
+    if picked == Some(crystalline_remote::LOCAL_PLACE) {
+        return Ok(RemovalPlace::Here);
+    }
+    let Ok(dir) = remote_dir() else {
+        return match picked {
+            Some(server) => Err(anyhow::anyhow!(crystalline_remote::no_server_sentence(
+                server
+            ))),
+            None => Ok(RemovalPlace::Here),
+        };
+    };
+    let loaded = crate::cmd::load(config).ok();
+    let locals = loaded
+        .as_ref()
+        .map(|loaded| local_domains_of(&loaded.effective))
+        .unwrap_or_default();
+    let set = SourceSet::load(dir, locals, crystalline_core::secret_env::process_var);
+    let table = set.table();
+    if let Some(server) = picked {
+        if !table.sources.iter().any(|s| s == server) {
+            anyhow::bail!(crystalline_remote::no_server_sentence(server));
+        }
+        return match table.source_of(domain) {
+            Some(source) if source == server => Ok(RemovalPlace::Server(server.to_string())),
+            Some(source) => anyhow::bail!("'{domain}' comes from {source}, not from {server}"),
+            None => anyhow::bail!("{server} has no domain called '{domain}' on this machine"),
+        };
+    }
+    let Some(mount) = table.mount(domain) else {
+        return Ok(RemovalPlace::Here);
+    };
+    if table.ambiguous(domain).is_none() {
+        return Ok(RemovalPlace::Server(mount.source.clone()));
+    }
+    let entry = loaded
+        .as_ref()
+        .and_then(|loaded| loaded.effective.domains.get(domain).cloned());
+    Ok(RemovalPlace::Ambiguous {
+        source: mount.source.clone(),
+        remote: mount.remote.clone(),
+        local: local_copy_facts(domain, &mount.source, entry.as_ref()),
+    })
+}
+
+/// This machine's own `domain`, hidden by `source`'s mount, in a person's
+/// words: its kind, its folder and how many markdown files it holds.
+fn local_copy_facts(
+    domain: &str,
+    source: &str,
+    entry: Option<&crystalline_core::config::DomainEntry>,
+) -> String {
+    let (kind, place) = match entry {
+        Some(entry) if entry.is_virtual() => ("virtual", ", in the database".to_string()),
+        Some(entry) => {
+            let kind = if entry.origin.is_some() {
+                "team"
+            } else {
+                "file"
+            };
+            let place = match &entry.path {
+                Some(path) => {
+                    let files = markdown_files(path);
+                    format!(
+                        ", in the folder {} ({})",
+                        path.display(),
+                        plural(files, "markdown file", "markdown files")
+                    )
+                }
+                None => String::new(),
+            };
+            (kind, place)
+        }
+        None => ("file", String::new()),
+    };
+    format!(
+        "this machine's own '{domain}': a {kind} domain{place}; hidden while {source} is connected"
+    )
+}
+
+/// How many markdown files a domain folder holds, its MANIFEST left out.
+fn markdown_files(dir: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                0
+            } else if path.is_dir() {
+                markdown_files(&path)
+            } else if path.extension().is_some_and(|e| e == "md") && name != "MANIFEST.md" {
+                1
+            } else {
+                0
+            }
+        })
+        .sum()
+}
+
 /// One mounted domain in a [`SourceRow`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct MountRow {
