@@ -62,6 +62,19 @@ impl Engine {
         let Some((_, entry)) = domains.into_iter().find(|(name, _)| name == domain) else {
             return Err(EngineError::NotFound(format!("domain '{domain}'")));
         };
+        // A row that cannot be read is no decision to remove anything by:
+        // the machine that asked keeps what it installed and its cache.
+        if let Some(access) = self.domain_access.get() {
+            let rows = access
+                .provision_decisions(account)
+                .await
+                .map_err(|e| EngineError::Internal(e.to_string()))?;
+            if matches!(rows.get(domain), Some(None)) {
+                return Err(EngineError::Internal(format!(
+                    "the provisioning decision of '{account}' on '{domain}' cannot be read here; nothing changes until it is decided again"
+                )));
+            }
+        }
         let holder = DecisionHolder::Account(account.to_string());
         let decision: Option<Provision> = self
             .decisions_among(&holder, [(&domain.to_string(), &entry)])

@@ -477,3 +477,52 @@ async fn skill_resource_read_of_a_connected_skill_is_routed() {
     let contents = serde_json::to_value(&read.contents[0]).unwrap();
     assert_eq!(contents["text"], TIDE_SKILL);
 }
+
+/// A decision the server cannot read is no decision to remove anything
+/// by: the bundle answers an error, so this machine keeps its cache and
+/// everything it installed.
+#[tokio::test]
+async fn an_unreadable_decision_on_the_server_removes_nothing() {
+    let (server, machine, _client, _s) = allowed().await;
+    let host = crystalline_remote::load_sources(&machine.remote_dir())
+        .unwrap()
+        .sources[0]
+        .host_dir(&machine.remote_dir());
+    let cached = host.join("provision/open/bundle.json");
+    let before = std::fs::read(&cached).unwrap();
+    let db = turso::Builder::new_local(server.tmp.path().join("web-auth.db").to_str().unwrap())
+        .build()
+        .await
+        .unwrap();
+    db.connect()
+        .unwrap()
+        .execute(
+            "UPDATE account_provision SET decision = '{\"newer\":1}' WHERE account = 'keeper'",
+            (),
+        )
+        .await
+        .unwrap();
+    let keeper = server.token_for("keeper").await;
+    let (_, answer) = server
+        .ctl(
+            Some(&keeper),
+            json!({ "v": 1, "cmd": "provision_bundle", "domain": "open" }),
+        )
+        .await;
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert!(
+        answer["error"].as_str().unwrap().contains("cannot be read"),
+        "{answer}"
+    );
+    let note = crystalline_service::route::install_connected(&machine.engine)
+        .await
+        .unwrap_err();
+    assert!(note.starts_with("acme"), "{note}");
+    assert_eq!(
+        std::fs::read(&cached).unwrap(),
+        before,
+        "the cache is untouched"
+    );
+    assert!(claude_dir().join("skills/tide-tables/SKILL.md").exists());
+    assert!(claude_dir().join("commands/plot-route.md").exists());
+}
