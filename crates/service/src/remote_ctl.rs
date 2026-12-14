@@ -278,10 +278,16 @@ pub(crate) async fn dispatch(
         // The two commands that run a verb: an argument error among their
         // failures is told apart by its kind.
         "tool" => {
-            return verb_envelope(remote_tool(engine, request, identity, &scope, base).await);
+            return verb_envelope(
+                identity,
+                remote_tool(engine, request, identity, &scope, base).await,
+            );
         }
         crystalline_remote::FILE_COMMAND => {
-            return verb_envelope(remote_file(engine, request, identity, &scope, base).await);
+            return verb_envelope(
+                identity,
+                remote_file(engine, request, identity, &scope, base).await,
+            );
         }
         // A not-fresh mark, as the token's account (an agent token never
         // reaches this door, and the engine refuses an agent anyway).
@@ -325,14 +331,20 @@ fn reader_message(identity: &McpIdentity, message: String) -> String {
     crate::engine::plain_refusal_text(&message).unwrap_or(message)
 }
 
-/// The envelope of a verb's answer: an argument error carries its kind.
-fn verb_envelope(verb: Result<Value, crate::mcp::RemoteToolError>) -> Value {
+/// The envelope of a verb's answer: an argument error carries its kind, and
+/// a refusal is told in the words of who reads it ([`reader_message`]), as
+/// the MCP handler tells it to the same account on a direct session.
+fn verb_envelope(
+    identity: &McpIdentity,
+    verb: Result<Value, crate::mcp::RemoteToolError>,
+) -> Value {
     match verb {
         Ok(data) => envelope_ok(data),
-        Err(failure) if failure.is_invalid() => {
-            envelope_err_kind(failure.into_message(), crystalline_remote::INVALID_KIND)
-        }
-        Err(failure) => envelope_err(failure.into_message()),
+        Err(failure) if failure.is_invalid() => envelope_err_kind(
+            reader_message(identity, failure.into_message()),
+            crystalline_remote::INVALID_KIND,
+        ),
+        Err(failure) => envelope_err(reader_message(identity, failure.into_message())),
     }
 }
 
@@ -616,4 +628,45 @@ async fn remote_tool(
     crate::mcp::McpServer::new_http(engine.clone())
         .remote_tool(tool, args, &remote_caller(request, identity, scope, base))
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOSTED: &str =
+        "this domain's Reflection is served by alpha; move it with crystalline serve --take-over";
+
+    fn identity(admin: bool) -> McpIdentity {
+        McpIdentity {
+            name: "keeper".into(),
+            admin,
+        }
+    }
+
+    /// Spec Task 16 item 5: a forwarded refusal reads exactly as on a direct
+    /// session: in plain words for an account that is no admin, word for
+    /// word for an admin, through the `tool` and `file` envelope alike.
+    #[test]
+    fn a_non_admin_gets_plain_words_through_the_mount() {
+        let refused = || Err(crate::mcp::RemoteToolError::Refused(HOSTED.to_string()));
+        let plain = crate::engine::plain_refusal_text(HOSTED).unwrap();
+        assert_eq!(
+            verb_envelope(&identity(false), refused())["error"],
+            json!(plain)
+        );
+        assert_eq!(
+            verb_envelope(&identity(true), refused())["error"],
+            json!(HOSTED)
+        );
+        let invalid = verb_envelope(
+            &identity(false),
+            Err(crate::mcp::RemoteToolError::Failed {
+                message: HOSTED.to_string(),
+                invalid: true,
+            }),
+        );
+        assert_eq!(invalid["error"], json!(plain));
+        assert_eq!(invalid["kind"], json!(crystalline_remote::INVALID_KIND));
+    }
 }
