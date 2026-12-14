@@ -196,6 +196,13 @@ async fn engram_facts_leaves_out_a_file_under_reflections_with_its_own_permalink
     write(&server, &keeper, "open", "Plain One", "").await;
     let dir = server.file("open", "reflections");
     std::fs::create_dir_all(&dir).unwrap();
+    let upper = server.file("open", "Reflections");
+    std::fs::create_dir_all(&upper).unwrap();
+    std::fs::write(
+        upper.join("shouty.md"),
+        "---\ntitle: Shouty\npermalink: shouty-page\ntype: note\nstatus: stable\n---\n\n- [fact] hidden\n",
+    )
+    .unwrap();
     std::fs::write(
         dir.join("sneaky.md"),
         "---\ntitle: Sneaky\npermalink: sneaky-page\ntype: note\nstatus: stable\n---\n\n- [fact] hidden\n",
@@ -217,7 +224,7 @@ async fn engram_facts_leaves_out_a_file_under_reflections_with_its_own_permalink
             Some(&keeper),
             tool(
                 "engram_facts",
-                json!({ "domain": "open", "permalinks": ["sneaky-page", "plain-one"], "folders": ["**"] }),
+                json!({ "domain": "open", "permalinks": ["sneaky-page", "shouty-page", "plain-one"], "folders": ["**"] }),
             ),
         )
         .await;
@@ -230,6 +237,7 @@ async fn engram_facts_leaves_out_a_file_under_reflections_with_its_own_permalink
         .collect();
     assert!(permalinks.contains(&"plain-one"), "{reply}");
     assert!(!permalinks.contains(&"sneaky-page"), "{reply}");
+    assert!(!permalinks.contains(&"shouty-page"), "{reply}");
 }
 
 /// A renamed domain answers under its old name, and a hidden one is still

@@ -177,10 +177,12 @@ impl Engine {
         // The MANIFEST is no engram row, so only the reflections folder needs
         // leaving out. It is the file's path that says so: with Reflection off
         // a file there is indexed as an engram under any `permalink:` it sets.
+        // Both backends fold case in the prefix filter, as `is_under_reflections`
+        // does, so `Reflections/` is found too.
         if !facts.is_empty() {
             let hidden: HashSet<String> = self
                 .reader()
-                .list_engrams(domain, None, None)
+                .list_engrams(domain, Some("reflections/"), None)
                 .await?
                 .into_iter()
                 .filter(|d| crystalline_core::reflection::is_under_reflections(&d.path))
