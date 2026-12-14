@@ -1420,6 +1420,41 @@ mod tests {
         );
     }
 
+    /// Fix round 2: a server that never answered a fan-out part (connect
+    /// done or not) is never said to have answered with an error.
+    #[test]
+    fn a_silent_server_is_never_said_to_have_answered_with_an_error() {
+        let url = "https://kb.acme.com".to_string();
+        let timed_out = missing_from(
+            "acme",
+            &RemoteFailure::TimedOut {
+                source: "acme".into(),
+                url: url.clone(),
+                after: std::time::Duration::from_secs(3),
+            },
+        );
+        assert_eq!(
+            timed_out.reason,
+            "cannot be reached right now (it did not answer within 3 s; check the VPN or the network)"
+        );
+        assert!(timed_out.recovers);
+        let slow = missing_from(
+            "acme",
+            &RemoteFailure::Slow {
+                source: "acme".into(),
+                url,
+                after: std::time::Duration::from_secs(120),
+            },
+        );
+        assert_eq!(
+            slow.reason,
+            "took the call but did not answer within 120 s (it is up; ask again)"
+        );
+        for missing in [timed_out, slow] {
+            assert!(!missing.reason.contains("answered with an error"));
+        }
+    }
+
     #[test]
     fn a_sweep_that_timed_out_points_to_the_single_server_call() {
         let slow = RemoteFailure::Slow {

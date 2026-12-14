@@ -224,6 +224,9 @@ const LOCK_WAIT: Duration = Duration::from_secs(15);
 /// What every unreachable or timed-out failure says, and what
 /// [`crate::stale_line`] recognises it by.
 pub(crate) const UNREACHABLE_WORDS: &str = "cannot be reached right now";
+/// What a slow server's failure says ([`RemoteFailure::Slow`]), and what
+/// [`crate::stale_line`] recognises it by.
+pub(crate) const SLOW_WORDS: &str = "took the call but did not answer";
 /// What the failure of a server without the control protocol says, and
 /// what [`crate::stale_line`] recognises it by.
 pub(crate) const TOO_OLD_WORDS: &str = "does not serve the remote control protocol";
@@ -470,7 +473,7 @@ impl std::fmt::Display for RemoteFailure {
             ),
             RemoteFailure::Slow { source, url, after } => write!(
                 f,
-                "{source} ({url}) took the call but did not answer within {}; it is up, so ask again",
+                "{source} ({url}) {SLOW_WORDS} within {}; it is up, so ask again",
                 seconds(*after)
             ),
             RemoteFailure::Unanswered(write) => {
@@ -876,13 +879,34 @@ struct Peer {
     url: String,
     /// How long a connect may take ([`noting_client`]).
     connect: Duration,
+    /// Whether a timeout after the server took the request is a slow server
+    /// that stays up ([`RemoteFailure::Slow`]): true only for a forwarded
+    /// verb (`tool` or `file`) with a limit longer than one domain's, the
+    /// one call that waits on real work there and that always opens a
+    /// connection of its own, so its finished connect proves the server was
+    /// reachable a moment ago. Every other exchange (a routing or hook
+    /// refresh, `status`, a token refresh, the automation verbs, a
+    /// one-domain call or a fan-out part on a pooled connection) reads a
+    /// server that never answered as one that cannot be reached, opens the
+    /// down window and says so, as before 0.39.0: a dropped VPN looks
+    /// exactly like that.
+    slow_keeps_up: bool,
+}
+
+/// Whether `request` runs a verb on the server ([`Peer::slow_keeps_up`]).
+fn runs_a_verb(request: &Value) -> bool {
+    matches!(
+        request.get("cmd").and_then(Value::as_str),
+        Some("tool") | Some(FILE_COMMAND)
+    )
 }
 
 impl Peer {
     /// A transport error, as the failure a person reads. `took` is whether
     /// the server took the request ([`ConnectLog::took_since`]): a timeout
-    /// after that is a slow server ([`RemoteFailure::Slow`]), one before it
-    /// a server that could not be reached.
+    /// after that is a slow server ([`RemoteFailure::Slow`]) for a forwarded
+    /// verb ([`Peer::slow_keeps_up`]), and every other timeout a server that
+    /// could not be reached.
     fn failure(&self, e: &reqwest::Error, limit: Duration, took: bool) -> RemoteFailure {
         if e.is_timeout() {
             // A connect that gave up waited the connect limit; anything else
@@ -894,7 +918,7 @@ impl Peer {
                     after: self.connect.min(CONNECT_TIMEOUT).min(limit),
                 };
             }
-            if !took {
+            if !took || !self.slow_keeps_up {
                 return RemoteFailure::TimedOut {
                     source: self.source.clone(),
                     url: self.url.clone(),
@@ -1218,6 +1242,7 @@ impl Connection {
             source: self.source.name.clone(),
             url: self.source.url.clone(),
             connect: self.connect,
+            slow_keeps_up: false,
         }
     }
 
@@ -1596,15 +1621,29 @@ impl Connection {
         deadline: Instant,
         limit: Duration,
     ) -> Result<Posted, RemoteFailure> {
-        let peer = self.peer();
+        // A long call goes out on a connection of its own (below).
+        let long = limit > self.limit;
+        let peer = Peer {
+            slow_keeps_up: long && runs_a_verb(request),
+            ..self.peer()
+        };
         let remaining = deadline.saturating_duration_since(Instant::now());
-        // The budget went on work that did answer (a token refresh): the
-        // server is up, so this is no reason to skip it.
+        // The budget went on work that did answer (a token refresh): for a
+        // forwarded verb the server is up, so this is no reason to skip it.
         if remaining.is_zero() {
-            return Err(RemoteFailure::Slow {
-                source: peer.source,
-                url: peer.url,
-                after: limit,
+            let (source, url) = (peer.source, peer.url);
+            return Err(if peer.slow_keeps_up {
+                RemoteFailure::Slow {
+                    source,
+                    url,
+                    after: limit,
+                }
+            } else {
+                RemoteFailure::TimedOut {
+                    source,
+                    url,
+                    after: limit,
+                }
             });
         }
         // A request that changes data and got no answer after it went out
@@ -1619,7 +1658,7 @@ impl Connection {
         // limit and leave the server marked up. A connection of its own
         // fails at the connect limit instead, and a server that is up
         // costs one more handshake on a call that runs long anyway.
-        let client = if limit > self.limit {
+        let client = if long {
             unpooled_client(self.connect, &self.connects).unwrap_or_else(|_| self.http())
         } else {
             self.http()
@@ -2145,7 +2184,10 @@ mod tests {
             .file_within("open", "assets/shot.png", Duration::from_millis(200))
             .await
             .unwrap_err();
-        assert!(matches!(failed, RemoteFailure::Slow { .. }), "{failed:?}");
+        assert!(
+            matches!(failed, RemoteFailure::TimedOut { .. }),
+            "{failed:?}"
+        );
         assert_eq!(connection.down(), None);
     }
 
@@ -2340,8 +2382,8 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(matches!(read, RemoteFailure::Slow { .. }), "{read:?}");
-        assert_eq!(connection.down(), None, "a slow server stays up");
+        assert!(matches!(read, RemoteFailure::TimedOut { .. }), "{read:?}");
+        assert!(connection.down().is_some());
     }
 
     /// A gateway that answers 504 passed the write on and the server behind
@@ -2458,14 +2500,40 @@ mod tests {
         }
     }
 
-    /// A read the server took and never answered is a slow server, not one
-    /// that is gone (Task 16): that one call fails with a sentence that says
-    /// so, and the down window stays shut, so the source's other domains
-    /// stay available.
+    /// A read that timed out is still a source that does not answer: it says
+    /// so and opens the down window, as before. On a pooled connection a
+    /// silent server and a dropped network look the same.
+    #[tokio::test]
+    async fn a_read_sent_and_never_answered_still_cannot_be_reached() {
+        let url = silent_after_the_body().await;
+        let connection = signed_in(&url);
+        let failed = connection
+            .tool_within_as(
+                "search_engrams",
+                json!({ "query": "deploy" }),
+                &ForwardedAgent::default(),
+                Duration::from_millis(300),
+                Budget::Own,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(failed, RemoteFailure::TimedOut { .. }),
+            "{failed:?}"
+        );
+        assert!(!failed.to_string().contains("answered with an error"));
+        assert!(connection.down().is_some());
+    }
+
+    /// A long verb the server took on a connection of its own and never
+    /// answered is a slow server, not one that is gone (Task 16): that one
+    /// call fails with a sentence that says so, and the down window stays
+    /// shut, so the source's other domains stay available. The connection's
+    /// one-domain limit is 100 ms here, so a 300 ms call is a long one.
     #[tokio::test]
     async fn a_read_the_server_took_and_never_answered_leaves_the_source_up() {
         let url = silent_after_the_body().await;
-        let connection = signed_in(&url);
+        let connection = signed_in(&url).with_limit(Duration::from_millis(100));
         let failed = connection
             .tool_within_as(
                 "search_engrams",

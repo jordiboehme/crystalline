@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::error::RemoteError;
 use crate::mounts::RemoteDomain;
 use crate::server_client::{
-    Connection, CtlAnswer, RemoteFailure, TOO_OLD_WORDS, UNREACHABLE_WORDS,
+    Connection, CtlAnswer, RemoteFailure, SLOW_WORDS, TOO_OLD_WORDS, UNREACHABLE_WORDS,
 };
 
 /// The cached routing model.
@@ -213,6 +213,11 @@ pub fn stale_line(source: &str, url: &str, fetched_at: Stamp, failure: Option<&s
         Some(failure) if failure.contains(UNREACHABLE_WORDS) => format!(
             "Note: {source} ({url}) cannot be reached right now, so its domains in this routing block are the copy from {when} and may be out of date."
         ),
+        // A server that took the call and did not answer in time: no
+        // error was answered, so none is named.
+        Some(failure) if failure.contains(SLOW_WORDS) => format!(
+            "Note: {source} ({url}) did not answer in time, so its domains in this routing block are the copy from {when} and may be out of date."
+        ),
         Some(failure) if failure.contains(TOO_OLD_WORDS) => format!(
             "Note: {source} ({url}) runs a Crystalline older than 0.23, which does not speak the remote protocol, so its domains in this routing block are the copy from {when} and may be out of date."
         ),
@@ -230,6 +235,36 @@ pub fn stale_line(source: &str, url: &str, fetched_at: Stamp, failure: Option<&s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Fix round 2: a refresh that got no answer is never told as an error
+    /// the server answered, whether the connect finished or not.
+    #[test]
+    fn a_silent_server_is_never_said_to_have_answered_with_an_error() {
+        let at = time::parse_lenient_stamp("2027-01-15T08:00:00Z").unwrap();
+        let url = "http://127.0.0.1:1";
+        for (failure, said) in [
+            (
+                RemoteFailure::TimedOut {
+                    source: "acme".into(),
+                    url: url.into(),
+                    after: std::time::Duration::from_millis(300),
+                },
+                "cannot be reached right now",
+            ),
+            (
+                RemoteFailure::Slow {
+                    source: "acme".into(),
+                    url: url.into(),
+                    after: std::time::Duration::from_millis(300),
+                },
+                "did not answer in time",
+            ),
+        ] {
+            let line = stale_line("acme", url, at, Some(&failure.to_string()));
+            assert!(line.contains(said), "{line}");
+            assert!(!line.contains("answered with an error"), "{line}");
+        }
+    }
 
     /// Cached answers written by 0.33.0, frozen: each loads
     /// for its account, and writing it again gives the same bytes.

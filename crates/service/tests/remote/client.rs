@@ -748,9 +748,10 @@ fn pasted(url: &str, remote_dir: &Path) -> SourceRecord {
     record
 }
 
-/// A server that took the connection and never answers is slow, not gone
-/// (Task 16): the call ends at its limit, says the server is up, and the
-/// down window stays shut.
+/// A server that took the connection and never answers a call that is not
+/// a long forwarded verb cannot be reached, as far as anybody can tell (a
+/// dropped VPN looks exactly like this): the call ends at its limit, says so
+/// and opens the down window.
 #[tokio::test]
 async fn a_server_that_accepts_and_never_answers_ends_at_the_limit() {
     let (url, _) = blackhole().await;
@@ -762,7 +763,10 @@ async fn a_server_that_accepts_and_never_answers_ends_at_the_limit() {
     let started = Instant::now();
     let failure = connection.ctl(status()).await.unwrap_err();
     let took = started.elapsed();
-    assert!(matches!(failure, RemoteFailure::Slow { .. }), "{failure:?}");
+    assert!(
+        matches!(failure, RemoteFailure::TimedOut { .. }),
+        "{failure:?}"
+    );
     assert!(!failure.is_sign_in());
     assert!(
         took >= LIMIT && took < LIMIT + Duration::from_secs(2),
@@ -771,10 +775,10 @@ async fn a_server_that_accepts_and_never_answers_ends_at_the_limit() {
     assert_eq!(
         failure.to_string(),
         format!(
-            "acme ({url}) took the call but did not answer within 0.3 s; it is up, so ask again"
+            "acme ({url}) cannot be reached right now: it did not answer within 0.3 s (check the VPN or the network; it recovers by itself once the server answers again)"
         )
     );
-    assert_eq!(connection.down(), None);
+    assert_eq!(connection.down(), Some(failure));
 }
 
 /// A server whose connect never finishes cannot be reached: the call ends at
@@ -1027,10 +1031,10 @@ async fn a_refresh_that_hangs_does_not_hold_up_another_caller_on_the_same_connec
     );
 }
 
-/// Review M2: after a call failed no pooled connection is used again. Two
-/// kept-alive connections are in the pool, both go silent; the call that
-/// went silent is a slow answer (Task 16), so no window opens, but the next
-/// call opens a new connection instead of taking the other silent one.
+/// Review M2: after a network failure no pooled connection is used again. Two
+/// kept-alive connections are in the pool, both go silent; the first call
+/// after the failure's window opens a new connection instead of taking the
+/// other silent one.
 #[tokio::test]
 async fn after_a_failure_the_next_call_opens_a_fresh_connection() {
     let silent_below = Arc::new(AtomicUsize::new(0));
@@ -1055,14 +1059,17 @@ async fn after_a_failure_the_next_call_opens_a_fresh_connection() {
 
     silent_below.store(2, Ordering::SeqCst);
     let failure = connection.ctl_within(status(), LIMIT).await.unwrap_err();
-    assert!(matches!(failure, RemoteFailure::Slow { .. }), "{failure:?}");
+    assert!(
+        matches!(failure, RemoteFailure::TimedOut { .. }),
+        "{failure:?}"
+    );
     assert_eq!(
         accepted.load(Ordering::SeqCst),
         2,
         "the failed call used a pooled connection"
     );
-    assert_eq!(connection.down(), None);
 
+    tokio::time::sleep(window + Duration::from_millis(50)).await;
     let data = connection.ctl_data(status()).await.unwrap();
     assert_eq!(data["account"], "keeper");
     assert_eq!(

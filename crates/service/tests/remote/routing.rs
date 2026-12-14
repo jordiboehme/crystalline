@@ -183,7 +183,7 @@ async fn a_fan_out_with_one_slow_and_one_unreachable_source_answers_within_the_d
     let note = answer["note"].as_str().unwrap();
     assert!(
         note.contains(
-            "slow took the call but did not answer within 0.7 s (it is up; ask again); its domains are missing from these results."
+            "slow cannot be reached right now (it did not answer within 0.7 s; check the VPN or the network); its domains are missing from these results; it recovers by itself once the server answers again"
         ),
         "{note}"
     );
@@ -266,10 +266,13 @@ async fn a_one_domain_call_to_a_slow_source_ends_at_the_callers_budget() {
         started.elapsed()
     );
     assert!(
-        failure.contains(
-            "took the call for 'drafts' but did not answer within 0.5 s; it is up and its \
-             domains stay available, so ask again"
+        failure.starts_with(
+            "slow cannot be reached right now (check the VPN or the network); its domains are unavailable."
         ),
+        "{failure}"
+    );
+    assert!(
+        failure.contains("(it did not answer within 0.5 s)"),
         "{failure}"
     );
 }
@@ -1181,22 +1184,21 @@ async fn a_name_kept_by_a_source_with_no_cache_routes_to_that_source() {
 }
 
 /// A sweep over all domains waits the long limit for a server (Task 16),
-/// and one still too slow for the caller's own budget is named with the
-/// call for one of its domains, since its sweep goes on there.
+/// and one still too slow for it is named with the call for one of its
+/// domains, since its sweep goes on there. The limits are short here: one
+/// domain 300 ms, the long limit 500 ms.
 #[tokio::test]
 async fn a_sweep_too_slow_for_the_fan_out_points_to_the_single_server_call() {
     let machine = LocalMachine::start(false).await;
     connect_slow(&machine).await;
-    machine.mount();
-    let answer = run_tool_routed(
-        &machine.engine,
-        "evolve_engrams",
-        json!({}),
-        &agent(),
-        Some(Duration::from_millis(500)),
-    )
-    .await
-    .unwrap();
+    machine.mount_with_limits(crystalline_remote::Limits {
+        one_domain: Duration::from_millis(300),
+        long: Duration::from_millis(500),
+        ..crystalline_remote::Limits::default()
+    });
+    let answer = run_tool_routed(&machine.engine, "evolve_engrams", json!({}), &agent(), None)
+        .await
+        .unwrap();
     let note = answer["note"].as_str().unwrap();
     assert!(
         note.contains(

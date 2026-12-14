@@ -117,25 +117,32 @@ async fn a_slow_move_on_a_server_finishes_past_ten_seconds() {
     assert!(moved.is_ok(), "{moved:?}");
 }
 
-/// Item 1: a server that took the call and answered too slowly fails that
-/// one call, and its domains stay available: the next call goes out.
+/// Item 1: a server that took a long verb and answered too slowly even for
+/// the long limit fails that one call, and its domains stay available: the
+/// next call goes out. The long limit is 500 ms here. (A one-domain call on
+/// a pooled connection that gets no answer cannot tell a slow server from a
+/// dropped network, and reads as one that cannot be reached, as before.)
 #[tokio::test]
 async fn a_slow_answer_does_not_mark_the_source_down() {
     let server = RemoteServer::start(Options::TOKENS).await;
     let machine = LocalMachine::start(false).await;
     machine.connect(&server, "acme", "keeper").await;
-    let set = machine.mount_with_limits(short());
+    let set = machine.mount_with_limits(Limits {
+        long: Duration::from_millis(500),
+        ..short()
+    });
     let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
-    server.play(Play::SlowTool(Duration::from_millis(800)));
+    server.play(Play::SlowTool(Duration::from_millis(1200)));
     let slow = call(
         client.peer(),
-        "read_engram",
-        json!({ "identifier": "open-note", "domain": "open" }),
+        "validate_engrams",
+        json!({ "domain": "open" }),
     )
     .await
     .unwrap_err();
-    assert!(slow.contains("did not answer within 0.3 s"), "{slow}");
+    assert!(slow.contains("did not answer within 0.5 s"), "{slow}");
     assert!(!slow.contains("cannot be reached"), "{slow}");
+    assert!(!slow.contains("answered with an error"), "{slow}");
     assert_eq!(down(&set, "acme"), None, "the source stays up");
 
     server.play(Play::Honest);
