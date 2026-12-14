@@ -380,7 +380,12 @@ async fn provision_bundle(
             })
         })
         .collect();
-    let data = json!({ "domain": typed, "keys": bundle.keys, "files": files });
+    let data = json!({
+        "domain": typed,
+        "keys": bundle.keys,
+        "files": files,
+        "default": bundle.by_default,
+    });
     let size = serde_json::to_vec(&data).map_or(usize::MAX, |b| b.len());
     if size > crystalline_remote::BUNDLE_CAP {
         return Err(format!(

@@ -41,6 +41,10 @@ pub struct ProvisionBundle {
     pub keys: Vec<String>,
     /// Every file of those artifacts, skills first.
     pub files: Vec<BundleFile>,
+    /// Whether the domain's MANIFEST default (`provisioning: allow`) admits
+    /// them, because the account decided nothing: the connected machine
+    /// then tells the person once, as it does for a local domain's default.
+    pub by_default: bool,
 }
 
 impl Engine {
@@ -76,10 +80,12 @@ impl Engine {
             }
         }
         let holder = DecisionHolder::Account(account.to_string());
-        let decision: Option<Provision> = self
-            .decisions_among(&holder, [(&domain.to_string(), &entry)])
+        let effective = self
+            .effective_among(&holder, [(&domain.to_string(), &entry)])
             .await?
             .remove(domain);
+        let by_default = effective.as_ref().is_some_and(|e| e.is_default());
+        let decision: Option<Provision> = effective.and_then(|e| e.decision().cloned());
         let Some(decision) = decision else {
             return Ok(ProvisionBundle::default());
         };
@@ -168,6 +174,7 @@ impl Engine {
         Ok(ProvisionBundle {
             keys: keys.into_iter().collect(),
             files,
+            by_default,
         })
     }
 }

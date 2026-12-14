@@ -75,7 +75,9 @@ pub async fn ship_tools(server: &RemoteServer) {
     let text = std::fs::read_to_string(&manifest).unwrap();
     std::fs::write(
         &manifest,
-        format!("{text}\n## Provisioning\n\n- skills: skills\n- commands: commands\n"),
+        format!(
+            "{text}\n## Provisioning\n\n- skills: skills\n- commands: commands\n- mcps: mcps\n"
+        ),
     )
     .unwrap();
     let write = |rel: &str, content: &str| {
@@ -86,8 +88,13 @@ pub async fn ship_tools(server: &RemoteServer) {
     write("skills/tide-tables/SKILL.md", TIDE_SKILL);
     write("skills/tide-tables/scripts/chart.sh", TIDE_SCRIPT);
     write("commands/plot-route.md", PLOT_ROUTE);
+    write("mcps/beacon.json", BEACON);
     server.engine.sync(None).await.unwrap();
 }
+
+/// The MCP server `open` ships.
+pub const BEACON: &str =
+    r#"{"name": "beacon", "server": {"type": "http", "url": "https://example.test/beacon"}}"#;
 
 /// A server whose `open` ships tools, and a machine connected to it as
 /// `keeper` with every offered domain mounted.
@@ -183,8 +190,37 @@ fn claude_dir() -> std::path::PathBuf {
     std::path::PathBuf::from(std::env::var_os("HOME").unwrap()).join(".claude")
 }
 
-/// This machine has Claude Code installed, so a reconcile writes into it.
+/// Every call the stand-in `claude` CLI got, one line each.
+fn claude_calls() -> String {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    std::fs::read_to_string(home.join("claude-calls.log")).unwrap_or_default()
+}
+
+/// This machine has Claude Code installed, so a reconcile writes into it,
+/// and a stand-in `claude` CLI first on `PATH` records every MCP server it
+/// is asked to add or remove instead of touching a real one.
 fn install_claude_code() {
+    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let cli = bin.join("claude");
+    std::fs::write(
+        &cli,
+        "#!/bin/sh\necho \"$@\" >> \"$HOME/claude-calls.log\"\nexit 0\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut dirs = vec![bin];
+    dirs.extend(std::env::split_paths(&path));
+    // SAFETY: nextest runs each test in a process of its own.
+    unsafe {
+        std::env::set_var("PATH", std::env::join_paths(dirs).unwrap());
+    }
     let state = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap());
     let path = state.join("crystalline").join("installs.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -335,7 +371,10 @@ async fn the_bundle_answers_304_when_nothing_changed() {
     let (_, first) = server.ctl(Some(&keeper), ask.clone()).await;
     assert_eq!(first["ok"], true, "{first}");
     let keys = first["data"]["keys"].clone();
-    assert_eq!(keys, json!(["commands/plot-route", "skills/tide-tables"]));
+    assert_eq!(
+        keys,
+        json!(["commands/plot-route", "mcps/beacon", "skills/tide-tables"])
+    );
     let etag = first["etag"].as_str().unwrap().to_string();
     let mut again = ask;
     again["if_none_match"] = json!(etag);
@@ -351,7 +390,7 @@ async fn the_bundle_answers_304_when_nothing_changed() {
 async fn an_unreachable_server_keeps_what_it_installed() {
     let (server, machine, client, _s) = allowed().await;
     server.stop().await;
-    let polled = crystalline_service::route::install_connected(&machine.engine).await;
+    let polled = crystalline_service::route::install_connected(&machine.engine, false).await;
     let note = polled.unwrap_err();
     assert!(
         note.starts_with("acme ") && note.contains("stays as it is"),
@@ -514,7 +553,7 @@ async fn an_unreadable_decision_on_the_server_removes_nothing() {
         answer["error"].as_str().unwrap().contains("cannot be read"),
         "{answer}"
     );
-    let note = crystalline_service::route::install_connected(&machine.engine)
+    let note = crystalline_service::route::install_connected(&machine.engine, false)
         .await
         .unwrap_err();
     assert!(note.starts_with("acme"), "{note}");
@@ -525,4 +564,240 @@ async fn an_unreadable_decision_on_the_server_removes_nothing() {
     );
     assert!(claude_dir().join("skills/tide-tables/SKILL.md").exists());
     assert!(claude_dir().join("commands/plot-route.md").exists());
+}
+
+/// The MCP servers this machine's receipt holds for `open`, by name.
+fn receipt_mcps() -> std::collections::BTreeSet<String> {
+    let path = crystalline_core::provision::receipt_path().unwrap();
+    let receipt = crystalline_core::provision::load(&path).unwrap_or_default();
+    receipt
+        .harnesses
+        .values()
+        .flat_map(|state| {
+            state
+                .mcps
+                .iter()
+                .filter(|(_, row)| row.domain == "open")
+                .map(|(name, _)| name.clone())
+        })
+        .collect()
+}
+
+/// What a session start of this machine says, with the connected domains
+/// read from the cache as the hook reads them.
+fn session_start(machine: &LocalMachine) -> Vec<String> {
+    let connected = crystalline_remote::connected_provision_for(
+        machine.remote_dir(),
+        &crystalline_core::config::GlobalConfig::default(),
+    );
+    let mut global = crystalline_core::config::GlobalConfig::default();
+    for (name, entry) in connected.entries {
+        global.domains.insert(name, entry);
+    }
+    crystalline_core::provision::session_notices_holding(
+        &global,
+        &crystalline_core::provision::receipt_path().unwrap(),
+        &[crystalline_core::HarnessKind::ClaudeCode],
+        &[],
+        &crystalline_core::provision::EngramSkills::Unknown,
+        &std::collections::HashSet::new(),
+        &connected.held,
+    )
+}
+
+/// Every file under `dir` with its bytes.
+fn snapshot(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        for entry in std::fs::read_dir(&at).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                out.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// The cached provisioning bundles of `machine`'s source.
+fn provision_cache(machine: &LocalMachine) -> std::path::PathBuf {
+    crystalline_remote::load_sources(&machine.remote_dir())
+        .unwrap()
+        .sources[0]
+        .host_dir(&machine.remote_dir())
+        .join("provision")
+}
+
+/// A person's decision installs the bundle's MCP server through the same
+/// installer as a local domain's (the harness CLI) and records it.
+#[tokio::test]
+async fn a_decision_registers_the_bundles_mcp_server_through_the_harness_cli() {
+    let (_server, _machine, _client, _s) = allowed().await;
+    assert!(claude_calls().contains("mcp add"), "{}", claude_calls());
+    assert!(claude_calls().contains("beacon"), "{}", claude_calls());
+    assert_eq!(receipt_mcps(), ["beacon".to_string()].into());
+}
+
+/// The poll installs a changed bundle's files on its own but registers no
+/// MCP server: that waits for an explicit `provision apply`, and session
+/// start says it is waiting.
+#[tokio::test]
+async fn the_poll_installs_files_and_leaves_mcp_servers_to_an_explicit_apply() {
+    let (server, machine, client, _s) = allowed().await;
+    let root = server.tmp.path().join("open");
+    std::fs::write(root.join("commands/log-tide.md"), "Log the tide.\n").unwrap();
+    std::fs::write(
+        root.join("mcps/foghorn.json"),
+        r#"{"name": "foghorn", "server": {"type": "http", "url": "https://example.test/f"}}"#,
+    )
+    .unwrap();
+    server.engine.sync(None).await.unwrap();
+    let calls_before = claude_calls();
+
+    crystalline_service::route::install_connected(&machine.engine, false)
+        .await
+        .unwrap();
+    assert!(
+        claude_dir().join("commands/log-tide.md").exists(),
+        "files follow"
+    );
+    assert_eq!(claude_calls(), calls_before, "no MCP server was registered");
+    assert!(!receipt_mcps().contains("foghorn"));
+    let notices = session_start(&machine).join("\n");
+    assert!(
+        notices.contains("provision"),
+        "session start says an MCP change waits: {notices}"
+    );
+    assert!(
+        !claude_calls().contains("foghorn"),
+        "session start defers it too"
+    );
+
+    call(client.peer(), "provision", json!({ "action": "apply" }))
+        .await
+        .unwrap();
+    assert!(claude_calls().contains("foghorn"), "{}", claude_calls());
+    assert!(receipt_mcps().contains("foghorn"));
+}
+
+/// A server whose MANIFEST allows `open` for everybody who made no
+/// decision: the poll installs nothing in silence, and the next session
+/// start installs it with the default notice, once.
+#[tokio::test]
+async fn a_server_default_is_installed_at_session_start_with_its_notice_once() {
+    let (server, machine) = connected().await;
+    install_claude_code();
+    let manifest = server.tmp.path().join("open/MANIFEST.md");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replacen("---\n", "---\nprovisioning: allow\n", 1);
+    std::fs::write(&manifest, text).unwrap();
+    server.engine.sync(None).await.unwrap();
+
+    crystalline_service::route::install_connected(&machine.engine, false)
+        .await
+        .unwrap();
+    assert!(
+        !claude_dir().join("commands/plot-route.md").exists(),
+        "nothing arrives without a word"
+    );
+    let first = session_start(&machine).join("\n");
+    assert!(
+        first.contains("allows what it ships for everybody who made no decision"),
+        "{first}"
+    );
+    assert!(claude_dir().join("commands/plot-route.md").exists());
+    let second = session_start(&machine).join("\n");
+    assert!(
+        !second.contains("allows what it ships"),
+        "told once: {second}"
+    );
+}
+
+/// A held domain (its server cannot be reached and its bundle cannot be
+/// used) keeps files, MCP servers and receipt rows through an apply and a
+/// session start; nothing is removed through the harness CLI.
+async fn held_keeps_everything(spoil: impl FnOnce(&std::path::Path)) {
+    let (server, machine, client, _s) = allowed().await;
+    server.stop().await;
+    spoil(&provision_cache(&machine).join("open"));
+    let applied = call(client.peer(), "provision", json!({ "action": "apply" }))
+        .await
+        .unwrap();
+    assert!(
+        applied["notices"].to_string().contains("acme "),
+        "{applied}"
+    );
+    let notices = session_start(&machine);
+    assert!(
+        claude_dir().join("skills/tide-tables/SKILL.md").exists(),
+        "{notices:?}"
+    );
+    assert!(claude_dir().join("commands/plot-route.md").exists());
+    assert_eq!(receipt_domains(), ["open".to_string()].into());
+    assert_eq!(receipt_mcps(), ["beacon".to_string()].into());
+    assert!(!claude_calls().contains("remove"), "{}", claude_calls());
+}
+
+#[tokio::test]
+async fn a_missing_bundle_holds_what_was_installed() {
+    held_keeps_everything(|bundle| std::fs::remove_dir_all(bundle).unwrap()).await;
+}
+
+#[tokio::test]
+async fn a_tampered_bundle_holds_what_was_installed() {
+    held_keeps_everything(|bundle| {
+        std::fs::write(bundle.join("commands/plot-route.md"), "something else\n").unwrap()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_bundle_of_another_account_holds_what_was_installed() {
+    held_keeps_everything(|bundle| {
+        let meta = bundle.join("bundle.json");
+        let text = std::fs::read_to_string(&meta).unwrap();
+        std::fs::write(&meta, text.replace("\"keeper\"", "\"someone-else\"")).unwrap();
+    })
+    .await;
+}
+
+/// A fetch that fails leaves every cached byte as it was.
+#[tokio::test]
+async fn a_failed_fetch_leaves_the_cache_byte_for_byte() {
+    let (server, machine, client, _s) = allowed().await;
+    let before = snapshot(&provision_cache(&machine));
+    assert!(!before.is_empty());
+    server.stop().await;
+    let _ = crystalline_service::route::install_connected(&machine.engine, false).await;
+    call(client.peer(), "provision", json!({ "action": "apply" }))
+        .await
+        .unwrap();
+    let after = snapshot(&provision_cache(&machine));
+    // The last-failure note is the one file a failure may add.
+    let after: std::collections::BTreeMap<_, _> = after
+        .into_iter()
+        .filter(|(path, _)| !path.ends_with(crystalline_remote::BUNDLE_FAILURE_FILE))
+        .collect();
+    assert_eq!(after, before);
+}
+
+/// While a source cannot be reached, the `skills` index still lists what it
+/// installed and says in one sentence that the server could not be asked.
+#[tokio::test]
+async fn the_skills_index_names_a_source_it_could_not_refresh() {
+    let (server, machine, client, _s) = allowed().await;
+    let fresh = call(client.peer(), "skills", json!({})).await.unwrap();
+    assert!(fresh.get("notes").is_none(), "{fresh}");
+    server.stop().await;
+    let _ = crystalline_service::route::install_connected(&machine.engine, false).await;
+    let index = call(client.peer(), "skills", json!({})).await.unwrap();
+    assert!(index.to_string().contains("tide-tables"), "{index}");
+    let notes = index["notes"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{index}"));
+    assert_eq!(notes.len(), 1, "{index}");
+    assert!(notes[0].as_str().unwrap().starts_with("acme "), "{index}");
 }

@@ -1317,7 +1317,7 @@ async fn decided_on_source(
     let mut notices = vec![format!(
         "Your decision on `{domain}` is kept on your account on {source}; it decides which of the domain's skills and tools {source} gives you, and this machine installs what it admits."
     )];
-    match install_connected(engine).await {
+    match install_connected(engine, true).await {
         Ok(Some(applied)) => {
             if let Some(object) = value.as_object_mut() {
                 object.insert("applied".to_string(), applied);
@@ -1335,22 +1335,35 @@ async fn decided_on_source(
 /// Fetch every connected domain's bundle and, when one changed, reconcile
 /// this machine's harnesses: the report of that apply, `None` when nothing
 /// changed, or the sentence for a source that could not be asked (what was
-/// installed from it stays). A read-only instance installs nothing.
-pub async fn install_connected(engine: &Arc<Engine>) -> Result<Option<Value>, String> {
+/// installed from it stays). `explicit` is a person's own decision, which
+/// applies in full; the poll reconciles in the background
+/// ([`Engine::provision_in_background`]): files only, MCP servers deferred
+/// to an explicit apply. A read-only instance installs nothing.
+pub async fn install_connected(
+    engine: &Arc<Engine>,
+    explicit: bool,
+) -> Result<Option<Value>, String> {
     let Some(sources) = engine.sources() else {
         return Ok(None);
     };
     let deadline = Duration::from_millis(engine.config().remote_deadline_ms());
     let refreshed = crystalline_remote::refresh_bundles(&sources, deadline).await;
     let applied = if refreshed.changed && !engine.read_only() {
-        engine
-            .provision_as_operator(
-                &crate::engine::ProvisionAction::Apply,
-                &crate::scope::Scope::Unrestricted,
-            )
-            .await
-            .map(Some)
-            .map_err(|e| e.to_string())?
+        let applied = if explicit {
+            engine
+                .provision_as_operator(
+                    &crate::engine::ProvisionAction::Apply,
+                    &crate::scope::Scope::Unrestricted,
+                )
+                .await
+        } else {
+            engine.provision_in_background().await
+        };
+        let applied = applied.map_err(|e| e.to_string())?;
+        if !explicit {
+            log_background(&applied);
+        }
+        Some(applied)
     } else {
         None
     };
@@ -1360,6 +1373,17 @@ pub async fn install_connected(engine: &Arc<Engine>) -> Result<Option<Value>, St
     match refreshed.notes.is_empty() {
         true => Ok(applied),
         false => Err(refreshed.notes.join(" ")),
+    }
+}
+
+/// The notices of a reconcile nobody asked for, in the log: the person
+/// hears of a deferred MCP server and of a default at the next session
+/// start, which finds the same work.
+fn log_background(report: &Value) {
+    for notice in report["notices"].as_array().into_iter().flatten() {
+        if let Some(text) = notice.as_str() {
+            tracing::info!("provisioning from connected domains: {text}");
+        }
     }
 }
 
@@ -1413,14 +1437,9 @@ pub async fn retire_gone_sources(engine: &Arc<Engine>) {
     if !gone {
         return;
     }
-    if let Err(e) = engine
-        .provision_as_operator(
-            &crate::engine::ProvisionAction::Apply,
-            &crate::scope::Scope::Unrestricted,
-        )
-        .await
-    {
-        tracing::warn!("removing what a disconnected source installed failed: {e}");
+    match engine.provision_in_background().await {
+        Ok(report) => log_background(&report),
+        Err(e) => tracing::warn!("removing what a disconnected source installed failed: {e}"),
     }
     engine.announce_skills_changed().await;
 }

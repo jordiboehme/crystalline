@@ -790,7 +790,13 @@ impl Engine {
                 // moved, even when the reconcile below fails.
                 self.announce_skills_changed().await;
                 let mut value = self
-                    .run_provision_apply(&receipt_path, &harnesses, &skills_over_mcp, &hidden)
+                    .run_provision_apply(
+                        &receipt_path,
+                        &harnesses,
+                        &skills_over_mcp,
+                        &hidden,
+                        false,
+                    )
                     .await?;
                 // After the hidden-domain filter: the domain passed the scope
                 // check above, so what the decision says about it is the
@@ -802,8 +808,14 @@ impl Engine {
                 if frozen {
                     return Err(EngineError::ReadOnly);
                 }
-                self.run_provision_apply(&receipt_path, &harnesses, &skills_over_mcp, &hidden)
-                    .await
+                self.run_provision_apply(
+                    &receipt_path,
+                    &harnesses,
+                    &skills_over_mcp,
+                    &hidden,
+                    false,
+                )
+                .await
             }
         }
     }
@@ -862,12 +874,41 @@ impl Engine {
     /// machine's skill engrams, into `harnesses` through the real system MCP
     /// runner - the shared tail of `provision`'s decision arms and its
     /// `Apply` arm.
+    /// The reconcile this machine runs on its own when a connected
+    /// domain's bundle changed or a source went, as session start runs one:
+    /// files only, every MCP server change deferred to an explicit
+    /// `provision apply` (a local one too), and a connected domain whose
+    /// MANIFEST default was never told here left as it is, so the next
+    /// session start installs it with its notice. Nothing on a read-only
+    /// instance.
+    pub async fn provision_in_background(&self) -> Result<Value> {
+        if self.settings_frozen_for_operator() {
+            return Err(EngineError::ReadOnly);
+        }
+        let install_receipt = crystalline_core::provision::install_receipt_path()
+            .map_err(|e| EngineError::Internal(e.to_string()))?;
+        let harnesses = crystalline_core::provision::installed_harnesses(&install_receipt);
+        let skills_over_mcp =
+            crystalline_core::provision::harnesses_with_mcp_skills(&install_receipt);
+        let receipt_path = crystalline_core::provision::receipt_path()
+            .map_err(|e| EngineError::Internal(e.to_string()))?;
+        self.run_provision_apply(
+            &receipt_path,
+            &harnesses,
+            &skills_over_mcp,
+            &HashSet::new(),
+            true,
+        )
+        .await
+    }
+
     async fn run_provision_apply(
         &self,
         receipt_path: &Path,
         harnesses: &[HarnessKind],
         skills_over_mcp: &[HarnessKind],
         hidden: &HashSet<String>,
+        background: bool,
     ) -> Result<Value> {
         let engram_skills = self
             .engram_skills_for_apply(receipt_path, harnesses, skills_over_mcp)
@@ -875,14 +916,33 @@ impl Engine {
         let mut config = self.config.read().unwrap().clone();
         // The domains of connected servers install from their cached
         // bundles; one without a usable bundle keeps what it installed.
-        let connected = self
+        let mut connected = self
             .sources()
             .map(|set| crystalline_remote::connected_provision(&set))
             .unwrap_or_default();
+        // In the background a default nobody was told about yet waits for
+        // session start, which says so as it installs.
+        let told = if background {
+            crystalline_core::provision::load(receipt_path)
+                .map(|r| r.default_told)
+                .unwrap_or_default()
+        } else {
+            Default::default()
+        };
         for (name, entry) in connected.entries {
+            if background && entry.provision.is_none() && !told.contains(&name) {
+                connected.held.insert(name);
+                continue;
+            }
             config.domains.entry(name).or_insert(entry);
         }
-        let mut mcp = crate::harness_cli::SystemMcpRunner;
+        let mut system = crate::harness_cli::SystemMcpRunner;
+        let mut deferring = crystalline_core::provision::DeferringMcpRunner;
+        let mcp: &mut dyn crystalline_core::provision::McpRunner = if background {
+            &mut deferring
+        } else {
+            &mut system
+        };
         let env_domains: HashSet<&str> = self
             .overlay
             .env_domains()
@@ -894,7 +954,7 @@ impl Engine {
             harnesses,
             skills_over_mcp,
             &engram_skills,
-            &mut mcp,
+            mcp,
             &env_domains,
             &connected.held,
         )

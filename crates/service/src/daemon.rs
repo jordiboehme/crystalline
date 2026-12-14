@@ -3780,7 +3780,7 @@ pub async fn run_source_poller(
                     // The connected domains' tools: a changed bundle is
                     // installed; a source that cannot be reached keeps what
                     // it installed.
-                    if let Err(note) = crate::route::install_connected(&engine).await {
+                    if let Err(note) = crate::route::install_connected(&engine, false).await {
                         tracing::debug!("provisioning from connected domains: {note}");
                     }
                 }

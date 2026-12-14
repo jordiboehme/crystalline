@@ -462,7 +462,9 @@ impl MountTable {
             ToolShape::LocalOnly => match mounted.first() {
                 // `configure`, `provision` and `skills` with a mounted domain
                 // are about that domain, so its server answers them, under
-                // the account's own rights.
+                // the account's own rights. `skills` names no domain today,
+                // so its arm is reserved for a live call by name; the
+                // connected skills are served from the cached bundles.
                 Some(m) if matches!(tool, "configure" | "provision" | "skills") => Route::Remote {
                     source: m.source.clone(),
                 },

@@ -5055,7 +5055,11 @@ impl McpServer {
                     .map_err(remote_engine)
             }),
             // The skills index or one skill's text for the account (0.39.0),
-            // the set this server serves it over MCP.
+            // the set this server serves it over MCP. Reserved for a live
+            // `skills` call by name: a connected machine serves the skills
+            // it installed from its cached bundles and does not send this
+            // today (`skills` names no domain, so `route::named_domains`
+            // never routes it).
             "skills" => boxed(async move {
                 let p: SkillsParams = remote_args(args)?;
                 let audience = if skills_extension_on(self.engine.skills_serve(), &self.gate) {
@@ -6453,7 +6457,21 @@ impl McpServer {
             ..e
         })?);
         match skills_answer(skills, &p) {
-            Ok(SkillsAnswer::Index(index)) => self.ok_list(json!({ "skills": index })),
+            Ok(SkillsAnswer::Index(index)) => {
+                let mut answer = json!({ "skills": index });
+                // The connected skills come from the cache; a source whose
+                // last fetch failed may serve older ones, and the index says
+                // so, one sentence per source.
+                if self.mount_args(&p).is_some()
+                    && let Some(set) = self.engine.sources()
+                {
+                    let notes = crystalline_remote::bundle_failures(&set);
+                    if !notes.is_empty() {
+                        answer["notes"] = json!(notes);
+                    }
+                }
+                self.ok_list(answer)
+            }
             // Markdown and scripts a model reads directly, so a read is the
             // single text block verbatim rather than a JSON-wrapped string.
             Ok(SkillsAnswer::Text(text)) => {

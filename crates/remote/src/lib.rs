@@ -73,8 +73,9 @@ pub use provider::{
     ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeWrite, UpstreamChange,
 };
 pub use provision_bundle::{
-    BUNDLE_CAP, BUNDLE_COMMAND, BundleMeta, BundleRefresh, ConnectedProvision, connected_provision,
-    connected_provision_for, refresh_bundles, safe_relative, store_bundle, verified_bundle,
+    BUNDLE_CAP, BUNDLE_COMMAND, BUNDLE_FAILURE_FILE, BundleMeta, BundleRefresh, ConnectedProvision,
+    bundle_failures, connected_provision, connected_provision_for, refresh_bundles, safe_relative,
+    store_bundle, verified_bundle,
 };
 pub use server_client::{
     AGENT_FILES_CAPABILITY, AGENT_FILES_RELEASE, Budget, CONNECT_TIMEOUT, CTL_TIMEOUT,

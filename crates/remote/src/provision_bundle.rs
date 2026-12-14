@@ -49,6 +49,11 @@ pub const BUNDLE_ENVELOPE: usize = 64 * 1024;
 /// domain, by the server's name for it.
 pub const PROVISION_DIR: &str = "provision";
 
+/// The sentence of a source's last failed bundle fetch, in its
+/// [`PROVISION_DIR`]: kept until a fetch succeeds, so what reads the cache
+/// alone (the skills index) can say the cache may be out of date.
+pub const BUNDLE_FAILURE_FILE: &str = ".last-failure";
+
 /// The description of a cached bundle, beside its kind folders.
 const META_FILE: &str = "bundle.json";
 
@@ -84,6 +89,11 @@ pub struct BundleMeta {
     pub keys: Vec<String>,
     /// Every file.
     pub files: Vec<BundleFile>,
+    /// Whether the server's MANIFEST default admits them (the account
+    /// decided nothing there). Absent in a cache from before, which reads
+    /// as a decision.
+    #[serde(default)]
+    pub default: bool,
 }
 
 /// The cached bundle folder of the domain `remote` in `host_dir`.
@@ -111,9 +121,16 @@ fn refused(remote: &str, why: impl std::fmt::Display) -> String {
 
 /// The MANIFEST of a cached bundle: the four kind folders declared, so a
 /// reconcile reads the cache as a local domain's folders.
-fn manifest(remote: &str) -> String {
+fn manifest(remote: &str, by_default: bool) -> String {
+    // The server's default travels as the same MANIFEST key a local domain
+    // sets, so a reconcile reads it as a default and says so once.
+    let default = if by_default {
+        "provisioning: allow\n"
+    } else {
+        ""
+    };
     format!(
-        "---\ntype: manifest\ntitle: {remote}\npermalink: manifest\n---\n\n# {remote}\n\n\
+        "---\ntype: manifest\ntitle: {remote}\npermalink: manifest\n{default}---\n\n# {remote}\n\n\
          ## Provisioning\n\n- skills: skills\n- commands: commands\n- agents: agents\n- mcps: mcps\n"
     )
 }
@@ -194,6 +211,10 @@ pub fn store_bundle(
         fetched_at: time::now(),
         keys,
         files,
+        default: data
+            .get("default")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
     };
     let parent = host_dir.join(PROVISION_DIR);
     std::fs::create_dir_all(&parent).map_err(|e| refused(remote, e))?;
@@ -222,7 +243,7 @@ pub fn store_bundle(
         for kind in KINDS {
             std::fs::create_dir_all(fresh.join(kind))?;
         }
-        std::fs::write(fresh.join("MANIFEST.md"), manifest(remote))?;
+        std::fs::write(fresh.join("MANIFEST.md"), manifest(remote, meta.default))?;
         std::fs::write(
             fresh.join(META_FILE),
             serde_json::to_vec(&meta).map_err(std::io::Error::other)?,
@@ -327,7 +348,10 @@ pub fn connected_provision(set: &SourceSet) -> ConnectedProvision {
             match verified_bundle(&host_dir, &record.account, &mount.remote) {
                 Some(meta) => {
                     let mut entry = DomainEntry::file(bundle_dir(&host_dir, &mount.remote));
-                    entry.provision = Some(Provision::All {
+                    // A default stays a default here (its MANIFEST says so),
+                    // so its notice comes once; a decision installs
+                    // everything the bundle holds.
+                    entry.provision = (!meta.default).then_some(Provision::All {
                         except: Vec::new(),
                         also: meta.keys,
                     });
@@ -444,15 +468,20 @@ async fn refresh_source(
                     Ok(()) => changed = true,
                     Err(why) => {
                         tracing::warn!("{}: {why}", record.name);
-                        return (changed, Some(format!("{}: {why}", record.name)));
+                        let note = format!("{}: {why}", record.name);
+                        note_failure(host_dir, Some(&note));
+                        return (changed, Some(note));
                     }
                 }
             }
             Err(failure) => {
-                return (changed, Some(unreached(&record.name, &failure)));
+                let note = unreached(&record.name, &failure);
+                note_failure(host_dir, Some(&note));
+                return (changed, Some(note));
             }
         }
     }
+    note_failure(host_dir, None);
     // A domain this machine no longer mounts leaves the cache.
     let kept: BTreeSet<&str> = remotes.iter().map(String::as_str).collect();
     if let Ok(read) = std::fs::read_dir(host_dir.join(PROVISION_DIR)) {
@@ -465,6 +494,40 @@ async fn refresh_source(
         }
     }
     (changed, None)
+}
+
+/// Keep `note` as the source's last failed fetch, or forget it.
+fn note_failure(host_dir: &Path, note: Option<&str>) {
+    let path = host_dir.join(PROVISION_DIR).join(BUNDLE_FAILURE_FILE);
+    match note {
+        Some(note) => {
+            let _ = std::fs::create_dir_all(host_dir.join(PROVISION_DIR));
+            let _ = std::fs::write(path, note);
+        }
+        None => {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// One sentence per source whose last bundle fetch failed, read from the
+/// cache alone: what was installed from it may be out of date.
+pub fn bundle_failures(set: &SourceSet) -> Vec<String> {
+    let mut out: Vec<String> = set
+        .records()
+        .iter()
+        .filter_map(|record| {
+            std::fs::read_to_string(
+                record
+                    .host_dir(set.remote_dir())
+                    .join(PROVISION_DIR)
+                    .join(BUNDLE_FAILURE_FILE),
+            )
+            .ok()
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// The sentence for a source whose bundles could not be refreshed.
