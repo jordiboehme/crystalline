@@ -2551,12 +2551,16 @@ impl McpServer {
     /// port, and must never borrow the owner's sign-in to a server. The agent
     /// forwarded with the call is this session's `clientInfo` (decision D11).
     ///
-    /// Every limit is the router's own (spec A8): one domain waits at most
-    /// [`crystalline_remote::ONE_DOMAIN_LIMIT`], except `evolve_engrams` for
-    /// one source, which runs a sweep on the server and waits at most
-    /// [`crystalline_remote::CTL_TIMEOUT`] (120 s); a sweep over all domains
-    /// waits at most the fan-out deadline per source; and a source in its
-    /// down window answers at once.
+    /// Every limit is the router's own (spec A8, Task 16): one domain waits
+    /// at most [`crystalline_remote::ONE_DOMAIN_LIMIT`], a verb that runs
+    /// long on the server ([`crate::route::LONG_TOOLS`]) at most
+    /// [`crystalline_remote::CTL_TIMEOUT`] (120 s), and so does a sweep's
+    /// server part over all domains; any other call over all domains waits
+    /// the fan-out deadline per source; and a source in its down window
+    /// answers at once. A call that still waits after
+    /// [`crystalline_remote::PROGRESS_EVERY`] tells the client so every
+    /// time that passes, when its request carried a progress token
+    /// ([`with_progress`]).
     ///
     /// A refusal this machine makes itself (a write on a read-only instance)
     /// has the shape the local call gets, and so does an argument error the
@@ -2579,7 +2583,24 @@ impl McpServer {
         let agent = crystalline_remote::ForwardedAgent {
             client: client_actor(ctx),
         };
-        let routed = crate::route::routed(&self.engine, tool, &args, &agent, None).await?;
+        let routing = crate::route::routed(&self.engine, tool, &args, &agent, None);
+        let routed = match (ctx.meta.get_progress_token(), self.engine.sources()) {
+            (Some(token), Some(sources)) => {
+                let waits_for = crate::route::named_domains(tool, &args)
+                    .ok()
+                    .and_then(|named| named.into_iter().find_map(|d| sources.holder_of(&d)))
+                    .unwrap_or_else(|| "the connected servers".to_string());
+                with_progress(
+                    routing,
+                    sources.limits().progress,
+                    &ctx.peer,
+                    token,
+                    &waits_for,
+                )
+                .await?
+            }
+            _ => routing.await?,
+        };
         Some(match routed {
             Ok(value) => {
                 // The one domain a read was routed for, as this machine
@@ -2667,6 +2688,39 @@ impl McpServer {
             "read_reflection" if value.get("markdown").is_some() => ok(value),
             "discuss" if value.get("id").is_some() => ok(value),
             _ => self.ok_list(value),
+        }
+    }
+}
+
+/// `work` (a forwarded call), telling `peer` every `every` that it still
+/// waits for `waits_for`, under the progress token the request carried, so a
+/// client with a strict timeout keeps waiting (Task 16). A call that answers
+/// within `every` sends nothing. A notification that cannot be sent is
+/// dropped: it never fails the call.
+async fn with_progress<T>(
+    work: impl Future<Output = T>,
+    every: std::time::Duration,
+    peer: &rmcp::service::Peer<RoleServer>,
+    token: rmcp::model::ProgressToken,
+    waits_for: &str,
+) -> T {
+    tokio::pin!(work);
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    let mut step = 0u64;
+    loop {
+        tokio::select! {
+            done = &mut work => return done,
+            _ = ticks.tick() => {
+                step += 1;
+                let waited = crystalline_remote::seconds(every * step as u32);
+                let _ = peer
+                    .notify_progress(
+                        ProgressNotificationParam::new(token.clone(), step as f64).with_message(
+                            format!("still waiting for {waits_for} after {waited}"),
+                        ),
+                    )
+                    .await;
+            }
         }
     }
 }

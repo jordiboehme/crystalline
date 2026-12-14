@@ -21,7 +21,7 @@ use crate::mounts::{
     Announcement, Hidden, HiddenReason, LocalDomain, Mount, MountTable, RemoteDomain, assign,
     hidden_local_sentence,
 };
-use crate::server_client::{Budget, Connection, ForwardedAgent, RemoteFailure};
+use crate::server_client::{Budget, Connection, ForwardedAgent, Limits, RemoteFailure};
 use crate::source_cache::{
     Fetched, HOOK_STATUS_FILE, ROUTING_FILE, STALE_AFTER, cached_offers, fetch_cached, read_cached,
     stale_line, stale_or_missing, unchecked_line,
@@ -102,6 +102,7 @@ async fn open_connection(
     token: Option<String>,
     limit: Duration,
     ready: ClientReady,
+    connect: Duration,
 ) -> Result<Arc<Connection>, RemoteFailure> {
     let name = record.name.clone();
     let started = std::time::Instant::now();
@@ -117,7 +118,7 @@ async fn open_connection(
         })
     });
     match tokio::time::timeout(limit, opening).await {
-        Ok(Ok(opened)) => opened.map(Arc::new),
+        Ok(Ok(opened)) => opened.map(|c| Arc::new(c.with_connect_limit(connect))),
         Ok(Err(e)) => Err(RemoteFailure::Credential(e.to_string())),
         Err(_) => Err(RemoteFailure::Credential(format!(
             "reading the sign-in for {name} on this machine did not finish in time"
@@ -243,6 +244,8 @@ pub struct SourceSet {
     background: std::sync::Mutex<Option<BackgroundRefresh>>,
     /// What says this process's HTTP client is ready.
     client_ready: ClientReady,
+    /// The limits a forwarded call runs within.
+    limits: Limits,
 }
 
 /// A routing refresh running in the background: when it began, and where its
@@ -302,6 +305,7 @@ impl SourceSet {
             local_stamp: std::sync::Mutex::new(None),
             background: std::sync::Mutex::new(None),
             client_ready: ClientReady::Process,
+            limits: Limits::default(),
         };
         set.rebuild();
         set
@@ -328,6 +332,7 @@ impl SourceSet {
             local_stamp: std::sync::Mutex::new(None),
             background: std::sync::Mutex::new(None),
             client_ready: ClientReady::Process,
+            limits: Limits::default(),
         }
     }
 
@@ -339,6 +344,29 @@ impl SourceSet {
     pub fn with_client_gate(mut self, gate: tokio::sync::watch::Receiver<bool>) -> SourceSet {
         self.client_ready = ClientReady::Gate(gate);
         self
+    }
+
+    /// The same set with `limits` for its forwarded calls instead of the
+    /// defaults. Tests use short ones, so a slow server takes a second rather
+    /// than ten. A test seam only; a daemon sets the connect limit alone
+    /// ([`SourceSet::with_connect_limit`]).
+    #[doc(hidden)]
+    pub fn with_limits(mut self, limits: Limits) -> SourceSet {
+        self.limits = limits;
+        self
+    }
+
+    /// The same set whose connects may take at most `limit`
+    /// (`remote.deadline_ms`), so a server that cannot be reached fails
+    /// within it on every call, a long one included.
+    pub fn with_connect_limit(mut self, limit: Duration) -> SourceSet {
+        self.limits.connect = limit;
+        self
+    }
+
+    /// The limits a forwarded call runs within.
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// `<state_dir>/remote`, or what the test gave.
@@ -664,6 +692,7 @@ impl SourceSet {
             self.env_token.clone(),
             limit,
             self.client_ready.clone(),
+            self.limits.connect,
         )
         .await?;
         self.keep(&opened);
@@ -687,12 +716,21 @@ impl SourceSet {
             let token = self.env_token.clone();
             let name = record.name.clone();
             let ready = self.client_ready.clone();
+            let connect = self.limits.connect;
             let handle = tasks.spawn(async move {
                 let started = std::time::Instant::now();
                 let (opened, fresh) = match open {
                     Some(open) => (Ok(open), false),
                     None => (
-                        open_connection(record.clone(), dir.clone(), token, deadline, ready).await,
+                        open_connection(
+                            record.clone(),
+                            dir.clone(),
+                            token,
+                            deadline,
+                            ready,
+                            connect,
+                        )
+                        .await,
                         true,
                     ),
                 };

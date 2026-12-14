@@ -628,6 +628,14 @@ async fn blackhole() -> (String, Arc<AtomicUsize>) {
     (url, accepted)
 }
 
+/// A loopback address whose TLS handshake nobody answers: the connect never
+/// finishes, the way a dropped VPN looks to a client. It counts the TCP
+/// connections it accepted.
+async fn hanging() -> (String, Arc<AtomicUsize>) {
+    let (url, accepted) = blackhole().await;
+    (url.replacen("http://", "https://", 1), accepted)
+}
+
 /// A front for `backend` on an address of its own that never changes
 /// hands. While it is down it cuts every connection off as soon as it is
 /// opened, the way a network that just dropped looks to a client; once it is
@@ -659,6 +667,9 @@ async fn switchable(backend: &str) -> (String, Arc<AtomicBool>) {
 /// connection it came on: answer after a delay, or `None` to stay silent on
 /// that connection for good.
 type Script = Arc<dyn Fn(usize) -> Option<Duration> + Send + Sync>;
+
+/// A script's answer that drops the connection without a word.
+const DROP: Duration = Duration::MAX;
 
 /// A hand-written HTTP/1.1 server that keeps its connections alive and
 /// answers every request with a ctl result, as `script` says. It counts the
@@ -705,6 +716,9 @@ async fn serve_scripted(socket: TcpStream, n: usize, script: Script) {
             std::future::pending::<()>().await;
             return;
         };
+        if delay == DROP {
+            return;
+        }
         tokio::time::sleep(delay).await;
         let answer = json!({ "v": 1, "ok": true, "data": { "account": "keeper" } }).to_string();
         let response = format!(
@@ -733,6 +747,9 @@ fn pasted(url: &str, remote_dir: &Path) -> SourceRecord {
     record
 }
 
+/// A server that took the connection and never answers is slow, not gone
+/// (Task 16): the call ends at its limit, says the server is up, and the
+/// down window stays shut.
 #[tokio::test]
 async fn a_server_that_accepts_and_never_answers_ends_at_the_limit() {
     let (url, _) = blackhole().await;
@@ -744,10 +761,7 @@ async fn a_server_that_accepts_and_never_answers_ends_at_the_limit() {
     let started = Instant::now();
     let failure = connection.ctl(status()).await.unwrap_err();
     let took = started.elapsed();
-    assert!(
-        matches!(failure, RemoteFailure::TimedOut { .. }),
-        "{failure:?}"
-    );
+    assert!(matches!(failure, RemoteFailure::Slow { .. }), "{failure:?}");
     assert!(!failure.is_sign_in());
     assert!(
         took >= LIMIT && took < LIMIT + Duration::from_secs(2),
@@ -756,9 +770,30 @@ async fn a_server_that_accepts_and_never_answers_ends_at_the_limit() {
     assert_eq!(
         failure.to_string(),
         format!(
+            "acme ({url}) took the call but did not answer within 0.3 s; it is up, so ask again"
+        )
+    );
+    assert_eq!(connection.down(), None);
+}
+
+/// A server whose connect never finishes cannot be reached: the call ends at
+/// its limit and opens the down window.
+#[tokio::test]
+async fn a_server_whose_connect_never_finishes_ends_at_the_limit_and_is_down() {
+    let (url, _) = hanging().await;
+    let dir = tempfile::tempdir().unwrap();
+    let connection = Connection::open(pasted(&url, dir.path()), dir.path())
+        .unwrap()
+        .with_limit(LIMIT)
+        .with_health(Health::new(Duration::from_secs(30)));
+    let failure = connection.ctl(status()).await.unwrap_err();
+    assert_eq!(
+        failure.to_string(),
+        format!(
             "acme ({url}) cannot be reached right now: it did not answer within 0.3 s (check the VPN or the network; it recovers by itself once the server answers again)"
         )
     );
+    assert_eq!(connection.down(), Some(failure));
 }
 
 #[tokio::test]
@@ -834,7 +869,7 @@ async fn a_refresh_that_fails_on_the_network_keeps_the_refresh_token_and_tries_a
 
 #[tokio::test]
 async fn a_source_that_failed_is_skipped_at_once_and_tried_again_after_the_window() {
-    let (url, accepted) = blackhole().await;
+    let (url, accepted) = hanging().await;
     let dir = tempfile::tempdir().unwrap();
     let record = pasted(&url, dir.path());
     let window = Duration::from_millis(800);
@@ -909,7 +944,7 @@ async fn a_source_that_comes_back_is_used_again_without_a_restart() {
 /// answer there opens the window like any other call.
 #[tokio::test]
 async fn the_no_refresh_path_ends_at_its_own_budget_and_opens_the_window() {
-    let (url, _) = blackhole().await;
+    let (url, _) = hanging().await;
     let dir = tempfile::tempdir().unwrap();
     let connection = Connection::open(pasted(&url, dir.path()), dir.path())
         .unwrap()
@@ -991,10 +1026,10 @@ async fn a_refresh_that_hangs_does_not_hold_up_another_caller_on_the_same_connec
     );
 }
 
-/// Review M2: after a network failure no pooled connection is used again. Two
-/// kept-alive connections are in the pool, both go silent; the first call
-/// after the failure's window opens a new connection instead of taking the
-/// other silent one.
+/// Review M2: after a call failed no pooled connection is used again. Two
+/// kept-alive connections are in the pool, both go silent; the call that
+/// went silent is a slow answer (Task 16), so no window opens, but the next
+/// call opens a new connection instead of taking the other silent one.
 #[tokio::test]
 async fn after_a_failure_the_next_call_opens_a_fresh_connection() {
     let silent_below = Arc::new(AtomicUsize::new(0));
@@ -1019,17 +1054,14 @@ async fn after_a_failure_the_next_call_opens_a_fresh_connection() {
 
     silent_below.store(2, Ordering::SeqCst);
     let failure = connection.ctl_within(status(), LIMIT).await.unwrap_err();
-    assert!(
-        matches!(failure, RemoteFailure::TimedOut { .. }),
-        "{failure:?}"
-    );
+    assert!(matches!(failure, RemoteFailure::Slow { .. }), "{failure:?}");
     assert_eq!(
         accepted.load(Ordering::SeqCst),
         2,
         "the failed call used a pooled connection"
     );
+    assert_eq!(connection.down(), None);
 
-    tokio::time::sleep(window + Duration::from_millis(50)).await;
     let data = connection.ctl_data(status()).await.unwrap();
     assert_eq!(data["account"], "keeper");
     assert_eq!(
@@ -1043,7 +1075,14 @@ async fn after_a_failure_the_next_call_opens_a_fresh_connection() {
 /// that was already on its way when another call set the mark.
 #[tokio::test]
 async fn an_answer_to_a_call_in_flight_clears_the_down_mark() {
-    let (url, _) = scripted(Arc::new(|n| (n == 0).then_some(Duration::from_millis(700)))).await;
+    let (url, _) = scripted(Arc::new(|n| {
+        Some(if n == 0 {
+            Duration::from_millis(700)
+        } else {
+            DROP
+        })
+    }))
+    .await;
     let dir = tempfile::tempdir().unwrap();
     let connection = Connection::open(pasted(&url, dir.path()), dir.path())
         .unwrap()
@@ -1056,13 +1095,13 @@ async fn an_answer_to_a_call_in_flight_clears_the_down_mark() {
     };
     let (slow, (failure, marked)) = tokio::join!(slow, failing);
     assert!(
-        matches!(failure, RemoteFailure::TimedOut { .. }),
+        matches!(failure, RemoteFailure::Unreachable { .. }),
         "{failure:?}"
     );
     assert_eq!(
         marked,
         Some(failure),
-        "the silent call marked the source down"
+        "the dropped call marked the source down"
     );
     slow.unwrap();
     assert_eq!(connection.down(), None, "the slow answer cleared the mark");

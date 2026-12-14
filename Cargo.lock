@@ -1569,6 +1569,8 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tower-layer",
+ "tower-service",
  "tracing",
  "uuid",
  "walkdir",

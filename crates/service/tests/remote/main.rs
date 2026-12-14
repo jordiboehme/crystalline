@@ -18,6 +18,7 @@ mod facts;
 mod fixture;
 mod live;
 pub mod local;
+mod parity;
 mod prefix;
 mod revoke;
 mod routing;

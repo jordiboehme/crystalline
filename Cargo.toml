@@ -147,6 +147,10 @@ time = { version = "0.3.55", default-features = false }
 # re-export of it, and pulling the trait crate keeps the middleware stack out
 # of the graph.
 tower-service = "0.3.3"
+# The `Layer` trait alone, for the connector layer that tells a connected
+# server's connect apart from its answer (crystalline-remote's
+# `server_client`). Already in the graph through reqwest's tower.
+tower-layer = "0.3.3"
 libc = "0.2.191"
 serde_yaml_ng = "0.10.0"
 toml = "1.2.3"

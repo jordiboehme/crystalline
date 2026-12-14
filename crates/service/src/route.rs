@@ -18,23 +18,27 @@
 //! reads the names out of the engine's own params (`DomainArgs`), which only
 //! this crate can name.
 //!
-//! **Limits.** A call for one domain waits at most
-//! [`crystalline_remote::ONE_DOMAIN_LIMIT`] for its source
-//! ([`crystalline_remote::CTL_TIMEOUT`] for `evolve_engrams`, which runs a
-//! sweep on the server), and a call over all domains waits at most
-//! `remote.deadline_ms` for each source; a caller's own deadline (the recall
-//! hook's) shortens either. A source inside its down window is skipped at
-//! once and named; nothing is ever queued for later.
+//! **Limits** ([`crystalline_remote::Limits`], one set per source set). A
+//! call for one domain waits at most [`crystalline_remote::ONE_DOMAIN_LIMIT`]
+//! for its source, and a verb that runs long on the server ([`LONG_TOOLS`],
+//! a file transfer) [`crystalline_remote::CTL_TIMEOUT`]. A call over all
+//! domains waits at most `remote.deadline_ms` for each source, except a sweep
+//! (`evolve_engrams`, `reflect`), whose server part waits the long limit as
+//! the sweep of one source does. A caller's own deadline (the recall hook's)
+//! shortens any of them. Whatever the limit, the connect has
+//! `remote.deadline_ms` of its own, so a server that cannot be reached fails
+//! within it and opens its down window; a server that took the call and
+//! answered too slowly fails that call only. A source inside its down window
+//! is skipped at once and named; nothing is ever queued for later.
 
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::time::Duration;
 
 use crystalline_remote::{
-    CTL_TIMEOUT, ForwardedAgent, MountTable, NameMap, ONE_DOMAIN_LIMIT, Part, RemoteFailure, Route,
-    SourceSet, ToolShape, attach_row_urls, merge_evolve, merge_list_domains, merge_recent,
-    merge_reflect, merge_search, missing_from, missing_from_evolve, part_request_limit, seconds,
-    translate_answer,
+    CTL_TIMEOUT, ForwardedAgent, MountTable, NameMap, Part, RemoteFailure, Route, SourceSet,
+    ToolShape, attach_row_urls, merge_evolve, merge_list_domains, merge_recent, merge_reflect,
+    merge_search, missing_from, missing_from_evolve, part_request_limit, seconds, translate_answer,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -57,6 +61,22 @@ const WRITE_TOOLS: &[&str] = &[
     "discuss",
 ];
 use crate::params::*;
+
+/// The forwarded verbs that run long on the server and so wait the long limit
+/// ([`crystalline_remote::Limits::long`]): a move that rewrites links, a
+/// split, a validation or schema inference over a domain, a vocabulary
+/// count, the Reflection writers and the two sweeps.
+pub const LONG_TOOLS: &[&str] = &[
+    "move_engram",
+    "split_engram",
+    "validate_engrams",
+    "infer_schema",
+    "vocabulary",
+    "write_reflection",
+    "discuss",
+    crate::EVOLVE_TOOL_NAME,
+    "reflect",
+];
 
 /// The tools the server's ctl route accepts: its `REMOTE_TOOLS`, the fifteen
 /// engine verbs, the four Reflection tools and `engram_facts`. A call is
@@ -233,6 +253,17 @@ impl std::fmt::Display for RouteError {
                 domain,
                 failure: RemoteFailure::Unreachable { url, detail, .. },
             } => write!(f, "{}", unreachable(source, domain, url, detail)),
+            // Up and slow: that call failed, the domain stays available.
+            RouteError::Source {
+                source,
+                domain,
+                failure: RemoteFailure::Slow { url, after, .. },
+            } => write!(
+                f,
+                "{source} ({url}) took the call for '{domain}' but did not answer within {}; \
+                 it is up and its domains stay available, so ask again",
+                seconds(*after)
+            ),
             RouteError::Source {
                 source,
                 domain,
@@ -304,7 +335,8 @@ pub fn install_sources(engine: &Engine) {
         dir,
         engine.local_domains(),
         crystalline_core::secret_env::process_var,
-    );
+    )
+    .with_connect_limit(Duration::from_millis(engine.config().remote_deadline_ms()));
     engine.set_sources(Arc::new(set));
 }
 
@@ -420,13 +452,15 @@ pub async fn routed(
             }
             let forwarded = forwarded_args(args, &names, false);
             let transfer = file_transfer(tool, args);
-            // A forwarded sweep and a file transfer get the long ctl limit:
-            // a sweep runs long on the server, and a full-size file over a
-            // slow uplink outlasts ten seconds (the proxy allows two minutes).
-            let own = if tool == crate::EVOLVE_TOOL_NAME || transfer.is_some() {
-                CTL_TIMEOUT
+            // A verb that runs long on the server and a file transfer get the
+            // long limit: a sweep or a move with many links runs long there,
+            // and a full-size file over a slow uplink outlasts ten seconds
+            // (the proxy allows two minutes).
+            let limits = sources.limits();
+            let own = if LONG_TOOLS.contains(&tool) || transfer.is_some() {
+                limits.long
             } else {
-                ONE_DOMAIN_LIMIT
+                limits.one_domain
             };
             let limit = deadline.map_or(own, |d| d.min(own));
             // Running out of time on one file says nothing about the source,
@@ -444,7 +478,7 @@ pub async fn routed(
                 // The status question has a short cut of its own, taken from
                 // the transfer's limit, and its timeout refuses the transfer
                 // without marking the source down.
-                let asked = limit.min(ONE_DOMAIN_LIMIT);
+                let asked = limit.min(limits.one_domain);
                 match sources
                     .takes_agent_files(&source, asked, crystalline_remote::Budget::Cut)
                     .await
@@ -463,7 +497,7 @@ pub async fn routed(
                         return Some(Err(RouteError::Source {
                             source,
                             domain,
-                            failure: within(failure, asked),
+                            failure: within(failure, asked, limits.connect),
                         }));
                     }
                 }
@@ -481,7 +515,7 @@ pub async fn routed(
                 let asked_at = std::time::Instant::now();
                 let asked = limit
                     .saturating_sub(started.elapsed())
-                    .min(ONE_DOMAIN_LIMIT);
+                    .min(limits.one_domain);
                 match sources
                     .server_version(&source, asked, crystalline_remote::Budget::Cut)
                     .await
@@ -512,7 +546,7 @@ pub async fn routed(
                         return Some(Err(RouteError::Source {
                             source,
                             domain,
-                            failure: within(failure, asked),
+                            failure: within(failure, asked, limits.connect),
                         }));
                     }
                 }
@@ -533,7 +567,7 @@ pub async fn routed(
                 Err(failure) => Err(RouteError::Source {
                     source,
                     domain,
-                    failure: within(failure, limit),
+                    failure: within(failure, limit, limits.connect),
                 }),
             })
         }
@@ -541,7 +575,13 @@ pub async fn routed(
             local,
             sources: asked,
         } => {
-            let own = Duration::from_millis(engine.config().remote_deadline_ms());
+            // A sweep's server part waits the long limit, as the sweep of
+            // one source does; every other part `remote.deadline_ms`.
+            let own = if tool == crate::EVOLVE_TOOL_NAME || tool == "reflect" {
+                sources.limits().long
+            } else {
+                Duration::from_millis(engine.config().remote_deadline_ms())
+            };
             let deadline = deadline.map_or(own, |d| d.min(own));
             // The recall's 700 ms is a cut inside the configured deadline: a
             // source still answering when it ends is not counted as down.
@@ -689,7 +729,11 @@ pub async fn routed_file(
                  Crystalline 0.27 or newer on that server"
             )))
         }
-        Err(failure) => Err(failed(within(failure, CTL_TIMEOUT))),
+        Err(failure) => Err(failed(within(
+            failure,
+            CTL_TIMEOUT,
+            sources.limits().connect,
+        ))),
     })
 }
 
@@ -762,10 +806,17 @@ pub async fn sync_local(engine: &Arc<Engine>, sources: &Arc<SourceSet>) {
 }
 
 /// A timed-out failure names the limit the caller set, not what was left of
-/// it once the connection was open.
-fn within(failure: RemoteFailure, limit: Duration) -> RemoteFailure {
+/// it once the connection was open. A server that could not be reached
+/// ([`RemoteFailure::TimedOut`]) names the shorter of that limit and the
+/// connect's own (`connect`), the one that ran out.
+fn within(failure: RemoteFailure, limit: Duration, connect: Duration) -> RemoteFailure {
     match failure {
         RemoteFailure::TimedOut { source, url, .. } => RemoteFailure::TimedOut {
+            source,
+            url,
+            after: limit.min(connect.min(crystalline_remote::CONNECT_TIMEOUT)),
+        },
+        RemoteFailure::Slow { source, url, .. } => RemoteFailure::Slow {
             source,
             url,
             after: limit,
@@ -927,7 +978,7 @@ async fn fan_out(
                 ));
             }
             Err(failure) => {
-                let failure = within(failure, deadline);
+                let failure = within(failure, deadline, set.limits().connect);
                 missing.push(if tool == crate::EVOLVE_TOOL_NAME {
                     let example = names.to_remote.keys().next().map(String::as_str);
                     missing_from_evolve(&source, &failure, example)
@@ -1109,6 +1160,7 @@ mod tests {
                     check: check.into(),
                 })),
                 CTL_TIMEOUT,
+                crystalline_remote::DEFAULT_CONNECT_LIMIT,
             ),
         }
         .to_string();

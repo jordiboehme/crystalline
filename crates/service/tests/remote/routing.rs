@@ -182,7 +182,7 @@ async fn a_fan_out_with_one_slow_and_one_unreachable_source_answers_within_the_d
     let note = answer["note"].as_str().unwrap();
     assert!(
         note.contains(
-            "slow cannot be reached right now (it did not answer within 0.7 s; check the VPN or the network); its domains are missing from these results; it recovers by itself once the server answers again"
+            "slow took the call but did not answer within 0.7 s (it is up; ask again); its domains are missing from these results."
         ),
         "{note}"
     );
@@ -265,13 +265,10 @@ async fn a_one_domain_call_to_a_slow_source_ends_at_the_callers_budget() {
         started.elapsed()
     );
     assert!(
-        failure.starts_with(
-            "slow cannot be reached right now (check the VPN or the network); its domains are unavailable."
+        failure.contains(
+            "took the call for 'drafts' but did not answer within 0.5 s; it is up and its \
+             domains stay available, so ask again"
         ),
-        "{failure}"
-    );
-    assert!(
-        failure.contains("(it did not answer within 0.5 s)"),
         "{failure}"
     );
 }
@@ -1182,8 +1179,9 @@ async fn a_name_kept_by_a_source_with_no_cache_routes_to_that_source() {
     );
 }
 
-/// Ruling (4): a sweep over all domains keeps the fan-out deadline, and a
-/// source too slow for it is named with the call that gives it longer.
+/// A sweep over all domains waits the long limit for a server (Task 16),
+/// and one still too slow for the caller's own budget is named with the
+/// call for one of its domains, since its sweep goes on there.
 #[tokio::test]
 async fn a_sweep_too_slow_for_the_fan_out_points_to_the_single_server_call() {
     let machine = LocalMachine::start(false).await;
@@ -1201,7 +1199,7 @@ async fn a_sweep_too_slow_for_the_fan_out_points_to_the_single_server_call() {
     let note = answer["note"].as_str().unwrap();
     assert!(
         note.contains(
-            "slow did not finish its sweep within 0.5 s (run evolve_engrams with domains [\"drafts\"] to give it longer)"
+            "slow did not finish its sweep within 0.5 s (the sweep goes on there; run evolve_engrams with domains [\"drafts\"] again later)"
         ),
         "{note}"
     );

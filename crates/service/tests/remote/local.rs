@@ -37,18 +37,25 @@ impl LocalMachine {
     /// [`LocalMachine::start`] with GitHub enabled and `forge` as the
     /// origin provider, when one is given.
     pub async fn start_with(with_platform: bool, forge: Option<Arc<MockProvider>>) -> LocalMachine {
-        LocalMachine::start_full(with_platform, forge, false).await
+        LocalMachine::start_full(with_platform, forge, false, None).await
     }
 
     /// [`LocalMachine::start`] serving read-only (`serve --read-only`).
     pub async fn start_read_only(with_platform: bool) -> LocalMachine {
-        LocalMachine::start_full(with_platform, None, true).await
+        LocalMachine::start_full(with_platform, None, true, None).await
+    }
+
+    /// [`LocalMachine::start`] with `remote.deadline_ms` set, so a call over
+    /// all domains waits `deadline_ms` for each server.
+    pub async fn start_with_deadline(deadline_ms: u64) -> LocalMachine {
+        LocalMachine::start_full(false, None, false, Some(deadline_ms)).await
     }
 
     async fn start_full(
         with_platform: bool,
         forge: Option<Arc<MockProvider>>,
         read_only: bool,
+        deadline_ms: Option<u64>,
     ) -> LocalMachine {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
@@ -97,6 +104,11 @@ impl LocalMachine {
             response_format: Some(ResponseFormat::Json),
             ..ServiceConfig::default()
         });
+        if let Some(deadline_ms) = deadline_ms {
+            cfg.remote = Some(crystalline_core::config::RemoteConfig {
+                deadline_ms: Some(deadline_ms),
+            });
+        }
         let config_path = root.join("config.yaml");
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
@@ -178,6 +190,17 @@ impl LocalMachine {
             self.engine.local_domains(),
             |_| None,
         ));
+        self.engine.set_sources(set.clone());
+        set
+    }
+
+    /// [`LocalMachine::mount`] with `limits` for every forwarded call, so a
+    /// test waits a second where the daemon waits ten.
+    pub fn mount_with_limits(&self, limits: crystalline_remote::Limits) -> Arc<SourceSet> {
+        let set = Arc::new(
+            SourceSet::load(self.remote_dir(), self.engine.local_domains(), |_| None)
+                .with_limits(limits),
+        );
         self.engine.set_sources(set.clone());
         set
     }

@@ -1552,11 +1552,14 @@ async fn a_status_timeout_refuses_the_upload_and_keeps_the_source_up() {
     server.with_files_in_open().await;
     let machine = LocalMachine::start(false).await;
     machine.connect(&server, "acme", "keeper").await;
-    machine.mount();
+    let limits = crystalline_remote::Limits {
+        one_domain: Duration::from_millis(300),
+        long: Duration::from_secs(5),
+        ..crystalline_remote::Limits::default()
+    };
+    machine.mount_with_limits(limits);
     let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
-    server.play(Play::SlowStatus(
-        crystalline_remote::ONE_DOMAIN_LIMIT + Duration::from_secs(2),
-    ));
+    server.play(Play::SlowStatus(Duration::from_millis(1500)));
     server.clear_ctl_log();
     let png = base64::engine::general_purpose::STANDARD.encode(PIC);
     let started = std::time::Instant::now();
@@ -1568,10 +1571,11 @@ async fn a_status_timeout_refuses_the_upload_and_keeps_the_source_up() {
     .await
     .unwrap_err();
     assert!(
-        started.elapsed() < crystalline_remote::ONE_DOMAIN_LIMIT + Duration::from_secs(2),
-        "the status question had its own short cut"
+        started.elapsed() < Duration::from_millis(1200),
+        "the status question had its own short cut: {:?}",
+        started.elapsed()
     );
-    assert!(refused.contains("cannot be reached right now"), "{refused}");
+    assert!(refused.contains("did not answer within 0.3 s"), "{refused}");
     assert!(
         !used_tool(&server, "write_engram"),
         "{:?}",

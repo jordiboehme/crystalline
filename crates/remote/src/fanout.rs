@@ -61,6 +61,10 @@ pub fn missing_from(source: &str, failure: &RemoteFailure) -> Missing {
             "cannot be reached right now (it did not answer within {}; check the VPN or the network)",
             seconds(*after)
         ),
+        RemoteFailure::Slow { after, .. } => format!(
+            "took the call but did not answer within {} (it is up; ask again)",
+            seconds(*after)
+        ),
         RemoteFailure::Unreachable { .. } => {
             "cannot be reached right now (check the VPN or the network)".to_string()
         }
@@ -94,17 +98,19 @@ pub fn missing_from(source: &str, failure: &RemoteFailure) -> Missing {
     }
 }
 
-/// [`missing_from`] for a merged `evolve_engrams`. A sweep on a server can
-/// take longer than a call over all domains waits, so a source that timed
-/// out is told apart: the reason says to run the sweep for one of its
-/// domains (`domain`, this machine's name for it), which waits the long
-/// limit of a call to one server.
+/// [`missing_from`] for a merged `evolve_engrams`. A server's part waits the
+/// long limit of a sweep, and a server that took the call and did not finish
+/// within it ([`RemoteFailure::Slow`]) is told apart: its sweep goes on
+/// there, so the reason says to ask for one of its domains again later
+/// (`domain`, this machine's name for it). A source that could not be
+/// reached at all ([`RemoteFailure::TimedOut`]) is told as any other call
+/// tells it.
 pub fn missing_from_evolve(source: &str, failure: &RemoteFailure, domain: Option<&str>) -> Missing {
     match (failure, domain) {
-        (RemoteFailure::TimedOut { after, .. }, Some(domain)) => Missing {
+        (RemoteFailure::Slow { after, .. }, Some(domain)) => Missing {
             source: source.to_string(),
             reason: format!(
-                "did not finish its sweep within {} (run evolve_engrams with domains [\"{domain}\"] to give it longer)",
+                "did not finish its sweep within {} (the sweep goes on there; run evolve_engrams with domains [\"{domain}\"] again later)",
                 seconds(*after)
             ),
             recovers: false,
@@ -1415,15 +1421,25 @@ mod tests {
     }
 
     #[test]
-    fn a_sweep_that_timed_out_points_to_the_long_single_server_call() {
-        let timed_out = RemoteFailure::TimedOut {
+    fn a_sweep_that_timed_out_points_to_the_single_server_call() {
+        let slow = RemoteFailure::Slow {
+            source: "acme".into(),
+            url: "https://kb.acme.com".into(),
+            after: std::time::Duration::from_secs(120),
+        };
+        assert_eq!(
+            missing_note(&missing_from_evolve("acme", &slow, Some("platform"))),
+            "acme did not finish its sweep within 120 s (the sweep goes on there; run evolve_engrams with domains [\"platform\"] again later); its domains are missing from these results"
+        );
+        let unreachable = RemoteFailure::TimedOut {
             source: "acme".into(),
             url: "https://kb.acme.com".into(),
             after: std::time::Duration::from_secs(3),
         };
         assert_eq!(
-            missing_note(&missing_from_evolve("acme", &timed_out, Some("platform"))),
-            "acme did not finish its sweep within 3 s (run evolve_engrams with domains [\"platform\"] to give it longer); its domains are missing from these results"
+            missing_from_evolve("acme", &unreachable, Some("platform")),
+            missing_from("acme", &unreachable),
+            "a server that could not be reached is told as on every call"
         );
         let refused = RemoteFailure::Refused("x".into());
         assert_eq!(
