@@ -33,13 +33,9 @@ const FACTS_TOOL: &str = "engram_facts";
 /// is given up here: the request's own limit normally ends it first.
 const FACTS_GRACE: Duration = Duration::from_millis(500);
 
-// Tasks 5 to 8 read these from the reflection verbs; until then only the
-// testing hook does, and a build without it would call them dead.
-
 /// A domain a connected server serves, by that server ([`SourceRecord::key`],
 /// lowercased authority plus path) and its name there. It stays the same
 /// while the local name the mount gives it changes.
-#[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) struct MountedKey {
     pub server: String,
@@ -48,7 +44,6 @@ pub(crate) struct MountedKey {
 
 /// What one call wants of one mounted domain: the permalinks its pages cite
 /// and the folder globs its `## Covers` names.
-#[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Wanted {
     pub permalinks: BTreeSet<String>,
@@ -56,7 +51,6 @@ pub(crate) struct Wanted {
 }
 
 /// What the connected servers answered about the engrams one call wants.
-#[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
 #[derive(Debug, Default)]
 pub(crate) struct RemoteFacts {
     /// Per mounted domain, its engrams by permalink; `None` when its server
@@ -66,6 +60,54 @@ pub(crate) struct RemoteFacts {
     pub templates: HashMap<String, String>,
     /// One sentence per server that did not answer.
     pub notes: Vec<String>,
+    /// Per mounted domain whose server did not answer: the source's name and
+    /// why, so a caller that must not go on without it can say which.
+    pub failures: HashMap<MountedKey, (String, RemoteFailure)>,
+    /// The mounted domains whose answer was cut at [`FACTS_CAP`], with the
+    /// source's name: an engram missing from such an answer may be there all
+    /// the same.
+    pub truncated: HashMap<MountedKey, String>,
+}
+
+/// The facts of the engrams a write cites on connected servers, every
+/// server having answered.
+#[derive(Debug, Default)]
+pub(crate) struct MountedSourceFacts {
+    /// Per mounted domain, its cited engrams by permalink.
+    pub facts: HashMap<MountedKey, HashMap<String, EngramFact>>,
+    /// The mounted domains whose answer was cut, with the source's name.
+    pub cut: HashMap<MountedKey, String>,
+}
+
+/// Why a write that cites engrams of a connected server is not written when
+/// `source` (the connected source's name) did not report them: it cannot be
+/// reached, it took the call and did not answer in time, it is too old to
+/// report engrams, or it answered with an error.
+pub(crate) fn unanswered_refusal(source: &str, failure: &RemoteFailure) -> String {
+    match failure {
+        failure if failure.is_unreachable() => unreachable_refusal(source),
+        RemoteFailure::Slow { .. } => {
+            format!("{source} did not answer in time; the page was not written - try again")
+        }
+        RemoteFailure::Refused(text) if text.ends_with(crystalline_remote::NOT_REMOTE) => {
+            format!("{}; the page was not written", older_server_note(source))
+        }
+        failure => format!(
+            "{source} {}; the page was not written - try again",
+            crystalline_remote::missing_from(source, failure).reason
+        ),
+    }
+}
+
+/// Why a write is not written when `source` could not be reached at all.
+fn unreachable_refusal(source: &str) -> String {
+    format!("{source} cannot be reached right now; the page was not written - try again")
+}
+
+/// Why a write is not written when `source` cut its answer short and a cited
+/// engram is not in it.
+pub(crate) fn cut_answer_refusal(source: &str) -> String {
+    format!("{source} could not report all cited engrams; the page was not written - try again")
 }
 
 /// The note for a server that refused `engram_facts` as off its allow-list:
@@ -187,7 +229,6 @@ impl Engine {
 
     /// The key of the mounted domain this machine calls `local`, from the
     /// current mount table; `None` when no connected server mounts it.
-    #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
     pub(crate) fn mounted_key(&self, local: &str) -> Option<MountedKey> {
         let sources = self.sources()?;
         let table = sources.table();
@@ -197,6 +238,64 @@ impl Engine {
             server: record.key(),
             remote: mount.remote.clone(),
         })
+    }
+
+    /// The facts of the engrams `sources` cite on connected servers, asked
+    /// of every server in one [`Engine::remote_facts`] call by permalink. A
+    /// server that does not answer refuses the write, in one sentence that
+    /// says why ([`unanswered_refusal`]); no write waits longer than
+    /// `remote.deadline_ms` for it.
+    pub(crate) async fn mounted_source_facts<'a>(
+        &self,
+        sources: impl Iterator<Item = &'a super::sources::NamedSource>,
+    ) -> Result<MountedSourceFacts> {
+        let mut wanted: BTreeMap<MountedKey, Wanted> = BTreeMap::new();
+        for source in sources {
+            if let Some(key) = source.mounted_key() {
+                wanted
+                    .entry(key)
+                    .or_default()
+                    .permalinks
+                    .insert(source.permalink.clone());
+            }
+        }
+        if wanted.is_empty() {
+            return Ok(MountedSourceFacts::default());
+        }
+        let mut answer = self.remote_facts(&wanted).await;
+        let mut out = MountedSourceFacts {
+            cut: std::mem::take(&mut answer.truncated),
+            ..MountedSourceFacts::default()
+        };
+        for key in wanted.keys() {
+            match answer.facts.remove(key).flatten() {
+                Some(facts) => {
+                    out.facts.insert(key.clone(), facts);
+                }
+                None => {
+                    let refusal = match answer.failures.get(key) {
+                        Some((source, failure)) => unanswered_refusal(source, failure),
+                        // Its server was disconnected since the names were
+                        // resolved: nothing could be asked.
+                        None => {
+                            let source = self
+                                .sources()
+                                .and_then(|sources| {
+                                    sources
+                                        .records()
+                                        .into_iter()
+                                        .find(|r| r.key() == key.server)
+                                        .map(|r| r.name)
+                                })
+                                .unwrap_or_else(|| key.server.clone());
+                            unreachable_refusal(&source)
+                        }
+                    };
+                    return Err(EngineError::Refused(refusal));
+                }
+            }
+        }
+        Ok(out)
     }
 
     /// The name this machine gives the mounted domain `key` now; `None`
@@ -222,8 +321,8 @@ impl Engine {
     /// within `remote.deadline_ms`. A server that answers has its page
     /// address template kept in its host folder; one that does not leaves
     /// its domains `None`, the kept template as it was, and one note. A
-    /// server that is not connected leaves its domains `None` with no note.
-    #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
+    /// server that is not connected leaves its domains `None` with no note
+    /// and no failure.
     pub(crate) async fn remote_facts(&self, wanted: &BTreeMap<MountedKey, Wanted>) -> RemoteFacts {
         let mut out = RemoteFacts::default();
         let Some(sources) = self.sources() else {
@@ -268,6 +367,9 @@ impl Engine {
             let failure = match answer {
                 Ok(data) => match facts_of(&data) {
                     Some(facts) => {
+                        if data["truncated"].as_bool() == Some(true) {
+                            out.truncated.insert(key.clone(), record.name.clone());
+                        }
                         if let Some(template) =
                             data["web_url_template"].as_str().filter(|t| !t.is_empty())
                         {
@@ -296,6 +398,8 @@ impl Engine {
                 )),
             };
             notes.entry(record.name.clone()).or_insert(note);
+            out.failures
+                .insert(key.clone(), (record.name.clone(), failure));
         }
         out.notes = notes.into_values().collect();
         out

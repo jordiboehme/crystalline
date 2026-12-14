@@ -2693,7 +2693,11 @@ impl McpServer {
         let caller = self.caller(ctx);
         let open_tier = matches!(caller.scope, Scope::Anonymous) && !self.engine.auth_mcp();
         let name = caller.actor().unwrap_or_else(|| "agent".to_string());
-        ReflectionCaller::agent(caller.scope, &name, open_tier)
+        let mut caller = ReflectionCaller::agent(caller.scope, &name, open_tier);
+        // Only a session that routes is the machine owner's own: an HTTP
+        // session is not, whatever its account's role.
+        caller.reaches_mounts = self.routes();
+        caller
     }
 
     /// A reflection verb's error as MCP answers it: the gate's refusals (the

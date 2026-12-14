@@ -725,6 +725,11 @@ pub struct ReflectionCaller {
     pub author: crystalline_core::threads::Author,
     /// The MCP open tier: curate every domain the scope can see.
     pub open_tier: bool,
+    /// Whether this door may reach the domains a connected server serves,
+    /// when the scope is the machine owner's: the CLI, the control socket,
+    /// a stdio session and the JSON API may; MCP over HTTP and a call a
+    /// connected machine forwards may not, whatever the account's role.
+    pub reaches_mounts: bool,
 }
 
 impl ReflectionCaller {
@@ -737,6 +742,7 @@ impl ReflectionCaller {
                 agent: false,
             },
             open_tier: false,
+            reaches_mounts: true,
         }
     }
 
@@ -749,10 +755,12 @@ impl ReflectionCaller {
                 agent: false,
             },
             open_tier: false,
+            reaches_mounts: true,
         }
     }
 
-    /// An agent, through MCP.
+    /// An agent, through MCP. It reaches no connected server's domains
+    /// until the session sets [`ReflectionCaller::reaches_mounts`].
     pub fn agent(scope: Scope, name: &str, open_tier: bool) -> ReflectionCaller {
         ReflectionCaller {
             scope,
@@ -761,6 +769,7 @@ impl ReflectionCaller {
                 agent: true,
             },
             open_tier,
+            reaches_mounts: false,
         }
     }
 

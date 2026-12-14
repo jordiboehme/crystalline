@@ -330,7 +330,7 @@ pub(crate) async fn dispatch(
                     Err(message) => return envelope_err(message),
                 }
             }
-            let caller = crate::ReflectionCaller::person(scope.clone(), &identity.name);
+            let caller = remote_person(&scope, &identity.name);
             return crate::automation_ctl::mark_stale(engine, &request, &caller).await;
         }
         // A runner's verbs: the token's account holds the lease and is the
@@ -557,6 +557,15 @@ async fn visible_names(
         .unwrap_or_default())
 }
 
+/// The token's account as a Reflection caller: a call a connected machine
+/// sends never reaches the domains this machine's own connected servers
+/// serve.
+fn remote_person(scope: &Scope, name: &str) -> crate::ReflectionCaller {
+    let mut caller = crate::ReflectionCaller::person(scope.clone(), name);
+    caller.reaches_mounts = false;
+    caller
+}
+
 /// The Reflections this account curates here, for the reflect counts.
 /// Empty on any failure: a hook answer never fails on a Reflection.
 async fn curated_for(
@@ -564,7 +573,7 @@ async fn curated_for(
     identity: &McpIdentity,
     scope: &Scope,
 ) -> std::collections::BTreeSet<String> {
-    let caller = crate::ReflectionCaller::person(scope.clone(), &identity.name);
+    let caller = remote_person(scope, &identity.name);
     match engine.curated_reflections(&caller).await {
         Ok(curated) => curated,
         Err(e) => {

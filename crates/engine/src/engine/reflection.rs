@@ -2010,12 +2010,26 @@ impl Engine {
                 p.sources.values().flatten(),
                 by.is_some() || preview,
                 &shared,
+                caller.reaches_mounts,
             )
             .await?;
-        let wanted: Vec<r::SourceRef> = named.values().map(|n| n.source_ref("")).collect();
+        let wanted: Vec<r::SourceRef> = named
+            .values()
+            .filter(|n| n.server.is_none())
+            .map(|n| n.source_ref(""))
+            .collect();
         let facts = self
             .source_facts(&p.domain, access.domain_id, None, wanted.iter())
             .await?;
+        // The engrams a connected server serves, asked of all their servers
+        // in one call, by permalink, before the page lock. A preview (the
+        // disclosure question) asks nothing: such a source never needs a
+        // person's yes, and the write that follows asks once.
+        let mounted = if preview {
+            None
+        } else {
+            Some(self.mounted_source_facts(named.values()).await?)
+        };
         let abs = access.abs(&p.path);
         let baseline_abs = access.abs(&r::baseline_path(&p.path));
         let _lock = self.lock_file(&abs).await;
@@ -2287,7 +2301,7 @@ impl Engine {
             let mut refs: Vec<r::SourceRef> = Vec::new();
             for name in engrams {
                 let source = &named[name];
-                let fact = facts.fact(&source.source_ref("")).ok_or_else(|| {
+                let missing = || {
                     EngineError::Invalid(match &source.domain {
                         None => format!(
                             "no engram '{}' in domain '{}' to name as a source",
@@ -2295,8 +2309,34 @@ impl Engine {
                         ),
                         Some(_) => format!("no engram '{}' to name as a source", source.said()),
                     })
-                })?;
-                let src = source.source_ref(&fact.checksum);
+                };
+                let checksum = match (source.mounted_key(), &mounted) {
+                    (None, _) => facts
+                        .fact(&source.source_ref(""))
+                        .ok_or_else(missing)?
+                        .checksum
+                        .clone(),
+                    // A preview records no connected checksum.
+                    (Some(_), None) => String::new(),
+                    (Some(key), Some(mounted)) => {
+                        match mounted
+                            .facts
+                            .get(&key)
+                            .and_then(|f| f.get(&source.permalink))
+                        {
+                            Some(fact) => fact.checksum.clone(),
+                            None => match mounted.cut.get(&key) {
+                                Some(server) => {
+                                    return Err(EngineError::Refused(
+                                        super::personal::cut_answer_refusal(server),
+                                    ));
+                                }
+                                None => return Err(missing()),
+                            },
+                        }
+                    }
+                };
+                let src = source.source_ref(&checksum);
                 if let (true, Some(domain)) = (source.disclose, src.domain.as_ref())
                     && !confirmed.iter().any(|(s, d)| *s == id && d == domain)
                 {
@@ -2304,10 +2344,9 @@ impl Engine {
                 }
                 // One engram named twice (by permalink and by address) is
                 // one source.
-                if !refs
-                    .iter()
-                    .any(|r| r.domain == src.domain && r.engram == src.engram)
-                {
+                if !refs.iter().any(|r| {
+                    r.domain == src.domain && r.server == src.server && r.engram == src.engram
+                }) {
                     refs.push(src);
                 }
             }

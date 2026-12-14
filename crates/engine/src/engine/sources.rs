@@ -117,8 +117,13 @@ pub(crate) struct SourceFacts {
 }
 
 impl SourceFacts {
-    /// The engram `src` names, when its domain was read and holds it.
+    /// The engram `src` names, when its domain was read and holds it; never
+    /// one a connected server serves, which is not read here.
     pub(crate) fn fact(&self, src: &r::SourceRef) -> Option<&EngramFact> {
+        // A connected server's engram is not read here.
+        if src.server.is_some() {
+            return None;
+        }
         match src.domain.as_deref() {
             None => self.own.get(&src.engram),
             Some(domain) => self.foreign.get(domain)?.as_ref()?.get(&src.engram),
@@ -144,18 +149,21 @@ impl SourceFacts {
     /// whose readers nobody here knows.
     pub(crate) fn checked_domain(&self, src: &r::SourceRef) -> Option<&str> {
         let stored = src.domain.as_deref()?;
-        if !matches!(self.foreign.get(stored), Some(Some(_))) {
+        if src.server.is_some() || !matches!(self.foreign.get(stored), Some(Some(_))) {
             return None;
         }
         let local = self.local.get(stored)?;
         (*local != self.own_domain).then_some(local.as_str())
     }
 
-    /// Whether `src` is in a domain that cannot be checked here.
+    /// Whether `src` is in a domain that cannot be checked here (a connected
+    /// server's always is, for now).
     pub(crate) fn unavailable(&self, src: &r::SourceRef) -> bool {
-        src.domain
-            .as_deref()
-            .is_some_and(|domain| !matches!(self.foreign.get(domain), Some(Some(_))))
+        src.server.is_some()
+            || src
+                .domain
+                .as_deref()
+                .is_some_and(|domain| !matches!(self.foreign.get(domain), Some(Some(_))))
     }
 }
 
@@ -218,12 +226,20 @@ pub(crate) struct NamedSource {
     /// people may read, or (under `reflection.backup_sources: refuse`) one
     /// not shared through GitHub while the page is backed up there.
     pub disclose: bool,
+    /// The connected server the engram lives on ([`super::personal::MountedKey`]),
+    /// for a source in a domain that server serves; then `domain` is the
+    /// server's own name for it.
+    pub server: Option<String>,
+    /// The local name the writer named a connected source's domain by: how
+    /// a refusal names it.
+    pub mount: Option<String>,
 }
 
 impl NamedSource {
-    /// How a refusal names the source: the permalink, or the address.
+    /// How a refusal names the source: the permalink, or the address (a
+    /// connected source's by the local name the writer used).
     pub(crate) fn said(&self) -> String {
-        match &self.domain {
+        match self.mount.as_ref().or(self.domain.as_ref()) {
             None => self.permalink.clone(),
             Some(domain) => format!(
                 "{}{domain}/{}",
@@ -233,11 +249,19 @@ impl NamedSource {
         }
     }
 
+    /// The mounted domain a connected source names.
+    pub(crate) fn mounted_key(&self) -> Option<super::personal::MountedKey> {
+        Some(super::personal::MountedKey {
+            server: self.server.clone()?,
+            remote: self.domain.clone()?,
+        })
+    }
+
     /// The record this source becomes, with `checksum`.
     pub(crate) fn source_ref(&self, checksum: &str) -> r::SourceRef {
         r::SourceRef {
             domain: self.domain.clone(),
-            server: None,
+            server: self.server.clone(),
             engram: self.permalink.clone(),
             checksum: checksum.to_string(),
         }
@@ -433,8 +457,8 @@ impl Engine {
     /// is the page's own, and so is an address whose domain (in any
     /// spelling) is the page's. Another domain must be one `scope` may read
     /// engrams in; one it may not see, one nobody registered here and one a
-    /// connected server serves are refused with the bytes an unknown domain
-    /// gets, naming the spelling the writer used, so a private domain's
+    /// connected server serves (but see below) are refused with the bytes an
+    /// unknown domain gets, naming the spelling the writer used, so a private domain's
     /// existence never shows. Then it must be one every reader of the page
     /// may read ([`Engine::readers_cover`]), whoever writes: a page never
     /// carries text drawn from a domain fewer people may read. That check
@@ -447,6 +471,14 @@ impl Engine {
     /// (local names the writer shared on this page already) passes it. A stack that does not
     /// know who reads which domain refuses either way: nobody can confirm
     /// what nobody can see.
+    ///
+    /// A domain a connected server serves, named by its local mount name, is
+    /// resolved to that server's domain when the door reaches mounts
+    /// (`reaches_mounts`, [`crate::scope::ReflectionCaller::reaches_mounts`])
+    /// and the page may draw on them ([`Engine::may_reach_mounts`]); the
+    /// reach checks are skipped, since only the owner reads such a page.
+    /// Otherwise it gets the unknown-domain refusal, as before.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resolve_source_names<'a>(
         &self,
         own: &str,
@@ -454,9 +486,12 @@ impl Engine {
         names: impl Iterator<Item = &'a String>,
         may_disclose: bool,
         shared: &HashSet<String>,
+        reaches_mounts: bool,
     ) -> Result<HashMap<String, NamedSource>> {
         let mut out = HashMap::new();
         let mut context: Option<(Arc<NameTable>, HashSet<String>)> = None;
+        // Worked out once, and only for a name a connected server serves.
+        let mut mounts_open: Option<bool> = None;
         for name in names {
             if out.contains_key(name) {
                 continue;
@@ -470,6 +505,8 @@ impl Engine {
                                 domain: None,
                                 permalink,
                                 disclose: false,
+                                server: None,
+                                mount: None,
                             },
                         );
                         continue;
@@ -484,6 +521,25 @@ impl Engine {
                 .resolve(&spelled)
                 .filter(|local| self.knows_domain(local) && !hidden.contains(*local))
             else {
+                if let Some(key) = reaches_mounts.then(|| self.mounted_key(&spelled)).flatten() {
+                    let open = match mounts_open {
+                        Some(open) => open,
+                        None => *mounts_open.insert(self.may_reach_mounts(own, scope).await?),
+                    };
+                    if open {
+                        out.insert(
+                            name.clone(),
+                            NamedSource {
+                                domain: Some(key.remote),
+                                permalink,
+                                disclose: false,
+                                server: Some(key.server),
+                                mount: Some(spelled),
+                            },
+                        );
+                        continue;
+                    }
+                }
                 return Err(self.unknown_domain(&spelled, hidden));
             };
             let mut disclose = false;
@@ -527,6 +583,8 @@ impl Engine {
                     domain,
                     permalink,
                     disclose,
+                    server: None,
+                    mount: None,
                 },
             );
         }
@@ -553,6 +611,9 @@ impl Engine {
                 None => {
                     own_wanted.insert(src.engram.clone());
                 }
+                // A connected server's engram is never read from a local
+                // domain that shares its name.
+                Some(_) if src.server.is_some() => {}
                 Some(domain) => {
                     foreign_wanted
                         .entry(domain.clone())
