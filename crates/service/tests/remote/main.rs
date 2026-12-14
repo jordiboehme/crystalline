@@ -14,6 +14,7 @@ mod automation;
 mod client;
 mod connect;
 mod ctl;
+mod facts;
 mod fixture;
 mod live;
 pub mod local;

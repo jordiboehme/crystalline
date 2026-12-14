@@ -100,7 +100,9 @@ fn conditional(request: &Value, data: Value) -> Value {
 /// fifteen engine verbs the control socket's `tool` command dispatches, and
 /// the four Reflection tools (0.26.0), each with its arm in
 /// `McpServer::remote_tool`, which runs what the MCP handler of that name
-/// runs. Pinned exactly by
+/// runs, and `engram_facts` (0.39.0), which no MCP handler has: it is a ctl
+/// tool only, `route::shape_of` gives it no shape and the router never
+/// forwards it. Pinned exactly by
 /// `tests/remote/ctl.rs::the_remote_allow_lists_are_pinned`. A connected
 /// machine forwards exactly these (`route::FORWARDED_TOOLS` is this constant).
 pub const REMOTE_TOOLS: &[&str] = &[
@@ -123,6 +125,7 @@ pub const REMOTE_TOOLS: &[&str] = &[
     "read_reflection",
     "write_reflection",
     "discuss",
+    "engram_facts",
 ];
 
 /// The client half a remote write records when the connected machine named

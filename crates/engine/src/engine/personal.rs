@@ -14,8 +14,13 @@
 //! owner-private ones included: only an admin creates one, so that is access
 //! an admin delegated. [`caller_is_owner`] still refuses an agent.
 
+use super::reflection::EngramFact;
 use super::*;
 use crate::scope::{PageReaders, Scope};
+
+/// The most facts one `engram_facts` answer carries; past it the answer is
+/// cut and says `truncated`.
+pub const FACTS_CAP: usize = 5000;
 
 /// Whether `scope` is the machine owner: a stdio session or a command
 /// (`Scope::Unrestricted`), or an instance admin, who stands in for the
@@ -103,5 +108,76 @@ impl Engine {
             return Ok(false);
         }
         self.owner_private(page_domain).await
+    }
+
+    /// The facts of the engrams of `domain` a connected machine asks for: those
+    /// `permalinks` name and those a `folders` glob matches (`*` and `?` stay
+    /// inside one folder, `**` crosses folders). Answered as
+    /// `{ domain, facts: [{ permalink, title, status, checksum, mtime }], truncated }`,
+    /// sorted by permalink and cut at [`FACTS_CAP`]. A domain `scope` may not
+    /// read is the unknown-domain error; the MANIFEST and the reflections
+    /// are never listed.
+    pub async fn engram_facts_for(
+        &self,
+        domain: &str,
+        permalinks: &[String],
+        folders: &[String],
+        scope: &Scope,
+    ) -> Result<Value> {
+        self.engram_facts_capped(domain, permalinks, folders, scope, FACTS_CAP)
+            .await
+    }
+
+    /// [`Engine::engram_facts_for`] with the cap spelled out, so a test need
+    /// not write [`FACTS_CAP`] engrams.
+    #[doc(hidden)]
+    pub async fn engram_facts_capped(
+        &self,
+        domain: &str,
+        permalinks: &[String],
+        folders: &[String],
+        scope: &Scope,
+        cap: usize,
+    ) -> Result<Value> {
+        self.require_domain(domain, scope).await?;
+        let mut globs = globset::GlobSetBuilder::new();
+        for folder in folders {
+            let glob = globset::GlobBuilder::new(folder)
+                .literal_separator(true)
+                .build()
+                .map_err(|e| EngineError::Invalid(format!("'{folder}' is not a glob: {e}")))?;
+            globs.add(glob);
+        }
+        let globs = globs
+            .build()
+            .map_err(|e| EngineError::Invalid(format!("the folder globs do not compile: {e}")))?;
+        let listable =
+            |permalink: &str| permalink != "MANIFEST" && !permalink.starts_with("reflections/");
+        let mut facts: BTreeMap<String, EngramFact> = BTreeMap::new();
+        if let Some(id) = self.reader().domain_id(domain).await? {
+            if !permalinks.is_empty() {
+                facts.extend(self.cited_facts(id, permalinks.to_vec()).await?);
+            }
+            if !folders.is_empty() {
+                let listed = self.engram_facts(id, domain).await?;
+                facts.extend(listed.into_iter().filter(|(p, _)| globs.is_match(p)));
+            }
+        }
+        facts.retain(|p, _| listable(p));
+        let truncated = facts.len() > cap;
+        let facts: Vec<Value> = facts
+            .into_values()
+            .take(cap)
+            .map(|f| {
+                json!({
+                    "permalink": f.permalink,
+                    "title": f.title,
+                    "status": f.status,
+                    "checksum": f.checksum,
+                    "mtime": f.mtime,
+                })
+            })
+            .collect();
+        Ok(json!({ "domain": domain, "facts": facts, "truncated": truncated }))
     }
 }

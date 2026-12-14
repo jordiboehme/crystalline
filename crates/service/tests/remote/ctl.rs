@@ -226,6 +226,7 @@ fn the_remote_allow_lists_are_pinned() {
             "read_reflection",
             "write_reflection",
             "discuss",
+            "engram_facts",
         ]
     );
 }

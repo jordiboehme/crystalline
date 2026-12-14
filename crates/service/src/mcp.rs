@@ -3724,6 +3724,24 @@ impl McpServer {
                     .await
                     .map_err(remote_engine)
             }),
+            "engram_facts" => boxed(async move {
+                #[derive(serde::Deserialize)]
+                struct FactsArgs {
+                    domain: String,
+                    #[serde(default)]
+                    permalinks: Vec<String>,
+                    #[serde(default)]
+                    folders: Vec<String>,
+                }
+                let p: FactsArgs = remote_args(args)?;
+                let mut value = self
+                    .engine
+                    .engram_facts_for(&p.domain, &p.permalinks, &p.folders, &caller.scope)
+                    .await
+                    .map_err(remote_engine)?;
+                crate::web_url::attach_template(&mut value, &caller.base);
+                Ok(value)
+            }),
             other => {
                 let refused = RemoteToolError::Refused(format!(
                     "the tool '{other}' {}",
