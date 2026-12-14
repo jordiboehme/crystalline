@@ -459,29 +459,125 @@ async fn a_forwarded_write_carries_the_share_trailer() {
     assert!(receipt.get("unshared").is_none(), "{receipt}");
 }
 
-/// `crystalline origin status` on a mounted domain: the control socket's
-/// command goes to the server as `origin_status`.
+/// One control socket command, answered as the daemon answers it.
+async fn ctl(machine: &LocalMachine, request: Value) -> Value {
+    crystalline_service::control::answer_for_test(machine.engine.clone(), &request).await
+}
+
+/// `crystalline origin status` on a mounted domain goes to the server as
+/// `origin_status`, through the control socket's own dispatch, and says
+/// whose GitHub connection it shows; a local domain stays local.
 #[tokio::test]
 async fn crystalline_origin_status_on_a_mounted_domain_forwards() {
     let (server, machine) = connected("keeper").await;
     let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
     write_added(client.peer()).await;
-    let status = crystalline_service::route::origin_command_routed(
-        &machine.engine,
-        &json!({ "v": 1, "cmd": "origin_status", "domain": "common", "detail": true }),
+    let reply = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "origin_status", "domain": "common", "detail": true }),
     )
-    .await
-    .expect("a mounted domain is routed")
-    .unwrap();
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let status = &reply["data"];
     assert!(status.to_string().contains("added-note.md"), "{status}");
+    assert_eq!(status["source"], "acme", "{status}");
+    assert_eq!(status["domains"][0]["domain"], "common", "{status}");
     assert_eq!(tool_requests(&server, "origin_status").len(), 1);
-    assert!(
-        crystalline_service::route::origin_command_routed(
-            &machine.engine,
-            &json!({ "v": 1, "cmd": "origin_status", "domain": "notes" }),
-        )
-        .await
-        .is_none(),
+    let local = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "origin_status", "domain": "notes" }),
+    )
+    .await;
+    assert!(local["data"].get("source").is_none(), "{local}");
+    assert_eq!(
+        tool_requests(&server, "origin_status").len(),
+        1,
         "a local domain stays local"
+    );
+}
+
+/// `crystalline origin diff` on a mounted domain is the server's own
+/// `origin_changes` command, in the server's names, with both sides.
+#[tokio::test]
+async fn crystalline_origin_diff_on_a_mounted_domain_forwards() {
+    let (server, machine) = connected("keeper").await;
+    let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+    write_added(client.peer()).await;
+    let reply = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "origin_changes", "domain": "common", "sides": true }),
+    )
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let changes = reply["data"]["changes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        changes.iter().any(|c| c["path"] == "added-note.md"),
+        "{reply}"
+    );
+    let asked: Vec<Value> = server
+        .ctl_requests()
+        .into_iter()
+        .filter(|r| r["cmd"] == "origin_changes")
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0]["domain"], "common");
+    assert_eq!(asked[0]["sides"], true);
+}
+
+/// `crystalline origin discard` on a mounted domain discards on the server
+/// as `discard_changes`: the server asks first, bound to what the preview
+/// read, and only the CLI's yes (given before the command was sent) answers
+/// it. A change since the preview is refused and nothing is discarded.
+#[tokio::test]
+async fn crystalline_origin_discard_on_a_mounted_domain_discards_on_the_server() {
+    let (server, machine) = connected("keeper").await;
+    let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+    write_added(client.peer()).await;
+    let listed = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "origin_changes", "domain": "common" }),
+    )
+    .await;
+    let sha = listed["data"]["changes"]
+        .as_array()
+        .and_then(|c| c.iter().find(|c| c["path"] == "added-note.md"))
+        .and_then(|c| c["sha"].as_str())
+        .map(str::to_string)
+        .unwrap_or_else(|| panic!("the preview reads the change: {listed}"));
+    let stale = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "origin_discard", "domain": "common",
+                "targets": [{ "path": "added-note.md", "sha": "0".repeat(64) }] }),
+    )
+    .await;
+    assert!(server.file("common", "added-note.md").exists(), "{stale}");
+    let reply = ctl(
+        &machine,
+        json!({ "v": 1, "cmd": "origin_discard", "domain": "common",
+                "targets": [{ "path": "added-note.md", "sha": sha }] }),
+    )
+    .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        reply["data"].to_string().contains("added-note.md"),
+        "{reply}"
+    );
+    assert!(!server.file("common", "added-note.md").exists());
+    let sent = tool_requests(&server, "discard_changes");
+    assert!(
+        sent.iter().all(|r| r["args"]["domain"] == "common"),
+        "{sent:?}"
+    );
+    let last_two = &sent[sent.len() - 2..];
+    assert!(
+        last_two[0].get("confirm").is_none(),
+        "the first round asks: {sent:?}"
+    );
+    assert_eq!(
+        last_two[1]["confirm"]["kind"], "discard",
+        "the second round carries the yes: {sent:?}"
     );
 }

@@ -969,6 +969,23 @@ impl SourceSet {
             .await
     }
 
+    /// One ctl command (not a tool call) sent to `source` as it stands, in
+    /// the source's own names, within `deadline` overall and as `budget`:
+    /// its `data`. A source inside its down window answers its failure at
+    /// once.
+    pub async fn command(
+        &self,
+        source: &str,
+        request: Value,
+        deadline: Duration,
+        budget: Budget,
+    ) -> Result<Value, RemoteFailure> {
+        let started = std::time::Instant::now();
+        let connection = self.connection(source, deadline).await?;
+        let left = deadline.saturating_sub(started.elapsed());
+        connection.ctl_data_within(request, left, budget).await
+    }
+
     /// Tell every source a call of `session` reached that the session
     /// ended ([`Connection::end_session`]), each within `limit`, so the
     /// server ends the draft joins it held for the session at once. Best

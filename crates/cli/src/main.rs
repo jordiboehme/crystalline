@@ -4682,13 +4682,55 @@ fn unshared_file_lines(d: &serde_json::Value) -> Vec<String> {
     lines
 }
 
+/// How many review comments a proposal has: the local status lists them
+/// (`feedback`), a server's lean status counts them (`feedback_count`).
+fn feedback_of(proposal: &serde_json::Value) -> usize {
+    proposal["feedback"]
+        .as_array()
+        .map(Vec::len)
+        .or_else(|| {
+            proposal["feedback_count"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+        })
+        .unwrap_or(0)
+}
+
+/// The GitHub line of a mounted domain's status: the sign-in is the
+/// server's (`source`), so nothing here tells this machine to connect.
+fn server_connection_lines(source: &str, connection: &serde_json::Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    if connection["connected"].as_bool().unwrap_or(false) {
+        lines.push(format!(
+            "GitHub (on {source}): connected as {}",
+            connection["user"].as_str().unwrap_or("?")
+        ));
+    } else {
+        lines.push(format!(
+            "GitHub (on {source}): not connected there. An admin of {source} connects it."
+        ));
+    }
+    if connection["share_identity"].as_str() == Some("personal") {
+        lines.push(format!(
+            "  {source} shares with personal identities: connect yours in {source}'s Fluid (profile > GitHub identity)"
+        ));
+    }
+    lines
+}
+
 fn print_origin_status(data: &serde_json::Value, files: bool, json: bool) {
     if json {
         print_value(data, true);
         return;
     }
     let connection = &data["connection"];
-    if connection["connected"].as_bool().unwrap_or(false) {
+    // A mounted domain's status comes from its server (`source` names it):
+    // the connection is that server's, which this machine cannot change.
+    if let Some(source) = data["source"].as_str() {
+        for line in server_connection_lines(source, connection) {
+            println!("{line}");
+        }
+    } else if connection["connected"].as_bool().unwrap_or(false) {
         if connection["token_store"].as_str() == Some("environment") {
             println!("GitHub: connected via CRYSTALLINE_GITHUB_TOKEN (environment token store)");
         } else {
@@ -4706,7 +4748,7 @@ fn print_origin_status(data: &serde_json::Value, files: bool, json: bool) {
     // their personal identity. Absent keys mean instance mode (or a daemon from
     // before this existed), which says nothing extra and reads as it always
     // did.
-    if connection["share_identity"].as_str() == Some("personal") {
+    if data["source"].is_null() && connection["share_identity"].as_str() == Some("personal") {
         let owner = &connection["owner_identity"];
         if owner["connected"].as_bool().unwrap_or(false) {
             println!(
@@ -4778,7 +4820,7 @@ fn print_origin_status(data: &serde_json::Value, files: bool, json: bool) {
             // none of these and prints exactly as it used to.
             let review = p["review_state"].as_str().map(|s| s.replace('_', " "));
             let amended = p["amended_upstream"].as_bool().unwrap_or(false);
-            let feedback = p["feedback"].as_array().map(Vec::len).unwrap_or(0);
+            let feedback = feedback_of(p);
             let mut notes: Vec<String> = Vec::new();
             if let Some(review) = review {
                 notes.push(review);
@@ -7418,6 +7460,39 @@ fn to_core_format(f: OutputFormat) -> verify::Format {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Task 13 fix round 1: a server's lean status counts its feedback
+    /// (`feedback_count`), a local one lists it (`feedback`).
+    #[test]
+    fn feedback_is_counted_from_either_status_shape() {
+        let local = serde_json::json!({ "feedback": [{}, {}] });
+        let lean = serde_json::json!({ "feedback_count": 3 });
+        assert_eq!(feedback_of(&local), 2);
+        assert_eq!(feedback_of(&lean), 3);
+        assert_eq!(feedback_of(&serde_json::json!({})), 0);
+    }
+
+    /// Task 13 fix round 1: a mounted domain's GitHub line is the server's
+    /// sign-in and never tells this machine to connect.
+    #[test]
+    fn a_mounted_status_names_the_servers_github_connection() {
+        let connected = serde_json::json!({ "connected": true, "user": "acme-bot" });
+        assert_eq!(
+            server_connection_lines("acme", &connected),
+            vec!["GitHub (on acme): connected as acme-bot".to_string()]
+        );
+        let off = serde_json::json!({ "connected": false, "share_identity": "personal" });
+        let lines = server_connection_lines("acme", &off);
+        assert_eq!(
+            lines[0],
+            "GitHub (on acme): not connected there. An admin of acme connects it."
+        );
+        assert!(lines[1].contains("acme's Fluid"), "{lines:?}");
+        assert!(
+            lines.iter().all(|l| !l.contains("crystalline connect")),
+            "{lines:?}"
+        );
+    }
 
     /// A digest-only listing of one skill engram, `release-checks` in
     /// `harbor`, or the same with its bytes.

@@ -3141,9 +3141,12 @@ impl McpServer {
 /// (`unshared: {domain, changes}`, already in this machine's names), taken
 /// off the receipt so it reads as a local one.
 fn take_unshared(value: &mut Value) -> Option<(String, u64)> {
-    let work = value.as_object_mut()?.remove("unshared")?;
+    let work = value.get("unshared")?;
     let domain = work.get("domain")?.as_str()?.to_string();
     let changes = work.get("changes")?.as_u64()?;
+    // Only the shape this release puts there is taken off; any other
+    // `unshared` stays on the receipt as the server sent it.
+    value.as_object_mut()?.remove("unshared");
     (changes > 0).then_some((domain, changes))
 }
 
@@ -10375,6 +10378,21 @@ mod tests {
     /// decorates only the open list with `amended_upstream`, so the trim has
     /// to supply the missing key rather than leave the two arrays different
     /// shapes.
+    /// Task 13 fix round 1: only the `{domain, changes}` a server attaches
+    /// is taken off a forwarded receipt; another `unshared` stays.
+    #[test]
+    fn take_unshared_takes_only_its_own_shape() {
+        let mut ours = json!({ "domain": "d", "unshared": { "domain": "d", "changes": 2 } });
+        assert_eq!(take_unshared(&mut ours), Some(("d".to_string(), 2)));
+        assert!(ours.get("unshared").is_none(), "{ours}");
+        let mut other = json!({ "domain": "d", "unshared": ["a.md", "b.md"] });
+        assert_eq!(take_unshared(&mut other), None);
+        assert_eq!(other["unshared"], json!(["a.md", "b.md"]), "{other}");
+        let mut none = json!({ "domain": "d", "unshared": { "domain": "d", "changes": 0 } });
+        assert_eq!(take_unshared(&mut none), None);
+        assert!(none.get("unshared").is_none(), "{none}");
+    }
+
     #[test]
     fn lean_origin_status_trims_both_proposal_arrays_to_the_nine_keys() {
         const LEAN_KEYS: [&str; 9] = [

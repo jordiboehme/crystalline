@@ -1483,7 +1483,8 @@ impl Connection {
         self.ctl_data_within(request, self.limit, Budget::Own).await
     }
 
-    async fn ctl_data_within(
+    /// [`Connection::ctl_data`] within `limit` overall, as `budget`.
+    pub async fn ctl_data_within(
         &self,
         request: Value,
         limit: Duration,

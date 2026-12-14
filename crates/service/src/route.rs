@@ -1128,12 +1128,18 @@ pub async fn run_tool_routed(
 /// domain, a command without a domain, or a machine with no sources, which
 /// the command answers itself as before.
 ///
-/// `origin status`, `update`, `share`, `withdraw` and `resolve` go as
-/// `origin_status`, `update_domain`, `share_changes`, `withdraw_proposal`
-/// and `resolve_conflict`, so the server decides with the connected
-/// account's rights. `origin diff` and `origin discard` read the change
-/// list (`origin_changes`), which has no tool, so they stay local; an agent
-/// discards on a mounted domain with `discard_changes`.
+/// `origin status`, `update`, `share`, `withdraw`, `resolve` and `discard`
+/// go as `origin_status`, `update_domain`, `share_changes`,
+/// `withdraw_proposal`, `resolve_conflict` and `discard_changes`, so the
+/// server decides with the connected account's rights. `origin diff` (and
+/// the preview `origin discard` prints first) is the server's own
+/// `origin_changes` command, which it runs as the account too.
+///
+/// A discard is never sent without the person's yes: the CLI asks before it
+/// sends the command (`--yes` is that answer given ahead), as it does for a
+/// local domain. The server then asks its own question, bound to what the
+/// preview showed, and the command answers it with that yes; a change on
+/// the server since the preview makes the second round refuse instead.
 pub async fn origin_command_routed(
     engine: &Arc<Engine>,
     request: &Value,
@@ -1141,7 +1147,10 @@ pub async fn origin_command_routed(
     let cmd = request.get("cmd").and_then(Value::as_str)?;
     let domain = request.get("domain").and_then(Value::as_str)?;
     let sources = engine.sources()?;
-    sources.routing_table().source_of(domain)?;
+    let source = sources.routing_table().source_of(domain)?.to_string();
+    if cmd == "origin_changes" {
+        return Some(origin_changes_routed(engine, &sources, domain, request).await);
+    }
     let field = |key: &str| request.get(key).cloned().unwrap_or(Value::Null);
     let flag = |key: &str| request.get(key).and_then(Value::as_bool).unwrap_or(false);
     let (tool, args) = match cmd {
@@ -1198,9 +1207,108 @@ pub async fn origin_command_routed(
                 }),
             )
         }
+        "origin_discard" => {
+            let Some(targets) = request.get("targets").and_then(Value::as_array) else {
+                return Some(Err(RouteError::Refused(
+                    "invalid targets: expected an array of { path, sha }".to_string(),
+                )));
+            };
+            let mut paths = Vec::new();
+            let mut expected = serde_json::Map::new();
+            for target in targets {
+                let Some(path) = target.get("path").and_then(Value::as_str) else {
+                    continue;
+                };
+                paths.push(json!(path));
+                if let Some(sha) = target.get("sha").and_then(Value::as_str) {
+                    expected.insert(path.to_string(), json!(sha));
+                }
+            }
+            let args = json!({ "domain": domain, "paths": paths, "expected": expected });
+            return match routed(
+                engine,
+                "discard_changes",
+                &args,
+                &ForwardedAgent::default(),
+                None,
+            )
+            .await?
+            {
+                // The person said yes at the CLI before the command was sent.
+                Err(RouteError::Source {
+                    failure: RemoteFailure::Confirm { question, .. },
+                    ..
+                }) if question.kind == crate::mcp::DISCARD_KIND => {
+                    let agent = ForwardedAgent {
+                        confirm: Some(question.as_ref().into()),
+                        ..ForwardedAgent::default()
+                    };
+                    routed(engine, "discard_changes", &args, &agent, None).await
+                }
+                other => Some(other),
+            };
+        }
         _ => return None,
     };
-    routed(engine, tool, &args, &ForwardedAgent::default(), None).await
+    let answer = routed(engine, tool, &args, &ForwardedAgent::default(), None).await?;
+    // The status's `connection` is the server's GitHub sign-in, not this
+    // machine's: `source` names whose it is, so the CLI says so.
+    Some(answer.map(|mut value| {
+        if tool == "origin_status"
+            && let Some(object) = value.as_object_mut()
+        {
+            object.insert("source".to_string(), json!(source));
+        }
+        value
+    }))
+}
+
+/// `origin_changes` for a mounted domain: the server's own command, in its
+/// names, within the one-domain limit, with the answer back in this
+/// machine's names.
+async fn origin_changes_routed(
+    engine: &Arc<Engine>,
+    sources: &Arc<SourceSet>,
+    domain: &str,
+    request: &Value,
+) -> Result<Value, RouteError> {
+    sync_local(engine, sources).await;
+    let table = sources.routing_table();
+    let Some(source) = table.source_of(domain).map(str::to_string) else {
+        return Err(RouteError::Refused(format!(
+            "domain '{domain}' is not mounted"
+        )));
+    };
+    let names = table.names(&source);
+    let remote = names.remote_of(domain).unwrap_or(domain).to_string();
+    let limits = sources.limits();
+    let limit = limits.one_domain;
+    let command = json!({
+        "v": 1,
+        "cmd": "origin_changes",
+        "domain": remote,
+        "path": request.get("path").cloned().unwrap_or(Value::Null),
+        "sides": request.get("sides").and_then(Value::as_bool).unwrap_or(false),
+    });
+    match sources
+        .command(
+            &source,
+            command,
+            limit,
+            crystalline_remote::Budget::of(limit, limit),
+        )
+        .await
+    {
+        Ok(mut value) => {
+            translate_answer(&mut value, &names);
+            Ok(value)
+        }
+        Err(failure) => Err(RouteError::Source {
+            source,
+            domain: domain.to_string(),
+            failure: within(failure, limit, limits.connect),
+        }),
+    }
 }
 
 #[cfg(test)]
