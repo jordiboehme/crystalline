@@ -543,7 +543,7 @@ fn modern_write(id: u32, extra: Value) -> Value {
 
 /// Item 2 for a 2026-07-28 peer: the server's question comes back as
 /// `input_required` bound to a state, a yes in the second round lands the
-/// write, and a made-up state confirms nothing (the person is asked).
+/// write, and a made-up state confirms nothing and asks nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_modern_client_is_asked_with_input_required_and_a_yes_lands_the_write() {
     let server = RemoteServer::start(Options::TOKENS).await;
@@ -560,12 +560,14 @@ async fn a_modern_client_is_asked_with_input_required_and_a_yes_lands_the_write(
             json!({ "inputResponses": yes, "requestState": "made-up" }),
         ))
         .await;
-    // A state nobody handed out confirms nothing: the person is asked.
-    assert_eq!(
+    // A state nobody handed out confirms nothing, and asks nothing either:
+    // the write is refused, as on a direct session.
+    assert_ne!(
         forged["result"]["resultType"],
         json!("input_required"),
         "{forged}"
     );
+    assert!(forged.to_string().contains(TOO_WIDE), "{forged}");
     assert!(!server.file("open", "reflections/guides/lab.md").exists());
     assert!(
         tool_requests(&server, "write_reflection")
@@ -600,6 +602,57 @@ async fn a_modern_client_is_asked_with_input_required_and_a_yes_lands_the_write(
         "{done}"
     );
     assert!(server.file("open", "reflections/guides/lab.md").exists());
+}
+
+/// Fix round 1: a person's no in the second round of a 2026-07-28 peer is
+/// the server's refusal, as on a direct session: a decline and an unticked
+/// box each end the call, and neither is asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_modern_no_gets_the_refusal_and_is_not_asked_again() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    server.with_files_in_open().await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "acme", "keeper").await;
+    machine.mount();
+    let mut wire = Wire::over(McpServer::new(machine.engine.clone()));
+    for (n, no) in [
+        json!({ "confirm": { "action": "decline" } }),
+        json!({ "confirm": { "action": "accept", "content": { "confirm": false } } }),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = 10 * (n as u32 + 1);
+        let first = wire.call(modern_write(id, json!({}))).await;
+        assert_eq!(
+            first["result"]["resultType"],
+            json!("input_required"),
+            "{first}"
+        );
+        let state = first["result"]["requestState"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let done = wire
+            .call(modern_write(
+                id + 1,
+                json!({ "inputResponses": no, "requestState": state }),
+            ))
+            .await;
+        assert_ne!(
+            done["result"]["resultType"],
+            json!("input_required"),
+            "a no is not asked again: {done}"
+        );
+        assert!(done.to_string().contains(TOO_WIDE), "{done}");
+        assert!(!server.file("open", "reflections/guides/lab.md").exists());
+    }
+    assert!(
+        tool_requests(&server, "write_reflection")
+            .iter()
+            .all(|r| r.get("confirm").is_none()),
+        "a no sends no confirmation"
+    );
 }
 
 // --- per-session draft joins (item 3) -----------------------------------

@@ -2787,7 +2787,10 @@ impl McpServer {
     /// request for a legacy one. On a yes the call goes again with a
     /// [`crystalline_remote::Confirmation`] of the question asked. A server
     /// whose answer changed in between asks again, at most
-    /// [`CONFIRM_ROUNDS`] times on one call. When nobody can be asked the
+    /// [`CONFIRM_ROUNDS`] times on one call. A second round of a 2026-07-28
+    /// peer that carries no yes (a no, or a state this session did not hand
+    /// out for this call) is never asked again: it gets the refusal, as a
+    /// direct session's second round does. When nobody can be asked the
     /// refusal carries the note that says how a person still can
     /// ([`nobody_asked_note`]); a no is the server's refusal as it is.
     ///
@@ -2808,6 +2811,11 @@ impl McpServer {
         // A second round counts only for the question this process asked
         // about these very arguments, and uses its state up whatever the
         // answer. A state handed out for anything else is left alone.
+        // A second round asks nothing more unless it carried a yes: a no, a
+        // made-up state or a state without an answer gets the server's
+        // refusal, as a direct session's second round does. Only a yes the
+        // server asks about again (what it was about changed) is asked anew.
+        let second_round = state.is_some();
         let mut confirm = state.and_then(|state| {
             let bound = take_forwarded_state(&state, &key);
             let yes = responses
@@ -2819,6 +2827,7 @@ impl McpServer {
                 .filter(|_| yes)
                 .and_then(|bound| serde_json::from_str(&bound).ok())
         });
+        let may_ask = !second_round || confirm.is_some();
         let mut rounds = 0;
         loop {
             let routed = self.route_mounted(tool, &args, ctx, confirm.take()).await?;
@@ -2853,7 +2862,7 @@ impl McpServer {
                     crystalline_remote::RemoteFailure::Refused(text)
                 },
             };
-            let answer = if rounds > CONFIRM_ROUNDS {
+            let answer = if !may_ask || rounds > CONFIRM_ROUNDS {
                 PeerAnswer::No
             } else {
                 self.ask_peer_to_confirm(&question, &key, ctx).await
