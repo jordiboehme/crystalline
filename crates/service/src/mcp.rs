@@ -2611,7 +2611,12 @@ impl McpServer {
                 // A downloaded picture comes as an image block unless the
                 // caller asked for its base64 (`include_images: false`).
                 let as_image = args.get("include_images") != Some(&Value::Bool(false));
-                self.render_routed(tool, value, domain.as_deref(), as_image)
+                // An engram's pictures as image blocks, only when asked for,
+                // as a local read gives them.
+                let pictures =
+                    tool == "read_engram" && args.get("include_images") == Some(&Value::Bool(true));
+                self.render_routed(tool, value, domain.as_deref(), as_image, pictures)
+                    .await
             }
             // The local part of a sweep failed, or this machine refused: the
             // shape a local call gets.
@@ -2643,20 +2648,59 @@ impl McpServer {
     /// never a name the answer gives), and this machine's `resources/read`
     /// forwards a link to the server (`route::routed_file`). A server older
     /// than 0.27.0 sends no `files`, and the read answers without links.
-    fn render_routed(
+    ///
+    /// With `pictures` (a `read_engram` with `include_images: true`) the
+    /// pictures among those files follow the links as image blocks, fetched
+    /// from the server through [`crate::route::routed_file`] within the
+    /// limits a local read has ([`McpServer::inline_routed_images`]).
+    async fn render_routed(
         &self,
         tool: &str,
         mut value: Value,
         domain: Option<&str>,
         as_image: bool,
+        pictures: bool,
     ) -> Result<CallToolResult, ErrorData> {
-        let links = match (tool, domain) {
-            ("read_engram" | "read_reflection", Some(domain)) => routed_links(&mut value, domain),
+        let files = match (tool, domain) {
+            ("read_engram" | "read_reflection", Some(_)) => routed_files(&mut value),
             _ => Vec::new(),
         };
         let mut result = self.render_routed_value(tool, value, as_image)?;
-        result.content.extend(links);
+        if let Some(domain) = domain {
+            result.content.extend(file_links(domain, &files));
+            if pictures {
+                let images = self.inline_routed_images(domain, &files).await;
+                result.content.extend(images);
+            }
+        }
         Ok(result)
+    }
+
+    /// [`McpServer::inline_images`] for a mounted domain: the same pictures
+    /// (png, jpeg, gif, webp), the same order and the same caps
+    /// ([`MAX_INLINE_IMAGES`], [`MAX_INLINE_IMAGE_BYTES`] over the decoded
+    /// bytes), each read from the server that holds `domain` under the
+    /// account's own right. A picture that cannot be read is skipped and
+    /// stays a resource link.
+    async fn inline_routed_images(&self, domain: &str, files: &[LinkedFile]) -> Vec<ContentBlock> {
+        let mut images = Vec::new();
+        let mut total: u64 = 0;
+        for file in files.iter().filter(|f| inlinable_image(&f.mime)) {
+            if images.len() >= MAX_INLINE_IMAGES || total + file.size > MAX_INLINE_IMAGE_BYTES {
+                break;
+            }
+            let Some(Ok(read)) = crate::route::routed_file(&self.engine, domain, &file.path).await
+            else {
+                continue;
+            };
+            let len = read.bytes.len() as u64;
+            if total + len > MAX_INLINE_IMAGE_BYTES {
+                break;
+            }
+            total += len;
+            images.push(ContentBlock::image(BASE64.encode(&read.bytes), read.mime));
+        }
+        images
     }
 
     /// [`McpServer::render_routed`] without the file links.
@@ -7434,19 +7478,19 @@ fn with_files(value: &mut Value, files: Vec<LinkedFile>) {
     }
 }
 
-/// The `files` a routed read answer carries, taken out of it and turned
-/// into resource links under `domain`, the mounted domain the call was
+/// The `files` a routed read answer carries, taken out of it; the caller
+/// turns them into resource links under the mounted domain the call was
 /// routed for (never a name the server's answer gives). The server lists;
 /// this machine decides: an entry whose path is not a file a domain may hold
 /// is dropped, and the mime comes from the file name here
 /// ([`crate::route::file_mime`]). An answer without `files` (a 0.26 server,
-/// a read that shows no file) gives no links; a malformed list is dropped.
-fn routed_links(value: &mut Value, domain: &str) -> Vec<ContentBlock> {
+/// a read that shows no file) gives none; a malformed list is dropped.
+fn routed_files(value: &mut Value) -> Vec<LinkedFile> {
     let Some(files) = value.as_object_mut().and_then(|obj| obj.remove("files")) else {
         return Vec::new();
     };
     let files: Vec<LinkedFile> = serde_json::from_value(files).unwrap_or_default();
-    let files: Vec<LinkedFile> = files
+    files
         .into_iter()
         .filter_map(|file| {
             let mime = crate::route::file_mime(&file.path)?;
@@ -7455,8 +7499,7 @@ fn routed_links(value: &mut Value, domain: &str) -> Vec<ContentBlock> {
                 ..file
             })
         })
-        .collect();
-    file_links(domain, &files)
+        .collect()
 }
 
 /// A routed file read that did not answer, as `resources/read` reports it:

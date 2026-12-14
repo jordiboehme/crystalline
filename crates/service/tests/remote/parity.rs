@@ -249,3 +249,58 @@ async fn a_long_forwarded_call_sends_progress() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(sink.0.lock().unwrap().is_empty());
 }
+
+/// The content blocks of one tool call, as JSON.
+async fn blocks(peer: &Peer<RoleClient>, tool: &str, args: Value) -> Vec<Value> {
+    let mut params = CallToolRequestParams::new(tool.to_string());
+    if let Value::Object(map) = args {
+        params = params.with_arguments(map);
+    }
+    let result = peer.call_tool(params).await.unwrap();
+    let v = serde_json::to_value(&result).unwrap();
+    assert_ne!(v["isError"], true, "{v}");
+    v["content"].as_array().unwrap().clone()
+}
+
+/// Item 4: `include_images: true` on a mounted engram returns the pictures it
+/// links to as image blocks, after its resource links, as a local read does;
+/// without it the read carries the links only.
+#[tokio::test]
+async fn include_images_on_a_mounted_engram_returns_image_blocks() {
+    use base64::Engine as _;
+    let server = RemoteServer::start(Options::TOKENS).await;
+    server.with_files_in_open().await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "acme", "keeper").await;
+    machine.mount();
+    let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+    let with = blocks(
+        client.peer(),
+        "read_engram",
+        json!({ "identifier": "shot-note", "domain": "open", "include_images": true }),
+    )
+    .await;
+    let images: Vec<&Value> = with.iter().filter(|b| b["type"] == "image").collect();
+    assert_eq!(images.len(), 1, "{with:?}");
+    assert_eq!(images[0]["mimeType"], "image/png");
+    assert_eq!(
+        base64::engine::general_purpose::STANDARD
+            .decode(images[0]["data"].as_str().unwrap())
+            .unwrap(),
+        crate::fixture::SHOT
+    );
+    assert!(
+        with.iter()
+            .any(|b| b["type"] == "resource_link"
+                && b["uri"] == "crystalline://open/assets/shot.png"),
+        "{with:?}"
+    );
+
+    let without = blocks(
+        client.peer(),
+        "read_engram",
+        json!({ "identifier": "shot-note", "domain": "open" }),
+    )
+    .await;
+    assert!(without.iter().all(|b| b["type"] != "image"), "{without:?}");
+}
