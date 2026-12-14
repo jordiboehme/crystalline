@@ -28,6 +28,7 @@ pub mod collab {
 mod archive;
 mod auth;
 mod automation;
+pub mod detach;
 mod schemas;
 use crystalline_identity::auth_store;
 mod account_search;
@@ -898,6 +899,9 @@ pub fn router(state: RestState) -> Router {
             state,
             domain_path::localize_domain_path,
         ))
+        // Outermost, so a write whose client goes away finishes as a whole,
+        // guard and all; see [`detach`].
+        .layer(axum::middleware::from_fn(detach::detached_writes))
 }
 
 /// The routes [`router`] serves, guarded; see there.

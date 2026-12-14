@@ -6422,10 +6422,26 @@ impl ServerHandler for McpServer {
         // `github.agent_identity` on a domain GitHub governs.
         let scope = self.scope_of(&context);
         let may_change_instance = self.refuse_instance_change(&scope).is_none();
-        let response = crystalline_engine::engine::as_mcp_call(
-            crystalline_engine::read_limit::within(limit, self.call_tool_limited(request, context)),
-        )
-        .await;
+        // On a task of its own, so the call finishes when its caller goes
+        // away: a handler future dropped halfway (a client that times out or
+        // disconnects) would cut a write off between its steps. Every tool
+        // alike, reads included: one rule, and a read that finishes costs
+        // nothing. The task-locals the call needs are set inside the task.
+        let server = self.clone();
+        let call = tokio::spawn(tracing::Instrument::instrument(
+            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
+                limit,
+                async move { server.call_tool_limited(request, context).await },
+            )),
+            tracing::Span::current(),
+        ));
+        let response = call.await.unwrap_or_else(|e| {
+            tracing::error!("a tool call stopped unexpectedly: {e}");
+            Err(ErrorData::internal_error(
+                "the call stopped unexpectedly",
+                None,
+            ))
+        });
         let response = reader_response(response, &scope, may_change_instance);
         match (note, response) {
             (Some(note), Ok(rmcp::model::CallToolResponse::Complete(mut result))) => {

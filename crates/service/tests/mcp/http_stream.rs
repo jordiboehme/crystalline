@@ -1057,3 +1057,99 @@ async fn a_run_header_over_http_keeps_a_run_off_pact_text() {
     assert_eq!(answer["result"]["isError"], false, "{answer}");
     assert!(std::fs::read_to_string(&pact).unwrap().contains("Short."));
 }
+
+/// A tool call whose client goes away while it waits still finishes, and the
+/// store takes the next write. The store's lock is held so `write_engram`
+/// waits inside its handler; the client drops its connection there; then the
+/// lock is let go and the engram lands, and a second call writes as usual.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_whose_client_goes_away_still_finishes() {
+    let (tmp, engine) = build_engine().await;
+    let auth = Arc::new(
+        crystalline_service::rest::AuthStore::open(&tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    let router = http_router(
+        engine.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        &[],
+        auth,
+        None,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let session_id = extract_session_id(&post(addr, &init_body("2025-06-18"), None).await);
+    let _ = post(
+        addr,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        Some(&session_id),
+    )
+    .await;
+    let call = |id: u32, title: &str| {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": {
+                "name": "write_engram",
+                "arguments": {
+                    "domain": "eng",
+                    "title": title,
+                    "content": format!("The body of {title}."),
+                },
+            },
+        })
+        .to_string()
+    };
+
+    let store = engine.store();
+    let held = store.lock().await;
+    let body = call(2, "Held");
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let request = format!(
+        "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
+         Accept: application/json, text/event-stream\r\nMcp-Session-Id: {session_id}\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    stream.flush().await.unwrap();
+    // The call reaches its handler and waits there for the store.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(stream);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(held);
+
+    let domain = store.lock().await.domain_id("eng").await.unwrap().unwrap();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rows = store
+            .lock()
+            .await
+            .all_engram_contents(domain)
+            .await
+            .unwrap();
+        if rows.iter().any(|r| r.path == "held.md") {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the call a gone client sent is written"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let after = post(addr, &call(3, "After"), Some(&session_id)).await;
+    assert!(after.contains("\"result\""), "{after}");
+    assert!(!after.contains("\"isError\":true"), "{after}");
+}

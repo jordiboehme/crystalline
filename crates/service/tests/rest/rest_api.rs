@@ -5480,3 +5480,94 @@ async fn the_write_routes_refuse_a_read_only_domain_with_403_and_the_sentence() 
         "no refused write reached the folder"
     );
 }
+
+/// A write whose client goes away before it is served still finishes, and the
+/// store takes the next write. The store's lock is held so the save waits
+/// inside its handler; the client gives up on it there and drops the
+/// connection, which drops the handler's future unless the write runs on a
+/// task of its own; then the lock is let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rest_write_whose_client_goes_away_still_finishes() {
+    let (tmp, engine) = build_engine_with(AuthOptions::default(), &[]).await;
+    let auth = Arc::new(
+        AuthStore::open(&tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("root", "Root", None, Role::Admin, "rootpw-rootpw")
+        .await
+        .unwrap();
+    let addr = serve_test_router(engine.clone(), auth);
+    let (token, csrf) = login(addr, "root", "rootpw-rootpw").await;
+    let session =
+        |method: reqwest::Method, path: &str| as_session(addr, method, path, &token, &csrf);
+
+    let created = session(reqwest::Method::POST, "/api/v1/domains/void/engrams")
+        .json(&serde_json::json!({ "title": "Held", "content": "The held body." }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        created.status().as_u16(),
+        201,
+        "{}",
+        created.text().await.unwrap()
+    );
+    let detail = session(reqwest::Method::GET, "/api/v1/domains/void/engrams/held")
+        .send()
+        .await
+        .unwrap();
+    let etag = header(&detail, "etag");
+    let body: serde_json::Value = detail.json().await.unwrap();
+    let content = format!(
+        "{}\nA line the gone client sent.\n",
+        body["content"].as_str().unwrap()
+    );
+
+    let store = engine.store();
+    let held = store.lock().await;
+    let gone = session(reqwest::Method::PUT, "/api/v1/domains/void/engrams/held")
+        .header("if-match", &etag)
+        .json(&serde_json::json!({ "content": content }))
+        .timeout(std::time::Duration::from_millis(500))
+        .send()
+        .await;
+    assert!(gone.is_err(), "the save waits for the store: {gone:?}");
+    // Time for the server to see the connection close.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    drop(held);
+
+    let domain = store.lock().await.domain_id("void").await.unwrap().unwrap();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let rows = store
+            .lock()
+            .await
+            .all_engram_contents(domain)
+            .await
+            .unwrap();
+        if rows
+            .iter()
+            .any(|r| r.content.contains("A line the gone client sent."))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the save a gone client sent is written"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    let after = session(reqwest::Method::POST, "/api/v1/domains/void/engrams")
+        .json(&serde_json::json!({ "title": "After", "content": "The body after." }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        after.status().as_u16(),
+        201,
+        "{}",
+        after.text().await.unwrap()
+    );
+}

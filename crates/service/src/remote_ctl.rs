@@ -156,6 +156,11 @@ pub fn route(state: CtlState) -> axum::Router {
     axum::Router::new()
         .route(CTL_PATH, axum::routing::post(handle))
         .with_state(state)
+        // A verb whose client goes away still finishes; see
+        // `crystalline_rest::detach`.
+        .layer(axum::middleware::from_fn(
+            crate::rest::detach::detached_writes,
+        ))
 }
 
 /// The body is read only once the origin and the bearer passed, so a caller
