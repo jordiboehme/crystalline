@@ -160,8 +160,9 @@ pub const REMOTE_TOOLS: &[&str] = &[
 /// no agent: a CLI verb or a hook.
 pub const REMOTE_CLIENT: &str = "crystalline-cli";
 
-/// The end of every refusal of a command off the allow-list.
-pub const NOT_REMOTE: &str = "is not available over a remote connection";
+/// The end of every refusal of a command off the allow-list; the client
+/// half recognises an older server by it ([`crystalline_remote::NOT_REMOTE`]).
+pub const NOT_REMOTE: &str = crystalline_remote::NOT_REMOTE;
 
 /// What the route needs, resolved once when the HTTP surface starts.
 #[derive(Clone)]

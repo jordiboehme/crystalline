@@ -255,7 +255,7 @@ pub enum Play {
     /// An honest server that takes this long before it answers `status`.
     SlowStatus(std::time::Duration),
     /// A server older than 0.39.0: a `tool` request for a collaboration
-    /// tool or `configure` is refused as off its allow-list.
+    /// tool, `configure` or `engram_facts` is refused as off its allow-list.
     Before039,
 }
 
@@ -336,7 +336,7 @@ async fn record_ctl(
             .and_then(|v| v.get("tool"))
             .and_then(Value::as_str)
             .unwrap_or_default();
-        if COLLAB_TOOLS_039.contains(&tool) {
+        if COLLAB_TOOLS_039.contains(&tool) || tool == "engram_facts" {
             return refused(&format!(
                 "the tool '{tool}' is not available over a remote connection"
             ));

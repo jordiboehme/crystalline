@@ -53,7 +53,7 @@ async fn connect_slow(machine: &LocalMachine) {
 /// with `domain` in its cached routing model and a pasted token on file.
 /// Builds this process's first HTTP client before it returns. Answers the
 /// server's address.
-async fn connect_fake(
+pub(crate) async fn connect_fake(
     machine: &LocalMachine,
     name: &str,
     domain: &str,

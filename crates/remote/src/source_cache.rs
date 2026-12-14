@@ -4,7 +4,8 @@
 //! (`hook_status.json`), in the source's host folder, each with the etag it
 //! came with, the account it was answered for and the last failure to
 //! refresh it. A cache written for another account is never read: the
-//! answers are scoped to who asked.
+//! answers are scoped to who asked. Beside them, the server's page address
+//! template (`web.json`), which is the same for every account.
 
 use std::path::Path;
 use std::time::Duration;
@@ -23,6 +24,8 @@ use crate::server_client::{
 pub const ROUTING_FILE: &str = "routing.json";
 /// The cached maintenance status.
 pub const HOOK_STATUS_FILE: &str = "hook_status.json";
+/// The cached page address template of the server (`web_url_template`).
+pub const WEB_FILE: &str = "web.json";
 /// How old a cache may be before a reader with no daemon calls it stale.
 pub const STALE_AFTER: Duration = Duration::from_secs(15 * 60);
 /// How much longer than its budget a fetch waits before it stops waiting
@@ -74,6 +77,27 @@ pub fn write_cached(host_dir: &Path, file: &str, cached: &Cached) -> Result<(), 
     let bytes = serde_json::to_vec(cached).map_err(|e| RemoteError::State(e.to_string()))?;
     crystalline_core::config::save_bytes(&host_dir.join(file), &bytes)
         .map_err(|e| RemoteError::State(format!("could not save a cached answer: {e}")))
+}
+
+/// The server's page address template as its last `engram_facts` answer gave
+/// it (`{domain}` and `{permalink}` to fill in), `None` until it answered
+/// once or when the file cannot be read.
+pub fn read_web_template(host_dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(host_dir.join(WEB_FILE)).ok()?;
+    let value: Value = serde_json::from_slice(&bytes).ok()?;
+    value["web_url_template"]
+        .as_str()
+        .filter(|t| !t.is_empty())
+        .map(str::to_string)
+}
+
+/// Keep `template` as the server's page address template, atomically. Only
+/// an answer writes it: a server that fails leaves the last one in place.
+pub fn write_web_template(host_dir: &Path, template: &str) -> Result<(), RemoteError> {
+    let bytes = serde_json::to_vec(&json!({ "web_url_template": template }))
+        .map_err(|e| RemoteError::State(e.to_string()))?;
+    crystalline_core::config::save_bytes(&host_dir.join(WEB_FILE), &bytes)
+        .map_err(|e| RemoteError::State(format!("could not save the page address template: {e}")))
 }
 
 /// `cached` served stale with `failure` recorded in it, or nothing cached.
@@ -264,6 +288,18 @@ mod tests {
             assert!(line.contains(said), "{line}");
             assert!(!line.contains("answered with an error"), "{line}");
         }
+    }
+
+    /// The template round-trips, and a missing or broken file reads as none.
+    #[test]
+    fn the_web_template_round_trips_and_a_broken_file_reads_as_none() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(read_web_template(dir.path()), None);
+        let template = "https://kb.example/d/{domain}/e/{permalink}";
+        write_web_template(dir.path(), template).unwrap();
+        assert_eq!(read_web_template(dir.path()).as_deref(), Some(template));
+        std::fs::write(dir.path().join(WEB_FILE), "not json").unwrap();
+        assert_eq!(read_web_template(dir.path()), None);
     }
 
     /// Cached answers written by 0.33.0, frozen: each loads

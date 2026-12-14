@@ -1,9 +1,13 @@
 //! The remote `engram_facts` tool: the checksum, title, status and mtime of
-//! the engrams a connected machine's reflection cites or covers.
+//! the engrams a connected machine's reflection cites or covers, and the
+//! client half that asks every connected server for them at once.
+
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::fixture::{Options, RemoteServer};
+use crate::fixture::{Options, Play, RemoteServer};
+use crate::local::LocalMachine;
 
 fn tool(name: &str, args: Value) -> Value {
     json!({ "v": 1, "cmd": "tool", "tool": name, "args": args })
@@ -285,5 +289,154 @@ async fn engram_facts_resolves_an_old_domain_name_and_still_hides_a_private_one(
     assert!(
         hidden["error"].as_str().unwrap().contains("not registered"),
         "{hidden}"
+    );
+}
+
+/// The host folder of the connected source `name` on `machine`.
+fn host_dir(machine: &LocalMachine, name: &str) -> std::path::PathBuf {
+    crystalline_remote::load_sources(&machine.remote_dir())
+        .unwrap()
+        .sources
+        .into_iter()
+        .find(|s| s.name == name)
+        .unwrap()
+        .host_dir(&machine.remote_dir())
+}
+
+#[tokio::test]
+async fn remote_facts_reads_cited_engrams_from_a_connected_server() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let keeper = server.token_for("keeper").await;
+    write(&server, &keeper, "open", "Fact One", "").await;
+    write(&server, &keeper, "open", "Deep Note", "notes/deep").await;
+    let (_, read) = server
+        .ctl(
+            Some(&keeper),
+            tool(
+                "read_engram",
+                json!({ "domain": "open", "identifier": "fact-one" }),
+            ),
+        )
+        .await;
+    let checksum = read["data"]["checksum"].as_str().unwrap().to_string();
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "team", "keeper").await;
+    machine.mount();
+
+    let answer = machine
+        .engine
+        .remote_facts_by_local(&[
+            ("open", &["fact-one"], &["notes/**"]),
+            ("nowhere", &["x"], &[]),
+        ])
+        .await;
+    let open = &answer["facts"]["open"];
+    assert_eq!(open["fact-one"]["checksum"], checksum.as_str(), "{answer}");
+    assert_eq!(open["fact-one"]["title"], "Fact One", "{answer}");
+    assert!(open["fact-one"]["mtime"].is_i64(), "{answer}");
+    assert!(open["notes/deep/deep-note"].is_object(), "{answer}");
+    assert_eq!(answer["locals"]["open"], "open", "the key maps back");
+    assert!(
+        answer["facts"]["nowhere"].is_null(),
+        "not mounted: {answer}"
+    );
+    assert_eq!(answer["notes"], json!([]), "{answer}");
+}
+
+#[tokio::test]
+async fn remote_facts_marks_an_unreachable_server_and_returns_in_time() {
+    let deadline = Duration::from_millis(300);
+    let machine = LocalMachine::start_with_deadline(deadline.as_millis() as u64).await;
+    let app = axum::Router::new().route(
+        "/api/v1/ctl",
+        axum::routing::post(|| async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            axum::Json(json!({ "v": 1, "ok": true, "data": {} }))
+        }),
+    );
+    crate::routing::connect_fake(&machine, "slow", "drafts", app).await;
+    machine.mount();
+
+    let started = Instant::now();
+    let answer = machine
+        .engine
+        .remote_facts_by_local(&[("drafts", &["a-note"], &[])])
+        .await;
+    let elapsed = started.elapsed();
+    assert!(elapsed < deadline + Duration::from_secs(1), "{elapsed:?}");
+    assert!(answer["facts"]["drafts"].is_null(), "{answer}");
+    let notes = answer["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{answer}");
+    assert!(notes[0].as_str().unwrap().starts_with("slow "), "{answer}");
+    assert_eq!(answer["templates"], json!({}), "{answer}");
+}
+
+#[tokio::test]
+async fn remote_facts_names_an_older_server() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "team", "keeper").await;
+    machine.mount();
+    server.play(Play::Before039);
+
+    let answer = machine
+        .engine
+        .remote_facts_by_local(&[("open", &["open-note"], &[]), ("lab", &[], &["**"])])
+        .await;
+    assert!(answer["facts"]["open"].is_null(), "{answer}");
+    assert!(answer["facts"]["lab"].is_null(), "{answer}");
+    assert_eq!(
+        answer["notes"],
+        json!([
+            "team runs an older Crystalline and cannot report its engrams; update it to 0.39.0"
+        ]),
+        "one note for the server, not one per domain"
+    );
+}
+
+#[tokio::test]
+async fn remote_facts_caches_the_web_template() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "team", "keeper").await;
+    machine.mount();
+    let host = host_dir(&machine, "team");
+    assert_eq!(crystalline_remote::read_web_template(&host), None);
+
+    let answer = machine
+        .engine
+        .remote_facts_by_local(&[("open", &["open-note"], &[])])
+        .await;
+    let key = crystalline_remote::server_key(&server.origin());
+    let template = answer["templates"][&key].as_str().unwrap().to_string();
+    assert!(template.ends_with("/d/{domain}/e/{permalink}"), "{answer}");
+    assert_eq!(
+        crystalline_remote::read_web_template(&host).as_deref(),
+        Some(template.as_str())
+    );
+    let kept = std::fs::read(host.join(crystalline_remote::WEB_FILE)).unwrap();
+
+    // The server goes down: both its domains are unknown, one note says so,
+    // and the kept template is neither rewritten nor removed.
+    server.stop().await;
+    let answer = machine
+        .engine
+        .remote_facts_by_local(&[("open", &["open-note"], &[]), ("lab", &[], &["**"])])
+        .await;
+    assert!(answer["facts"]["open"].is_null(), "{answer}");
+    assert!(answer["facts"]["lab"].is_null(), "{answer}");
+    let notes = answer["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 1, "{answer}");
+    assert!(
+        notes[0]
+            .as_str()
+            .unwrap()
+            .starts_with("team cannot be reached right now"),
+        "{answer}"
+    );
+    assert_eq!(answer["templates"], json!({}), "{answer}");
+    assert_eq!(
+        std::fs::read(host.join(crystalline_remote::WEB_FILE)).unwrap(),
+        kept
     );
 }

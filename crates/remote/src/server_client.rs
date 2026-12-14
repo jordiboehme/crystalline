@@ -230,6 +230,10 @@ pub(crate) const SLOW_WORDS: &str = "took the call but did not answer";
 /// What the failure of a server without the control protocol says, and
 /// what [`crate::stale_line`] recognises it by.
 pub(crate) const TOO_OLD_WORDS: &str = "does not serve the remote control protocol";
+/// The end of every refusal a server gives a command or tool off its remote
+/// allow-list: how a client tells a server that is too old for a command
+/// from one that answered with an error.
+pub const NOT_REMOTE: &str = "is not available over a remote connection";
 /// What a person can do about a source that does not answer.
 const NETWORK_HINT: &str =
     "check the VPN or the network; it recovers by itself once the server answers again";

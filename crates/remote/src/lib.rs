@@ -80,10 +80,10 @@ pub use provision_bundle::{
 pub use server_client::{
     AGENT_FILES_CAPABILITY, AGENT_FILES_RELEASE, Budget, CONNECT_TIMEOUT, CTL_TIMEOUT,
     Confirmation, Connection, CtlAnswer, DEFAULT_CONNECT_LIMIT, DOWN_WINDOW, FILE_ANSWER_CAP,
-    FILE_COMMAND, ForwardedAgent, Health, INVALID_KIND, Limits, ONE_DOMAIN_LIMIT, PROGRESS_EVERY,
-    Question, RemoteFailure, SESSION_END_COMMAND, Silence, UnansweredWrite, WRITE_CHECKSUM_RELEASE,
-    form_body, http_client, seconds, settle_refreshes, version_at_least, warm_http_client,
-    warm_http_client_within,
+    FILE_COMMAND, ForwardedAgent, Health, INVALID_KIND, Limits, NOT_REMOTE, ONE_DOMAIN_LIMIT,
+    PROGRESS_EVERY, Question, RemoteFailure, SESSION_END_COMMAND, Silence, UnansweredWrite,
+    WRITE_CHECKSUM_RELEASE, form_body, http_client, seconds, settle_refreshes, version_at_least,
+    warm_http_client, warm_http_client_within,
 };
 pub use server_token::{
     CredentialKind, ServerCredential, ServerCredentialStore, server_folder, server_key,
@@ -95,8 +95,9 @@ pub use sign_in::{
     normalize_server_url,
 };
 pub use source_cache::{
-    Cached, Fetched, HOOK_STATUS_FILE, ROUTING_FILE, STALE_AFTER, cached_offers, fetch_cached,
-    read_cached, remote_domains, stale_line, unchecked_line, write_cached,
+    Cached, Fetched, HOOK_STATUS_FILE, ROUTING_FILE, STALE_AFTER, WEB_FILE, cached_offers,
+    fetch_cached, read_cached, read_web_template, remote_domains, stale_line, unchecked_line,
+    write_cached, write_web_template,
 };
 pub use source_set::{
     BackgroundRefresh, ConfigStamp, MountNote, MountedRouting, SourceSet, hidden_sentence,

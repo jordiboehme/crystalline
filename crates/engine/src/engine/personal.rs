@@ -14,6 +14,10 @@
 //! owner-private ones included: only an admin creates one, so that is access
 //! an admin delegated. [`caller_is_owner`] still refuses an agent.
 
+use std::time::Duration;
+
+use crystalline_remote::{ForwardedAgent, RemoteFailure, SourceRecord};
+
 use super::reflection::EngramFact;
 use super::*;
 use crate::scope::{PageReaders, Scope};
@@ -21,6 +25,77 @@ use crate::scope::{PageReaders, Scope};
 /// The most facts one `engram_facts` answer carries; past it the answer is
 /// cut and says `truncated`.
 pub const FACTS_CAP: usize = 5000;
+
+/// The remote tool that answers the facts of a server's engrams.
+const FACTS_TOOL: &str = "engram_facts";
+
+/// How much longer than the deadline a facts call is waited for before it
+/// is given up here: the request's own limit normally ends it first.
+const FACTS_GRACE: Duration = Duration::from_millis(500);
+
+// Tasks 5 to 8 read these from the reflection verbs; until then only the
+// testing hook does, and a build without it would call them dead.
+
+/// A domain a connected server serves, by that server ([`SourceRecord::key`],
+/// lowercased authority plus path) and its name there. It stays the same
+/// while the local name the mount gives it changes.
+#[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct MountedKey {
+    pub server: String,
+    pub remote: String,
+}
+
+/// What one call wants of one mounted domain: the permalinks its pages cite
+/// and the folder globs its `## Covers` names.
+#[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Wanted {
+    pub permalinks: BTreeSet<String>,
+    pub folders: BTreeSet<String>,
+}
+
+/// What the connected servers answered about the engrams one call wants.
+#[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
+#[derive(Debug, Default)]
+pub(crate) struct RemoteFacts {
+    /// Per mounted domain, its engrams by permalink; `None` when its server
+    /// was not reached, was too old or is not connected.
+    pub facts: HashMap<MountedKey, Option<HashMap<String, EngramFact>>>,
+    /// The page address template each server that answered gave, by server key.
+    pub templates: HashMap<String, String>,
+    /// One sentence per server that did not answer.
+    pub notes: Vec<String>,
+}
+
+/// The note for a server that refused `engram_facts` as off its allow-list:
+/// it is older than 0.39.0.
+fn older_server_note(source: &str) -> String {
+    format!("{source} runs an older Crystalline and cannot report its engrams; update it to 0.39.0")
+}
+
+/// The facts rows of an `engram_facts` answer, by permalink; `None` when the
+/// answer has no facts list.
+fn facts_of(data: &Value) -> Option<HashMap<String, EngramFact>> {
+    let rows = data.get("facts")?.as_array()?;
+    let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_string();
+    Some(
+        rows.iter()
+            .filter_map(|row| {
+                let permalink = row["permalink"].as_str()?.to_string();
+                let checksum = row["checksum"].as_str()?.to_string();
+                let fact = EngramFact {
+                    permalink: permalink.clone(),
+                    title: text(row, "title"),
+                    status: text(row, "status"),
+                    checksum,
+                    mtime: row["mtime"].as_i64().unwrap_or_default(),
+                };
+                Some((permalink, fact))
+            })
+            .collect(),
+    )
+}
 
 /// Whether `scope` is the machine owner: a stdio session or a command
 /// (`Scope::Unrestricted`), or an instance admin, who stands in for the
@@ -108,6 +183,179 @@ impl Engine {
             return Ok(false);
         }
         self.owner_private(page_domain).await
+    }
+
+    /// The key of the mounted domain this machine calls `local`, from the
+    /// current mount table; `None` when no connected server mounts it.
+    #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
+    pub(crate) fn mounted_key(&self, local: &str) -> Option<MountedKey> {
+        let sources = self.sources()?;
+        let table = sources.table();
+        let mount = table.mount(local)?;
+        let record = sources.record(&mount.source)?;
+        Some(MountedKey {
+            server: record.key(),
+            remote: mount.remote.clone(),
+        })
+    }
+
+    /// The name this machine gives the mounted domain `key` now; `None`
+    /// when its server is not connected or no longer mounts it.
+    #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
+    pub(crate) fn mounted_local(&self, key: &MountedKey) -> Option<String> {
+        let sources = self.sources()?;
+        let table = sources.table();
+        sources
+            .records()
+            .iter()
+            .filter(|record| record.key() == key.server)
+            .find_map(|record| {
+                table
+                    .of_source(&record.name)
+                    .find(|mount| mount.remote == key.remote)
+                    .map(|mount| mount.local.clone())
+            })
+    }
+
+    /// Ask the connected servers for the facts of the engrams `wanted`
+    /// names: one `engram_facts` call per mounted domain, all at once, each
+    /// within `remote.deadline_ms`. A server that answers has its page
+    /// address template kept in its host folder; one that does not leaves
+    /// its domains `None`, the kept template as it was, and one note. A
+    /// server that is not connected leaves its domains `None` with no note.
+    #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
+    pub(crate) async fn remote_facts(&self, wanted: &BTreeMap<MountedKey, Wanted>) -> RemoteFacts {
+        let mut out = RemoteFacts::default();
+        let Some(sources) = self.sources() else {
+            out.facts = wanted.keys().map(|key| (key.clone(), None)).collect();
+            return out;
+        };
+        let deadline = Duration::from_millis(self.config.read().unwrap().remote_deadline_ms());
+        let records = sources.records();
+        let calls = wanted.iter().map(|(key, want)| {
+            let record: Option<SourceRecord> =
+                records.iter().find(|r| r.key() == key.server).cloned();
+            let sources = sources.clone();
+            async move {
+                let record = record?;
+                let args = json!({
+                    "domain": key.remote,
+                    "permalinks": want.permalinks,
+                    "folders": want.folders,
+                });
+                let agent = ForwardedAgent::default();
+                let call = sources.forward(&record.name, FACTS_TOOL, args, &agent, deadline);
+                let answer = tokio::time::timeout(deadline + FACTS_GRACE, call)
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(RemoteFailure::TimedOut {
+                            source: record.name.clone(),
+                            url: record.url.clone(),
+                            after: deadline,
+                        })
+                    });
+                Some((record, answer))
+            }
+        });
+        let answers = futures::future::join_all(calls).await;
+        // One note per server, however many of its domains were asked for.
+        let mut notes: BTreeMap<String, String> = BTreeMap::new();
+        for (key, answer) in wanted.keys().zip(answers) {
+            let Some((record, answer)) = answer else {
+                out.facts.insert(key.clone(), None);
+                continue;
+            };
+            let failure = match answer {
+                Ok(data) => match facts_of(&data) {
+                    Some(facts) => {
+                        if let Some(template) =
+                            data["web_url_template"].as_str().filter(|t| !t.is_empty())
+                        {
+                            if !out.templates.contains_key(&key.server) {
+                                let host = record.host_dir(sources.remote_dir());
+                                let _ = crystalline_remote::write_web_template(&host, template);
+                            }
+                            out.templates
+                                .insert(key.server.clone(), template.to_string());
+                        }
+                        out.facts.insert(key.clone(), Some(facts));
+                        continue;
+                    }
+                    None => RemoteFailure::Refused("the answer has no facts".to_string()),
+                },
+                Err(failure) => failure,
+            };
+            out.facts.insert(key.clone(), None);
+            let note = match &failure {
+                RemoteFailure::Refused(text) if text.ends_with(crystalline_remote::NOT_REMOTE) => {
+                    older_server_note(&record.name)
+                }
+                _ => crystalline_remote::missing_note(&crystalline_remote::missing_from(
+                    &record.name,
+                    &failure,
+                )),
+            };
+            notes.entry(record.name.clone()).or_insert(note);
+        }
+        out.notes = notes.into_values().collect();
+        out
+    }
+
+    /// [`Engine::remote_facts`] by local mount names, answered as JSON:
+    /// `{ facts: { local: null | { permalink: { title, status, checksum,
+    /// mtime } } }, templates, notes, locals: { local: mounted_local } }`,
+    /// so a test can call it from outside the crate.
+    #[doc(hidden)]
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn remote_facts_by_local(&self, wanted: &[(&str, &[&str], &[&str])]) -> Value {
+        let mut asked = BTreeMap::new();
+        let mut locals = serde_json::Map::new();
+        let mut facts = serde_json::Map::new();
+        for (local, permalinks, folders) in wanted {
+            let Some(key) = self.mounted_key(local) else {
+                facts.insert(local.to_string(), Value::Null);
+                locals.insert(local.to_string(), Value::Null);
+                continue;
+            };
+            locals.insert(local.to_string(), json!(self.mounted_local(&key)));
+            asked.insert(
+                key,
+                Wanted {
+                    permalinks: permalinks.iter().map(|p| p.to_string()).collect(),
+                    folders: folders.iter().map(|f| f.to_string()).collect(),
+                },
+            );
+        }
+        let answer = self.remote_facts(&asked).await;
+        for (key, found) in &answer.facts {
+            let local = self
+                .mounted_local(key)
+                .unwrap_or_else(|| key.remote.clone());
+            let value = found.as_ref().map_or(Value::Null, |found| {
+                found
+                    .iter()
+                    .map(|(permalink, f)| {
+                        (
+                            permalink.clone(),
+                            json!({
+                                "title": f.title,
+                                "status": f.status,
+                                "checksum": f.checksum,
+                                "mtime": f.mtime,
+                            }),
+                        )
+                    })
+                    .collect::<serde_json::Map<_, _>>()
+                    .into()
+            });
+            facts.insert(local, value);
+        }
+        json!({
+            "facts": facts,
+            "templates": answer.templates,
+            "notes": answer.notes,
+            "locals": locals,
+        })
     }
 
     /// The facts of the engrams of `domain` a connected machine asks for: those
