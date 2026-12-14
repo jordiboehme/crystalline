@@ -237,6 +237,7 @@ impl NamedSource {
     pub(crate) fn source_ref(&self, checksum: &str) -> r::SourceRef {
         r::SourceRef {
             domain: self.domain.clone(),
+            server: None,
             engram: self.permalink.clone(),
             checksum: checksum.to_string(),
         }
