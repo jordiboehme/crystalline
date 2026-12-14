@@ -123,6 +123,22 @@ fn unanswered_write(tool: &str, args: &Value) -> Option<String> {
                 page()
             ),
         },
+        // Task 15: a place's own changes. A domain created or removed on
+        // a server shows here only through a refresh of its routing, so a
+        // removal that was never answered is never taken as done.
+        "add_domain" => "The domain may or may not be created on the server. It shows in \
+                         list_domains once this machine's next refresh of that server sees \
+                         it; look there before you add it again."
+            .to_string(),
+        "remove_domain" => "The removal could not be confirmed, so the domain stays mounted \
+                            here until the next refresh shows otherwise. Look at list_domains \
+                            after that before you remove it again."
+            .to_string(),
+        // A bare `configure` only reads; a change or a connect does not.
+        "configure" if !changes_settings(args) => return None,
+        "configure" => "The change may or may not be applied. Call configure again without \
+                        set, unset or connect to see the settings as they stand."
+            .to_string(),
         // A listing only reads.
         "discuss" if text("action") == Some("list") => return None,
         "discuss" => "The change to the discussion may or may not have happened. Read the page \
@@ -131,6 +147,20 @@ fn unanswered_write(tool: &str, args: &Value) -> Option<String> {
             .to_string(),
         _ => return None,
     })
+}
+
+/// Whether a `configure` call changes something: a `set`, an `unset`, or a
+/// GitHub connect.
+fn changes_settings(args: &Value) -> bool {
+    let filled = |key: &str| match args.get(key) {
+        Some(Value::Object(map)) => !map.is_empty(),
+        Some(Value::Array(items)) => !items.is_empty(),
+        Some(Value::Null) | None => false,
+        Some(_) => true,
+    };
+    ["set", "unset", "connect", "token"]
+        .iter()
+        .any(|key| filled(key))
 }
 
 /// The check for a file upload: a retry of the same bytes is accepted

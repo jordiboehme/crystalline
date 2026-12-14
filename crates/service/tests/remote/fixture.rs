@@ -43,6 +43,9 @@ pub const COMMON_MANIFEST: &str = "---\ntype: manifest\ntitle: Common\nteam: git
 
 pub const PASSWORD: &str = "pw12345678";
 
+/// The private key [`Options::with_github_app`] gives the App.
+const GITHUB_APP_PEM: &str = include_str!("../../../remote/tests/fixtures/app-key-pkcs1.pem");
+
 /// The bytes of `open`'s engram attachment `assets/shot.png`: not UTF-8, so
 /// they travel as base64.
 pub const SHOT: &[u8] = b"\x89PNG\r\n\x1a\n\x00shot\xff\xfe\x00";
@@ -95,6 +98,10 @@ pub struct Options {
     /// shared team domain `common`, connected to `acme/common`: a domain
     /// the collaboration tools act on.
     pub forge: bool,
+    /// A GitHub App (from the environment overlay, with the test key) and
+    /// `service.public_url` at the server's own address, so `configure`
+    /// with `connect: github` answers a single-use link.
+    pub github_app: bool,
 }
 
 impl Options {
@@ -106,6 +113,7 @@ impl Options {
         proxy: Proxy::PassesThrough,
         open_skill: false,
         forge: false,
+        github_app: false,
     };
     /// Agents authenticate, and OAuth is served.
     pub const OAUTH: Options = Options {
@@ -115,6 +123,7 @@ impl Options {
         proxy: Proxy::PassesThrough,
         open_skill: false,
         forge: false,
+        github_app: false,
     };
     /// The legacy open tier.
     pub const OPEN: Options = Options {
@@ -124,6 +133,7 @@ impl Options {
         proxy: Proxy::PassesThrough,
         open_skill: false,
         forge: false,
+        github_app: false,
     };
 
     /// The same doors, under `prefix`, behind a front that forwards `proxy`.
@@ -149,6 +159,15 @@ impl Options {
     pub const fn with_forge(self) -> Options {
         Options {
             forge: true,
+            ..self
+        }
+    }
+
+    /// The same doors, with a GitHub App and a public address: `configure`
+    /// with `connect: github` answers the account's single-use link.
+    pub const fn with_github_app(self) -> Options {
+        Options {
+            github_app: true,
             ..self
         }
     }
@@ -251,6 +270,8 @@ pub const COLLAB_TOOLS_039: &[&str] = &[
     "configure",
     "skills",
     "provision",
+    "add_domain",
+    "remove_domain",
 ];
 
 /// The argument error [`Play::InvalidFile`] answers.
@@ -603,9 +624,11 @@ impl RemoteServer {
         }
         cfg.service = Some(ServiceConfig {
             response_format: Some(ResponseFormat::Json),
-            public_url: options
-                .prefix
-                .map(|prefix| format!("http://{addr}{prefix}")),
+            public_url: match (options.prefix, options.github_app) {
+                (Some(prefix), _) => Some(format!("http://{addr}{prefix}")),
+                (None, true) => Some(format!("http://{addr}")),
+                (None, false) => None,
+            },
             ..ServiceConfig::default()
         });
         cfg.auth = Some(AuthConfig {
@@ -625,6 +648,21 @@ impl RemoteServer {
         )
         .with_token_store_dir(root.join("tokens"))
         .with_state_dir(root.join("state"));
+        if options.github_app {
+            let overlay = crystalline_service::EnvOverlay::from_vars(
+                [
+                    ("CRYSTALLINE_GITHUB_APP_ID", "7"),
+                    ("CRYSTALLINE_GITHUB_APP_CLIENT_ID", "Iv23.places"),
+                    ("CRYSTALLINE_GITHUB_APP_PRIVATE_KEY", GITHUB_APP_PEM),
+                    ("CRYSTALLINE_GITHUB_APP_CLIENT_SECRET", "places-app-secret"),
+                ]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            engine = engine.with_env_overlay(overlay);
+        }
         if let Some(forge) = &forge {
             engine = engine
                 .with_origin_provider(forge.clone())

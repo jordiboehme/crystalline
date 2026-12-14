@@ -283,26 +283,29 @@ async fn configure_on_a_mounted_domain_changes_sharing_for_a_manager_and_refuses
     );
 }
 
-/// The server's own settings page is never a connected machine's to read
-/// or change.
+/// Task 15: a bare `configure` over remote ctl is the server's settings
+/// page, a read open to any account as over a direct connection; a change
+/// is the server's admin rule's to decide.
 #[tokio::test]
-async fn configure_over_remote_ctl_without_a_domain_is_refused() {
+async fn configure_over_remote_ctl_without_a_domain_reads_and_gates_a_change() {
     let server = RemoteServer::start(Options::TOKENS.with_forge()).await;
-    let token = server.token_for("boss").await;
-    for args in [json!({}), json!({ "set": { "github.enabled": "false" } })] {
-        let (_, reply) = server
-            .ctl(
-                Some(&token),
-                json!({ "v": 1, "cmd": "tool", "tool": "configure", "args": args }),
-            )
-            .await;
-        assert_eq!(reply["ok"], false, "{reply}");
-        assert_eq!(
-            reply["error"],
-            "configure without a domain changes the server's own settings, which a connected machine never does: name the domain",
-            "{reply}"
-        );
-    }
+    let token = server.token_for("looker").await;
+    let (_, read) = server
+        .ctl(
+            Some(&token),
+            json!({ "v": 1, "cmd": "tool", "tool": "configure", "args": {} }),
+        )
+        .await;
+    assert_eq!(read["ok"], true, "{read}");
+    assert!(read["data"]["settings"].is_array(), "{read}");
+    let (_, change) = server
+        .ctl(
+            Some(&token),
+            json!({ "v": 1, "cmd": "tool", "tool": "configure",
+                    "args": { "set": { "github.enabled": "false" } } }),
+        )
+        .await;
+    assert_eq!(change["ok"], false, "{change}");
     assert!(server.engine.github_enabled(), "nothing changed");
 }
 

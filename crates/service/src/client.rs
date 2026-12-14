@@ -1926,6 +1926,11 @@ pub async fn domain_remove(
     // connected server hides is refused here too (decision D19).
     if use_daemon(db, config_path) {
         crate::route::install_sources(&engine);
+        // A mounted domain is removed by its server (Task 15).
+        if let Some(routed) = crate::route::remove_mounted(&engine, name, purge, end_drafts).await {
+            crystalline_remote::settle_refreshes(crystalline_remote::ONE_DOMAIN_LIMIT).await;
+            return routed.map_err(|e| anyhow::anyhow!(e.to_string()));
+        }
     }
     let name = localize_standalone(&engine, name).await;
     let name = name.as_str();

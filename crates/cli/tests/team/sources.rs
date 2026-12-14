@@ -338,8 +338,9 @@ fn a_hidden_copy_is_warned_about_and_cannot_be_removed_or_renamed() {
         assert!(!out.status.success(), "{args:?} went through: {stderr}");
         assert!(stderr.contains(hidden), "{args:?}: {stderr}");
     };
-    // The mount took the copy's name, so a remove of that name meets the
-    // hidden copy.
+    // The mount took the copy's name, and the mounted name wins: a remove of
+    // that name goes to the server, which decides with its owner rule
+    // (keeper is no admin there), and the hidden copy is never touched.
     let out = bin_cfg(home.path())
         .args(["status", "--json"])
         .output()
@@ -355,8 +356,17 @@ fn a_hidden_copy_is_warned_about_and_cannot_be_removed_or_renamed() {
         serde_json::json!(["team-platform"]),
         "{status}"
     );
-    refused(&["domain", "remove", "team-platform"]);
-    refused(&["domain", "remove", "team-platform", "--purge"]);
+    let server_refused = |args: &[&str]| {
+        let out = bin_cfg(home.path()).args(args).output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(!out.status.success(), "{args:?} went through: {stderr}");
+        assert!(
+            stderr.contains("unregistering domain 'platform' is for an instance admin"),
+            "{args:?}: {stderr}"
+        );
+    };
+    server_refused(&["domain", "remove", "team-platform"]);
+    server_refused(&["domain", "remove", "team-platform", "--purge"]);
     // Once the mount has a name of its own, the copy is reached by its name
     // alone, and still refused.
     bin_cfg(home.path())

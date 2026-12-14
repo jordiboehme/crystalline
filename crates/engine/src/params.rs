@@ -1022,6 +1022,15 @@ pub struct ConfigureParams {
     /// code.
     #[serde(default)]
     pub restart: bool,
+    /// A connected server by the name `crystalline connect` gave it (for
+    /// example pi): see and change that server's instance settings instead
+    /// of this machine's, or with connect: github link your own GitHub
+    /// account there, under the connected account's rights on that server.
+    /// Only a local session on this machine reaches a connected server.
+    /// Omit it for this machine. A call that names a domain already goes
+    /// where that domain lives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 /// Parameters for `add_domain`. The mode follows the parameters: `repo` makes
@@ -1068,6 +1077,14 @@ pub struct AddDomainParams {
     /// with a note without an App. Only with `repo`.
     #[serde(default)]
     pub readers: Option<Readers>,
+    /// A connected server by the name `crystalline connect` gave it (for
+    /// example pi): create the virtual or team domain there instead of on
+    /// this machine, under the connected account's rights on that server,
+    /// and mount it here right away. A folder domain lives on this
+    /// machine's disk and never takes it. Only a local session on this
+    /// machine reaches a connected server. Omit it for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 /// Who may read a domain connected to GitHub on an instance with a GitHub

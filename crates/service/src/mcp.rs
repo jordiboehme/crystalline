@@ -632,7 +632,7 @@ fn nobody_asked_note(kind: &str) -> &'static str {
 fn question_schema(kind: &str) -> ElicitationSchema {
     match kind {
         DISCLOSE_KIND => disclosure_schema(),
-        DISCARD_KIND => ElicitationSchema::builder()
+        DISCARD_KIND | REMOVE_DOMAIN_KIND => ElicitationSchema::builder()
             .required_bool_property(CONFIRM_KEY, |schema| {
                 schema
                     .title("Yes, go ahead")
@@ -658,7 +658,7 @@ fn question_schema(kind: &str) -> ElicitationSchema {
 /// checked, an accept that does not say no ([`confirmed`]); for everything
 /// else an accept with the box ticked ([`disclosure_yes`]).
 fn question_yes(kind: &str, answer: &Value) -> bool {
-    if kind == DISCARD_KIND {
+    if kind == DISCARD_KIND || kind == REMOVE_DOMAIN_KIND {
         let responses =
             rmcp::model::InputResponses::from([(CONFIRM_KEY.to_string(), answer.clone())]);
         return confirmed(&Some(responses)) == Some(true);
@@ -2890,9 +2890,13 @@ impl McpServer {
         let routing = crate::route::routed(&self.engine, tool, &args, &agent, None);
         let routed = match (ctx.meta.get_progress_token(), self.engine.sources()) {
             (Some(token), Some(sources)) => {
-                let waits_for = crate::route::named_domains(tool, &args)
-                    .ok()
-                    .and_then(|named| named.into_iter().find_map(|d| sources.holder_of(&d)))
+                let waits_for = crate::route::server_of(tool, &args)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        crate::route::named_domains(tool, &args)
+                            .ok()
+                            .and_then(|named| named.into_iter().find_map(|d| sources.holder_of(&d)))
+                    })
                     .unwrap_or_else(|| "the connected servers".to_string());
                 with_progress(
                     routing,
@@ -2943,10 +2947,16 @@ impl McpServer {
             },
             // An argument error the server found: the protocol error a local
             // call gives, in the server's words.
-            Err(crate::route::RouteError::Source {
-                failure: crystalline_remote::RemoteFailure::Invalid(text),
-                ..
-            }) => Err(ErrorData::invalid_params(text, None)),
+            Err(
+                crate::route::RouteError::Source {
+                    failure: crystalline_remote::RemoteFailure::Invalid(text),
+                    ..
+                }
+                | crate::route::RouteError::Place {
+                    failure: crystalline_remote::RemoteFailure::Invalid(text),
+                    ..
+                },
+            ) => Err(ErrorData::invalid_params(text, None)),
             Err(other) => refuse(other.to_string()),
         }
     }
@@ -3072,10 +3082,13 @@ impl McpServer {
         key: &str,
         ctx: &RequestContext<RoleServer>,
     ) -> PeerAnswer {
-        // As a direct session: a discard is asked only of a 2026-07-28 peer
-        // that can put a question to its person, and goes ahead for every
-        // other client, which a direct discard never asks either.
-        if question.kind == DISCARD_KIND && !confirmation_supported(ctx) {
+        // As a direct session: a discard and a removal of a domain are asked
+        // only of a 2026-07-28 peer that can put a question to its person,
+        // and go ahead for every other client, which a direct session never
+        // asks either.
+        if (question.kind == DISCARD_KIND || question.kind == REMOVE_DOMAIN_KIND)
+            && !confirmation_supported(ctx)
+        {
             return PeerAnswer::Yes;
         }
         // As a direct session: a caller that acts for a run is never asked,
@@ -3229,6 +3242,12 @@ impl McpServer {
             "delete_engram" | "infer_schema" => ok(value),
             // A local session renders these receipts the same way (Task 13).
             "share_changes" | "resolve_conflict" | "withdraw_proposal" | "discard_changes" => {
+                ok(value)
+            }
+            // As their local handlers render them (Task 15): a receipt, and
+            // a GitHub connect or link answer; the settings page is a list.
+            "add_domain" | "remove_domain" => ok(value),
+            "configure" if value.get("settings").is_none() && value.get("next_steps").is_some() => {
                 ok(value)
             }
             "search_engrams" => self.ok_found(value),
@@ -4087,6 +4106,15 @@ fn session_key(holder: Option<crate::join::Holder>, account: Option<String>) -> 
     }
 }
 
+/// What [`McpServer::configure_instance_core`] answered: the settings page
+/// (rendered as a list on an MCP session), another answer (a GitHub connect
+/// or link, rendered as JSON), or a refusal.
+enum InstanceAnswer {
+    Settings(Value),
+    Done(Value),
+    Refused(String),
+}
+
 /// Why a remote `tool` call did not produce an answer.
 pub(crate) enum RemoteToolError {
     /// Refused in the words an MCP call by the same caller gets as a tool
@@ -4255,6 +4283,35 @@ fn overlay_verdict(e: EngineError) -> Result<Verdict, ErrorData> {
     overlay_refusal(e).map(Verdict::Refused)
 }
 
+/// The kind of the question a removal of a domain asks
+/// ([`crystalline_remote::Question::kind`]): asked like a discard, with the
+/// box checked and only of a client that can put it to its person.
+pub(crate) const REMOVE_DOMAIN_KIND: &str = "remove_domain";
+
+/// What a removal of `domain` that was not confirmed answers.
+fn removal_not_confirmed(domain: &str) -> String {
+    format!(
+        "The removal was not confirmed, so domain '{domain}' is still registered and nothing \
+         was touched. Call remove_domain again if the user asks for it."
+    )
+}
+
+/// What a connected machine reads when it asks this server for a folder
+/// domain: a folder is a place on the disk of the machine that holds it.
+const REMOTE_FOLDER_REFUSAL: &str = "a folder domain lives on the disk of the machine that holds it, so a connected machine creates a virtual or team domain here instead";
+
+/// An engine error of a removal as a remote answer: the refusals a direct
+/// session shows as a tool error keep their words, everything else maps as
+/// `to_error` maps it ([`refusal_or_error`]).
+fn remote_removal(e: EngineError) -> RemoteToolError {
+    match e {
+        EngineError::Forbidden(text)
+        | EngineError::ConfirmationRequired(text)
+        | EngineError::DomainReadOnly(text) => RemoteToolError::Refused(text),
+        other => remote_failed(to_error(other)),
+    }
+}
+
 /// The kind of the question a discard asks
 /// ([`crystalline_remote::Question::kind`]).
 pub(crate) const DISCARD_KIND: &str = "discard";
@@ -4279,9 +4336,9 @@ fn remote_share_actor(caller: &Caller) -> ShareActor {
     }
 }
 
-/// What a connected machine reads when it sends `configure` without a
-/// domain: this server's own settings page is never its to read or change.
-pub(crate) const REMOTE_CONFIGURE_NEEDS_DOMAIN: &str = "configure without a domain changes the server's own settings, which a connected machine never does: name the domain";
+/// What a call with `server` reads on a surface that never routes
+/// ([`crystalline_remote::SERVER_NOT_ROUTED`]).
+pub use crystalline_remote::SERVER_NOT_ROUTED;
 
 /// The collaboration verbs and `configure` with a domain, as cores the MCP
 /// handlers and a connected machine's `tool` call both run: one caller
@@ -4610,6 +4667,275 @@ impl McpServer {
             Ok(report) => Ok(Verdict::Done(report)),
             Err(e) => overlay_verdict(e),
         }
+    }
+
+    /// `add_domain` for one caller, the body the MCP handler and a connected
+    /// machine's `tool` call both run (Task 15), so a refusal reads the same
+    /// through both doors. `progress` carries the stage boundaries of a
+    /// team domain's download to the caller's client, when it has one.
+    async fn add_domain_core(
+        &self,
+        p: AddDomainParams,
+        scope: &Scope,
+        progress: Option<crate::engine::OriginProgress>,
+    ) -> Result<Verdict, ErrorData> {
+        // Read-only first, matching `configure` and `remove_domain`: on an
+        // instance where nobody may register a domain, "this instance is
+        // read-only" is the more useful of the two true answers, and it is the
+        // one that does not depend on who is asking.
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // Then the role: registering a domain changes what this instance is, so
+        // it is gated before anything is validated - an agent that may not
+        // create one is told so rather than told its arguments were wrong.
+        if let Some(refusal) = self.refuse_instance_change(scope) {
+            return Ok(Verdict::Refused(refusal.to_string()));
+        }
+        if p.repo.is_some() && p.is_virtual {
+            return Err(to_error(EngineError::Invalid(
+                "add_domain: repo and virtual are mutually exclusive; a team domain is file-backed"
+                    .to_string(),
+            )));
+        }
+        if p.repo.is_none() && p.readers.is_some() {
+            return Err(to_error(EngineError::Invalid(
+                "add_domain: readers is for a team domain only; pass it with repo".to_string(),
+            )));
+        }
+        // On an instance with a GitHub App, access to a team domain follows
+        // GitHub and the agent has to say who may read it: asked here in the
+        // tool's own words, before anything is fetched. The engine refuses
+        // the same way for every other surface.
+        // Only once collaboration is on: off, the engine's own refusal says
+        // that first, which is the thing to fix.
+        if p.repo.is_some()
+            && p.readers.is_none()
+            && self.engine.config().github_enabled()
+            && self.engine.github_app_configured()
+        {
+            return Err(to_error(EngineError::Invalid(
+                ADD_DOMAIN_NEEDS_READERS.to_string(),
+            )));
+        }
+
+        // A newly added (or adopted) domain may already carry a MANIFEST that
+        // declares a `Provisioning` section or a skill engram, so
+        // `Engine::provisioning_offered` can flip on this call. That no
+        // longer moves any list - `provision` is listed whatever is declared
+        // and refuses its mutating actions instead - so nothing is
+        // announced; see [`McpServer::listen`].
+        // The scope decides only how a note names a connected server: by
+        // name for the machine owner, not at all for an HTTP caller.
+        let result: Result<Value, EngineError> = if let Some(repo) = p.repo.as_deref() {
+            // Caught here rather than left to the engine's own url building:
+            // the same shared check the JSON API's create and domain-name
+            // peek use (crates/remote/src/github/mod.rs), so a malformed
+            // `repo` or `path` is refused with one classification wherever
+            // it is caught, before anything is asked of the forge.
+            if let Err(e) = crystalline_remote::validate_repo(repo) {
+                return Err(to_error(e.into()));
+            }
+            if let Some(path) = p.path.as_deref()
+                && let Err(e) = crystalline_remote::validate_repo_path(path)
+            {
+                return Err(to_error(e.into()));
+            }
+            self.engine
+                .origin_add_with_progress_as(
+                    repo,
+                    p.domain.as_deref(),
+                    p.path.as_deref(),
+                    p.branch.as_deref(),
+                    p.folder.as_deref(),
+                    p.readers,
+                    progress,
+                    scope,
+                )
+                .await
+        } else if p.is_virtual {
+            if p.folder.is_some() {
+                Err(EngineError::Invalid(
+                    "add_domain: a virtual domain has no folder; omit folder or drop virtual"
+                        .to_string(),
+                ))
+            } else {
+                match p.domain.as_deref() {
+                    Some(domain) => self.engine.domain_add_virtual_as(domain, scope).await,
+                    None => Err(EngineError::Invalid(
+                        "add_domain: a virtual domain requires a domain name".to_string(),
+                    )),
+                }
+            }
+        } else {
+            self.engine
+                .domain_add_local_as(p.domain.as_deref(), p.folder.as_deref(), scope)
+                .await
+        };
+        result.map(Verdict::Done).map_err(to_error)
+    }
+
+    /// `configure` without a domain for one caller: this instance's settings
+    /// page, a change of it, or a GitHub connect, the body the MCP handler
+    /// and a connected machine's `tool` call both run (Task 15). The page is
+    /// a read open to every caller; every change is gated as an instance
+    /// change, except an account's own GitHub link on an instance with a
+    /// GitHub App. The settings page comes back as `Settings`, so the MCP
+    /// side renders it as a list.
+    async fn configure_instance_core(
+        &self,
+        p: ConfigureParams,
+        scope: &Scope,
+    ) -> Result<InstanceAnswer, ErrorData> {
+        // A bare `configure` is the settings page, which is a read and stays
+        // open to every caller of a read-write instance. Everything that
+        // CHANGES this instance - a set, an unset, and the three connect
+        // fields that decide which GitHub identity it acts as - is an
+        // instance change and is gated as one.
+        //
+        // One exception: on an instance with a GitHub App, `connect` without
+        // a token links the caller's own account to GitHub (a single-use link
+        // the person opens), which changes nothing about the instance, so any
+        // account may ask for it. `host` has no say there: the App fixes it.
+        let app_link = p.token.is_none()
+            && p.connect.as_deref() == Some("github")
+            && self.engine.github_app_configured();
+        let changes = !p.set.is_empty()
+            || !p.unset.is_empty()
+            || (p.connect.is_some() && !app_link)
+            || p.token.is_some()
+            || (p.host.is_some() && !app_link);
+        if changes && let Some(refusal) = self.refuse_instance_change(scope) {
+            return Ok(InstanceAnswer::Refused(refusal.to_string()));
+        }
+        // The instance's network, database and sign-in are the operator's,
+        // changed only with the crystalline CLI. One operator key refuses
+        // the whole call before anything in it is applied, the connect
+        // fields included, and the refusal names neither the key's value nor
+        // its current setting.
+        if p.set
+            .keys()
+            .chain(p.unset.iter())
+            .any(|key| crate::settings::is_operator_key(key))
+        {
+            return Ok(InstanceAnswer::Refused(
+                crate::settings::OPERATOR_SETTING_REFUSAL.to_string(),
+            ));
+        }
+
+        if app_link {
+            return Ok(match self.github_link_core(scope)? {
+                Verdict::Done(value) => InstanceAnswer::Done(value),
+                Verdict::Refused(text) => InstanceAnswer::Refused(text),
+            });
+        }
+        if p.token.is_some() || p.connect.is_some() {
+            let result = match (p.token.as_deref(), p.connect.as_deref()) {
+                (Some(token), _) => {
+                    self.engine
+                        .connect_with_token(token, p.host.as_deref())
+                        .await
+                }
+                (None, Some("github")) => {
+                    self.engine
+                        .start_device_connect(p.host.as_deref(), p.restart)
+                        .await
+                }
+                (None, Some(other)) => Err(EngineError::Invalid(format!(
+                    "configure connect must be 'github', got '{other}'"
+                ))),
+                (None, None) => unreachable!("checked above: token or connect is set"),
+            };
+            return result.map(InstanceAnswer::Done).map_err(to_error);
+        }
+
+        // `github.enabled` gates the listing of six collaboration tools
+        // ([`hidden_collab_tool`]), so a call that flips it moves this
+        // server's tool list and owes subscribers an announcement. That does
+        // not live here: it lives on `Engine::configure`, which every key in
+        // this batch goes through and which the control socket and the REST
+        // API write the same setting through, so the notification does not
+        // depend on the route the flip took.
+        //
+        // The announcement therefore rides the individual key that flipped
+        // rather than the batch. A `configure` that turns collaboration on and
+        // then fails on a later key has still moved the list, has still
+        // announced it, and reports what applied before it stopped.
+        self.apply_settings(&p).await?;
+
+        let admin = matches!(scope, Scope::Unrestricted | Scope::User { admin: true, .. });
+        let mut snapshot = self
+            .engine
+            .configure_snapshot_for(admin)
+            .await
+            .map_err(to_error)?;
+        snapshot["domain_settings"] = json!(CONFIGURE_DOMAIN_HINT);
+        Ok(InstanceAnswer::Settings(snapshot))
+    }
+
+    /// `configure` with `connect: "github"` on an instance with a GitHub App:
+    /// a single-use link for the person behind `scope` to open
+    /// (`Engine::mint_github_link`), never the instance's own device flow.
+    ///
+    /// An unattended session is refused before anything else: it answers
+    /// people it has never met. A caller that is not an account (the machine
+    /// owner on stdio, an agent on an instance that does not make agents
+    /// sign in) has nothing to link, so it is answered with the way that
+    /// does exist. Without `service.public_url` there is no address to put
+    /// in a link, so nothing is minted and the answer says so. A connected
+    /// machine's `configure` with `server` gets the link as it is: it is
+    /// relayed to its person unchanged, never kept or logged there.
+    fn github_link_core(&self, scope: &Scope) -> Result<Verdict, ErrorData> {
+        if crystalline_engine::read_limit::current().is_some() {
+            return Ok(Verdict::Refused(
+                crystalline_engine::engine::UNATTENDED_LINK.to_string(),
+            ));
+        }
+        let (account, admin) = match scope {
+            Scope::User { account, admin } => (account.clone(), *admin),
+            Scope::Unrestricted => {
+                return Ok(Verdict::Done(json!({
+                    "connected": false,
+                    "url": Value::Null,
+                    "command": GITHUB_LINK_OWNER_COMMAND,
+                    "next_steps": GITHUB_LINK_OWNER_STEPS,
+                })));
+            }
+            // The agent identity stands in for the open tier on one governed
+            // domain only; it is not the person behind this session.
+            Scope::Anonymous | Scope::OpenTierIdentity { .. } | Scope::Agent { .. } => {
+                return Ok(Verdict::Done(json!({
+                    "connected": false,
+                    "url": Value::Null,
+                    "next_steps": GITHUB_LINK_ANONYMOUS_STEPS,
+                })));
+            }
+        };
+        let config = self.engine.config();
+        let Some(public) = crystalline_engine::settings::public_base(&config) else {
+            return Ok(Verdict::Done(json!({
+                "connected": false,
+                "url": Value::Null,
+                "next_steps": if admin {
+                    GITHUB_LINK_NO_PUBLIC_URL
+                } else {
+                    crate::engine::LinkSetupReason::NoPublicUrl.plain_sentence()
+                },
+            })));
+        };
+        let nonce = self.engine.mint_github_link(&account).map_err(to_error)?;
+        Ok(Verdict::Done(json!({
+            "connected": false,
+            "url": public.join(&format!("/api/v1/github/link/go?n={nonce}")),
+            "expires_in": crystalline_engine::pending::PENDING_TTL.as_secs(),
+            "single_use": true,
+            "account": account,
+            "next_steps": format!(
+                "Give this link to the person. They open it in a browser signed in to \
+                 Crystalline as {account} and confirm at GitHub. It works once, within ten \
+                 minutes, and only for that account."
+            ),
+        })))
     }
 
     /// `configure` with a domain for one caller: the view of how that domain
@@ -5001,22 +5327,82 @@ impl McpServer {
                 }
                 remote_verdict(self.discard_now(&p, &actor).await)
             }),
-            // `configure` about one domain only: this server's own settings
-            // page is never a connected machine's.
+            // `configure` about one domain, or (Task 15) about this server's
+            // instance: its settings page is a read for any account, as over
+            // a direct connection, and its admin rule decides a change.
             "configure" => boxed(async move {
-                let p: ConfigureParams = remote_args(args)?;
-                if p.domain.is_none() {
-                    return Err(RemoteToolError::Refused(
-                        REMOTE_CONFIGURE_NEEDS_DOMAIN.to_string(),
-                    ));
-                }
+                let mut p: ConfigureParams = remote_args(args)?;
+                // Where a call goes was the connected machine's to decide.
+                p.server = None;
                 if self.engine.read_only() {
                     return Err(RemoteToolError::Failed {
                         message: CONFIGURE_READ_ONLY_REFUSAL.to_string(),
                         invalid: true,
                     });
                 }
-                remote_verdict(self.configure_domain_core(p, &caller.scope).await)
+                if p.domain.is_some() {
+                    return remote_verdict(self.configure_domain_core(p, &caller.scope).await);
+                }
+                match self
+                    .configure_instance_core(p, &caller.scope)
+                    .await
+                    .map_err(remote_failed)?
+                {
+                    InstanceAnswer::Settings(value) | InstanceAnswer::Done(value) => Ok(value),
+                    InstanceAnswer::Refused(text) => Err(RemoteToolError::Refused(text)),
+                }
+            }),
+            // `add_domain` on this server for a connected machine (Task 15):
+            // a virtual or a team domain, created under the account's own
+            // rights. A folder is a place on the disk of whoever asked, never
+            // on this server's: refused.
+            "add_domain" => boxed(async move {
+                let mut p: AddDomainParams = remote_args(args)?;
+                p.server = None;
+                if p.repo.is_none() && !p.is_virtual {
+                    return Err(RemoteToolError::Refused(REMOTE_FOLDER_REFUSAL.to_string()));
+                }
+                if p.folder.is_some() {
+                    return Err(RemoteToolError::Refused(REMOTE_FOLDER_REFUSAL.to_string()));
+                }
+                remote_verdict(self.add_domain_core(p, &caller.scope, None).await)
+            }),
+            // `remove_domain` on this server for a connected machine (Task
+            // 15), under this server's owner rule. The question a direct
+            // session asks goes back to the machine that forwarded it, which
+            // asks its own person; only a yes to the domain as it stands now
+            // removes it.
+            "remove_domain" => boxed(async move {
+                let p: RemoveDomainParams = remote_args(args)?;
+                let p = self
+                    .engine
+                    .localized_for(&p, &caller.scope)
+                    .await
+                    .map_err(remote_engine)?;
+                if self.engine.read_only() {
+                    return Err(remote_engine(EngineError::ReadOnly));
+                }
+                let preview = self
+                    .engine
+                    .domain_remove_preview(&p.domain, &caller.scope, p.purge, &p.end_drafts)
+                    .await
+                    .map_err(remote_removal)?;
+                let basis = preview.to_string();
+                if !remote_confirms(confirm.as_ref(), REMOVE_DOMAIN_KIND, &basis) {
+                    return Err(RemoteToolError::Confirm {
+                        message: removal_not_confirmed(&p.domain),
+                        invalid: false,
+                        question: remote_question(
+                            REMOVE_DOMAIN_KIND,
+                            remove_domain_question(&preview),
+                            &basis,
+                        ),
+                    });
+                }
+                self.engine
+                    .unregister_domain(&p.domain, &caller.scope, p.purge, &p.end_drafts)
+                    .await
+                    .map_err(remote_removal)
             }),
             // `provision` for a connected machine (0.39.0): status and the
             // four decisions, always on the account's own rows; apply is the
@@ -5770,7 +6156,7 @@ impl McpServer {
     #[tool(
         name = "configure",
         title = "Configure Crystalline",
-        description = "View and adjust Crystalline's settings, like an app's preferences page: call with no arguments to see them, set to change them (for example github.enabled to turn on team collaboration) and connect to link your GitHub account with a short code you confirm in the browser. With a token it accepts a personal access token instead. On an instance with a GitHub App, connect (without a token) links the person's own account instead and needs no admin rights: it answers a single-use link in url to relay to the person, who opens it in a browser signed in here as the same account; it works once, within ten minutes. A local stdio session is told the command to run instead (crystalline connect github --personal). The App replaces the instance's own GitHub sign-in there; an admin sets the App with crystalline github app set. Connecting works before or after enabling; only team domains need github.enabled turned on. Call it with domain to see and change how one domain behaves: its domain policies (the MANIFEST keys sharing, direct or proposal, generated_indexes, local or shared, and read_only, off or on, and domain_name, the name links from other domains use, and reflection, off or on (on makes reflections/ the domain's Reflection and is refused while engrams live there; reflection_home is filled in, never set), team (marks a domain shared through GitHub; added by the next share from a connected instance, never set), evolve_home (the one instance whose scheduled evolve runs work a team domain; filled in by the first scheduled evolve run at an instance with service.public_url, never set; unset it at the instance that should run evolve to move the home), provisioning, ask or allow (allow gives everybody who made no provisioning decision what the domain ships, its commands, agents and MCP servers included, so set it only when the user asks), and reflect_trigger and evolve_trigger, off or webhook (webhook makes the instance send a signed webhook when reflect or evolve work is due, so an outside runner such as n8n starts without polling)), what each MANIFEST section does, and its rule overrides in .crystalline.yaml (a verify rule's severity, off, error, warning or info, and the token budget). With domain, set and unset change that domain, for example set { \"sharing\": \"direct\" } to allow direct commits or { \"rules.E007\": \"off\" } to turn a rule off. read_only: on refuses every write to the domain; switch it on when the user asks. Call it with domain whenever the user wants a domain to commit directly or open proposals, to share or keep its generated indexes, or to silence or raise a rule. With domain it refuses these: switching read_only off (only a person does that, in the domain policies), any other change on a read-only domain, a rule override in a domain that reviews changes (.crystalline.yaml is not an engram, so change the file in the domain), and a rule override in a virtual domain (it has no .crystalline.yaml). A domain from a connected server is answered by that server, under its own rules and your account's rights there; without a domain configure is always this instance's own settings. In a domain that reviews changes a policy change becomes your draft. The github block also reports this instance's GitHub App read only (github.app: whether one is configured, its source, app id, client id and slug, whether the client secret and the webhook secret are set, and an error when the App cannot be used, for example a keychain that could not be read); check it when GitHub reads, pulls or shares fail. No secret is ever shown, and the App is never set or removed here: the operator runs crystalline github app set or remove. The instance's network, database and sign-in and the two reflection settings (reflection.cite_shared, reflection.backup_sources) are not listed here: the operator sets them with the crystalline CLI.",
+        description = "View and adjust Crystalline's settings, like an app's preferences page: call with no arguments to see them, set to change them (for example github.enabled to turn on team collaboration) and connect to link your GitHub account with a short code you confirm in the browser. With a token it accepts a personal access token instead. On an instance with a GitHub App, connect (without a token) links the person's own account instead and needs no admin rights: it answers a single-use link in url to relay to the person, who opens it in a browser signed in here as the same account; it works once, within ten minutes. A local stdio session is told the command to run instead (crystalline connect github --personal). The App replaces the instance's own GitHub sign-in there; an admin sets the App with crystalline github app set. Connecting works before or after enabling; only team domains need github.enabled turned on. Call it with domain to see and change how one domain behaves: its domain policies (the MANIFEST keys sharing, direct or proposal, generated_indexes, local or shared, and read_only, off or on, and domain_name, the name links from other domains use, and reflection, off or on (on makes reflections/ the domain's Reflection and is refused while engrams live there; reflection_home is filled in, never set), team (marks a domain shared through GitHub; added by the next share from a connected instance, never set), evolve_home (the one instance whose scheduled evolve runs work a team domain; filled in by the first scheduled evolve run at an instance with service.public_url, never set; unset it at the instance that should run evolve to move the home), provisioning, ask or allow (allow gives everybody who made no provisioning decision what the domain ships, its commands, agents and MCP servers included, so set it only when the user asks), and reflect_trigger and evolve_trigger, off or webhook (webhook makes the instance send a signed webhook when reflect or evolve work is due, so an outside runner such as n8n starts without polling)), what each MANIFEST section does, and its rule overrides in .crystalline.yaml (a verify rule's severity, off, error, warning or info, and the token budget). With domain, set and unset change that domain, for example set { \"sharing\": \"direct\" } to allow direct commits or { \"rules.E007\": \"off\" } to turn a rule off. read_only: on refuses every write to the domain; switch it on when the user asks. Call it with domain whenever the user wants a domain to commit directly or open proposals, to share or keep its generated indexes, or to silence or raise a rule. With domain it refuses these: switching read_only off (only a person does that, in the domain policies), any other change on a read-only domain, a rule override in a domain that reviews changes (.crystalline.yaml is not an engram, so change the file in the domain), and a rule override in a virtual domain (it has no .crystalline.yaml). A domain from a connected server is answered by that server, under its own rules and your account's rights there. Without a domain configure is this machine's own settings; pass server (a connected server by the name crystalline connect gave it, for example pi) to see that server's instance settings, change them where your account there is an admin, or connect github there for your own single-use GitHub link on that server. In a domain that reviews changes a policy change becomes your draft. The github block also reports this instance's GitHub App read only (github.app: whether one is configured, its source, app id, client id and slug, whether the client secret and the webhook secret are set, and an error when the App cannot be used, for example a keychain that could not be read); check it when GitHub reads, pulls or shares fail. No secret is ever shown, and the App is never set or removed here: the operator runs crystalline github app set or remove. The instance's network, database and sign-in and the two reflection settings (reflection.cite_shared, reflection.backup_sources) are not listed here: the operator sets them with the crystalline CLI.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -5786,6 +6172,9 @@ impl McpServer {
         if let Some(answer) = self.mounted("configure", &p, &ctx).await {
             return answer;
         }
+        if p.server.is_some() {
+            return refuse(SERVER_NOT_ROUTED);
+        }
         if self.engine.read_only() {
             return Err(ErrorData::invalid_params(CONFIGURE_READ_ONLY_REFUSAL, None));
         }
@@ -5795,159 +6184,20 @@ impl McpServer {
         if p.domain.is_some() {
             return self.configure_domain(p, &ctx).await;
         }
-
-        // A bare `configure` is the settings page, which is a read and stays
-        // open to every caller of a read-write instance. Everything that
-        // CHANGES this instance - a set, an unset, and the three connect
-        // fields that decide which GitHub identity it acts as - is an
-        // instance change and is gated as one.
-        //
-        // One exception: on an instance with a GitHub App, `connect` without
-        // a token links the caller's own account to GitHub (a single-use link
-        // the person opens), which changes nothing about the instance, so any
-        // account may ask for it. `host` has no say there: the App fixes it.
-        let app_link = p.token.is_none()
-            && p.connect.as_deref() == Some("github")
-            && self.engine.github_app_configured();
-        let changes = !p.set.is_empty()
-            || !p.unset.is_empty()
-            || (p.connect.is_some() && !app_link)
-            || p.token.is_some()
-            || (p.host.is_some() && !app_link);
-        if changes && let Some(refusal) = self.refuse_instance_change(&self.scope_of(&ctx)) {
-            return refuse(refusal);
-        }
-        // The instance's network, database and sign-in are the operator's,
-        // changed only with the crystalline CLI. One operator key refuses
-        // the whole call before anything in it is applied, the connect
-        // fields included, and the refusal names neither the key's value nor
-        // its current setting.
-        if p.set
-            .keys()
-            .chain(p.unset.iter())
-            .any(|key| crate::settings::is_operator_key(key))
+        match self
+            .configure_instance_core(p, &self.scope_of(&ctx))
+            .await?
         {
-            return refuse(crate::settings::OPERATOR_SETTING_REFUSAL);
+            InstanceAnswer::Settings(snapshot) => self.ok_list(snapshot),
+            InstanceAnswer::Done(value) => ok(value),
+            InstanceAnswer::Refused(text) => refuse(text),
         }
-
-        if app_link {
-            return self.github_link_answer(&ctx).await;
-        }
-        if p.token.is_some() || p.connect.is_some() {
-            let result = match (p.token.as_deref(), p.connect.as_deref()) {
-                (Some(token), _) => {
-                    self.engine
-                        .connect_with_token(token, p.host.as_deref())
-                        .await
-                }
-                (None, Some("github")) => {
-                    self.engine
-                        .start_device_connect(p.host.as_deref(), p.restart)
-                        .await
-                }
-                (None, Some(other)) => Err(EngineError::Invalid(format!(
-                    "configure connect must be 'github', got '{other}'"
-                ))),
-                (None, None) => unreachable!("checked above: token or connect is set"),
-            };
-            return result.map_err(to_error).and_then(ok);
-        }
-
-        // `github.enabled` gates the listing of six collaboration tools
-        // ([`hidden_collab_tool`]), so a call that flips it moves this
-        // server's tool list and owes subscribers an announcement. That does
-        // not live here: it lives on `Engine::configure`, which every key in
-        // this batch goes through and which the control socket and the REST
-        // API write the same setting through, so the notification does not
-        // depend on the route the flip took.
-        //
-        // The announcement therefore rides the individual key that flipped
-        // rather than the batch. A `configure` that turns collaboration on and
-        // then fails on a later key has still moved the list, has still
-        // announced it, and reports what applied before it stopped.
-        self.apply_settings(&p).await?;
-
-        let admin = matches!(
-            self.scope_of(&ctx),
-            Scope::Unrestricted | Scope::User { admin: true, .. }
-        );
-        let mut snapshot = self
-            .engine
-            .configure_snapshot_for(admin)
-            .await
-            .map_err(to_error)?;
-        snapshot["domain_settings"] = json!(CONFIGURE_DOMAIN_HINT);
-        self.ok_list(snapshot)
-    }
-
-    /// `configure` with `connect: "github"` on an instance with a GitHub App:
-    /// a single-use link for the person behind this session to open
-    /// (`Engine::mint_github_link`), never the instance's own device flow.
-    ///
-    /// An unattended session is refused before anything else: it answers
-    /// people it has never met. A session that is not an account (the
-    /// machine owner on stdio, an agent on an instance that does not make
-    /// agents sign in) has nothing to link, so it is answered with the way
-    /// that does exist. Without `service.public_url` there is no address to
-    /// put in a link, so nothing is minted and the answer says so.
-    async fn github_link_answer(
-        &self,
-        ctx: &RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        if crystalline_engine::read_limit::current().is_some() {
-            return refuse(crystalline_engine::engine::UNATTENDED_LINK);
-        }
-        let (account, admin) = match self.scope_of(ctx) {
-            Scope::User { account, admin } => (account, admin),
-            Scope::Unrestricted => {
-                return ok(json!({
-                    "connected": false,
-                    "url": Value::Null,
-                    "command": GITHUB_LINK_OWNER_COMMAND,
-                    "next_steps": GITHUB_LINK_OWNER_STEPS,
-                }));
-            }
-            // The agent identity stands in for the open tier on one governed
-            // domain only; it is not the person behind this session.
-            Scope::Anonymous | Scope::OpenTierIdentity { .. } | Scope::Agent { .. } => {
-                return ok(json!({
-                    "connected": false,
-                    "url": Value::Null,
-                    "next_steps": GITHUB_LINK_ANONYMOUS_STEPS,
-                }));
-            }
-        };
-        let config = self.engine.config();
-        let Some(public) = crystalline_engine::settings::public_base(&config) else {
-            return ok(json!({
-                "connected": false,
-                "url": Value::Null,
-                "next_steps": if admin {
-                    GITHUB_LINK_NO_PUBLIC_URL
-                } else {
-                    crate::engine::LinkSetupReason::NoPublicUrl.plain_sentence()
-                },
-            }));
-        };
-        let nonce = self.engine.mint_github_link(&account).map_err(to_error)?;
-        ok(json!({
-            "connected": false,
-            "url": public.join(&format!("/api/v1/github/link/go?n={nonce}")),
-            "expires_in": crystalline_engine::pending::PENDING_TTL.as_secs(),
-            "single_use": true,
-            "account": account,
-            "next_steps": format!(
-                "Give this link to the person. They open it in a browser signed in to \
-                 Crystalline as {account} and confirm at GitHub. It works once, within ten \
-                 minutes, and only for that account."
-            ),
-        }))
     }
 
     #[tool(
         name = "add_domain",
         title = "Add domain",
-        description = "Create or connect a domain to store engrams in - the way to give the agent somewhere to capture knowledge, so it works even on an instance with no domains yet. Three modes follow the arguments: a local domain of markdown files on disk (pass folder, or just domain to use the default root at <domains_root>/<domain>) that is created with a starter MANIFEST when new and adopted in place when it already holds engrams; a virtual database-backed domain with no files (virtual: true with a domain name); or a GitHub team domain that downloads shared knowledge to learn from and share back (repo is owner/name, needs GitHub enabled via configure). repo and virtual are mutually exclusive. On an instance with a GitHub App, a team domain also needs readers: shared (everyone signed in reads it) or private (only people with access to the repository on GitHub read it); access to it follows GitHub, so who may read a possibly confidential repository is always said, never defaulted, and a call without readers is refused. Ask the user when you do not know. Without an App, readers is ignored. Without an explicit domain name, the name defaults to the MANIFEST's domain_name, then the folder or repository name. Available whenever the instance is writable; only the team mode needs GitHub turned on. Connecting a repository this domain is already connected to is safe and simply reports the connected state. Connecting a repository reports progress while it downloads and registers the knowledge, then keeps embedding it for search in the background after the call returns.",
+        description = "Create or connect a domain to store engrams in - the way to give the agent somewhere to capture knowledge, so it works even on an instance with no domains yet. Three modes follow the arguments: a local domain of markdown files on disk (pass folder, or just domain to use the default root at <domains_root>/<domain>) that is created with a starter MANIFEST when new and adopted in place when it already holds engrams; a virtual database-backed domain with no files (virtual: true with a domain name); or a GitHub team domain that downloads shared knowledge to learn from and share back (repo is owner/name, needs GitHub enabled via configure). repo and virtual are mutually exclusive. On an instance with a GitHub App, a team domain also needs readers: shared (everyone signed in reads it) or private (only people with access to the repository on GitHub read it); access to it follows GitHub, so who may read a possibly confidential repository is always said, never defaulted, and a call without readers is refused. Ask the user when you do not know. Without an App, readers is ignored. Without an explicit domain name, the name defaults to the MANIFEST's domain_name, then the folder or repository name. Available whenever the instance is writable; only the team mode needs GitHub turned on. Connecting a repository this domain is already connected to is safe and simply reports the connected state. Connecting a repository reports progress while it downloads and registers the knowledge, then keeps embedding it for search in the background after the call returns. Pass server (a connected server by the name crystalline connect gave it, for example pi) to create a virtual or team domain on that connected server instead of on this machine: the server decides whether your account may create it, the new domain is mounted here at once, and the answer names it as this machine does. A folder domain lives on this machine's disk and refuses server.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -5963,46 +6213,9 @@ impl McpServer {
         if let Some(answer) = self.mounted("add_domain", &p, &ctx).await {
             return answer;
         }
-        // Read-only first, matching `configure` and `remove_domain`: on an
-        // instance where nobody may register a domain, "this instance is
-        // read-only" is the more useful of the two true answers, and it is the
-        // one that does not depend on who is asking.
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
+        if p.server.is_some() {
+            return refuse(SERVER_NOT_ROUTED);
         }
-        // Then the role: registering a domain changes what this instance is, so
-        // it is gated before anything is validated - an agent that may not
-        // create one is told so rather than told its arguments were wrong.
-        if let Some(refusal) = self.refuse_instance_change(&self.scope_of(&ctx)) {
-            return refuse(refusal);
-        }
-        if p.repo.is_some() && p.is_virtual {
-            return Err(to_error(EngineError::Invalid(
-                "add_domain: repo and virtual are mutually exclusive; a team domain is file-backed"
-                    .to_string(),
-            )));
-        }
-        if p.repo.is_none() && p.readers.is_some() {
-            return Err(to_error(EngineError::Invalid(
-                "add_domain: readers is for a team domain only; pass it with repo".to_string(),
-            )));
-        }
-        // On an instance with a GitHub App, access to a team domain follows
-        // GitHub and the agent has to say who may read it: asked here in the
-        // tool's own words, before anything is fetched. The engine refuses
-        // the same way for every other surface.
-        // Only once collaboration is on: off, the engine's own refusal says
-        // that first, which is the thing to fix.
-        if p.repo.is_some()
-            && p.readers.is_none()
-            && self.engine.config().github_enabled()
-            && self.engine.github_app_configured()
-        {
-            return Err(to_error(EngineError::Invalid(
-                ADD_DOMAIN_NEEDS_READERS.to_string(),
-            )));
-        }
-
         // When the client sent a progress token, forward stage boundaries as
         // MCP progress notifications so its request timeout stays alive during
         // the download; a channel plus one forwarder task keeps them ordered.
@@ -6024,68 +6237,17 @@ impl McpServer {
                 let _ = tx.send((step, total, msg.to_string()));
             }) as crate::engine::OriginProgress
         });
-
-        // A newly added (or adopted) domain may already carry a MANIFEST that
-        // declares a `Provisioning` section or a skill engram, so
-        // `Engine::provisioning_offered` can flip on this call. That no
-        // longer moves any list - `provision` is listed whatever is declared
-        // and refuses its mutating actions instead - so nothing is
-        // announced; see [`McpServer::listen`].
-        // Decides only how a note names a connected server: by name for the
-        // machine owner, not at all for an HTTP caller.
-        let scope = self.scope_of(&ctx);
-        let result: Result<Value, EngineError> = if let Some(repo) = p.repo.as_deref() {
-            // Caught here rather than left to the engine's own url building:
-            // the same shared check the JSON API's create and domain-name
-            // peek use (crates/remote/src/github/mod.rs), so a malformed
-            // `repo` or `path` is refused with one classification wherever
-            // it is caught, before anything is asked of the forge.
-            if let Err(e) = crystalline_remote::validate_repo(repo) {
-                return Err(to_error(e.into()));
-            }
-            if let Some(path) = p.path.as_deref()
-                && let Err(e) = crystalline_remote::validate_repo_path(path)
-            {
-                return Err(to_error(e.into()));
-            }
-            self.engine
-                .origin_add_with_progress_as(
-                    repo,
-                    p.domain.as_deref(),
-                    p.path.as_deref(),
-                    p.branch.as_deref(),
-                    p.folder.as_deref(),
-                    p.readers,
-                    progress,
-                    &scope,
-                )
-                .await
-        } else if p.is_virtual {
-            if p.folder.is_some() {
-                Err(EngineError::Invalid(
-                    "add_domain: a virtual domain has no folder; omit folder or drop virtual"
-                        .to_string(),
-                ))
-            } else {
-                match p.domain.as_deref() {
-                    Some(domain) => self.engine.domain_add_virtual_as(domain, &scope).await,
-                    None => Err(EngineError::Invalid(
-                        "add_domain: a virtual domain requires a domain name".to_string(),
-                    )),
-                }
-            }
-        } else {
-            self.engine
-                .domain_add_local_as(p.domain.as_deref(), p.folder.as_deref(), &scope)
-                .await
-        };
-        result.map_err(to_error).and_then(ok)
+        shown(
+            self.add_domain_core(p, &self.scope_of(&ctx), progress)
+                .await,
+            ok,
+        )
     }
 
     #[tool(
         name = "remove_domain",
         title = "Remove domain",
-        description = "Unregister a domain when its knowledge no longer belongs on this instance - the counterpart to add_domain, and the way to remove, unregister, drop or disconnect a domain the agent should stop learning from and searching. What goes is the registration and the search index rows, not the knowledge: a local folder domain is unregistered and its markdown files stay exactly where they are on disk, so pointing add_domain at that folder again re-adopts them; a team domain is unregistered with its local folder left in place and its GitHub repository never touched, so nothing is removed for the rest of the team. A virtual domain is the exception, because its engrams live in the database and ARE its knowledge: it refuses unless you pass purge: true, and there is no folder left to re-adopt afterwards, so export or share what is worth keeping first. Any open co-editing rooms in the domain are saved and closed before it goes; rooms_closed counts them. Private drafts go too: an overlay draft of a path lives in this instance's index and its journal alone, so unregistering the domain ends every actor's unshared drafts in it and nothing brings them back. Drafts that are not yours are named rather than assumed: a domain where somebody else is drafting refuses until end_drafts lists each of them, and the refusal says who and how many drafts each holds (never what is in them). Your own drafts need no naming, and naming yourself as well is accepted and changes nothing, so the actor list a refusal or the confirmation question reports can be sent straight back. On a 2026-07-28 peer that declared an elicitation capability the first call removes nothing and answers input_required instead: a confirmation question naming the domain, how many engrams it holds, what happens to its files and how many private drafts each actor would lose, with one checkbox that is checked by default, so Accept alone removes it; the client puts it to the user and answers by re-sending the same call with the answer. An accept removes the domain unless the box was unchecked; a decline or a cancel removes nothing. A local session is the machine owner and may remove any domain; over HTTP this is for an instance admin, or for the owner of a private domain, and a caller who may not see a domain is answered exactly as if nobody had registered it. A domain defined by an environment variable belongs to that variable: unset it instead. Refuses on a read-only instance, like every mutating tool.",
+        description = "Unregister a domain when its knowledge no longer belongs on this instance - the counterpart to add_domain, and the way to remove, unregister, drop or disconnect a domain the agent should stop learning from and searching. What goes is the registration and the search index rows, not the knowledge: a local folder domain is unregistered and its markdown files stay exactly where they are on disk, so pointing add_domain at that folder again re-adopts them; a team domain is unregistered with its local folder left in place and its GitHub repository never touched, so nothing is removed for the rest of the team. A virtual domain is the exception, because its engrams live in the database and ARE its knowledge: it refuses unless you pass purge: true, and there is no folder left to re-adopt afterwards, so export or share what is worth keeping first. Any open co-editing rooms in the domain are saved and closed before it goes; rooms_closed counts them. Private drafts go too: an overlay draft of a path lives in this instance's index and its journal alone, so unregistering the domain ends every actor's unshared drafts in it and nothing brings them back. Drafts that are not yours are named rather than assumed: a domain where somebody else is drafting refuses until end_drafts lists each of them, and the refusal says who and how many drafts each holds (never what is in them). Your own drafts need no naming, and naming yourself as well is accepted and changes nothing, so the actor list a refusal or the confirmation question reports can be sent straight back. On a 2026-07-28 peer that declared an elicitation capability the first call removes nothing and answers input_required instead: a confirmation question naming the domain, how many engrams it holds, what happens to its files and how many private drafts each actor would lose, with one checkbox that is checked by default, so Accept alone removes it; the client puts it to the user and answers by re-sending the same call with the answer. An accept removes the domain unless the box was unchecked; a decline or a cancel removes nothing. A local session is the machine owner and may remove any domain; over HTTP this is for an instance admin, or for the owner of a private domain, and a caller who may not see a domain is answered exactly as if nobody had registered it. A domain defined by an environment variable belongs to that variable: unset it instead. Refuses on a read-only instance, like every mutating tool. A domain from a connected server (list_domains names its source) is removed on that server under its owner rule, after the same confirmation, and then unmounted here; a mounted domain's name wins over a local domain it hides, as everywhere else. To drop a whole connected server, run crystalline disconnect instead.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -6097,10 +6259,23 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<RemoveDomainParams>,
         responses: InputResponses,
+        state: RequestState,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if let Some(answer) = self.mounted("remove_domain", &p, &ctx).await {
-            return answer.map(CallToolResponse::from);
+        // A mounted domain is removed by its server, under its owner rule:
+        // the server asks its question back, and this session puts it to its
+        // own person as a direct session would (Task 15).
+        if let Some(answer) = self
+            .mounted_confirmed(
+                "remove_domain",
+                &p,
+                responses.0.clone(),
+                state.0.clone(),
+                &ctx,
+            )
+            .await
+        {
+            return answer;
         }
         let p = self.localized(p, &ctx).await?;
         if run_writes_limited() {
@@ -6134,12 +6309,7 @@ impl McpServer {
                     return Ok(confirm_question(remove_domain_question(&preview)).into());
                 }
                 Some(false) => {
-                    return refuse(format!(
-                        "The removal was not confirmed, so domain '{}' is still registered and \
-                         nothing was touched. Call remove_domain again if the user asks for it.",
-                        p.domain
-                    ))
-                    .map(CallToolResponse::from);
+                    return refuse(removal_not_confirmed(&p.domain)).map(CallToolResponse::from);
                 }
                 Some(true) => {}
             }
@@ -8472,7 +8642,7 @@ fn routed_file_error(e: crate::route::RouteError) -> ErrorData {
                 | crystalline_remote::RemoteFailure::Invalid(_),
             ..
         } => ErrorData::invalid_params(e.to_string(), None),
-        RouteError::Source { .. } | RouteError::Local(_) => {
+        RouteError::Source { .. } | RouteError::Local(_) | RouteError::Place { .. } => {
             ErrorData::internal_error(e.to_string(), None)
         }
     }

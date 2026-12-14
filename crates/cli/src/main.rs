@@ -1148,6 +1148,18 @@ struct DomainAddArgs {
     /// note, on an instance without an App. Only with --origin.
     #[arg(long, value_enum, requires = "origin", conflicts_with = "private")]
     readers: Option<ReadersArg>,
+    /// Create the domain on a connected server instead of on this machine,
+    /// by the name `crystalline connect` gave it (for example pi): a
+    /// virtual domain (--virtual) or a team domain (--origin), under your
+    /// account's rights there, mounted here right away. A folder domain
+    /// lives on this machine's disk and refuses it. Needs the running
+    /// daemon, which reaches the server.
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with_all = ["no_sync", "private", "owner"]
+    )]
+    server: Option<String>,
     /// Load the global config from this file instead of the default path.
     #[arg(long)]
     config: Option<PathBuf>,
@@ -2262,6 +2274,11 @@ enum KeepSide {
 enum ConfigCommand {
     /// Show every setting's effective value.
     Show {
+        /// Show a connected server's instance settings instead, by the name
+        /// `crystalline connect` gave it (for example pi), as your account
+        /// there sees them. Needs the running daemon.
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         /// Load the global config from this file instead of the default path.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -2272,6 +2289,11 @@ enum ConfigCommand {
         key: String,
         /// The value to set.
         value: String,
+        /// Set it on a connected server instead, by the name `crystalline
+        /// connect` gave it; that server's admin rule decides. Needs the
+        /// running daemon.
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         /// Load the global config from this file instead of the default path.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -2280,6 +2302,11 @@ enum ConfigCommand {
     Unset {
         /// The setting key, for example github.enabled.
         key: String,
+        /// Reset it on a connected server instead, by the name `crystalline
+        /// connect` gave it; that server's admin rule decides. Needs the
+        /// running daemon.
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         /// Load the global config from this file instead of the default path.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -3964,8 +3991,43 @@ async fn reindex_dispatch(
 /// database's configuration document instead (see
 /// [`crystalline_service::configure`]).
 async fn config_dispatch(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
+    // `--server`: the `configure` tool with `server`, through the running
+    // daemon, which reaches the connected server (Task 15).
+    let on_server = match &command {
+        ConfigCommand::Show {
+            server: Some(server),
+            config,
+        } => Some((server.clone(), serde_json::json!({}), config.clone())),
+        ConfigCommand::Set {
+            key,
+            value,
+            server: Some(server),
+            config,
+        } => Some((
+            server.clone(),
+            serde_json::json!({ "set": { key: value } }),
+            config.clone(),
+        )),
+        ConfigCommand::Unset {
+            key,
+            server: Some(server),
+            config,
+        } => Some((
+            server.clone(),
+            serde_json::json!({ "unset": [key] }),
+            config.clone(),
+        )),
+        _ => None,
+    };
+    if let Some((server, mut args, config)) = on_server {
+        args["server"] = serde_json::json!(server);
+        let data =
+            crystalline_service::run_tool("configure", args, None, config.as_deref()).await?;
+        print_value(&data, json);
+        return Ok(());
+    }
     match command {
-        ConfigCommand::Show { config } => {
+        ConfigCommand::Show { config, .. } => {
             let data =
                 crystalline_service::configure("show", None, None, config.as_deref()).await?;
             if json {
@@ -3977,14 +4039,16 @@ async fn config_dispatch(command: ConfigCommand, json: bool) -> anyhow::Result<(
             render_settings_table(&views);
             Ok(())
         }
-        ConfigCommand::Set { key, value, config } => {
+        ConfigCommand::Set {
+            key, value, config, ..
+        } => {
             let data =
                 crystalline_service::configure("set", Some(&key), Some(&value), config.as_deref())
                     .await?;
             print_setting_result(&data, json);
             Ok(())
         }
-        ConfigCommand::Unset { key, config } => {
+        ConfigCommand::Unset { key, config, .. } => {
             let data = crystalline_service::configure("unset", Some(&key), None, config.as_deref())
                 .await?;
             print_setting_result(&data, json);
@@ -5387,12 +5451,19 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             private,
             owner,
             readers,
+            server,
             config,
         }) => on_runtime(move || async move {
             // The positional path and `--path` are two spellings of the same
             // value, mutually exclusive at the clap level (`conflicts_with`),
             // so at most one is ever set here.
             let path = path.or(path_flag);
+            if let Some(server) = server {
+                return domain_add_on_server(
+                    server, name, path, is_virtual, origin, branch, readers, config, db, json,
+                )
+                .await;
+            }
             // The owner is resolved BEFORE anything is registered, so a name
             // nobody has an account for cannot leave a registered domain
             // standing shared - which is the opposite of what was asked for.
@@ -6318,6 +6389,55 @@ async fn domain_review_dispatch(
     )
     .await?;
     cmd::print_domain_review(&report, json);
+    Ok(())
+}
+
+/// `domain add --server`: the `add_domain` tool with `server`, sent through
+/// the running daemon, which reaches the connected server and mounts the
+/// new domain (Task 15). Nothing is registered on this machine.
+#[allow(clippy::too_many_arguments)]
+async fn domain_add_on_server(
+    server: String,
+    name: Option<String>,
+    path: Option<PathBuf>,
+    is_virtual: bool,
+    origin: Option<String>,
+    branch: Option<String>,
+    readers: Option<ReadersArg>,
+    config: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+) -> anyhow::Result<()> {
+    let mut args = serde_json::json!({ "domain": name, "server": server });
+    if is_virtual {
+        args["virtual"] = serde_json::json!(true);
+    }
+    if let Some(origin) = origin {
+        let (repo, subpath) = cmd::parse_origin_spec(&origin)?;
+        args["repo"] = serde_json::json!(repo);
+        args["path"] = serde_json::json!(subpath);
+        args["branch"] = serde_json::json!(branch);
+        args["readers"] = serde_json::json!(
+            readers.map(|r| crystalline_service::params::Readers::from(r).as_str())
+        );
+    }
+    // A folder: refused by the router in its own words.
+    if let Some(path) = path {
+        args["folder"] = serde_json::json!(path.display().to_string());
+    }
+    let data =
+        crystalline_service::run_tool("add_domain", args, db.as_deref(), config.as_deref()).await?;
+    if json {
+        print_value(&data, true);
+        return Ok(());
+    }
+    let local = data["domain"].as_str().unwrap_or_default();
+    match data["note"].as_str() {
+        Some(note) => println!("{note}"),
+        None => {
+            println!("created '{local}' on {server}; it is mounted on this machine as '{local}'")
+        }
+    }
     Ok(())
 }
 
@@ -7897,6 +8017,7 @@ mod tests {
             read_only: false,
             skills_tool: true,
             reserved_bytes: 0,
+            places: Vec::new(),
         };
         let plain = crystalline_core::render_json(&output);
         let stale = vec!["Note: a".to_string(), "Note: b".to_string()];
@@ -7920,6 +8041,7 @@ mod tests {
             read_only: false,
             skills_tool: true,
             reserved_bytes: 0,
+            places: Vec::new(),
         };
         let plain = crystalline_core::render_json(&output);
         let head = plain.trim_end().strip_suffix('}').unwrap().trim_end();
@@ -8223,6 +8345,81 @@ mod tests {
         assert_eq!(name.as_deref(), Some("eng"));
         assert_eq!(path, None);
         assert_eq!(path_flag, None);
+    }
+
+    /// Task 15: `domain add --server` names a connected server, and refuses
+    /// the flags that only mean something for a domain on this machine.
+    #[test]
+    fn domain_add_parses_server() {
+        let cli = Cli::try_parse_from([
+            "crystalline",
+            "domain",
+            "add",
+            "specs",
+            "--virtual",
+            "--server",
+            "pi",
+        ])
+        .unwrap();
+        let Some(Command::Domain {
+            command:
+                DomainCommand::Add(DomainAddArgs {
+                    name,
+                    is_virtual,
+                    server,
+                    ..
+                }),
+        }) = cli.command
+        else {
+            panic!("expected `domain add`");
+        };
+        assert_eq!(name.as_deref(), Some("specs"));
+        assert!(is_virtual);
+        assert_eq!(server.as_deref(), Some("pi"));
+        assert!(
+            Cli::try_parse_from([
+                "crystalline",
+                "domain",
+                "add",
+                "specs",
+                "--server",
+                "pi",
+                "--no-sync"
+            ])
+            .is_err()
+        );
+    }
+
+    /// Task 15: `config show|set|unset --server` name a connected server.
+    #[test]
+    fn config_parses_server() {
+        let cli = Cli::try_parse_from(["crystalline", "config", "show", "--server", "pi"]).unwrap();
+        let Some(Command::Config {
+            command: ConfigCommand::Show { server, .. },
+        }) = cli.command
+        else {
+            panic!("expected `config show`");
+        };
+        assert_eq!(server.as_deref(), Some("pi"));
+        let cli = Cli::try_parse_from([
+            "crystalline",
+            "config",
+            "set",
+            "github.enabled",
+            "true",
+            "--server",
+            "pi",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Config {
+                command: ConfigCommand::Set {
+                    server: Some(_),
+                    ..
+                }
+            })
+        ));
     }
 
     /// A run's local MCP entry names its domain and its loop.

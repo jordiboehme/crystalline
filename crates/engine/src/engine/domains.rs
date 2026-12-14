@@ -1072,9 +1072,13 @@ impl Engine {
     }
 
     /// Every mounted domain as a routing row, after the rows already in
-    /// `output` and in mount-table order. Nothing when nothing is mounted.
+    /// `output` and in mount-table order, and the connected servers as
+    /// places. Nothing when no server is connected.
     fn append_mounts(&self, output: &mut crystalline_core::PromptOutput) {
         if let Some(sources) = self.sources() {
+            // The places this owner works in besides this machine (Task 15),
+            // each server by its name, in connect order.
+            output.places = sources.records().into_iter().map(|r| r.name).collect();
             output
                 .domains
                 .extend(

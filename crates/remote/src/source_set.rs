@@ -720,9 +720,24 @@ impl SourceSet {
         file: &'static str,
         deadline: Duration,
     ) -> Vec<(String, Fetched)> {
+        self.fetch_some(cmd, file, deadline, None).await
+    }
+
+    /// [`SourceSet::fetch_all`], for one source only when `only` names it.
+    async fn fetch_some(
+        &self,
+        cmd: &'static str,
+        file: &'static str,
+        deadline: Duration,
+        only: Option<&str>,
+    ) -> Vec<(String, Fetched)> {
         let mut tasks = tokio::task::JoinSet::new();
         let mut names = BTreeMap::new();
-        let records = self.records();
+        let records: Vec<SourceRecord> = self
+            .records()
+            .into_iter()
+            .filter(|r| only.is_none_or(|name| r.name == name))
+            .collect();
         for record in records.clone() {
             let open = self.open_for(&record);
             let dir = self.remote_dir.clone();
@@ -805,8 +820,53 @@ impl SourceSet {
     /// answers decide into `sources.json`; rebuild the table. Answers what
     /// each source came back with.
     pub async fn refresh(&self, deadline: Duration) -> Vec<(String, Fetched)> {
+        self.refresh_some(deadline, None).await
+    }
+
+    /// [`SourceSet::refresh`] for one source: what a domain created or
+    /// removed on it from this machine needs, so the new mount or the gone
+    /// one shows at once rather than at the next poll. Every other source
+    /// keeps what it had. `None` when no source has that name.
+    pub async fn refresh_source(&self, name: &str, deadline: Duration) -> Option<Fetched> {
+        self.refresh_some(deadline, Some(name))
+            .await
+            .into_iter()
+            .find(|(source, _)| source == name)
+            .map(|(_, fetched)| fetched)
+    }
+
+    /// Take `remote` from `source` too, when the source takes only the
+    /// domains `connect --domains` chose: a domain created there from this
+    /// machine is one the person wants here. A source that takes every
+    /// domain is left as it is. Written to `sources.json` before the next
+    /// refresh reads it.
+    pub fn take_domain(&self, source: &str, remote: &str) -> Result<(), String> {
+        let chose = self.record(source).is_some_and(|r| {
+            r.domains
+                .as_ref()
+                .is_some_and(|d| !d.iter().any(|n| n == remote))
+        });
+        if !chose {
+            return Ok(());
+        }
+        update_sources(&self.remote_dir, |file| {
+            if let Some(record) = file.find_mut(source)
+                && let Some(list) = record.domains.as_mut()
+                && !list.iter().any(|n| n == remote)
+            {
+                list.push(remote.to_string());
+                list.sort();
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+        self.reload();
+        Ok(())
+    }
+
+    async fn refresh_some(&self, deadline: Duration, only: Option<&str>) -> Vec<(String, Fetched)> {
         let fetched = self
-            .fetch_all("routing_bullets", ROUTING_FILE, deadline)
+            .fetch_some("routing_bullets", ROUTING_FILE, deadline, only)
             .await;
         let generation = {
             let mut inner = self.write();

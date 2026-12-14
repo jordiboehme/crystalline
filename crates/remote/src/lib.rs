@@ -57,8 +57,8 @@ pub use github::auth::{DeviceFlowStart, DevicePoll, GITHUB_CLIENT_ID, GithubUser
 pub use github::{validate_repo, validate_repo_path};
 pub use mounts::{
     Announcement, Hidden, HiddenReason, LocalDomain, Mount, MountTable, NameMap, OriginIdentity,
-    RemoteDomain, Route, SkipReason, Skipped, ToolShape, Unoffered, assign, translate_address_to,
-    translate_answer,
+    RemoteDomain, Route, SERVER_NOT_ROUTED, SkipReason, Skipped, ToolShape, Unoffered, assign,
+    no_server_sentence, translate_address_to, translate_answer,
 };
 pub use ops::{
     ChangeSides, CommitReport, DIRECT_NO_AMEND, DiscardBase, DiscardRefusal, DiscardReport,

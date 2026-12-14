@@ -70,9 +70,10 @@ use crate::params::*;
 /// The forwarded verbs that run long on the server and so wait the long limit
 /// ([`crystalline_remote::Limits::long`]): a move that rewrites links, a
 /// split, a validation or schema inference over a domain, a vocabulary
-/// count, the Reflection writers, the two sweeps, and the three
-/// collaboration verbs that talk to GitHub on the server (a share, a pull,
-/// a withdrawal that closes and re-bases proposals).
+/// count, the Reflection writers, the two sweeps, the three collaboration
+/// verbs that talk to GitHub on the server (a share, a pull, a withdrawal
+/// that closes and re-bases proposals), and `add_domain`, whose team mode
+/// clones a repository there.
 pub const LONG_TOOLS: &[&str] = &[
     "share_changes",
     "update_domain",
@@ -86,7 +87,21 @@ pub const LONG_TOOLS: &[&str] = &[
     "discuss",
     crate::EVOLVE_TOOL_NAME,
     "reflect",
+    "add_domain",
 ];
+
+/// The tools that take `server`, a connected source by its name: they create
+/// something or are about an instance, so no domain they name says where
+/// they go (Task 15).
+pub const PLACED_TOOLS: &[&str] = &["add_domain", "configure"];
+
+/// The connected server a call names in `server`, for a tool that takes one.
+pub fn server_of<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
+    if !PLACED_TOOLS.contains(&tool) {
+        return None;
+    }
+    args.get("server").and_then(Value::as_str)
+}
 
 /// The tools the server's ctl route accepts: its `REMOTE_TOOLS`, the fifteen
 /// engine verbs, the four Reflection tools and `engram_facts`. A call is
@@ -170,7 +185,7 @@ pub fn plan(tool: &str, args: &Value, table: &MountTable) -> anyhow::Result<Rout
         return Ok(Route::Local);
     };
     let named = named_domains(tool, args)?;
-    Ok(table.route(tool, shape, &named))
+    Ok(table.route_at(tool, shape, &named, server_of(tool, args)))
 }
 
 /// The args of a call to one source, in that source's names (outbound
@@ -187,6 +202,8 @@ pub fn forwarded_args(args: &Value, names: &NameMap, whole_source: bool) -> Valu
     let Some(obj) = args.as_object_mut() else {
         return args;
     };
+    // Where the call goes was decided here: a server never reads `server`.
+    obj.remove("server");
     for key in ["domain", "destination_domain"] {
         if let Some(Value::String(s)) = obj.get_mut(key)
             && let Some(remote) = names.to_remote.get(s.as_str())
@@ -248,6 +265,17 @@ pub enum RouteError {
     /// the words and shape a local call gets (a write on a read-only
     /// instance).
     Local(anyhow::Error),
+    /// The connected server a call named in `server` did not answer with a
+    /// result (Task 15): no domain is involved, so the sentence names the
+    /// server and the tool.
+    Place {
+        /// The source.
+        source: String,
+        /// The tool.
+        tool: String,
+        /// What happened.
+        failure: RemoteFailure,
+    },
 }
 
 impl std::fmt::Display for RouteError {
@@ -315,7 +343,41 @@ impl std::fmt::Display for RouteError {
                 "{failure}. '{domain}' comes from {source}, and it is not available until {source} answers again"
             ),
             RouteError::Local(e) => write!(f, "{e:#}"),
+            RouteError::Place {
+                source,
+                tool,
+                failure,
+            } => f.write_str(&place_failure(source, tool, failure)),
         }
+    }
+}
+
+/// What a call that named a connected server reads when that server did not
+/// answer with a result: its refusal word for word, and otherwise one
+/// sentence that names the server and says what changed (nothing, unless
+/// the server took a change and never answered, which its own sentence
+/// says).
+fn place_failure(source: &str, tool: &str, failure: &RemoteFailure) -> String {
+    let unreachable = |url: &str, cause: &str| {
+        format!(
+            "{source} cannot be reached right now (check the VPN or the network), so {tool} did not reach {source} at {url} ({cause}) and nothing changed; it recovers by itself once the server answers again"
+        )
+    };
+    match failure {
+        RemoteFailure::Refused(text) | RemoteFailure::Invalid(text) => text.clone(),
+        RemoteFailure::Unreachable { url, detail, .. } => unreachable(url, detail),
+        RemoteFailure::TimedOut { url, after, .. } => unreachable(
+            url,
+            &format!("it did not answer within {}", seconds(*after)),
+        ),
+        RemoteFailure::Slow { url, after, .. } => format!(
+            "{source} ({url}) took {tool} but did not answer within {}; it is up, so ask again",
+            seconds(*after)
+        ),
+        RemoteFailure::Starting { .. } => format!(
+            "{source} was not asked yet: this process was still setting up its network connection; ask again and the next call reaches it"
+        ),
+        other => other.to_string(),
     }
 }
 
@@ -428,10 +490,19 @@ pub async fn routed(
     agent: &ForwardedAgent,
     deadline: Option<Duration>,
 ) -> Option<Result<Value, RouteError>> {
-    let sources = engine.sources()?;
-    if sources.is_empty() {
-        return None;
-    }
+    let server = server_of(tool, args);
+    // A call that names a server is never answered here, not even on a
+    // machine with no source: that name is no place this machine knows.
+    let sources = match engine.sources() {
+        Some(sources) if !sources.is_empty() => sources,
+        _ => {
+            return server.map(|server| {
+                Err(RouteError::Refused(crystalline_remote::no_server_sentence(
+                    server,
+                )))
+            });
+        }
+    };
     // A hand edit of config.yaml (a domain added, renamed or removed) shows
     // in the table before this call is planned.
     sync_local(engine, &sources).await;
@@ -440,6 +511,14 @@ pub async fn routed(
     match route {
         Route::Local => None,
         Route::Refused(text) => Some(Err(RouteError::Refused(text))),
+        // A call that creates something on a server or is about its
+        // instance: no domain says where it goes, the server named does.
+        Route::Remote { source }
+            if server.is_some()
+                && named_domains(tool, args).is_ok_and(|named| named.is_empty()) =>
+        {
+            Some(placed(engine, &sources, tool, args, agent, deadline, source).await)
+        }
         Route::Remote { source } => {
             let names = table.names(&source);
             let named = named_domains(tool, args).unwrap_or_default();
@@ -458,7 +537,7 @@ pub async fn routed(
                 ))));
             }
             // This machine's own refusal, in the shape a local write gets.
-            if engine.read_only() && WRITE_TOOLS.contains(&tool) {
+            if engine.read_only() && (WRITE_TOOLS.contains(&tool) || tool == "remove_domain") {
                 return Some(Err(RouteError::Local(EngineError::ReadOnly.into())));
             }
             let forwarded = forwarded_args(args, &names, false);
@@ -573,6 +652,12 @@ pub async fn routed(
                 Ok(mut value) => {
                     attach_row_urls(&mut value);
                     translate_answer(&mut value, &names);
+                    // Only once the server answered that it removed the
+                    // domain does this machine look again, so the mount goes
+                    // at once; a failed call changes nothing here.
+                    if tool == "remove_domain" {
+                        unmounted_here(&sources, &source, &domain, &mut value).await;
+                    }
                     Ok(value)
                 }
                 // A server older than 0.39.0 does not take this tool from a
@@ -667,7 +752,8 @@ fn older_server_sentence(url: &str, transfer: Transfer) -> String {
 }
 
 /// The tools a server takes from a connected machine since 0.39.0: the six
-/// collaboration tools, `configure` with a domain, `skills` and `provision`.
+/// collaboration tools, `configure`, `skills`, `provision`, `add_domain`
+/// and `remove_domain`.
 const COLLAB_TOOLS_039: &[&str] = &[
     "share_changes",
     "update_domain",
@@ -678,7 +764,150 @@ const COLLAB_TOOLS_039: &[&str] = &[
     "configure",
     "skills",
     "provision",
+    "add_domain",
+    "remove_domain",
 ];
+
+/// A call that named a connected server in `server` and no domain
+/// (`add_domain`, a bare `configure`), sent to that server as the
+/// connected account, which decides every right. `add_domain` waits the
+/// long limit, since a team domain is cloned there. After the server
+/// answered that it created a domain, this machine reads that server's
+/// routing again so the new domain is mounted at once, and the answer names
+/// it by its name here; a call that failed changes nothing here.
+async fn placed(
+    engine: &Arc<Engine>,
+    sources: &Arc<SourceSet>,
+    tool: &str,
+    args: &Value,
+    agent: &ForwardedAgent,
+    deadline: Option<Duration>,
+    source: String,
+) -> Result<Value, RouteError> {
+    if tool == "add_domain" && is_folder_add(args) {
+        return Err(RouteError::Refused(format!(
+            "a folder domain lives on this machine's disk; leave out server, or create a virtual or team domain on {source}"
+        )));
+    }
+    if tool == "add_domain" && engine.read_only() {
+        return Err(RouteError::Local(EngineError::ReadOnly.into()));
+    }
+    let limits = sources.limits();
+    let own = if LONG_TOOLS.contains(&tool) {
+        limits.long
+    } else {
+        limits.one_domain
+    };
+    let limit = deadline.map_or(own, |d| d.min(own));
+    let budget = crystalline_remote::Budget::of(limit, own);
+    // Nothing to translate: the call names no domain of this machine.
+    let forwarded = forwarded_args(args, &crystalline_remote::NameMap::default(), false);
+    match sources
+        .forward_as(&source, tool, forwarded, agent, limit, budget)
+        .await
+    {
+        Ok(mut value) => {
+            if tool == "add_domain" {
+                mounted_here(sources, &source, &mut value).await;
+            }
+            Ok(value)
+        }
+        Err(RemoteFailure::Refused(text))
+            if text == format!("the tool '{tool}' {}", crate::remote_ctl::NOT_REMOTE) =>
+        {
+            Err(RouteError::Refused(format!(
+                "{source} runs an older Crystalline: {tool} on a connected server needs 0.39.0 there."
+            )))
+        }
+        Err(failure) => Err(RouteError::Place {
+            source,
+            tool: tool.to_string(),
+            failure: within(failure, limit, limits.connect),
+        }),
+    }
+}
+
+/// Whether an `add_domain` call asks for a folder domain: neither `repo` nor
+/// `virtual`.
+fn is_folder_add(args: &Value) -> bool {
+    let repo = args.get("repo").is_some_and(|r| !r.is_null());
+    let is_virtual = args.get("virtual").and_then(Value::as_bool) == Some(true);
+    !repo && !is_virtual
+}
+
+/// After `source` created a domain: take it from that source too when this
+/// machine takes only chosen domains from it, read that source's routing
+/// again, and name the domain in `answer` as this machine mounts it, with
+/// the source. A domain the refresh did not mount (the server did not
+/// answer it) is named as the server names it, with a note; a name it is
+/// not mounted under is never claimed.
+async fn mounted_here(sources: &Arc<SourceSet>, source: &str, answer: &mut Value) {
+    let Some(remote) = answer
+        .get("domain")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    else {
+        return;
+    };
+    let taking = (sources.clone(), source.to_string(), remote.clone());
+    let taken = tokio::task::spawn_blocking(move || {
+        let (sources, source, remote) = taking;
+        sources.take_domain(&source, &remote)
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()));
+    if let Err(e) = taken {
+        tracing::warn!("{source}: '{remote}' could not be added to the chosen domains: {e}");
+    }
+    sources
+        .refresh_source(source, sources.limits().one_domain)
+        .await;
+    let local = sources
+        .routing_table()
+        .names(source)
+        .to_local
+        .get(&remote)
+        .cloned();
+    let Some(obj) = answer.as_object_mut() else {
+        return;
+    };
+    obj.insert("source".into(), json!(source));
+    match local {
+        Some(local) => {
+            if local != remote {
+                obj.insert("remote_domain".into(), json!(remote));
+            }
+            obj.insert("domain".into(), json!(local));
+        }
+        None => {
+            obj.insert(
+                "note".into(),
+                json!(format!(
+                    "'{remote}' was created on {source}; it is not mounted on this machine yet and shows here once a refresh of {source} reaches it"
+                )),
+            );
+        }
+    }
+}
+
+/// After `source` removed `domain` (this machine's name for it): read that
+/// source's routing again so the mount goes at once. While it still shows
+/// (the refresh did not reach the server), the answer says so.
+async fn unmounted_here(sources: &Arc<SourceSet>, source: &str, domain: &str, answer: &mut Value) {
+    sources
+        .refresh_source(source, sources.limits().one_domain)
+        .await;
+    if sources.routing_table().source_of(domain) == Some(source)
+        && let Some(obj) = answer.as_object_mut()
+    {
+        obj.insert(
+            "note".into(),
+            json!(format!(
+                "'{domain}' was removed on {source}; it still shows on this machine until a refresh of {source} reaches it"
+            )),
+        );
+    }
+}
 
 /// What an agent reads when the server behind a mounted domain is older than
 /// 0.39.0 and does not take `tool` from a connected machine: what is needed,
@@ -690,7 +919,7 @@ fn older_collab_sentence(local: &str, source: &str, tool: &str, page: Option<&st
     // Only sharing has a page to do it in meanwhile: a skill or a
     // provisioning decision on that server serves no other machine.
     match page {
-        Some(page) if !matches!(tool, "skills" | "provision") => {
+        Some(page) if !matches!(tool, "skills" | "provision" | "remove_domain") => {
             format!("{needs} Until then, share it in {source}'s web UI: {page}")
         }
         _ => needs,
@@ -1270,6 +1499,45 @@ pub async fn origin_command_routed(
     }))
 }
 
+/// `crystalline domain remove` on a mounted domain: `remove_domain` sent to
+/// the server that holds it, which decides with its owner rule. The command
+/// is the person's yes, as `origin discard` with its own question is: the
+/// server's question about the domain is answered with it, bound to what
+/// the server asked, so a change there in between makes it ask again and
+/// the removal refuses. `None` for a domain no source mounts, which the
+/// command removes here as before.
+pub async fn remove_mounted(
+    engine: &Arc<Engine>,
+    domain: &str,
+    purge: bool,
+    end_drafts: &[String],
+) -> Option<Result<Value, RouteError>> {
+    let sources = engine.sources()?;
+    sources.routing_table().source_of(domain)?;
+    let args = json!({ "domain": domain, "purge": purge, "end_drafts": end_drafts });
+    match routed(
+        engine,
+        "remove_domain",
+        &args,
+        &ForwardedAgent::default(),
+        None,
+    )
+    .await?
+    {
+        Err(RouteError::Source {
+            failure: RemoteFailure::Confirm { question, .. },
+            ..
+        }) if question.kind == crate::mcp::REMOVE_DOMAIN_KIND => {
+            let agent = ForwardedAgent {
+                confirm: Some(question.as_ref().into()),
+                ..ForwardedAgent::default()
+            };
+            routed(engine, "remove_domain", &args, &agent, None).await
+        }
+        other => Some(other),
+    }
+}
+
 /// The cached `provision status` answer of a source, in its host folder:
 /// what `provision status` shows for that source's domains while it cannot
 /// be reached.
@@ -1278,7 +1546,7 @@ pub const PROVISION_STATUS_FILE: &str = "provision_status.json";
 /// `provision` for this machine's owner when it names a mounted domain:
 /// allow, deny, take and skip go to the server that holds it, which keeps
 /// the decision on the connected account, and this machine then installs
-/// what the decision admits ([`decided_on_source`]). `None` for a call this
+/// what the decision admits (`decided_on_source`). `None` for a call this
 /// machine answers itself (status, apply, a local domain, no sources).
 ///
 /// A read-only instance refuses a decision here, before any server is

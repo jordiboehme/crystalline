@@ -497,6 +497,34 @@ async fn a_malformed_repo_or_path_is_refused_before_the_connection_is_asked_abou
     assert_eq!(ready.status(), 409);
 }
 
+/// Task 15: the JSON API never routes, so a create that names a connected
+/// server is refused in one sentence, and nothing is created here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn server_over_rest_is_refused() {
+    let fx = serve(Options::default()).await;
+    let admin = login(fx.addr, "root", "rootpw").await;
+    let resp = as_session(fx.addr, reqwest::Method::POST, "/api/v1/domains", &admin)
+        .json(&serde_json::json!({"mode": "virtual", "name": "specs", "server": "acme"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 422);
+    let problem: serde_json::Value = resp.json().await.unwrap();
+    assert_eq!(
+        problem["detail"],
+        crystalline_remote::SERVER_NOT_ROUTED,
+        "{problem}"
+    );
+    let listed = as_session(fx.addr, reqwest::Method::GET, "/api/v1/domains", &admin)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(!listed.contains("\"specs\""), "{listed}");
+}
+
 /// `readers` belongs to a team domain, takes shared or private, and does not
 /// contradict `private`: each is a 422 naming the field before anything is
 /// asked of the forge.

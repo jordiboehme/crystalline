@@ -359,9 +359,11 @@ pub enum ToolShape {
     /// A collaboration tool: share, update, origin status, resolve,
     /// withdraw, discard. A mounted domain goes to its source.
     Collab,
-    /// A tool that acts on this machine itself. `configure`, `provision` and
-    /// `skills` with a mounted domain are the exceptions: that domain's
-    /// server answers them. `add_domain` and `remove_domain` refuse one.
+    /// A tool that acts on this machine itself. `configure`, `provision`,
+    /// `skills` and `remove_domain` with a mounted domain are the
+    /// exceptions: that domain's server answers them. `add_domain` and a
+    /// bare `configure` reach a server when the call names it
+    /// ([`MountTable::route_at`]).
     LocalOnly,
 }
 
@@ -454,24 +456,57 @@ impl MountTable {
             .collect()
     }
 
+    /// [`MountTable::route`] for a call that may name a place: `server`, a
+    /// connected source by its name, for a call that creates something or is
+    /// about an instance (`add_domain`, a bare `configure`). Without it the
+    /// call routes as [`MountTable::route`] does. A server that mounts
+    /// nothing yet is still a place: the first domain there is created this
+    /// way. A call that also names a domain must name one of that server's,
+    /// since a domain already says where it is.
+    pub fn route_at(
+        &self,
+        tool: &str,
+        shape: ToolShape,
+        named: &[String],
+        server: Option<&str>,
+    ) -> Route {
+        let Some(server) = server else {
+            return self.route(tool, shape, named);
+        };
+        if !self.sources.iter().any(|s| s == server) {
+            return Route::Refused(no_server_sentence(server));
+        }
+        if let Some(name) = named.iter().find(|n| self.source_of(n) != Some(server)) {
+            let place = match self.source_of(name) {
+                Some(source) => format!("comes from {source}"),
+                None => "is this machine's".to_string(),
+            };
+            return Route::Refused(format!(
+                "{tool} names '{name}', which {place}, and the server {server}; a domain already says where it is, so leave out server"
+            ));
+        }
+        Route::Remote {
+            source: server.to_string(),
+        }
+    }
+
     /// Where a call to `tool` that names `named` goes. A name no source
     /// mounts is local, so the engine answers an unknown one in its own words.
     pub fn route(&self, tool: &str, shape: ToolShape, named: &[String]) -> Route {
         let mounted: Vec<&Mount> = named.iter().filter_map(|n| self.mount(n)).collect();
         match shape {
             ToolShape::LocalOnly => match mounted.first() {
-                // `configure`, `provision` and `skills` with a mounted domain
-                // are about that domain, so its server answers them, under
-                // the account's own rights. `skills` names no domain today,
-                // so its arm is reserved for a live call by name; the
-                // connected skills are served from the cached bundles.
-                Some(m) if matches!(tool, "configure" | "provision" | "skills") => Route::Remote {
+                // `configure`, `provision`, `skills` and `remove_domain` with
+                // a mounted domain are about that domain, so its server
+                // answers them, under the account's own rights (a removal
+                // under its owner rule). `skills` names no domain today, so
+                // its arm is reserved for a live call by name; the connected
+                // skills are served from the cached bundles. `add_domain`
+                // names no domain: it reaches a server only through
+                // [`MountTable::route_at`].
+                Some(m) => Route::Remote {
                     source: m.source.clone(),
                 },
-                Some(m) => Route::Refused(format!(
-                    "'{}' comes from {}; {tool} acts on this machine's own domains. Disconnect the source with crystalline disconnect {}",
-                    m.local, m.source, m.source
-                )),
                 None => Route::Local,
             },
             // A collaboration call acts on one domain in one place: the
@@ -549,6 +584,16 @@ impl MountTable {
             }
         }
     }
+}
+
+/// What a call with `server` reads on a surface that never routes: an HTTP
+/// MCP session, the JSON API and an unattended session. Only a local
+/// session on this machine reaches a connected server.
+pub const SERVER_NOT_ROUTED: &str = "server names a connected server, and only a local session on this machine reaches one; this session never does, so leave server out";
+
+/// What a call that names an unknown `server` reads.
+pub fn no_server_sentence(server: &str) -> String {
+    format!("no connected server named '{server}'; crystalline connect lists them")
 }
 
 /// Whether a name a server offers may become a name on this machine.
@@ -1666,14 +1711,12 @@ mod tests {
             panic!("a move between sources is refused");
         };
         assert!(why.contains("between sources"), "{why}");
-        let Route::Refused(why) =
-            table.route("remove_domain", ToolShape::LocalOnly, &n(&["specs"]))
-        else {
-            panic!("a machine-local tool refuses a mounted domain");
-        };
         assert_eq!(
-            why,
-            "'specs' comes from beta; remove_domain acts on this machine's own domains. Disconnect the source with crystalline disconnect beta"
+            table.route("remove_domain", ToolShape::LocalOnly, &n(&["specs"])),
+            Route::Remote {
+                source: "beta".into()
+            },
+            "a mounted domain is removed where it lives"
         );
         assert_eq!(
             table.route("remove_domain", ToolShape::LocalOnly, &n(&["notes"])),
@@ -1764,33 +1807,119 @@ mod tests {
         }
     }
 
-    /// Task 14: `add_domain` and `remove_domain` act on this machine's own
-    /// registrations, so a mounted domain is refused there, while
-    /// `configure` with one goes to its source.
-    #[test]
-    fn add_and_remove_domain_still_refuse_a_mounted_domain() {
+    /// A table with the local `notes`, `beta` mounting `specs` and `gamma`
+    /// connected with nothing mounted yet.
+    fn places_table() -> MountTable {
         let mut file = SourcesFile::default();
         file.sources.push(source("beta"));
+        file.sources.push(source("gamma"));
         let (table, _) = assign(
             &mut file,
             &[local("notes", None)],
-            &served(&[("beta", vec![remote("specs", None)])]),
+            &served(&[("beta", vec![remote("specs", None)]), ("gamma", vec![])]),
         );
-        let n = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        for tool in ["add_domain", "remove_domain"] {
+        table
+    }
+
+    /// Task 15: `add_domain` with a server goes to that server, also to one
+    /// that mounts nothing yet, since the first domain there is created this
+    /// way; an unknown name is refused with the hint.
+    #[test]
+    fn add_domain_with_a_server_routes_there() {
+        let table = places_table();
+        for server in ["beta", "gamma"] {
             assert_eq!(
-                table.route(tool, ToolShape::LocalOnly, &n(&["specs"])),
-                Route::Refused(format!(
-                    "'specs' comes from beta; {tool} acts on this machine's own domains. Disconnect the source with crystalline disconnect beta"
-                )),
+                table.route_at("add_domain", ToolShape::LocalOnly, &[], Some(server)),
+                Route::Remote {
+                    source: server.into()
+                },
+                "{server}"
+            );
+        }
+        assert_eq!(
+            table.route_at("add_domain", ToolShape::LocalOnly, &[], Some("pi")),
+            Route::Refused("no connected server named 'pi'; crystalline connect lists them".into())
+        );
+        assert_eq!(
+            table.route_at("configure", ToolShape::LocalOnly, &[], Some("beta")),
+            Route::Remote {
+                source: "beta".into()
+            },
+            "a bare configure with a server is that server's"
+        );
+    }
+
+    /// Task 15: `remove_domain` on a mounted domain goes to its source, which
+    /// decides with its owner rule (this replaces the D21 refusal); a local
+    /// domain stays here.
+    #[test]
+    fn remove_domain_on_a_mounted_domain_routes_to_its_source() {
+        let table = places_table();
+        let n = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            table.route_at("remove_domain", ToolShape::LocalOnly, &n(&["specs"]), None),
+            Route::Remote {
+                source: "beta".into()
+            }
+        );
+        assert_eq!(
+            table.route_at("remove_domain", ToolShape::LocalOnly, &n(&["notes"]), None),
+            Route::Local
+        );
+        // A domain already says where it is: a server beside it must agree.
+        assert_eq!(
+            table.route_at(
+                "configure",
+                ToolShape::LocalOnly,
+                &n(&["specs"]),
+                Some("beta")
+            ),
+            Route::Remote {
+                source: "beta".into()
+            }
+        );
+        assert_eq!(
+            table.route_at(
+                "configure",
+                ToolShape::LocalOnly,
+                &n(&["specs"]),
+                Some("gamma")
+            ),
+            Route::Refused(
+                "configure names 'specs', which comes from beta, and the server gamma; a domain already says where it is, so leave out server".into()
+            )
+        );
+        assert_eq!(
+            table.route_at(
+                "configure",
+                ToolShape::LocalOnly,
+                &n(&["notes"]),
+                Some("gamma")
+            ),
+            Route::Refused(
+                "configure names 'notes', which is this machine's, and the server gamma; a domain already says where it is, so leave out server".into()
+            )
+        );
+    }
+
+    /// Task 15: without a server, `add_domain` and a bare `configure` stay
+    /// this machine's, as before anything was connected.
+    #[test]
+    fn add_domain_without_a_server_stays_local() {
+        let table = places_table();
+        for tool in ["add_domain", "configure"] {
+            assert_eq!(
+                table.route_at(tool, ToolShape::LocalOnly, &[], None),
+                Route::Local,
                 "{tool}"
             );
         }
         assert_eq!(
-            table.route("configure", ToolShape::LocalOnly, &n(&["specs"])),
-            Route::Remote {
-                source: "beta".into()
-            }
+            MountTable::default().route_at("add_domain", ToolShape::LocalOnly, &[], Some("beta")),
+            Route::Refused(
+                "no connected server named 'beta'; crystalline connect lists them".into()
+            ),
+            "a machine with no connected server knows no server by that name"
         );
     }
 

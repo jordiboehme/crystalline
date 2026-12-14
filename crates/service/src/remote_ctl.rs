@@ -114,10 +114,14 @@ fn conditional(request: &Value, data: Value) -> Value {
 /// reflection queue asks for (`route::FORWARDED_TOOLS` is this constant, and
 /// `route::shape_of` gives `engram_facts` no shape). The six collaboration
 /// tools and `configure` (0.39.0) come last: a connected machine shares and
-/// settles a mounted domain here, and `configure` is taken only with a
-/// `domain` (this server's own settings page is never a connected machine's).
-/// `skills` and `provision` (0.39.0) follow: the account's skills index and
-/// its provisioning decisions, kept on its own rows here.
+/// settles a mounted domain here, and `configure` with a domain is about
+/// that domain. `skills` and `provision` (0.39.0) follow: the account's
+/// skills index and its provisioning decisions, kept on its own rows here.
+/// `add_domain` and `remove_domain` (0.39.0) close the list: a connected
+/// machine creates a virtual or team domain here and removes one under this
+/// server's owner rule, and `configure` without a domain is this server's
+/// settings page, a read for any account, with its admin rule deciding a
+/// change (Task 15).
 pub const REMOTE_TOOLS: &[&str] = &[
     "write_engram",
     "read_engram",
@@ -148,6 +152,8 @@ pub const REMOTE_TOOLS: &[&str] = &[
     "configure",
     "skills",
     "provision",
+    "add_domain",
+    "remove_domain",
 ];
 
 /// The client half a remote write records when the connected machine named

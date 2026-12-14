@@ -549,6 +549,15 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                         .collect()
                 })
                 .unwrap_or_default();
+            // A mounted domain is removed by its server (Task 15).
+            if let Some(routed) =
+                crate::route::remove_mounted(&shared.engine, domain, purge, &end_drafts).await
+            {
+                return match routed {
+                    Ok(data) => (envelope_ok(data), false),
+                    Err(e) => (envelope_err(e.to_string()), false),
+                };
+            }
             match shared
                 .engine
                 .unregister_domain(

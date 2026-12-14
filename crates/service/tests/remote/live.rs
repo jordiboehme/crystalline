@@ -248,10 +248,11 @@ async fn an_http_session_on_this_daemon_never_borrows_the_owners_sign_in() {
     );
 }
 
-/// A machine-local tool refuses a mounted domain in one sentence. The
-/// collaboration tools go to the server since 0.39.0 (`collab.rs`).
+/// `remove_domain` on a mounted domain goes to its server since 0.39.0
+/// (Task 15, `places.rs`), which decides with its owner rule: keeper is no
+/// admin there, so the server refuses in its own words and the mount stays.
 #[tokio::test]
-async fn machine_local_tools_refuse_a_mounted_domain() {
+async fn remove_domain_on_a_mounted_domain_is_decided_by_its_server() {
     let server = RemoteServer::start(Options::TOKENS).await;
     let machine = LocalMachine::start(false).await;
     machine.connect(&server, "acme", "keeper").await;
@@ -260,9 +261,16 @@ async fn machine_local_tools_refuse_a_mounted_domain() {
     let remove = call(client.peer(), "remove_domain", json!({ "domain": "open" }))
         .await
         .unwrap_err();
-    assert_eq!(
-        remove,
-        "'open' comes from acme; remove_domain acts on this machine's own domains. Disconnect the source with crystalline disconnect acme"
+    assert!(
+        remove.starts_with("unregistering domain 'open' is for an instance admin"),
+        "{remove}"
+    );
+    assert!(
+        server
+            .ctl_requests()
+            .iter()
+            .any(|r| r["cmd"] == "tool" && r["tool"] == "remove_domain"),
+        "the server decided it"
     );
 }
 

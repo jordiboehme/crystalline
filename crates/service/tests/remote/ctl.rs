@@ -238,6 +238,8 @@ fn the_remote_allow_lists_are_pinned() {
             "configure",
             "skills",
             "provision",
+            "add_domain",
+            "remove_domain",
         ]
     );
 }

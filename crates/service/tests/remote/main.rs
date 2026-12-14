@@ -20,6 +20,7 @@ mod fixture;
 mod live;
 pub mod local;
 mod parity;
+mod places;
 mod prefix;
 mod provision;
 mod revoke;
