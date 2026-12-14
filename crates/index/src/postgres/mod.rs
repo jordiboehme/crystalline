@@ -5995,9 +5995,20 @@ impl Store for PostgresStore {
                 }
                 self.abandoned.store(false, Ordering::Release);
             }
+            // A statement holds the slot: only the mark can be set here, so
+            // the dead connection and its row locks stay until the next
+            // `begin` or `acquire` on this store settles them. Rare, because
+            // a statement holds the slot only while it runs, and the future
+            // that dropped this Tx is usually the one that ran it, so its
+            // guard is gone before the Tx drops.
             Err(_) => self.abandoned.store(true, Ordering::Release),
         }
-        self.tag_cache.lock().unwrap().clear();
+        // `unwrap_or_else`, not `unwrap`: this runs inside `Drop`, maybe
+        // during a panic's unwind, where a second panic aborts the process.
+        self.tag_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         self.coverage.ended(true);
         crate::reader::txn::closed();
     }

@@ -1062,6 +1062,12 @@ async fn a_run_header_over_http_keeps_a_run_off_pact_text() {
 /// store takes the next write. The store's lock is held so `write_engram`
 /// waits inside its handler; the client drops its connection there; then the
 /// lock is let go and the engram lands, and a second call writes as usual.
+///
+/// A behaviour pin, not a proof of the spawn in `McpServer::call_tool`: it
+/// passes without that spawn too, because rmcp 3.13 already runs every
+/// handler on a task of its own and never aborts it. It goes red if a later
+/// rmcp starts dropping a handler whose client went away and the spawn is
+/// gone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_call_whose_client_goes_away_still_finishes() {
     let (tmp, engine) = build_engine().await;
