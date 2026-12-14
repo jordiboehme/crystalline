@@ -102,7 +102,7 @@ async fn open_connection(
     token: Option<String>,
     limit: Duration,
     ready: ClientReady,
-    connect: Duration,
+    limits: Limits,
 ) -> Result<Arc<Connection>, RemoteFailure> {
     let name = record.name.clone();
     let started = std::time::Instant::now();
@@ -118,7 +118,14 @@ async fn open_connection(
         })
     });
     match tokio::time::timeout(limit, opening).await {
-        Ok(Ok(opened)) => opened.map(|c| Arc::new(c.with_connect_limit(connect))),
+        // A call that waits longer than one domain's limit goes out on a
+        // connection of its own (`Connection::post_ctl`).
+        Ok(Ok(opened)) => opened.map(|c| {
+            Arc::new(
+                c.with_connect_limit(limits.connect)
+                    .with_limit(limits.one_domain),
+            )
+        }),
         Ok(Err(e)) => Err(RemoteFailure::Credential(e.to_string())),
         Err(_) => Err(RemoteFailure::Credential(format!(
             "reading the sign-in for {name} on this machine did not finish in time"
@@ -698,7 +705,7 @@ impl SourceSet {
             self.env_token.clone(),
             limit,
             self.client_ready.clone(),
-            self.limits.connect,
+            self.limits,
         )
         .await?;
         self.keep(&opened);
@@ -722,7 +729,7 @@ impl SourceSet {
             let token = self.env_token.clone();
             let name = record.name.clone();
             let ready = self.client_ready.clone();
-            let connect = self.limits.connect;
+            let connect = self.limits;
             let handle = tasks.spawn(async move {
                 let started = std::time::Instant::now();
                 let (opened, fresh) = match open {

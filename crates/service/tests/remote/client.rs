@@ -1406,3 +1406,69 @@ async fn a_servers_error_page_is_kept_as_one_plain_line() {
     assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
     assert!(text.ends_with(" ..."), "{text:?}");
 }
+
+/// A server whose network goes away at a word: until then it answers every
+/// request at once on connections it keeps alive; after, it stops accepting
+/// (a new connect is refused) and stays silent on the connections already
+/// open, the way a dropped VPN looks to a client holding a pooled socket.
+async fn dropping() -> (String, Arc<AtomicBool>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let dropped = Arc::new(AtomicBool::new(false));
+    let flag = dropped.clone();
+    let script: Script = {
+        let flag = dropped.clone();
+        Arc::new(move |_| (!flag.load(Ordering::SeqCst)).then_some(Duration::ZERO))
+    };
+    tokio::spawn(async move {
+        let mut n = 0;
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let Ok((socket, _)) = accepted else { return };
+                    tokio::spawn(serve_scripted(socket, n, script.clone()));
+                    n += 1;
+                }
+                () = tokio::time::sleep(Duration::from_millis(10)) => {
+                    if flag.load(Ordering::SeqCst) {
+                        // The listener goes with this task.
+                        return;
+                    }
+                }
+            }
+        }
+    });
+    (url, dropped)
+}
+
+/// Fix round 1: the network drops right after a call left a pooled
+/// connection behind. The next call with the long limit does not sit on the
+/// dead socket for that whole limit: it goes out on a connection of its own,
+/// fails at once and marks the server down, as any call to a server that
+/// cannot be reached does.
+#[tokio::test]
+async fn a_long_call_after_the_network_dropped_fails_fast_and_marks_the_server_down() {
+    let (url, dropped) = dropping().await;
+    let dir = tempfile::tempdir().unwrap();
+    let connection = Connection::open(pasted(&url, dir.path()), dir.path())
+        .unwrap()
+        .with_limit(LIMIT)
+        .with_health(Health::new(Duration::from_secs(30)));
+    connection
+        .ctl_within(status(), LIMIT)
+        .await
+        .expect("the first call is answered and leaves its connection pooled");
+    dropped.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    let long = Duration::from_secs(5);
+    let started = Instant::now();
+    let failure = connection.ctl_within(status(), long).await.unwrap_err();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}: {failure}",
+        started.elapsed()
+    );
+    assert!(failure.is_unreachable(), "{failure:?}");
+    assert_eq!(connection.down(), Some(failure));
+}

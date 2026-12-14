@@ -690,6 +690,22 @@ pub fn http_client() -> Result<reqwest::Client, RemoteFailure> {
 /// counted in `log`, so a request that failed can tell whether the server
 /// took the connection ([`ConnectLog::took_since`]).
 fn noting_client(connect: Duration, log: &ConnectLog) -> Result<reqwest::Client, RemoteFailure> {
+    noting_builder(connect, log)
+        .build()
+        .map_err(|e| RemoteFailure::Refused(format!("could not build the HTTP client: {e}")))
+}
+
+/// [`noting_client`] with no pool: every request opens a connection of its
+/// own, so its connect, and nothing older, decides whether the server can
+/// be reached ([`Connection::post_ctl`] uses it for a long call).
+fn unpooled_client(connect: Duration, log: &ConnectLog) -> Result<reqwest::Client, RemoteFailure> {
+    noting_builder(connect, log)
+        .pool_max_idle_per_host(0)
+        .build()
+        .map_err(|e| RemoteFailure::Refused(format!("could not build the HTTP client: {e}")))
+}
+
+fn noting_builder(connect: Duration, log: &ConnectLog) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(connect.min(CONNECT_TIMEOUT))
@@ -697,8 +713,6 @@ fn noting_client(connect: Duration, log: &ConnectLog) -> Result<reqwest::Client,
         .pool_idle_timeout(POOL_IDLE)
         .tcp_keepalive(Duration::from_secs(15))
         .user_agent(concat!("crystalline/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|e| RemoteFailure::Refused(format!("could not build the HTTP client: {e}")))
 }
 
 /// How many connects one connection has started and finished (name, TCP and
@@ -1598,8 +1612,19 @@ impl Connection {
         let check = crate::unanswered::unanswered_check(request);
         let before = self.connects.mark();
         let took = || self.connects.took_since(before);
-        let response = self
-            .http()
+        // A call that may wait longer than a one-domain call never goes out
+        // on a pooled connection. A pooled socket counts as a server that
+        // took the call, and one whose network went away since (a VPN that
+        // dropped within `POOL_IDLE`) would hold the call for the whole long
+        // limit and leave the server marked up. A connection of its own
+        // fails at the connect limit instead, and a server that is up
+        // costs one more handshake on a call that runs long anyway.
+        let client = if limit > self.limit {
+            unpooled_client(self.connect, &self.connects).unwrap_or_else(|_| self.http())
+        } else {
+            self.http()
+        };
+        let response = client
             .post(format!("{}{}", self.source.url, crate::CTL_PATH))
             .bearer_auth(bearer)
             .header("content-type", "application/json")
