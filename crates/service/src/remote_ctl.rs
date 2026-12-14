@@ -340,6 +340,15 @@ fn verb_envelope(
 ) -> Value {
     match verb {
         Ok(data) => envelope_ok(data),
+        // A refusal a person may lift: the question rides beside it.
+        Err(crate::mcp::RemoteToolError::Confirm { message, question }) => {
+            let mut envelope = envelope_err_kind(
+                reader_message(identity, message),
+                crystalline_remote::CONFIRM_KIND,
+            );
+            envelope["confirm"] = json!(question);
+            envelope
+        }
         Err(failure) if failure.is_invalid() => envelope_err_kind(
             reader_message(identity, failure.into_message()),
             crystalline_remote::INVALID_KIND,
@@ -625,8 +634,19 @@ async fn remote_tool(
         )));
     }
     let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+    // A person's yes to a question asked before, beside the arguments; one
+    // that does not parse is no yes.
+    let confirm = request
+        .get("confirm")
+        .cloned()
+        .and_then(|c| serde_json::from_value(c).ok());
     crate::mcp::McpServer::new_http(engine.clone())
-        .remote_tool(tool, args, &remote_caller(request, identity, scope, base))
+        .remote_tool(
+            tool,
+            args,
+            &remote_caller(request, identity, scope, base),
+            confirm,
+        )
         .await
 }
 

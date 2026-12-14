@@ -104,6 +104,7 @@ async fn a_forwarded_tool_call_names_its_agent() {
     let connection = Connection::open(record, dir.path()).unwrap();
     let agent = ForwardedAgent {
         client: Some("claude-code/2.1.290".to_string()),
+        ..Default::default()
     };
     let receipt = connection
         .tool_within(

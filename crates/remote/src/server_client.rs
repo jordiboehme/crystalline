@@ -235,6 +235,50 @@ const NETWORK_HINT: &str =
 /// of a refusal a caller answers as an input error.
 pub const INVALID_KIND: &str = "invalid";
 
+/// The `kind` of an envelope error that a person may lift (0.39.0): the
+/// server refused the call as it stands and asks the machine that forwarded
+/// it to put the envelope's `confirm` question to its person. A yes sends
+/// the call again with a [`Confirmation`] beside its arguments.
+pub const CONFIRM_KIND: &str = "confirm";
+
+/// A question a server puts back to the machine that forwarded a call
+/// (the envelope's `confirm` member, next to `kind: confirm`).
+///
+/// `basis` is a digest of what the question was asked about, never the
+/// facts themselves: the server worked it out and recomputes it when the
+/// yes comes back, so a yes counts only while those facts still hold.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Question {
+    /// What is asked, one word the server and the verb agree on
+    /// (`disclose` for a Reflection write that cites a narrower domain).
+    pub kind: String,
+    /// The question, in the plain words a person reads.
+    pub question: String,
+    /// The digest of what was asked about.
+    pub basis: String,
+}
+
+/// A person's yes to a [`Question`], sent with the call again as the
+/// request's top-level `confirm` member: never inside the arguments, where
+/// an older server would read it as an argument. An older server ignores the
+/// member and refuses the call as before.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Confirmation {
+    /// The question's kind.
+    pub kind: String,
+    /// The question's basis, as the server sent it.
+    pub basis: String,
+}
+
+impl From<&Question> for Confirmation {
+    fn from(question: &Question) -> Confirmation {
+        Confirmation {
+            kind: question.kind.clone(),
+            basis: question.basis.clone(),
+        }
+    }
+}
+
 /// Why a remote exchange did not produce an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteFailure {
@@ -275,6 +319,18 @@ pub enum RemoteFailure {
     /// older than 0.27.0 sends no kind, and its answer stays
     /// [`RemoteFailure::Refused`].
     Invalid(String),
+    /// The server refused the call as it stands, in `message`, and a person
+    /// may lift the refusal: the machine that forwarded the call asks its
+    /// person `question` and, on a yes, sends the call again with a
+    /// [`Confirmation`]. A machine that cannot ask anybody gives `message`
+    /// as the refusal. Never a failure of the source. An older client reads
+    /// the same envelope as [`RemoteFailure::Refused`].
+    Confirm {
+        /// The refusal, in the server's words.
+        message: String,
+        /// What a person is asked.
+        question: Question,
+    },
     /// The server answered with an HTTP status that is not the protocol (a
     /// proxy's error page, a crash). The body is kept for `status` and
     /// `doctor` only ([`RemoteFailure::server_text`]); what an agent reads
@@ -395,7 +451,8 @@ impl std::fmt::Display for RemoteFailure {
             ),
             RemoteFailure::Credential(text)
             | RemoteFailure::Refused(text)
-            | RemoteFailure::Invalid(text) => f.write_str(text),
+            | RemoteFailure::Invalid(text)
+            | RemoteFailure::Confirm { message: text, .. } => f.write_str(text),
             RemoteFailure::Starting { source } => write!(
                 f,
                 "{source} was not asked: this process was still setting up its network connection, and the next call asks it"
@@ -520,11 +577,16 @@ pub enum CtlAnswer {
 }
 
 /// Who a forwarded call is for, beside the token's account: the agent's
-/// client half (decision D11). `None` from the CLI and the hooks.
+/// client half (decision D11), and what its person said to a question the
+/// server asked about this very call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ForwardedAgent {
     /// `<name>/<version>` as the local session's `clientInfo` reported it.
+    /// `None` from the CLI and the hooks.
     pub client: Option<String>,
+    /// A person's yes to the server's [`Question`] about this call, sent as
+    /// the request's `confirm` member ([`CONFIRM_KIND`]).
+    pub confirm: Option<Confirmation>,
 }
 
 /// Which sources are down right now, and why. Kept in memory only: one per
@@ -1401,6 +1463,9 @@ impl Connection {
         if let Some(client) = &agent.client {
             request["agent"] = json!({ "client": client });
         }
+        if let Some(confirm) = &agent.confirm {
+            request["confirm"] = json!(confirm);
+        }
         self.ctl_data_within(request, limit, budget).await
     }
 
@@ -1540,6 +1605,18 @@ impl Connection {
                 .to_string();
             return Err(match envelope.get("kind").and_then(Value::as_str) {
                 Some(INVALID_KIND) => RemoteFailure::Invalid(text),
+                // A question nobody here can read is a plain refusal.
+                Some(CONFIRM_KIND) => match envelope
+                    .get("confirm")
+                    .cloned()
+                    .and_then(|q| serde_json::from_value::<Question>(q).ok())
+                {
+                    Some(question) => RemoteFailure::Confirm {
+                        message: text,
+                        question,
+                    },
+                    None => RemoteFailure::Refused(text),
+                },
                 _ => RemoteFailure::Refused(text),
             });
         }
@@ -2066,7 +2143,7 @@ mod tests {
             .tool_within_as(
                 "write_engram",
                 args,
-                &ForwardedAgent { client: None },
+                &ForwardedAgent::default(),
                 limit,
                 Budget::Own,
             )
@@ -2257,7 +2334,7 @@ mod tests {
             .tool_within_as(
                 "read_engram",
                 json!({ "identifier": "x", "domain": "open" }),
-                &ForwardedAgent { client: None },
+                &ForwardedAgent::default(),
                 Duration::from_secs(3),
                 Budget::Own,
             )
@@ -2313,7 +2390,7 @@ mod tests {
             .tool_within_as(
                 "search_engrams",
                 json!({ "query": "deploy" }),
-                &ForwardedAgent { client: None },
+                &ForwardedAgent::default(),
                 Duration::from_millis(300),
                 Budget::Own,
             )
@@ -2355,7 +2432,7 @@ mod tests {
             .tool_within_as(
                 "search_engrams",
                 json!({ "query": "deploy" }),
-                &ForwardedAgent { client: None },
+                &ForwardedAgent::default(),
                 Duration::from_millis(300),
                 Budget::Own,
             )
@@ -2381,7 +2458,7 @@ mod tests {
             .tool_within_as(
                 "move_engram",
                 json!({ "identifier": "a", "destination": "b", "domain": "open" }),
-                &ForwardedAgent { client: None },
+                &ForwardedAgent::default(),
                 CTL_TIMEOUT,
                 Budget::Own,
             )

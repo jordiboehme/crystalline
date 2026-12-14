@@ -597,6 +597,59 @@ enum Disclosure {
     Refused(EngineError),
 }
 
+/// What this session's person said to a question a server asked about a
+/// forwarded call ([`McpServer::ask_peer_to_confirm`]).
+enum PeerAnswer {
+    /// Put this to a 2026-07-28 peer; the call waits for its second round.
+    Ask(InputRequiredResult),
+    /// A yes: send the call again with the confirmation.
+    Yes,
+    /// A no, or no answer: the server's refusal stands.
+    No,
+    /// Nobody here can be asked: the refusal says how a person still can.
+    NobodyToAsk,
+}
+
+/// How many times one forwarded call asks its person before the server's
+/// refusal stands: the server asks again only when what its question was
+/// about changed between the question and the yes.
+const CONFIRM_ROUNDS: usize = 3;
+
+/// What a refusal adds when nobody could be asked a server's question of
+/// `kind`.
+fn nobody_asked_note(kind: &str) -> &'static str {
+    match kind {
+        DISCLOSE_KIND => crate::engine::NOBODY_ASKED_NOTE,
+        _ => {
+            "a person can confirm it by making this call from an MCP client that can put a question to them; an unattended run never can"
+        }
+    }
+}
+
+/// The form a person answers a server's question of `kind` in: one box,
+/// unchecked.
+fn question_schema(kind: &str) -> ElicitationSchema {
+    match kind {
+        DISCLOSE_KIND => disclosure_schema(),
+        _ => ElicitationSchema::builder()
+            .required_bool_property(CONFIRM_KEY, |schema| {
+                schema
+                    .title("Yes, go ahead")
+                    .description("Check this box and choose Accept to go ahead.")
+                    .with_default(false)
+            })
+            .build()
+            .expect("the confirmation schema names the property it requires"),
+    }
+}
+
+/// What the answer to a question about a forwarded call must match: the
+/// verb and its arguments.
+fn forwarded_key(tool: &str, args: &Value) -> String {
+    let text = json!({ "forwarded": tool, "args": args }).to_string();
+    crystalline_core::provision::receipt::sha256_hex(text.as_bytes())
+}
+
 /// How long a disclosure question waits for its person: the second round of a
 /// 2026-07-28 peer must come within it, and a legacy peer's elicitation request
 /// is given up after it. Long enough to read the question and think.
@@ -649,6 +702,20 @@ fn take_disclosure_state(state: &str, key: &str) -> Option<String> {
         Some((asked, basis, until)) if asked == key && until > std::time::Instant::now() => {
             Some(basis)
         }
+        _ => None,
+    }
+}
+
+/// [`take_disclosure_state`] for a forwarded call: the state is taken only
+/// when it was handed out for `key`, so the state of a question this
+/// session asked about a local write stays for that write's own handler.
+fn take_forwarded_state(state: &str, key: &str) -> Option<String> {
+    let mut asks = DISCLOSURE_ASKS.lock().unwrap_or_else(|e| e.into_inner());
+    if asks.get(state).is_none_or(|(asked, _, _)| asked != key) {
+        return None;
+    }
+    match asks.remove(state) {
+        Some((_, basis, until)) if until > std::time::Instant::now() => Some(basis),
         _ => None,
     }
 }
@@ -2572,16 +2639,36 @@ impl McpServer {
         p: &P,
         ctx: &RequestContext<RoleServer>,
     ) -> Option<Result<CallToolResult, ErrorData>> {
-        // An unattended session is never routed: whoever reads a connected
-        // server's domains is not known here, so it reads this machine only
-        // (`crystalline_engine::read_limit`).
+        let args = self.mount_args(p)?;
+        let routed = self.route_mounted(tool, &args, ctx, None).await?;
+        Some(self.render_mounted(tool, &args, routed).await)
+    }
+
+    /// The arguments of a call this session may route, or `None` when it
+    /// routes nothing. An unattended session is never routed: whoever reads
+    /// a connected server's domains is not known here, so it reads this
+    /// machine only (`crystalline_engine::read_limit`).
+    fn mount_args<P: serde::Serialize>(&self, p: &P) -> Option<Value> {
         if self.transport != Transport::Stdio || crystalline_engine::read_limit::current().is_some()
         {
             return None;
         }
-        let args = serde_json::to_value(p).ok()?;
+        serde_json::to_value(p).ok()
+    }
+
+    /// [`McpServer::mounted`]'s routing, with `confirm` (a person's yes to
+    /// the server's question about this call) beside the arguments.
+    async fn route_mounted(
+        &self,
+        tool: &str,
+        args: &Value,
+        ctx: &RequestContext<RoleServer>,
+        confirm: Option<crystalline_remote::Confirmation>,
+    ) -> Option<Result<Value, crate::route::RouteError>> {
+        let args = args.clone();
         let agent = crystalline_remote::ForwardedAgent {
             client: client_actor(ctx),
+            confirm,
         };
         let routing = crate::route::routed(&self.engine, tool, &args, &agent, None);
         let routed = match (ctx.meta.get_progress_token(), self.engine.sources()) {
@@ -2601,7 +2688,17 @@ impl McpServer {
             }
             _ => routing.await?,
         };
-        Some(match routed {
+        Some(routed)
+    }
+
+    /// [`McpServer::mounted`]'s answer, from what the route gave.
+    async fn render_mounted(
+        &self,
+        tool: &str,
+        args: &Value,
+        routed: Result<Value, crate::route::RouteError>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match routed {
             Ok(value) => {
                 // The one domain a read was routed for, as this machine
                 // names it: a one-domain call routes on its first name.
@@ -2634,7 +2731,164 @@ impl McpServer {
                 ..
             }) => Err(ErrorData::invalid_params(text, None)),
             Err(other) => refuse(other.to_string()),
-        })
+        }
+    }
+
+    /// [`McpServer::mounted`] for a verb whose server may ask a question
+    /// first: the local half of the confirmation round trip (Task 16).
+    ///
+    /// The server refuses the call as it stands and asks
+    /// ([`crystalline_remote::RemoteFailure::Confirm`]). This session asks
+    /// its own person the way a direct session asks
+    /// ([`McpServer::ask_peer_to_confirm`]): `input_required` for a
+    /// 2026-07-28 peer, bound to a single-use state, and an elicitation
+    /// request for a legacy one. On a yes the call goes again with a
+    /// [`crystalline_remote::Confirmation`] of the question asked. A server
+    /// whose answer changed in between asks again, at most
+    /// [`CONFIRM_ROUNDS`] times on one call. When nobody can be asked the
+    /// refusal carries the note that says how a person still can
+    /// ([`nobody_asked_note`]); a no is the server's refusal as it is.
+    ///
+    /// **Adopting it.** A forwarded verb's MCP handler takes
+    /// `InputResponses` and `RequestState` and calls this instead of
+    /// [`McpServer::mounted`]; its server arm answers
+    /// `RemoteToolError::Confirm` (see [`remote_question`]).
+    async fn mounted_confirmed<P: serde::Serialize>(
+        &self,
+        tool: &str,
+        p: &P,
+        responses: Option<rmcp::model::InputResponses>,
+        state: Option<String>,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Option<Result<CallToolResponse, ErrorData>> {
+        let args = self.mount_args(p)?;
+        let key = forwarded_key(tool, &args);
+        // A second round counts only for the question this process asked
+        // about these very arguments, and uses its state up whatever the
+        // answer. A state handed out for anything else is left alone.
+        let mut confirm = state.and_then(|state| {
+            let bound = take_forwarded_state(&state, &key);
+            let yes = responses
+                .as_ref()
+                .and_then(|responses| responses.get(CONFIRM_KEY))
+                .map(|answer| serde_json::to_value(answer).unwrap_or_default())
+                .is_some_and(|answer| disclosure_yes(&answer));
+            bound
+                .filter(|_| yes)
+                .and_then(|bound| serde_json::from_str(&bound).ok())
+        });
+        let mut rounds = 0;
+        loop {
+            let routed = self.route_mounted(tool, &args, ctx, confirm.take()).await?;
+            let (source, domain, message, question) = match routed {
+                Err(crate::route::RouteError::Source {
+                    source,
+                    domain,
+                    failure: crystalline_remote::RemoteFailure::Confirm { message, question },
+                }) => (source, domain, message, question),
+                other => {
+                    return Some(
+                        self.render_mounted(tool, &args, other)
+                            .await
+                            .map(CallToolResponse::from),
+                    );
+                }
+            };
+            rounds += 1;
+            let refused = |text: String| crate::route::RouteError::Source {
+                source: source.clone(),
+                domain: domain.clone(),
+                failure: crystalline_remote::RemoteFailure::Invalid(text),
+            };
+            let answer = if rounds > CONFIRM_ROUNDS {
+                PeerAnswer::No
+            } else {
+                self.ask_peer_to_confirm(&question, &key, ctx).await
+            };
+            match answer {
+                PeerAnswer::Ask(input) => return Some(Ok(input.into())),
+                PeerAnswer::Yes => confirm = Some((&question).into()),
+                PeerAnswer::No => {
+                    let shown = self
+                        .render_mounted(tool, &args, Err(refused(message)))
+                        .await;
+                    return Some(shown.map(CallToolResponse::from));
+                }
+                PeerAnswer::NobodyToAsk => {
+                    let text = format!("{message}; {}", nobody_asked_note(&question.kind));
+                    let shown = self.render_mounted(tool, &args, Err(refused(text))).await;
+                    return Some(shown.map(CallToolResponse::from));
+                }
+            }
+        }
+    }
+
+    /// Put a server's `question` about a forwarded call to this session's
+    /// person, as [`McpServer::ask_to_disclose`] puts its own: nobody is
+    /// asked on a session marked unattended or by a caller that acts for a
+    /// run; a 2026-07-28 peer that declared elicitation gets the question as
+    /// `input_required`, bound to a single-use state that remembers the
+    /// question under `key`; a legacy peer that declared form elicitation
+    /// gets an elicitation request on this same call. The box starts
+    /// unchecked, so only a deliberate tick and Accept is a yes.
+    async fn ask_peer_to_confirm(
+        &self,
+        question: &crystalline_remote::Question,
+        key: &str,
+        ctx: &RequestContext<RoleServer>,
+    ) -> PeerAnswer {
+        let caller = self.reflection_caller(ctx);
+        if self.gate.unattended
+            || self
+                .engine
+                .acts_for_a_run(&caller.scope)
+                .await
+                .unwrap_or(true)
+        {
+            return PeerAnswer::NobodyToAsk;
+        }
+        let params = ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message: question.question.clone(),
+            requested_schema: question_schema(&question.kind),
+        };
+        if peer_gets_cache_hints(ctx) {
+            if !confirmation_supported(ctx) {
+                return PeerAnswer::NobodyToAsk;
+            }
+            let bound = serde_json::to_string(&crystalline_remote::Confirmation::from(question))
+                .unwrap_or_default();
+            let mut requests = InputRequests::new();
+            requests.insert(
+                CONFIRM_KEY.to_string(),
+                InputRequest::Elicitation(ElicitRequest::new(params)),
+            );
+            return PeerAnswer::Ask(InputRequiredResult::new(
+                Some(requests),
+                Some(disclosure_state(key.to_string(), bound)),
+            ));
+        }
+        if !ctx
+            .peer
+            .supported_elicitation_modes()
+            .contains(&rmcp::service::ElicitationMode::Form)
+        {
+            return PeerAnswer::NobodyToAsk;
+        }
+        match ctx
+            .peer
+            .create_elicitation_with_timeout(params, Some(DISCLOSURE_WAIT))
+            .await
+        {
+            Ok(answer) if disclosure_yes(&serde_json::to_value(&answer).unwrap_or_default()) => {
+                PeerAnswer::Yes
+            }
+            Ok(_) => PeerAnswer::No,
+            Err(e) => {
+                tracing::debug!("a forwarded question got no answer: {e}");
+                PeerAnswer::No
+            }
+        }
     }
 
     /// A routed answer as the handler of `tool` renders its own. The page
@@ -2824,6 +3078,26 @@ impl McpServer {
                 None => self.engine.read_reflection(&p.domain, path, caller).await,
             },
         }
+    }
+
+    /// The disclosure question a forwarded `write_reflection` would put to
+    /// its person ([`McpServer::ask_to_disclose`] on a direct session), or
+    /// `None` when nobody is asked: no question, a caller that acts for a
+    /// run (the account's own loop holds a lease), or a question that cannot
+    /// be worked out (the write then gives its own refusal).
+    async fn remote_disclosure_question(
+        &self,
+        p: &WriteReflectionParams,
+        rc: &ReflectionCaller,
+    ) -> Option<crate::engine::DisclosureAsk> {
+        let ask = self
+            .engine
+            .reflection_disclosure_question(p, rc)
+            .await
+            .ok()
+            .flatten()?;
+        let for_a_run = self.engine.acts_for_a_run(&rc.scope).await.unwrap_or(true);
+        (!for_a_run).then_some(ask)
     }
 
     /// `write_reflection`'s write for both doors, after any question was
@@ -3555,13 +3829,23 @@ pub(crate) enum RemoteToolError {
     /// which the envelope marks so a connected machine answers it as the same
     /// protocol error.
     Failed { message: String, invalid: bool },
+    /// Refused as the call stands, in `message`, and a person may lift the
+    /// refusal: the envelope carries `question` beside the refusal
+    /// ([`crystalline_remote::CONFIRM_KIND`]), for the machine that
+    /// forwarded the call to put to its person (see [`remote_question`]).
+    Confirm {
+        message: String,
+        question: crystalline_remote::Question,
+    },
 }
 
 impl RemoteToolError {
     /// The sentence the envelope carries.
     pub(crate) fn into_message(self) -> String {
         match self {
-            RemoteToolError::Refused(text) | RemoteToolError::Failed { message: text, .. } => text,
+            RemoteToolError::Refused(text)
+            | RemoteToolError::Failed { message: text, .. }
+            | RemoteToolError::Confirm { message: text, .. } => text,
         }
     }
 
@@ -3569,6 +3853,55 @@ impl RemoteToolError {
     pub(crate) fn is_invalid(&self) -> bool {
         matches!(self, RemoteToolError::Failed { invalid: true, .. })
     }
+}
+
+/// The kind of the question a Reflection write that cites a narrower domain
+/// asks ([`crystalline_remote::Question::kind`]).
+pub(crate) const DISCLOSE_KIND: &str = "disclose";
+
+/// A question a forwarded verb puts back to the machine that forwarded it,
+/// asked about `basis` (the engine's own digest of what the question is
+/// about). The basis travels as [`remote_basis`] of it, never as itself.
+///
+/// **The server half of the confirmation round trip.** A verb that a
+/// person may confirm adopts it in three lines inside its
+/// [`McpServer::remote_tool`] arm: work out the question the direct handler
+/// would ask (nothing for a caller that acts for a run), let
+/// [`remote_confirms`] decide whether the call's `confirm` answers it, and
+/// when the verb is refused without one, answer
+/// `RemoteToolError::Confirm { message, question: remote_question(..) }`.
+/// The local half is [`McpServer::mounted_confirmed`].
+pub(crate) fn remote_question(
+    kind: &str,
+    question: String,
+    basis: &str,
+) -> crystalline_remote::Question {
+    crystalline_remote::Question {
+        kind: kind.to_string(),
+        question,
+        basis: remote_basis(basis),
+    }
+}
+
+/// What a question's basis travels as: a digest of it, so the facts it was
+/// worked out from (who reads a page, its repository) never leave the
+/// server, and a confirmation can only echo it.
+fn remote_basis(basis: &str) -> String {
+    crystalline_core::provision::receipt::sha256_hex(format!("confirm\n{basis}").as_bytes())
+}
+
+/// Whether a forwarded call's `confirm` answers the question of `kind` that
+/// would be asked on `basis` now. The server works the basis out again for
+/// every call, so a yes to a question asked before what it was about changed
+/// counts for nothing, and the call is asked again. Only a request's
+/// top-level `confirm` is read, which only an account's token reaches (an
+/// agent token never gets to `tool`); nothing in the arguments counts.
+pub(crate) fn remote_confirms(
+    confirm: Option<&crystalline_remote::Confirmation>,
+    kind: &str,
+    basis: &str,
+) -> bool {
+    confirm.is_some_and(|c| c.kind == kind && c.basis == remote_basis(basis))
 }
 
 /// A remote call's `args` as the params the MCP handler of the same verb
@@ -3659,11 +3992,16 @@ impl McpServer {
     /// verbs gave its poll a frame of about 190 KB in a debug build, every
     /// verb's temporaries side by side, and with the SQL parser's recursion
     /// under it that ran past a 2 MiB thread stack.
+    ///
+    /// `confirm` is the request's top-level `confirm` member: a person's yes
+    /// to a question this server asked about the call before (see
+    /// [`remote_question`]). Only `write_reflection` asks one today.
     pub(crate) fn remote_tool<'a>(
         &'a self,
         tool: &str,
         args: Value,
         caller: &'a Caller,
+        confirm: Option<crystalline_remote::Confirmation>,
     ) -> BoxFuture<'a, Result<Value, RemoteToolError>> {
         fn boxed<'a>(
             verb: impl Future<Output = Result<Value, RemoteToolError>> + Send + 'a,
@@ -3801,14 +4139,30 @@ impl McpServer {
             }),
             "write_reflection" => boxed(async move {
                 let p: WriteReflectionParams = remote_args(args)?;
-                let p = self
+                let mut p = self
                     .engine
                     .localized_for(&p, &caller.scope)
                     .await
                     .map_err(remote_engine)?;
-                self.write_reflection_core(&p, &remote_reflection_caller(caller), caller)
-                    .await
-                    .map_err(remote_engine)
+                let rc = remote_reflection_caller(caller);
+                // The question the direct handler would put to its person;
+                // the machine that forwarded the call asks its own.
+                let asked = self.remote_disclosure_question(&p, &rc).await;
+                if let Some(ask) = &asked
+                    && remote_confirms(confirm.as_ref(), DISCLOSE_KIND, &ask.basis)
+                {
+                    p.disclosed = Some(ask.basis.clone());
+                }
+                match self.write_reflection_core(&p, &rc, caller).await {
+                    Err(EngineError::Invalid(message)) if p.disclosed.is_none() => match asked {
+                        Some(ask) => Err(RemoteToolError::Confirm {
+                            message,
+                            question: remote_question(DISCLOSE_KIND, ask.question, &ask.basis),
+                        }),
+                        None => Err(remote_engine(EngineError::Invalid(message))),
+                    },
+                    other => other.map_err(remote_engine),
+                }
             }),
             "discuss" => boxed(async move {
                 let p: DiscussParams = remote_args(args)?;
@@ -4323,11 +4677,20 @@ impl McpServer {
         state: RequestState,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // A routed write is answered by the server that holds the domain, and
-        // a confirmation never travels with it: that server cannot know this
-        // machine asked anybody.
-        if let Some(answer) = self.mounted("write_reflection", &p, &ctx).await {
-            return answer.map(CallToolResponse::from);
+        // A routed write is answered by the server that holds the domain.
+        // When it asks a question first, this session asks its own person
+        // and sends their yes with the write again.
+        if let Some(answer) = self
+            .mounted_confirmed(
+                "write_reflection",
+                &p,
+                responses.0.clone(),
+                state.0.clone(),
+                &ctx,
+            )
+            .await
+        {
+            return answer;
         }
         let mut p = self.localized(p, &ctx).await?;
         let caller = self.reflection_caller(&ctx);

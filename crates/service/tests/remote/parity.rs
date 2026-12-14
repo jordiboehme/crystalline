@@ -304,3 +304,298 @@ async fn include_images_on_a_mounted_engram_returns_image_blocks() {
     .await;
     assert!(without.iter().all(|b| b["type"] != "image"), "{without:?}");
 }
+
+// --- the confirmation round trip (item 2) -------------------------------
+
+/// The sentence a refusal adds when nobody could be asked.
+const NOBODY_ASKED: &str = "a person who may read that domain can share it on purpose";
+
+/// The sentence a write that cites a narrower domain is refused with.
+const TOO_WIDE: &str = "this source is in a domain fewer people may read than this page's domain";
+
+/// A page of `open` (shared) built from `lab` (private to keeper): too wide
+/// for the reach rule alone.
+fn citing_lab() -> Value {
+    json!({
+        "domain": "open",
+        "path": "guides/lab.md",
+        "markdown": "# Lab\n\n## Findings\n\nWhat the lab found.\n",
+        "sources": { "Findings": ["crystalline://lab/lab-note"] },
+    })
+}
+
+/// A person behind a legacy client that can be asked: every question is
+/// recorded and answered with a ticked box.
+#[derive(Clone, Default)]
+struct Person(Arc<std::sync::Mutex<Vec<String>>>);
+
+impl ClientHandler for Person {
+    fn get_info(&self) -> rmcp::model::ClientConfig {
+        let mut info = serde_json::to_value(rmcp::model::ClientConfig::default()).unwrap();
+        info["capabilities"]["elicitation"] = json!({ "form": {} });
+        serde_json::from_value(info).unwrap()
+    }
+
+    fn create_elicitation(
+        &self,
+        request: rmcp::model::ElicitRequestParams,
+        _context: rmcp::service::RequestContext<RoleClient>,
+    ) -> impl Future<Output = Result<rmcp::model::ElicitResult, rmcp::ErrorData>> + Send + '_ {
+        if let rmcp::model::ElicitRequestParams::FormElicitationParams { message, .. } = request {
+            self.0.lock().unwrap().push(message);
+        }
+        std::future::ready(Ok(rmcp::model::ElicitResult::new(
+            rmcp::model::ElicitationAction::Accept,
+        )
+        .with_content(json!({ "confirm": true }))))
+    }
+}
+
+/// The `tool` requests the server received for `tool`.
+fn tool_requests(server: &RemoteServer, tool: &str) -> Vec<Value> {
+    server
+        .ctl_requests()
+        .into_iter()
+        .filter(|r| r["cmd"] == "tool" && r["tool"] == tool)
+        .collect()
+}
+
+/// Item 2: the server's reach question reaches the person behind the local
+/// session, and their yes lands the write on the server. The yes travels as
+/// a digest of what was asked, beside the arguments and never inside them.
+#[tokio::test]
+async fn write_reflection_reach_question_is_asked_locally_and_a_yes_completes_it() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    server.with_files_in_open().await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "acme", "keeper").await;
+    machine.mount();
+    let person = Person::default();
+    let (client, _s) = connect_with(McpServer::new(machine.engine.clone()), person.clone()).await;
+    server.clear_ctl_log();
+
+    let done = call(client.peer(), "write_reflection", citing_lab()).await;
+    assert!(done.is_ok(), "{done:?}");
+    let asked = person.0.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains("lab"), "{}", asked[0]);
+    assert!(
+        server.file("open", "reflections/guides/lab.md").exists(),
+        "the write landed on the server"
+    );
+    let sent = tool_requests(&server, "write_reflection");
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent[0].get("confirm").is_none(), "{:?}", sent[0]);
+    assert_eq!(sent[1]["confirm"]["kind"], "disclose", "{:?}", sent[1]);
+    assert!(sent[1]["confirm"]["basis"].is_string(), "{:?}", sent[1]);
+    assert!(sent[1]["args"].get("confirm").is_none());
+    assert!(sent[1]["args"].get("disclosed").is_none());
+}
+
+/// Item 2, at the server's door: a confirmation counts only for the very
+/// question the server would ask now. Another basis is asked again, the
+/// basis the question carries lands the write, and a confirmation inside the
+/// arguments counts for nothing.
+#[tokio::test]
+async fn a_confirmation_for_another_basis_is_asked_again() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    server.with_files_in_open().await;
+    let token = server.token_for("keeper").await;
+    let request = |confirm: Option<Value>| {
+        let mut r =
+            json!({ "v": 1, "cmd": "tool", "tool": "write_reflection", "args": citing_lab() });
+        if let Some(confirm) = confirm {
+            r["confirm"] = confirm;
+        }
+        r
+    };
+
+    let (_, first) = server.ctl(Some(&token), request(None)).await;
+    assert_eq!(first["ok"], false, "{first}");
+    assert_eq!(first["kind"], "confirm", "{first}");
+    assert!(
+        first["error"].as_str().unwrap().contains(TOO_WIDE),
+        "{first}"
+    );
+    assert_eq!(first["confirm"]["kind"], "disclose", "{first}");
+    assert!(
+        first["confirm"]["question"]
+            .as_str()
+            .unwrap()
+            .contains("lab"),
+        "{first}"
+    );
+    let basis = first["confirm"]["basis"].as_str().unwrap().to_string();
+
+    let (_, other) = server
+        .ctl(
+            Some(&token),
+            request(Some(json!({ "kind": "disclose", "basis": "0".repeat(64) }))),
+        )
+        .await;
+    assert_eq!(other["kind"], "confirm", "asked again: {other}");
+    assert_eq!(other["confirm"]["basis"], json!(basis));
+
+    let mut inside = request(None);
+    inside["args"]["confirm"] = json!({ "kind": "disclose", "basis": basis });
+    inside["args"]["disclosed"] = json!(basis);
+    let (_, ignored) = server.ctl(Some(&token), inside).await;
+    assert_ne!(ignored["ok"], true, "{ignored}");
+    assert!(!server.file("open", "reflections/guides/lab.md").exists());
+
+    let (_, wrong_kind) = server
+        .ctl(
+            Some(&token),
+            request(Some(json!({ "kind": "discard", "basis": basis }))),
+        )
+        .await;
+    assert_eq!(wrong_kind["kind"], "confirm", "{wrong_kind}");
+
+    let (_, landed) = server
+        .ctl(
+            Some(&token),
+            request(Some(json!({ "kind": "disclose", "basis": basis }))),
+        )
+        .await;
+    assert_eq!(landed["ok"], true, "{landed}");
+    assert!(server.file("open", "reflections/guides/lab.md").exists());
+}
+
+/// Item 2: a local client that cannot put a question to its person gets the
+/// server's refusal with the note that says how they still can, and nothing
+/// is sent a second time.
+#[tokio::test]
+async fn a_client_that_cannot_be_asked_gets_the_nobody_asked_note() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    server.with_files_in_open().await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "acme", "keeper").await;
+    machine.mount();
+    let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+    server.clear_ctl_log();
+
+    let refused = call(client.peer(), "write_reflection", citing_lab())
+        .await
+        .unwrap_err();
+    assert!(refused.contains(TOO_WIDE), "{refused}");
+    assert!(refused.contains(NOBODY_ASKED), "{refused}");
+    assert!(!server.file("open", "reflections/guides/lab.md").exists());
+    assert_eq!(tool_requests(&server, "write_reflection").len(), 1);
+}
+
+/// One raw stdio wire to a server, for a 2026-07-28 peer whose rounds this
+/// test writes by hand.
+struct Wire {
+    write: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    lines: tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
+    server: crate::support::mcp_session::ServedSession<McpServer>,
+}
+
+impl Wire {
+    fn over(server: McpServer) -> Wire {
+        use tokio::io::AsyncBufReadExt;
+        let (client_io, server_io) = tokio::io::duplex(1 << 18);
+        let server = crate::support::mcp_session::ServedSession::spawn(server, server_io);
+        let (read, write) = tokio::io::split(client_io);
+        Wire {
+            write,
+            lines: tokio::io::BufReader::new(read).lines(),
+            server,
+        }
+    }
+
+    async fn call(&mut self, message: Value) -> Value {
+        use tokio::io::AsyncWriteExt;
+        let chooses =
+            !self.server.is_started() && crate::support::mcp_session::chooses_lifecycle(&message);
+        self.write
+            .write_all(format!("{message}\n").as_bytes())
+            .await
+            .unwrap();
+        self.write.flush().await.unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(5), self.lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if chooses {
+            self.server.started().await;
+        }
+        serde_json::from_str(&line).unwrap()
+    }
+}
+
+/// A `write_reflection` call from a 2026-07-28 peer that can ask its person.
+fn modern_write(id: u32, extra: Value) -> Value {
+    let mut params = json!({ "name": "write_reflection", "arguments": citing_lab() });
+    for (key, value) in extra.as_object().unwrap() {
+        params[key] = value.clone();
+    }
+    params["_meta"] = json!({
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientCapabilities": { "elicitation": { "form": {} } },
+        "io.modelcontextprotocol/clientInfo": { "name": "parity-test", "version": "1.0.0" },
+    });
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params })
+}
+
+/// Item 2 for a 2026-07-28 peer: the server's question comes back as
+/// `input_required` bound to a state, a yes in the second round lands the
+/// write, and a made-up state confirms nothing (the person is asked).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_modern_client_is_asked_with_input_required_and_a_yes_lands_the_write() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    server.with_files_in_open().await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "acme", "keeper").await;
+    machine.mount();
+    let mut wire = Wire::over(McpServer::new(machine.engine.clone()));
+    let yes = json!({ "confirm": { "action": "accept", "content": { "confirm": true } } });
+
+    let forged = wire
+        .call(modern_write(
+            1,
+            json!({ "inputResponses": yes, "requestState": "made-up" }),
+        ))
+        .await;
+    // A state nobody handed out confirms nothing: the person is asked.
+    assert_eq!(
+        forged["result"]["resultType"],
+        json!("input_required"),
+        "{forged}"
+    );
+    assert!(!server.file("open", "reflections/guides/lab.md").exists());
+    assert!(
+        tool_requests(&server, "write_reflection")
+            .iter()
+            .all(|r| r.get("confirm").is_none())
+    );
+
+    let first = wire.call(modern_write(2, json!({}))).await;
+    assert_eq!(
+        first["result"]["resultType"],
+        json!("input_required"),
+        "{first}"
+    );
+    let message = first["result"]["inputRequests"]["confirm"]["params"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains("lab"), "{message}");
+    let state = first["result"]["requestState"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!server.file("open", "reflections/guides/lab.md").exists());
+
+    let done = wire
+        .call(modern_write(
+            3,
+            json!({ "inputResponses": yes, "requestState": state }),
+        ))
+        .await;
+    assert!(
+        done["error"].is_null() && done["result"]["isError"] != json!(true),
+        "{done}"
+    );
+    assert!(server.file("open", "reflections/guides/lab.md").exists());
+}

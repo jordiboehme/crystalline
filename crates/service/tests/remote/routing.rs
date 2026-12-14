@@ -23,6 +23,7 @@ use crate::support::McpTestSession;
 fn agent() -> ForwardedAgent {
     ForwardedAgent {
         client: Some("claude-code/2.1.290".to_string()),
+        ..Default::default()
     }
 }
 

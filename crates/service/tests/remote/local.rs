@@ -1255,7 +1255,7 @@ async fn a_mounted_read_only_domain_is_marked_in_the_block_and_the_forwarded_ans
         "the local domain is unmarked: {text}"
     );
 
-    let agent = ForwardedAgent { client: None };
+    let agent = ForwardedAgent::default();
     let listed = crystalline_service::route::run_tool_routed(
         &machine.engine,
         "list_domains",
