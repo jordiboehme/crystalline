@@ -329,7 +329,7 @@ impl Engine {
                 .iter()
                 .filter_map(|m| {
                     let url = sources.source_url(&m.source)?;
-                    let (url, web_url) = public_source_address(&url, &m.remote);
+                    let (url, web_url) = crate::web_url::public_source_address(&url, &m.remote);
                     Some(json!({
                         "name": m.local,
                         "source": m.source,
@@ -1366,30 +1366,9 @@ impl Engine {
     }
 }
 
-/// What a listing may say of a source's address: the address without any
-/// userinfo, query or fragment, and the remote domain's page on it. A
-/// `sources.json` that was edited by hand can carry credentials or a scheme
-/// that is not http or https; those never reach an answer, so an address
-/// that cannot be made safe comes back empty with no page.
-fn public_source_address(raw: &str, remote: &str) -> (String, Option<String>) {
-    let Ok(mut parsed) = url::Url::parse(raw) else {
-        return (String::new(), None);
-    };
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return (String::new(), None);
-    }
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    let base = parsed.as_str().trim_end_matches('/').to_string();
-    let page = crate::web_url::domain_url(&base, remote);
-    (base, Some(page))
-}
-
 #[cfg(test)]
 mod public_address_tests {
-    use super::public_source_address;
+    use crate::web_url::public_source_address;
 
     #[test]
     fn credentials_never_reach_a_listing() {

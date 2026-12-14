@@ -265,6 +265,18 @@ pub async fn write_verb_trailer(
     identity: Option<&str>,
     scope: &crate::scope::Scope,
 ) -> Option<String> {
+    write_verb_trailer_with(engine, identity, scope, &[]).await
+}
+
+/// [`write_verb_trailer`] for a write a connected server answered: `remote`
+/// is the unshared work its answer named, by this machine's name for each
+/// domain, counted into the share ask beside this machine's own (0.39.0).
+pub async fn write_verb_trailer_with(
+    engine: &Engine,
+    identity: Option<&str>,
+    scope: &crate::scope::Scope,
+    remote: &[(String, u64)],
+) -> Option<String> {
     let state_dir = engine.journal_state_dir().ok()?;
     let key = identity_key(identity);
     let now = time::now();
@@ -289,7 +301,17 @@ pub async fn write_verb_trailer(
         // see is never named or counted here.
         let shared = match engine.hidden_for(scope).await {
             Ok(hidden) => {
-                Some(unshared_team_work(engine, &config, identity, &hidden, &locked).await)
+                let mut work =
+                    unshared_team_work(engine, &config, identity, &hidden, &locked, None).await;
+                for (domain, n) in remote.iter().filter(|(_, n)| *n > 0) {
+                    if !work.iter().any(|(d, _)| d == domain) {
+                        work.push((domain.clone(), *n));
+                    }
+                }
+                Some((
+                    work.iter().map(|(_, n)| n).sum::<u64>(),
+                    work.into_iter().map(|(d, _)| d).collect::<Vec<_>>(),
+                ))
             }
             Err(e) => {
                 tracing::debug!("share ask skipped, the caller's scope is unreadable: {e}");
@@ -352,7 +374,7 @@ fn record(state_dir: &std::path::Path, kind: NudgeKind, identity: &str, now: Sta
 }
 
 /// What every team domain holds that the team has not seen, as
-/// `(changes, the domains holding them)` in registration order.
+/// `(domain, changes)` in registration order, domains with none left out.
 ///
 /// Two dimensions, one per mode, because "not yet shared" means two different
 /// things:
@@ -378,18 +400,25 @@ fn record(state_dir: &std::path::Path, kind: NudgeKind, identity: &str, now: Sta
 /// is neither named in the ask nor counted in it. A folder walk counts
 /// everybody's work, so without this any account that writes anywhere would
 /// learn that the domain exists and how much it owes.
+///
+/// `only` narrows the walk to one domain (a write receipt a connected machine
+/// gets names the one domain it wrote).
 async fn unshared_team_work(
     engine: &Engine,
     config: &GlobalConfig,
     identity: Option<&str>,
     hidden: &HashSet<String>,
     locked: &HashSet<String>,
-) -> (u64, Vec<String>) {
+    only: Option<&str>,
+) -> Vec<(String, u64)> {
     let actor = identity.unwrap_or(crate::engine::OWNER_IDENTITY_NAME);
-    let mut changes = 0u64;
-    let mut names = Vec::new();
+    let mut work = Vec::new();
     for (name, entry) in &config.domains {
-        if entry.origin.is_none() || hidden.contains(name) || locked.contains(name) {
+        if entry.origin.is_none()
+            || hidden.contains(name)
+            || locked.contains(name)
+            || only.is_some_and(|only| only != name)
+        {
             continue;
         }
         let count = if entry.is_overlay() {
@@ -413,10 +442,30 @@ async fn unshared_team_work(
         if count == 0 {
             continue;
         }
-        changes += count;
-        names.push(name.clone());
+        work.push((name.clone(), count));
     }
-    (changes, names)
+    work
+}
+
+/// Every team domain holding work `identity` has not shared yet, as
+/// `(domain, changes)` in registration order, screened for `scope` as the
+/// share ask on a write receipt is ([`write_verb_trailer`]): a domain the
+/// caller may not see, a read-only one and one without an origin are left
+/// out. `only` narrows it to one domain. Empty when the scope cannot be
+/// resolved. What a connected machine's Stop hook and a forwarded write's
+/// receipt learn of a server's unshared work (0.39.0).
+pub async fn unshared_for(
+    engine: &Engine,
+    identity: Option<&str>,
+    scope: &crate::scope::Scope,
+    only: Option<&str>,
+) -> Vec<(String, u64)> {
+    let Ok(hidden) = engine.hidden_for(scope).await else {
+        return Vec::new();
+    };
+    let config = engine.config();
+    let locked = engine.read_only_domain_names().await;
+    unshared_team_work(engine, &config, identity, &hidden, &locked, only).await
 }
 
 /// One direct-mode team domain's unshared count, from the memo when it holds a

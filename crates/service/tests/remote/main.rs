@@ -12,6 +12,7 @@ mod answers;
 mod assets;
 mod automation;
 mod client;
+mod collab;
 mod connect;
 mod ctl;
 mod facts;

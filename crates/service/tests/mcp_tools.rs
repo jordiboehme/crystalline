@@ -795,7 +795,7 @@ async fn the_configure_description_names_its_domain_refusals() {
         "any other change on a read-only domain",
         "a domain that reviews changes",
         "a virtual domain",
-        "a mounted domain",
+        "A domain from a connected server is answered by that server",
     ] {
         assert!(text.contains(needle), "configure names {needle}: {text}");
     }

@@ -107,7 +107,10 @@ fn conditional(request: &Value, data: Value) -> Value {
 /// `tests/remote/ctl.rs::the_remote_allow_lists_are_pinned`. A connected
 /// machine forwards these, except `engram_facts`, which only its own
 /// reflection queue asks for (`route::FORWARDED_TOOLS` is this constant, and
-/// `route::shape_of` gives `engram_facts` no shape).
+/// `route::shape_of` gives `engram_facts` no shape). The six collaboration
+/// tools and `configure` (0.39.0) come last: a connected machine shares and
+/// settles a mounted domain here, and `configure` is taken only with a
+/// `domain` (this server's own settings page is never a connected machine's).
 pub const REMOTE_TOOLS: &[&str] = &[
     "write_engram",
     "read_engram",
@@ -129,6 +132,13 @@ pub const REMOTE_TOOLS: &[&str] = &[
     "write_reflection",
     "discuss",
     "engram_facts",
+    "share_changes",
+    "update_domain",
+    "origin_status",
+    "resolve_conflict",
+    "withdraw_proposal",
+    "discard_changes",
+    "configure",
 ];
 
 /// The client half a remote write records when the connected machine named
@@ -511,7 +521,37 @@ async fn hook_status(
     let state = crate::maintenance::load();
     let mut status = crate::maintenance::HookStatus::from_state(&state, &visible);
     status.reflect = crate::maintenance::ReflectStatus::from_state(&state, &curated);
+    status.unshared = unshared_for(engine, identity, scope).await;
     serde_json::to_value(status).map_err(|e| e.to_string())
+}
+
+/// The team domains this account may share here that hold work it has not
+/// shared, for the share line of a connected machine's Stop hook (0.39.0):
+/// what a write receipt's share ask counts, narrowed to the domains its role
+/// and write list let it share. A right that cannot be read leaves the
+/// domain out: a hook answer never fails on it.
+async fn unshared_for(
+    engine: &Arc<Engine>,
+    identity: &McpIdentity,
+    scope: &Scope,
+) -> Vec<crate::maintenance::UnsharedDomain> {
+    let mut out = Vec::new();
+    for (domain, changes) in
+        crate::nudge::unshared_for(engine, Some(&identity.name), scope, None).await
+    {
+        match engine.write_access_block(scope, &domain).await {
+            Ok(Some(
+                crate::engine::WriteBlock::Role | crate::engine::WriteBlock::WriteList { .. },
+            ))
+            | Err(_) => continue,
+            Ok(_) => {}
+        }
+        out.push(crate::maintenance::UnsharedDomain {
+            domain,
+            changes: usize::try_from(changes).unwrap_or(usize::MAX),
+        });
+    }
+    out
 }
 
 /// A domain the request names, spelled as this server's local name for this

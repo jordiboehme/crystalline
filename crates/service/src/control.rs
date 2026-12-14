@@ -96,6 +96,17 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
     let localized = localized_request(req, &shared.engine).await;
     let req = localized.as_ref().unwrap_or(req);
     let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
+    // An `origin_*` command on a mounted domain is its server's to answer
+    // (Task 13): `crystalline origin status|update|share|withdraw|resolve`
+    // on it go there as the tool each stands for.
+    if cmd.starts_with("origin_")
+        && let Some(routed) = crate::route::origin_command_routed(&shared.engine, req).await
+    {
+        return match routed {
+            Ok(data) => (envelope_ok(data), false),
+            Err(e) => (envelope_err(e.to_string()), false),
+        };
+    }
     match cmd {
         "status" => {
             let intent = crate::instance::serve_intent();

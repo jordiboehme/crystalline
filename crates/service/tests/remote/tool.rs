@@ -162,20 +162,28 @@ async fn an_outsider_reading_a_private_domain_gets_the_mcp_not_found() {
 }
 
 /// `configure` and `provision` change what the instance is; neither is
-/// reachable through `tool`, not even for an admin. Nor are the domain and
-/// collaboration tools.
+/// reachable through `tool`, not even for an admin: `configure` is taken
+/// only with a domain (Task 13), `provision` not at all. Nor are the domain
+/// tools.
 #[tokio::test]
 async fn configure_and_provision_are_refused_through_tool() {
     let server = RemoteServer::start(Options::TOKENS).await;
     let boss = server.token_for("boss").await;
-    for name in [
-        "configure",
-        "provision",
-        "add_domain",
-        "remove_domain",
-        "share_changes",
-        "skills",
-    ] {
+    let (_, reply) = server
+        .ctl(
+            Some(&boss),
+            tool(
+                "configure",
+                json!({ "action": "set", "key": "search.retired_weight", "value": "0.1" }),
+            ),
+        )
+        .await;
+    assert_eq!(reply["ok"], false, "configure: {reply}");
+    assert_eq!(
+        reply["error"],
+        "configure without a domain changes the server's own settings, which a connected machine never does: name the domain"
+    );
+    for name in ["provision", "add_domain", "remove_domain", "skills"] {
         let (_, reply) = server
             .ctl(
                 Some(&boss),

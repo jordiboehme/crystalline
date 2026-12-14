@@ -619,6 +619,9 @@ struct RemoteBacklogs {
     pending: Vec<String>,
     /// The servers' open reflect counts, by local name, zero counts left out.
     reflect_open: BTreeMap<String, u64>,
+    /// The servers' unshared changes the account may share, by local name,
+    /// zero counts left out (0.39.0).
+    unshared: Vec<(String, usize)>,
 }
 
 fn remote_backlogs(set: &crystalline_remote::SourceSet) -> RemoteBacklogs {
@@ -635,23 +638,56 @@ fn remote_backlogs(set: &crystalline_remote::SourceSet) -> RemoteBacklogs {
         let Ok(status) = serde_json::from_value::<maintenance::HookStatus>(cached.data) else {
             continue;
         };
-        let names = table.names(&record.name);
-        for remote in status.evolve.pending_domains {
-            if let Some(local) = names.to_local.get(&remote)
-                && !out.pending.contains(local)
-            {
-                out.pending.push(local.clone());
-            }
-        }
-        for (remote, n) in status.reflect.domains {
-            if let Some(local) = names.to_local.get(&remote)
-                && n > 0
-            {
-                out.reflect_open.insert(local.clone(), n);
-            }
-        }
+        add_backlog(&mut out, &table.names(&record.name), status);
     }
     out
+}
+
+/// One source's cached status added to `out`, by this machine's names: a
+/// domain this machine does not mount is left out.
+fn add_backlog(
+    out: &mut RemoteBacklogs,
+    names: &crystalline_remote::NameMap,
+    status: maintenance::HookStatus,
+) {
+    for remote in status.evolve.pending_domains {
+        if let Some(local) = names.to_local.get(&remote)
+            && !out.pending.contains(local)
+        {
+            out.pending.push(local.clone());
+        }
+    }
+    for (remote, n) in status.reflect.domains {
+        if let Some(local) = names.to_local.get(&remote)
+            && n > 0
+        {
+            out.reflect_open.insert(local.clone(), n);
+        }
+    }
+    for work in status.unshared {
+        if let Some(local) = names.to_local.get(&work.domain)
+            && work.changes > 0
+            && !out.unshared.iter().any(|(d, _)| d == local)
+        {
+            out.unshared.push((local.clone(), work.changes));
+        }
+    }
+}
+
+/// The share paragraph's counts: this machine's own team domains' unshared
+/// work, then every server's for the domains mounted here.
+fn with_remote_unshared(
+    (changes, mut domains): (usize, Vec<String>),
+    remote: &[(String, usize)],
+) -> (usize, Vec<String>) {
+    let mut changes = changes;
+    for (domain, n) in remote {
+        if !domains.contains(domain) {
+            changes += n;
+            domains.push(domain.clone());
+        }
+    }
+    (changes, domains)
 }
 
 /// Whether the reflect ask's cooldown is clear: never asked, or asked at
@@ -950,15 +986,19 @@ pub fn run_stop(harness: Option<&str>) {
     let share = match (decision, config::origins_state_dir()) {
         (StopDecision::Nudge, Ok(origins_dir)) => {
             // A local copy a server replaces is out of view, so its unshared
-            // work is not this session's to share.
-            let (changes, domains) = unshared_team_work(
-                loaded
-                    .effective
-                    .domains
-                    .iter()
-                    // `writable` already leaves out every domain a server shadows.
-                    .filter(|(name, _)| writable.contains(*name)),
-                &origins_dir,
+            // work is not this session's to share. A mounted team domain's is
+            // its server's, from the cached answer (never fetched here).
+            let (changes, domains) = with_remote_unshared(
+                unshared_team_work(
+                    loaded
+                        .effective
+                        .domains
+                        .iter()
+                        // `writable` already leaves out every domain a server shadows.
+                        .filter(|(name, _)| writable.contains(*name)),
+                    &origins_dir,
+                ),
+                &backlogs.unshared,
             );
             share_line(changes, &domains)
         }
@@ -2369,6 +2409,57 @@ mod tests {
                 .unwrap();
         }
         entry
+    }
+
+    /// Task 13: a mounted team domain's unshared changes, as its server's
+    /// cached hook status counts them, join the share paragraph under this
+    /// machine's name for the domain.
+    #[test]
+    fn the_share_nudge_counts_unshared_changes_on_a_mounted_domain() {
+        let names = crystalline_remote::NameMap {
+            source: "acme".into(),
+            to_remote: [("ck".to_string(), "common-knowledge".to_string())].into(),
+            to_local: [("common-knowledge".to_string(), "ck".to_string())].into(),
+        };
+        let status: maintenance::HookStatus = serde_json::from_value(serde_json::json!({
+            "evolve": {},
+            "reflect": {},
+            "unshared": [
+                { "domain": "common-knowledge", "changes": 2 },
+                { "domain": "not-mounted-here", "changes": 5 },
+            ],
+        }))
+        .unwrap();
+        let mut backlogs = RemoteBacklogs::default();
+        add_backlog(&mut backlogs, &names, status);
+        assert_eq!(backlogs.unshared, vec![("ck".to_string(), 2)]);
+        let (changes, domains) = with_remote_unshared((0, Vec::new()), &backlogs.unshared);
+        assert_eq!(
+            share_line(changes, &domains).unwrap(),
+            format!(
+                "Also: 2 changes in the team domain ck are not yet shared. {SHARE_NUDGE_REASON}"
+            )
+        );
+        let (changes, domains) =
+            with_remote_unshared((3, vec!["eng".to_string()]), &backlogs.unshared);
+        assert_eq!(
+            (changes, domains.len()),
+            (5, 2),
+            "both machines' work counts"
+        );
+    }
+
+    /// Task 13: a server older than 0.39.0 cached a hook status without
+    /// `unshared`; it still parses, with nothing to share there.
+    #[test]
+    fn an_old_cached_hook_status_without_unshared_still_parses() {
+        let status: maintenance::HookStatus = serde_json::from_value(serde_json::json!({
+            "evolve": { "pending_domains": ["common-knowledge"] },
+            "reflect": { "domains": { "common-knowledge": 1 } },
+        }))
+        .unwrap();
+        assert!(status.unshared.is_empty());
+        assert_eq!(status.evolve.pending_domains, vec!["common-knowledge"]);
     }
 
     /// The offline read behind the line: real work in a connected domain is

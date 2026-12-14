@@ -357,9 +357,10 @@ pub enum ToolShape {
     /// `move_engram`: the source domain and the destination.
     Move,
     /// A collaboration tool: share, update, origin status, resolve,
-    /// withdraw, discard.
+    /// withdraw, discard. A mounted domain goes to its source.
     Collab,
-    /// A tool that acts on this machine itself.
+    /// A tool that acts on this machine itself. `configure` with a mounted
+    /// domain is the one exception: that domain's server answers it.
     LocalOnly,
 }
 
@@ -458,23 +459,38 @@ impl MountTable {
         let mounted: Vec<&Mount> = named.iter().filter_map(|n| self.mount(n)).collect();
         match shape {
             ToolShape::LocalOnly => match mounted.first() {
-                Some(m) if tool == "configure" => Route::Refused(format!(
-                    "'{}' comes from {}; configure changes this machine's own domains, so change '{}' on {} itself",
-                    m.local, m.source, m.local, m.source
-                )),
+                // `configure` with a mounted domain is about that domain, so
+                // its server answers it, under the account's own rights.
+                Some(m) if tool == "configure" => Route::Remote {
+                    source: m.source.clone(),
+                },
                 Some(m) => Route::Refused(format!(
                     "'{}' comes from {}; {tool} acts on this machine's own domains. Disconnect the source with crystalline disconnect {}",
                     m.local, m.source, m.source
                 )),
                 None => Route::Local,
             },
-            ToolShape::Collab => match mounted.first() {
-                Some(m) => Route::Refused(format!(
-                    "'{}' comes from {}, which shares this domain; share changes there",
-                    m.local, m.source
-                )),
-                None => Route::Local,
-            },
+            // A collaboration call acts on one domain in one place: the
+            // server that holds a mounted one shares and settles it under the
+            // account's own rights.
+            ToolShape::Collab => {
+                let mut places: Vec<Option<&str>> = Vec::new();
+                for name in named {
+                    let place = self.source_of(name);
+                    if !places.contains(&place) {
+                        places.push(place);
+                    }
+                }
+                match places.as_slice() {
+                    [] | [None] => Route::Local,
+                    [Some(source)] => Route::Remote {
+                        source: source.to_string(),
+                    },
+                    _ => Route::Refused(format!(
+                        "{tool} names domains from two places: call it once per domain"
+                    )),
+                }
+            }
             ToolShape::OneDomain | ToolShape::Anchored => {
                 match named.first().and_then(|n| self.mount(n)) {
                     Some(m) => Route::Remote {
@@ -1647,15 +1663,6 @@ mod tests {
         };
         assert!(why.contains("between sources"), "{why}");
         let Route::Refused(why) =
-            table.route("share_changes", ToolShape::Collab, &n(&["runbooks"]))
-        else {
-            panic!("the collaboration tools refuse a mounted domain");
-        };
-        assert_eq!(
-            why,
-            "'runbooks' comes from acme, which shares this domain; share changes there"
-        );
-        let Route::Refused(why) =
             table.route("remove_domain", ToolShape::LocalOnly, &n(&["specs"]))
         else {
             panic!("a machine-local tool refuses a mounted domain");
@@ -1679,8 +1686,50 @@ mod tests {
         );
     }
 
+    /// Task 13: a collaboration tool on a mounted domain goes to the server
+    /// that holds it, each of the six; a local domain stays here.
     #[test]
-    fn configure_on_a_mounted_domain_says_to_change_it_on_its_server() {
+    fn a_collaboration_tool_on_a_mounted_domain_goes_to_its_source() {
+        let mut file = SourcesFile::default();
+        file.sources.push(source("acme"));
+        let (table, _) = assign(
+            &mut file,
+            &[local("notes", None)],
+            &served(&[("acme", vec![remote("runbooks", None)])]),
+        );
+        let n = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for tool in [
+            "share_changes",
+            "update_domain",
+            "origin_status",
+            "resolve_conflict",
+            "withdraw_proposal",
+            "discard_changes",
+        ] {
+            assert_eq!(
+                table.route(tool, ToolShape::Collab, &n(&["runbooks"])),
+                Route::Remote {
+                    source: "acme".into()
+                },
+                "{tool}"
+            );
+            assert_eq!(
+                table.route(tool, ToolShape::Collab, &n(&["notes"])),
+                Route::Local,
+                "{tool}"
+            );
+            assert_eq!(
+                table.route(tool, ToolShape::Collab, &[]),
+                Route::Local,
+                "{tool} without a domain stays this machine's"
+            );
+        }
+    }
+
+    /// Task 13: `configure` with a mounted domain is that server's to
+    /// answer; with a local one or with none it is this machine's.
+    #[test]
+    fn configure_with_a_mounted_domain_goes_to_its_source_and_without_one_stays_local() {
         let mut file = SourcesFile::default();
         file.sources.push(source("beta"));
         let (table, _) = assign(
@@ -1689,18 +1738,52 @@ mod tests {
             &served(&[("beta", vec![remote("specs", None)])]),
         );
         let n = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let Route::Refused(why) = table.route("configure", ToolShape::LocalOnly, &n(&["specs"]))
-        else {
-            panic!("configure refuses a mounted domain");
-        };
         assert_eq!(
-            why,
-            "'specs' comes from beta; configure changes this machine's own domains, so change 'specs' on beta itself"
+            table.route("configure", ToolShape::LocalOnly, &n(&["specs"])),
+            Route::Remote {
+                source: "beta".into()
+            }
         );
         assert_eq!(
             table.route("configure", ToolShape::LocalOnly, &n(&["notes"])),
             Route::Local
         );
+        assert_eq!(
+            table.route("configure", ToolShape::LocalOnly, &[]),
+            Route::Local
+        );
+    }
+
+    /// Task 13: one collaboration call is about one domain in one place: a
+    /// call that names domains of two sources, or a mounted and a local
+    /// one, is refused in one sentence.
+    #[test]
+    fn a_collaboration_call_across_two_sources_is_refused() {
+        let mut file = SourcesFile::default();
+        file.sources.push(source("acme"));
+        file.sources.push(source("beta"));
+        let (table, _) = assign(
+            &mut file,
+            &[local("notes", None)],
+            &served(&[
+                ("acme", vec![remote("runbooks", None)]),
+                ("beta", vec![remote("specs", None)]),
+            ]),
+        );
+        let n = |names: &[&str]| names.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        for named in [
+            &["runbooks", "specs"][..],
+            &["runbooks", "notes"][..],
+            &["notes", "specs"][..],
+        ] {
+            assert_eq!(
+                table.route("share_changes", ToolShape::Collab, &n(named)),
+                Route::Refused(
+                    "share_changes names domains from two places: call it once per domain".into()
+                ),
+                "{named:?}"
+            );
+        }
     }
 
     /// Review focus 5, the pure half: every structured field moves to the

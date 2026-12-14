@@ -124,6 +124,27 @@ pub fn domain_url(base: &str, domain: &str) -> String {
     format!("{base}/d/{}", encode_segment(domain))
 }
 
+/// What a listing may say of a source's address: the address without any
+/// userinfo, query or fragment, and the remote domain's page on it. A
+/// `sources.json` that was edited by hand can carry credentials or a scheme
+/// that is not http or https; those never reach an answer, so an address
+/// that cannot be made safe comes back empty with no page.
+pub fn public_source_address(raw: &str, remote: &str) -> (String, Option<String>) {
+    let Ok(mut parsed) = url::Url::parse(raw) else {
+        return (String::new(), None);
+    };
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return (String::new(), None);
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let base = parsed.as_str().trim_end_matches('/').to_string();
+    let page = domain_url(&base, remote);
+    (base, Some(page))
+}
+
 /// The one shape a list result carries instead of a URL per row, for an agent
 /// to fill in from a hit's own `domain` and `permalink`.
 pub fn url_template(base: &str) -> String {

@@ -487,14 +487,14 @@ async fn a_client_that_cannot_be_asked_gets_the_nobody_asked_note() {
 
 /// One raw stdio wire to a server, for a 2026-07-28 peer whose rounds this
 /// test writes by hand.
-struct Wire {
+pub(crate) struct Wire {
     write: tokio::io::WriteHalf<tokio::io::DuplexStream>,
     lines: tokio::io::Lines<tokio::io::BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>>,
     server: crate::support::mcp_session::ServedSession<McpServer>,
 }
 
 impl Wire {
-    fn over(server: McpServer) -> Wire {
+    pub(crate) fn over(server: McpServer) -> Wire {
         use tokio::io::AsyncBufReadExt;
         let (client_io, server_io) = tokio::io::duplex(1 << 18);
         let server = crate::support::mcp_session::ServedSession::spawn(server, server_io);
@@ -506,7 +506,7 @@ impl Wire {
         }
     }
 
-    async fn call(&mut self, message: Value) -> Value {
+    pub(crate) async fn call(&mut self, message: Value) -> Value {
         use tokio::io::AsyncWriteExt;
         let chooses =
             !self.server.is_started() && crate::support::mcp_session::chooses_lifecycle(&message);

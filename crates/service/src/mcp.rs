@@ -627,10 +627,20 @@ fn nobody_asked_note(kind: &str) -> &'static str {
 }
 
 /// The form a person answers a server's question of `kind` in: one box,
-/// unchecked.
+/// unchecked, except for a discard, whose box is checked as on a direct
+/// session ([`confirm_question`]).
 fn question_schema(kind: &str) -> ElicitationSchema {
     match kind {
         DISCLOSE_KIND => disclosure_schema(),
+        DISCARD_KIND => ElicitationSchema::builder()
+            .required_bool_property(CONFIRM_KEY, |schema| {
+                schema
+                    .title("Yes, go ahead")
+                    .description("Leave this checked and choose Accept to go ahead.")
+                    .with_default(true)
+            })
+            .build()
+            .expect("the confirmation schema names the property it requires"),
         _ => ElicitationSchema::builder()
             .required_bool_property(CONFIRM_KEY, |schema| {
                 schema
@@ -641,6 +651,19 @@ fn question_schema(kind: &str) -> ElicitationSchema {
             .build()
             .expect("the confirmation schema names the property it requires"),
     }
+}
+
+/// Whether a person's answer to a server's question of `kind` is a yes,
+/// read as a direct session reads it: for a discard, whose box starts
+/// checked, an accept that does not say no ([`confirmed`]); for everything
+/// else an accept with the box ticked ([`disclosure_yes`]).
+fn question_yes(kind: &str, answer: &Value) -> bool {
+    if kind == DISCARD_KIND {
+        let responses =
+            rmcp::model::InputResponses::from([(CONFIRM_KEY.to_string(), answer.clone())]);
+        return confirmed(&Some(responses)) == Some(true);
+    }
+    disclosure_yes(answer)
 }
 
 /// What the answer to a question about a forwarded call must match: the
@@ -2681,8 +2704,54 @@ impl McpServer {
         ctx: &RequestContext<RoleServer>,
     ) -> Option<Result<CallToolResult, ErrorData>> {
         let args = self.mount_args(p)?;
-        let routed = self.route_mounted(tool, &args, ctx, None).await?;
-        Some(self.render_mounted(tool, &args, routed).await)
+        let mut routed = self.route_mounted(tool, &args, ctx, None).await?;
+        let unshared = match &mut routed {
+            Ok(value) if crate::route::WRITE_TOOLS.contains(&tool) => take_unshared(value),
+            _ => None,
+        };
+        let shown = self.render_mounted(tool, &args, routed).await;
+        Some(match (shown, unshared) {
+            (Ok(result), Some(work)) => Ok(self.share_trailed(result, work, ctx).await),
+            (other, _) => other,
+        })
+    }
+
+    /// A forwarded write's answer with the share ask a local write's receipt
+    /// carries, counting the unshared work the server named for its domain
+    /// beside this machine's own, on this machine's cooldown
+    /// ([`crate::nudge::write_verb_trailer_with`]).
+    async fn share_trailed(
+        &self,
+        mut result: CallToolResult,
+        work: (String, u64),
+        ctx: &RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let caller = self.caller(ctx);
+        let Some(trailer) = crate::nudge::write_verb_trailer_with(
+            &self.engine,
+            caller.account.as_deref(),
+            &caller.scope,
+            &[work],
+        )
+        .await
+        else {
+            return result;
+        };
+        if let Some(ContentBlock::Text(text)) = result.content.first_mut() {
+            text.text.push_str(&format!("\n\n---\n{trailer}"));
+        }
+        result
+    }
+
+    /// Whether the six gated collaboration tools are listed: this
+    /// instance's own `github.enabled`, or, for a stdio session (the only
+    /// one that routes), a connected server that may share a mounted domain
+    /// (Task 13). A call on a local domain still refuses while
+    /// `github.enabled` is off ([`refused_collab_tool`]).
+    fn collab_listed(&self) -> bool {
+        self.engine.github_enabled()
+            || (self.transport == Transport::Stdio
+                && self.engine.sources().is_some_and(|s| !s.is_empty()))
     }
 
     /// The arguments of a call this session may route, or `None` when it
@@ -2817,15 +2886,13 @@ impl McpServer {
         // server asks about again (what it was about changed) is asked anew.
         let second_round = state.is_some();
         let mut confirm = state.and_then(|state| {
-            let bound = take_forwarded_state(&state, &key);
-            let yes = responses
+            let bound: crystalline_remote::Confirmation =
+                serde_json::from_str(&take_forwarded_state(&state, &key)?).ok()?;
+            let answer = responses
                 .as_ref()
                 .and_then(|responses| responses.get(CONFIRM_KEY))
-                .map(|answer| serde_json::to_value(answer).unwrap_or_default())
-                .is_some_and(|answer| disclosure_yes(&answer));
-            bound
-                .filter(|_| yes)
-                .and_then(|bound| serde_json::from_str(&bound).ok())
+                .map(|answer| serde_json::to_value(answer).unwrap_or_default())?;
+            question_yes(&bound.kind, &answer).then_some(bound)
         });
         let may_ask = !second_round || confirm.is_some();
         let mut rounds = 0;
@@ -2899,6 +2966,12 @@ impl McpServer {
         key: &str,
         ctx: &RequestContext<RoleServer>,
     ) -> PeerAnswer {
+        // As a direct session: a discard is asked only of a 2026-07-28 peer
+        // that can put a question to its person, and goes ahead for every
+        // other client, which a direct discard never asks either.
+        if question.kind == DISCARD_KIND && !confirmation_supported(ctx) {
+            return PeerAnswer::Yes;
+        }
         // As a direct session: a caller that acts for a run is never asked,
         // and its refusal carries no note. An unattended session never
         // routes at all.
@@ -2945,7 +3018,12 @@ impl McpServer {
             .create_elicitation_with_timeout(params, Some(DISCLOSURE_WAIT))
             .await
         {
-            Ok(answer) if disclosure_yes(&serde_json::to_value(&answer).unwrap_or_default()) => {
+            Ok(answer)
+                if question_yes(
+                    &question.kind,
+                    &serde_json::to_value(&answer).unwrap_or_default(),
+                ) =>
+            {
                 PeerAnswer::Yes
             }
             Ok(_) => PeerAnswer::No,
@@ -3043,6 +3121,10 @@ impl McpServer {
             "split_engram" => ok_split(value),
             "read_engram" => ok(with_markdown_body(value)),
             "delete_engram" | "infer_schema" => ok(value),
+            // A local session renders these receipts the same way (Task 13).
+            "share_changes" | "resolve_conflict" | "withdraw_proposal" | "discard_changes" => {
+                ok(value)
+            }
             "search_engrams" => self.ok_found(value),
             // The Reflection tools render as their own handlers do: one page,
             // a write and a thread as plain JSON; a queue, a tree and a thread
@@ -3053,6 +3135,16 @@ impl McpServer {
             _ => self.ok_list(value),
         }
     }
+}
+
+/// The unshared work a server named on a forwarded write's receipt
+/// (`unshared: {domain, changes}`, already in this machine's names), taken
+/// off the receipt so it reads as a local one.
+fn take_unshared(value: &mut Value) -> Option<(String, u64)> {
+    let work = value.as_object_mut()?.remove("unshared")?;
+    let domain = work.get("domain")?.as_str()?.to_string();
+    let changes = work.get("changes")?.as_u64()?;
+    (changes > 0).then_some((domain, changes))
 }
 
 /// `work` (a forwarded call), telling `peer` every `every` that it still
@@ -4036,6 +4128,488 @@ fn remote_engine(e: EngineError) -> RemoteToolError {
     }
 }
 
+/// A verb core's [`Verdict`] as an MCP answer: the value rendered by
+/// `render`, a refusal as a tool error the model reads.
+fn shown(
+    verdict: Result<Verdict, ErrorData>,
+    render: impl FnOnce(Value) -> Result<CallToolResult, ErrorData>,
+) -> Result<CallToolResult, ErrorData> {
+    match verdict? {
+        Verdict::Done(value) => render(value),
+        Verdict::Refused(text) => refuse(text),
+    }
+}
+
+/// An engine error of a collaboration verb as a [`Verdict`]: the teaching
+/// text a caller must read as a refusal, every other error as it maps.
+fn overlay_verdict(e: EngineError) -> Result<Verdict, ErrorData> {
+    overlay_refusal(e).map(Verdict::Refused)
+}
+
+/// The kind of the question a discard asks
+/// ([`crystalline_remote::Question::kind`]).
+pub(crate) const DISCARD_KIND: &str = "discard";
+
+/// What a discard would undo, worked out before it asks: the question a
+/// person reads and the basis a yes to it must match (the changes as they
+/// stand, and the guard the caller named).
+struct DiscardPreview {
+    question: String,
+    basis: String,
+}
+
+/// Who a forwarded call acts as on this server, as an authenticated HTTP
+/// session of the same token would ([`McpServer::share_actor`]): an agent
+/// of the loops as that agent, a person as their account. Never the
+/// machine owner: a remote call is somebody else's.
+fn remote_share_actor(caller: &Caller) -> ShareActor {
+    match (&caller.scope, &caller.account) {
+        (Scope::Agent { name, .. }, _) => ShareActor::Agent(name.clone()),
+        (_, Some(account)) => ShareActor::Account(account.clone()),
+        (_, None) => ShareActor::HttpAgent,
+    }
+}
+
+/// What a connected machine reads when it sends `configure` without a
+/// domain: this server's own settings page is never its to read or change.
+pub(crate) const REMOTE_CONFIGURE_NEEDS_DOMAIN: &str = "configure without a domain changes the server's own settings, which a connected machine never does: name the domain";
+
+/// The collaboration verbs and `configure` with a domain, as cores the MCP
+/// handlers and a connected machine's `tool` call both run: one caller
+/// scope and one share actor in, the raw answer or a refusal out. Every
+/// gate the MCP handler had is inside, so a call through a connected
+/// server is refused in the same words as a direct one (Task 13).
+impl McpServer {
+    /// `share_changes` for one caller.
+    async fn share_core(
+        &self,
+        p: ShareChangesParams,
+        scope: &Scope,
+        actor: ShareActor,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("share_changes", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        // Read-only first: it does not depend on the name, so it answers the
+        // same for every domain, and it comes before the name check below.
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // A named domain this caller may not see is refused as an unregistered
+        // one, and an unregistered name is refused right here too, with the
+        // visible set: further in, an unscoped lookup would list every
+        // registered domain, private ones included.
+        //
+        // The write gate, as REST's `share_now` has: sharing changes the
+        // domain upstream, so a caller who may only read it, or whose write
+        // list leaves it out, is refused here. A hidden or unregistered name
+        // is still the unregistered not-found, from inside the gate. Who the
+        // share goes out as is `github.share_identity`'s question, further in.
+        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+            return Ok(Verdict::Refused(refusal));
+        }
+        // Nobody is asked: the agent's call is the go-ahead, so every plan
+        // publishes on this call. The refusal an agent with no identity meets
+        // here is teaching text - "connect with your MCP token and try again" -
+        // and it is the same sentence a write of that domain answers, so it
+        // goes back the same way: `isError` with the words in it, never a
+        // protocol error the client renders opaquely. Every other engine error
+        // keeps the shape it had.
+        match self
+            .engine
+            .origin_share_with(
+                &p.domain,
+                p.title.as_deref(),
+                p.description.as_deref(),
+                p.proposal,
+                p.files.as_deref(),
+                p.as_proposal,
+                actor,
+            )
+            .await
+        {
+            Ok(shared) => Ok(Verdict::Done(shared)),
+            Err(e) => overlay_verdict(e),
+        }
+    }
+
+    /// `update_domain` for one caller.
+    async fn update_core(
+        &self,
+        p: UpdateDomainParams,
+        scope: &Scope,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("update_domain", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        if let Some(domain) = p.domain.as_deref() {
+            self.engine
+                .require_domain(domain, scope)
+                .await
+                .map_err(to_error)?;
+        }
+        // Reading the review feedback is open to whoever may read the domain;
+        // starting a pull is not (see `may_start_origin_pull`). A caller that
+        // may not pull gets the feedback the last pull stored, and the answer
+        // says nothing was pulled.
+        if !self.may_start_origin_pull(scope) {
+            return self
+                .engine
+                .origin_feedback(p.domain.as_deref(), scope)
+                .await
+                .map(Verdict::Done)
+                .map_err(to_error);
+        }
+        // A pull can rewrite a domain's MANIFEST or bring a skill engram, so
+        // `Engine::provisioning_offered` can flip here too (as it can on any
+        // sync), and like `add_domain` that announces nothing: the
+        // gate it feeds refuses at call time instead of shaping a list.
+        self.engine
+            .origin_update(p.domain.as_deref(), scope)
+            .await
+            .map(Verdict::Done)
+            .map_err(to_error)
+    }
+
+    /// `origin_status` for one caller.
+    async fn status_core(
+        &self,
+        p: OriginStatusParams,
+        scope: &Scope,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("origin_status", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        if let Some(domain) = p.domain.as_deref() {
+            self.engine
+                .require_domain(domain, scope)
+                .await
+                .map_err(to_error)?;
+        }
+        self.engine
+            .origin_status(p.domain.as_deref(), p.detail, p.diff, scope)
+            .await
+            .map(|v| Verdict::Done(lean_origin_status(v)))
+            .map_err(to_error)
+    }
+
+    /// `resolve_conflict` for one caller.
+    async fn resolve_core(
+        &self,
+        p: ResolveConflictParams,
+        scope: &Scope,
+        actor: ShareActor,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("resolve_conflict", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        // Read-only first: it does not depend on the name, so it answers the
+        // same for every domain, and it comes before the name check below.
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // A malformed explicit resolution is refused first: that check does not
+        // depend on the name, so it answers the same for every domain.
+        if let Some(resolution) = p.resolution.as_deref() {
+            resolution_parts(resolution, p.content.as_deref())?;
+        }
+        // On a read-only domain any resolution of the MANIFEST may drop the
+        // lock (the team's side of a lock switched on here has none), and
+        // over MCP nobody switches it off (spec A-1). After the visibility
+        // screen, so a stranger learns nothing. REST keeps it for a person.
+        if self.engine.domain_is_read_only(&p.domain).await {
+            self.engine
+                .require_domain(&p.domain, scope)
+                .await
+                .map_err(to_error)?;
+            if names_manifest_path(&p.path) {
+                return Ok(Verdict::Refused(mcp_unlock_refusal(&p.domain)));
+            }
+        }
+        // The write gate its REST twin `resolve_conflict` has (`require_domain_write`).
+        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+            return Ok(Verdict::Refused(refusal));
+        }
+        // The resolution comes from the call's own arguments for every peer,
+        // and a call that named none is refused in words that name the
+        // argument to pass: nobody is asked to choose a side.
+        let Some(resolution) = p.resolution.as_deref() else {
+            return Ok(Verdict::Refused(RESOLVE_NEEDS_RESOLUTION.to_string()));
+        };
+        let (keep, content) = resolution_parts(resolution, p.content.as_deref())?;
+        // The same teaching refusal a share answers: settling a conflict in a
+        // reviewing domain settles it in somebody's draft, so an agent with no
+        // identity is told how to get one rather than handed a protocol error.
+        match self
+            .engine
+            .origin_resolve_expecting(
+                &p.domain,
+                &p.path,
+                keep,
+                content,
+                p.expected_upstream_sha256.as_deref(),
+                actor,
+            )
+            .await
+        {
+            Ok(settled) => Ok(Verdict::Done(settled)),
+            Err(e) => overlay_verdict(e),
+        }
+    }
+
+    /// `withdraw_proposal` for one caller.
+    async fn withdraw_core(
+        &self,
+        p: WithdrawProposalParams,
+        scope: &Scope,
+        actor: ShareActor,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("withdraw_proposal", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        // Read-only first: it does not depend on the name, so it answers the
+        // same for every domain, and it comes before the name check below.
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // The write gate its REST twin `withdraw_proposal` has (`require_domain_write`).
+        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+            return Ok(Verdict::Refused(refusal));
+        }
+        let revert = p.revert.unwrap_or(false);
+        // Nobody is asked: the agent's call is the go-ahead. Teaching text
+        // rather than a protocol error, for the reason `share_changes` answers
+        // it that way: a withdrawal in a reviewing domain is a withdrawal of
+        // somebody's proposal of their draft.
+        match self
+            .engine
+            .origin_withdraw(&p.domain, p.proposal, revert, actor)
+            .await
+        {
+            Ok(withdrawn) => Ok(Verdict::Done(withdrawn)),
+            Err(e) => overlay_verdict(e),
+        }
+    }
+
+    /// Every gate `discard_changes` passes before it asks or acts: the
+    /// params localized for `scope`, or the refusal the caller reads.
+    async fn discard_gate(
+        &self,
+        p: DiscardChangesParams,
+        scope: &Scope,
+    ) -> Result<Result<DiscardChangesParams, String>, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("discard_changes", self.engine.github_enabled()) {
+            return Ok(Err(RemoteError::NotEnabled.to_string()));
+        }
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // On a read-only domain a discard of the MANIFEST puts the team's copy
+        // back, which on a team domain whose lock was switched on here is a
+        // switch-off, and over MCP nobody switches it off (spec A-1). After
+        // the visibility screen, so a stranger learns nothing, and before the
+        // confirmation question. REST keeps the discard for a person.
+        if self.engine.domain_is_read_only(&p.domain).await {
+            self.engine
+                .require_domain(&p.domain, scope)
+                .await
+                .map_err(to_error)?;
+            if p.paths.iter().any(|path| names_manifest_path(path)) {
+                return Ok(Err(mcp_unlock_refusal(&p.domain)));
+            }
+        }
+        // The write gate its REST twin `discard_domain_changes` has
+        // (`require_domain_write`), ahead of the confirmation question so no
+        // question is put about a discard that would refuse anyway.
+        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+            return Ok(Err(refusal));
+        }
+        Ok(Ok(p))
+    }
+
+    /// The question `discard_changes` asks before it acts, or the refusal
+    /// of a named path the change list does not carry: never a question
+    /// about an action that would refuse anyway (the rule `remove_domain`
+    /// states).
+    async fn discard_preview(
+        &self,
+        p: &DiscardChangesParams,
+        actor: &ShareActor,
+    ) -> Result<Result<DiscardPreview, String>, ErrorData> {
+        let expected = p.expected.clone().unwrap_or_default();
+        // The preview is the list narrowed to the named paths, and a path the
+        // list does not carry refuses here, by name.
+        let listed = match self.engine.local_changes(&p.domain, actor).await {
+            Ok(listed) => listed,
+            Err(e) => {
+                return overlay_refusal(e).map(Err);
+            }
+        };
+        let known: Vec<Value> = listed["changes"].as_array().cloned().unwrap_or_default();
+        let mut chosen = Vec::new();
+        let mut unknown = Vec::new();
+        for path in &p.paths {
+            match known.iter().find(|c| c["path"] == json!(path)) {
+                Some(change) => chosen.push(change.clone()),
+                None => unknown.push(path.clone()),
+            }
+        }
+        if !unknown.is_empty() {
+            return Ok(Err(format!(
+                "not among this domain's unshared changes: {}; take the paths from origin_status with detail: true, which lists every file that differs",
+                unknown.join(", ")
+            )));
+        }
+        // Guarded only where the caller actually named a digest for one of
+        // these paths: an `expected` map that names none of them guards
+        // nothing.
+        let guarded = p.paths.iter().any(|path| expected.contains_key(path));
+        let reviewing = listed["mode"] == json!("review");
+        let basis = json!({ "domain": p.domain, "changes": chosen, "expected": expected });
+        Ok(Ok(DiscardPreview {
+            question: discard_question(&p.domain, &chosen, guarded, reviewing),
+            basis: basis.to_string(),
+        }))
+    }
+
+    /// The discard itself, once it may go ahead.
+    async fn discard_now(
+        &self,
+        p: &DiscardChangesParams,
+        actor: &ShareActor,
+    ) -> Result<Verdict, ErrorData> {
+        let expected = p.expected.clone().unwrap_or_default();
+        let targets: Vec<DiscardTarget> = p
+            .paths
+            .iter()
+            .map(|path| DiscardTarget {
+                path: path.clone(),
+                sha256: expected.get(path).cloned(),
+            })
+            .collect();
+        match self
+            .engine
+            .discard_local_changes(&p.domain, &targets, actor)
+            .await
+        {
+            Ok(report) => Ok(Verdict::Done(report)),
+            Err(e) => overlay_verdict(e),
+        }
+    }
+
+    /// `configure` with a domain for one caller: the view of how that domain
+    /// behaves, or a change of it. A domain this caller may not see is the
+    /// not-found a read of it gets; a refusal the engine raises is text the
+    /// model reads.
+    async fn configure_domain_core(
+        &self,
+        p: ConfigureParams,
+        scope: &Scope,
+    ) -> Result<Verdict, ErrorData> {
+        if p.connect.is_some() || p.token.is_some() || p.host.is_some() || p.restart {
+            return Ok(Verdict::Refused(CONFIGURE_DOMAIN_NO_CONNECT.to_string()));
+        }
+        // The operator keys stay out of configure whatever else the call names.
+        if p.set
+            .keys()
+            .chain(p.unset.iter())
+            .any(|key| crate::settings::is_operator_key(key))
+        {
+            return Ok(Verdict::Refused(
+                crate::settings::OPERATOR_SETTING_REFUSAL.to_string(),
+            ));
+        }
+        let p = self.localized_in(p, scope).await?;
+        let domain = p.domain.clone().unwrap_or_default();
+        let answer = if p.set.is_empty() && p.unset.is_empty() {
+            self.engine.domain_settings(&domain, scope).await
+        } else {
+            // A key only an instance admin may change is asked here first,
+            // as REST asks it, and the engine asks it again. A hidden domain
+            // is the not-found first.
+            if let Err(e) = self.engine.require_domain(&domain, scope).await {
+                return Err(to_error(e));
+            }
+            // A read-only domain is switched off by a person, never over MCP:
+            // a call naming `read_only` on one is this refusal as a whole,
+            // whatever else it names (spec A-1, A-2). Switching it on where it
+            // is on is the one call that passes: the engine answers it as a
+            // no-op.
+            if self.engine.domain_is_read_only(&domain).await
+                && p.set
+                    .keys()
+                    .chain(p.unset.iter())
+                    .any(|key| key == crystalline_core::READ_ONLY_KEY)
+                && !(p.unset.is_empty()
+                    && p.set.len() == 1
+                    && p.set
+                        .get(crystalline_core::READ_ONLY_KEY)
+                        .map(String::as_str)
+                        == Some(crystalline_core::ReadOnly::On.as_str()))
+            {
+                return Ok(Verdict::Refused(mcp_unlock_refusal(&domain)));
+            }
+            let admin = matches!(scope, Scope::Unrestricted | Scope::User { admin: true, .. });
+            if let Some(text) = admin_policy_refusal(
+                p.set.keys().chain(p.unset.iter()),
+                crystalline_core::policy_registry(),
+                admin,
+            ) {
+                return Ok(Verdict::Refused(text));
+            }
+            self.engine
+                .change_domain_settings(&domain, &p.set, &p.unset, scope)
+                .await
+        };
+        match answer {
+            Ok(view) => Ok(Verdict::Done(view)),
+            Err(
+                EngineError::Invalid(text)
+                | EngineError::Forbidden(text)
+                | EngineError::Refused(text)
+                | EngineError::Conflict(text)
+                | EngineError::DomainReadOnly(text),
+            ) => Ok(Verdict::Refused(text)),
+            Err(e) => Err(to_error(e)),
+        }
+    }
+}
+
+impl McpServer {
+    /// A write receipt for a connected machine, with the unshared work its
+    /// domain now holds for the caller (`unshared: {domain, changes}`), when
+    /// the domain is a team domain with substantive unshared changes. The
+    /// machine adds the share ask a local write gets (Task 13): only it
+    /// knows its own cooldown.
+    async fn with_remote_unshared(&self, mut receipt: Value, caller: &Caller) -> Value {
+        let Some(domain) = receipt.get("domain").and_then(Value::as_str) else {
+            return receipt;
+        };
+        let work = crate::nudge::unshared_for(
+            &self.engine,
+            caller.account.as_deref(),
+            &caller.scope,
+            Some(domain),
+        )
+        .await;
+        if let Some((domain, changes)) = work.into_iter().next()
+            && let Some(obj) = receipt.as_object_mut()
+        {
+            obj.insert(
+                "unshared".to_string(),
+                json!({ "domain": domain, "changes": changes }),
+            );
+        }
+        receipt
+    }
+}
+
 impl McpServer {
     /// One engine verb for a connected machine's `tool` command, through the
     /// verb core the MCP handler of the same name runs: localized for this
@@ -4065,7 +4639,8 @@ impl McpServer {
     ///
     /// `confirm` is the request's top-level `confirm` member: a person's yes
     /// to a question this server asked about the call before (see
-    /// [`remote_question`]). Only `write_reflection` asks one today.
+    /// [`remote_question`]). `write_reflection` and `discard_changes` ask
+    /// one.
     pub(crate) fn remote_tool<'a>(
         &'a self,
         tool: &str,
@@ -4079,11 +4654,10 @@ impl McpServer {
             Box::pin(verb)
         }
         match tool {
-            "write_engram" => {
-                boxed(
-                    async move { remote_verdict(self.write_core(remote_args(args)?, caller).await) },
-                )
-            }
+            "write_engram" => boxed(async move {
+                let receipt = remote_verdict(self.write_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
             "read_engram" => boxed(async move {
                 let p: ReadParams = remote_args(args)?;
                 let is_file = crate::engine::attachment_identifier(&p.identifier).is_some();
@@ -4104,26 +4678,22 @@ impl McpServer {
                 with_files(&mut value, files);
                 Ok(value)
             }),
-            "edit_engram" => {
-                boxed(
-                    async move { remote_verdict(self.edit_core(remote_args(args)?, caller).await) },
-                )
-            }
-            "move_engram" => {
-                boxed(
-                    async move { remote_verdict(self.move_core(remote_args(args)?, caller).await) },
-                )
-            }
-            "split_engram" => {
-                boxed(
-                    async move { remote_verdict(self.split_core(remote_args(args)?, caller).await) },
-                )
-            }
-            "delete_engram" => {
-                boxed(
-                    async move { remote_verdict(self.delete_core(remote_args(args)?, caller).await) },
-                )
-            }
+            "edit_engram" => boxed(async move {
+                let receipt = remote_verdict(self.edit_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
+            "move_engram" => boxed(async move {
+                let receipt = remote_verdict(self.move_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
+            "split_engram" => boxed(async move {
+                let receipt = remote_verdict(self.split_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
+            "delete_engram" => boxed(async move {
+                let receipt = remote_verdict(self.delete_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
             "search_engrams" => boxed(async move {
                 self.search_engrams_core(remote_args(args)?, caller)
                     .await
@@ -4261,6 +4831,83 @@ impl McpServer {
                     .map_err(remote_engine)?;
                 crate::web_url::attach_template(&mut value, &caller.base);
                 Ok(value)
+            }),
+            // The collaboration verbs (0.39.0): the cores the MCP handlers
+            // run, under the account's scope, sharing as the account.
+            "share_changes" => boxed(async move {
+                let p = remote_args(args)?;
+                remote_verdict(
+                    self.share_core(p, &caller.scope, remote_share_actor(caller))
+                        .await,
+                )
+            }),
+            "update_domain" => boxed(async move {
+                remote_verdict(self.update_core(remote_args(args)?, &caller.scope).await)
+            }),
+            "origin_status" => boxed(async move {
+                remote_verdict(self.status_core(remote_args(args)?, &caller.scope).await)
+            }),
+            "resolve_conflict" => boxed(async move {
+                let p = remote_args(args)?;
+                remote_verdict(
+                    self.resolve_core(p, &caller.scope, remote_share_actor(caller))
+                        .await,
+                )
+            }),
+            "withdraw_proposal" => boxed(async move {
+                let p = remote_args(args)?;
+                remote_verdict(
+                    self.withdraw_core(p, &caller.scope, remote_share_actor(caller))
+                        .await,
+                )
+            }),
+            // The question a direct session asks before a discard goes back
+            // to the machine that forwarded it, which asks its own person;
+            // only a yes to the changes as they stand now discards.
+            "discard_changes" => boxed(async move {
+                let p: DiscardChangesParams = remote_args(args)?;
+                let actor = remote_share_actor(caller);
+                let p = match self
+                    .discard_gate(p, &caller.scope)
+                    .await
+                    .map_err(remote_failed)?
+                {
+                    Ok(p) => p,
+                    Err(refusal) => return Err(RemoteToolError::Refused(refusal)),
+                };
+                let preview = match self
+                    .discard_preview(&p, &actor)
+                    .await
+                    .map_err(remote_failed)?
+                {
+                    Ok(preview) => preview,
+                    Err(refusal) => return Err(RemoteToolError::Refused(refusal)),
+                };
+                if !remote_confirms(confirm.as_ref(), DISCARD_KIND, &preview.basis) {
+                    return Err(RemoteToolError::Confirm {
+                        message: DISCARD_REFUSAL.to_string(),
+                        invalid: false,
+                        question: remote_question(DISCARD_KIND, preview.question, &preview.basis),
+                    });
+                }
+                remote_verdict(self.discard_now(&p, &actor).await)
+            }),
+            // `configure` about one domain only: this server's own settings
+            // page is never a connected machine's.
+            "configure" => boxed(async move {
+                let p: ConfigureParams = remote_args(args)?;
+                if p.domain.is_none() {
+                    return Err(RemoteToolError::Refused(
+                        REMOTE_CONFIGURE_NEEDS_DOMAIN.to_string(),
+                    ));
+                }
+                if self.engine.read_only() {
+                    return Err(RemoteToolError::Failed {
+                        message: CONFIGURE_READ_ONLY_REFUSAL.to_string(),
+                        invalid: true,
+                    });
+                }
+                remote_verdict(self.configure_domain_core(p, &caller.scope).await)
             }),
             other => {
                 let refused = RemoteToolError::Refused(format!(
@@ -4948,7 +5595,7 @@ impl McpServer {
     #[tool(
         name = "configure",
         title = "Configure Crystalline",
-        description = "View and adjust Crystalline's settings, like an app's preferences page: call with no arguments to see them, set to change them (for example github.enabled to turn on team collaboration) and connect to link your GitHub account with a short code you confirm in the browser. With a token it accepts a personal access token instead. On an instance with a GitHub App, connect (without a token) links the person's own account instead and needs no admin rights: it answers a single-use link in url to relay to the person, who opens it in a browser signed in here as the same account; it works once, within ten minutes. A local stdio session is told the command to run instead (crystalline connect github --personal). The App replaces the instance's own GitHub sign-in there; an admin sets the App with crystalline github app set. Connecting works before or after enabling; only team domains need github.enabled turned on. Call it with domain to see and change how one domain behaves: its domain policies (the MANIFEST keys sharing, direct or proposal, generated_indexes, local or shared, and read_only, off or on, and domain_name, the name links from other domains use, and reflection, off or on (on makes reflections/ the domain's Reflection and is refused while engrams live there; reflection_home is filled in, never set), team (marks a domain shared through GitHub; added by the next share from a connected instance, never set), evolve_home (the one instance whose scheduled evolve runs work a team domain; filled in by the first scheduled evolve run at an instance with service.public_url, never set; unset it at the instance that should run evolve to move the home), provisioning, ask or allow (allow gives everybody who made no provisioning decision what the domain ships, its commands, agents and MCP servers included, so set it only when the user asks), and reflect_trigger and evolve_trigger, off or webhook (webhook makes the instance send a signed webhook when reflect or evolve work is due, so an outside runner such as n8n starts without polling)), what each MANIFEST section does, and its rule overrides in .crystalline.yaml (a verify rule's severity, off, error, warning or info, and the token budget). With domain, set and unset change that domain, for example set { \"sharing\": \"direct\" } to allow direct commits or { \"rules.E007\": \"off\" } to turn a rule off. read_only: on refuses every write to the domain; switch it on when the user asks. Call it with domain whenever the user wants a domain to commit directly or open proposals, to share or keep its generated indexes, or to silence or raise a rule. With domain it refuses these: switching read_only off (only a person does that, in the domain policies), any other change on a read-only domain, a rule override in a domain that reviews changes (.crystalline.yaml is not an engram, so change the file in the domain), a rule override in a virtual domain (it has no .crystalline.yaml), and any call on a mounted domain (change it on the server it comes from). In a domain that reviews changes a policy change becomes your draft. The github block also reports this instance's GitHub App read only (github.app: whether one is configured, its source, app id, client id and slug, whether the client secret and the webhook secret are set, and an error when the App cannot be used, for example a keychain that could not be read); check it when GitHub reads, pulls or shares fail. No secret is ever shown, and the App is never set or removed here: the operator runs crystalline github app set or remove. The instance's network, database and sign-in and the two reflection settings (reflection.cite_shared, reflection.backup_sources) are not listed here: the operator sets them with the crystalline CLI.",
+        description = "View and adjust Crystalline's settings, like an app's preferences page: call with no arguments to see them, set to change them (for example github.enabled to turn on team collaboration) and connect to link your GitHub account with a short code you confirm in the browser. With a token it accepts a personal access token instead. On an instance with a GitHub App, connect (without a token) links the person's own account instead and needs no admin rights: it answers a single-use link in url to relay to the person, who opens it in a browser signed in here as the same account; it works once, within ten minutes. A local stdio session is told the command to run instead (crystalline connect github --personal). The App replaces the instance's own GitHub sign-in there; an admin sets the App with crystalline github app set. Connecting works before or after enabling; only team domains need github.enabled turned on. Call it with domain to see and change how one domain behaves: its domain policies (the MANIFEST keys sharing, direct or proposal, generated_indexes, local or shared, and read_only, off or on, and domain_name, the name links from other domains use, and reflection, off or on (on makes reflections/ the domain's Reflection and is refused while engrams live there; reflection_home is filled in, never set), team (marks a domain shared through GitHub; added by the next share from a connected instance, never set), evolve_home (the one instance whose scheduled evolve runs work a team domain; filled in by the first scheduled evolve run at an instance with service.public_url, never set; unset it at the instance that should run evolve to move the home), provisioning, ask or allow (allow gives everybody who made no provisioning decision what the domain ships, its commands, agents and MCP servers included, so set it only when the user asks), and reflect_trigger and evolve_trigger, off or webhook (webhook makes the instance send a signed webhook when reflect or evolve work is due, so an outside runner such as n8n starts without polling)), what each MANIFEST section does, and its rule overrides in .crystalline.yaml (a verify rule's severity, off, error, warning or info, and the token budget). With domain, set and unset change that domain, for example set { \"sharing\": \"direct\" } to allow direct commits or { \"rules.E007\": \"off\" } to turn a rule off. read_only: on refuses every write to the domain; switch it on when the user asks. Call it with domain whenever the user wants a domain to commit directly or open proposals, to share or keep its generated indexes, or to silence or raise a rule. With domain it refuses these: switching read_only off (only a person does that, in the domain policies), any other change on a read-only domain, a rule override in a domain that reviews changes (.crystalline.yaml is not an engram, so change the file in the domain), and a rule override in a virtual domain (it has no .crystalline.yaml). A domain from a connected server is answered by that server, under its own rules and your account's rights there; without a domain configure is always this instance's own settings. In a domain that reviews changes a policy change becomes your draft. The github block also reports this instance's GitHub App read only (github.app: whether one is configured, its source, app id, client id and slug, whether the client secret and the webhook secret are set, and an error when the App cannot be used, for example a keychain that could not be read); check it when GitHub reads, pulls or shares fail. No secret is ever shown, and the App is never set or removed here: the operator runs crystalline github app set or remove. The instance's network, database and sign-in and the two reflection settings (reflection.cite_shared, reflection.backup_sources) are not listed here: the operator sets them with the crystalline CLI.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -5351,54 +5998,11 @@ impl McpServer {
         if let Some(answer) = self.mounted("share_changes", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("share_changes", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        // Read-only first: it does not depend on the name, so it answers the
-        // same for every domain, and it comes before the name check below.
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
-        }
-        // A named domain this caller may not see is refused as an unregistered
-        // one, and an unregistered name is refused right here too, with the
-        // visible set: further in, an unscoped lookup would list every
-        // registered domain, private ones included.
-        //
-        // The write gate, as REST's `share_now` has: sharing changes the
-        // domain upstream, so a caller who may only read it, or whose write
-        // list leaves it out, is refused here. A hidden or unregistered name
-        // is still the unregistered not-found, from inside the gate. Who the
-        // share goes out as is `github.share_identity`'s question, further in.
-        if let Some(refusal) = self
-            .refuse_unwritable(&p.domain, &self.scope_of(&ctx))
-            .await?
-        {
-            return refuse(refusal);
-        }
-        // Nobody is asked: the agent's call is the go-ahead, so every plan
-        // publishes on this call. The refusal an agent with no identity meets
-        // here is teaching text - "connect with your MCP token and try again" -
-        // and it is the same sentence a write of that domain answers, so it
-        // goes back the same way: `isError` with the words in it, never a
-        // protocol error the client renders opaquely. Every other engine error
-        // keeps the shape it had.
-        match self
-            .engine
-            .origin_share_with(
-                &p.domain,
-                p.title.as_deref(),
-                p.description.as_deref(),
-                p.proposal,
-                p.files.as_deref(),
-                p.as_proposal,
-                self.share_actor(&ctx),
-            )
-            .await
-        {
-            Ok(shared) => ok(shared),
-            Err(e) => overlay_write_error(e),
-        }
+        shown(
+            self.share_core(p, &self.scope_of(&ctx), self.share_actor(&ctx))
+                .await,
+            ok,
+        )
     }
 
     #[tool(
@@ -5420,34 +6024,9 @@ impl McpServer {
         if let Some(answer) = self.mounted("update_domain", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("update_domain", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        let scope = self.scope_of(&ctx);
-        if let Some(domain) = p.domain.as_deref() {
-            self.engine
-                .require_domain(domain, &scope)
-                .await
-                .map_err(to_error)?;
-        }
-        // Reading the review feedback is open to whoever may read the domain;
-        // starting a pull is not (see `may_start_origin_pull`). A caller that
-        // may not pull gets the feedback the last pull stored, and the answer
-        // says nothing was pulled.
-        if !self.may_start_origin_pull(&scope) {
-            let result = self
-                .engine
-                .origin_feedback(p.domain.as_deref(), &scope)
-                .await;
-            return result.map_err(to_error).and_then(|v| self.ok_list(v));
-        }
-        // A pull can rewrite a domain's MANIFEST or bring a skill engram, so
-        // `Engine::provisioning_offered` can flip here too (as it can on any
-        // sync), and like `add_domain` that announces nothing: the
-        // gate it feeds refuses at call time instead of shaping a list.
-        let result = self.engine.origin_update(p.domain.as_deref(), &scope).await;
-        result.map_err(to_error).and_then(|v| self.ok_list(v))
+        shown(self.update_core(p, &self.scope_of(&ctx)).await, |v| {
+            self.ok_list(v)
+        })
     }
 
     #[tool(
@@ -5464,22 +6043,9 @@ impl McpServer {
         if let Some(answer) = self.mounted("origin_status", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("origin_status", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        if let Some(domain) = p.domain.as_deref() {
-            self.engine
-                .require_domain(domain, &self.scope_of(&ctx))
-                .await
-                .map_err(to_error)?;
-        }
-        self.engine
-            .origin_status(p.domain.as_deref(), p.detail, p.diff, &self.scope_of(&ctx))
-            .await
-            .map(lean_origin_status)
-            .map_err(to_error)
-            .and_then(|v| self.ok_list(v))
+        shown(self.status_core(p, &self.scope_of(&ctx)).await, |v| {
+            self.ok_list(v)
+        })
     }
 
     #[tool(
@@ -5501,65 +6067,11 @@ impl McpServer {
         if let Some(answer) = self.mounted("resolve_conflict", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("resolve_conflict", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        // Read-only first: it does not depend on the name, so it answers the
-        // same for every domain, and it comes before the name check below.
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
-        }
-        // A malformed explicit resolution is refused first: that check does not
-        // depend on the name, so it answers the same for every domain.
-        if let Some(resolution) = p.resolution.as_deref() {
-            resolution_parts(resolution, p.content.as_deref())?;
-        }
-        // On a read-only domain any resolution of the MANIFEST may drop the
-        // lock (the team's side of a lock switched on here has none), and
-        // over MCP nobody switches it off (spec A-1). After the visibility
-        // screen, so a stranger learns nothing. REST keeps it for a person.
-        if self.engine.domain_is_read_only(&p.domain).await {
-            self.engine
-                .require_domain(&p.domain, &self.scope_of(&ctx))
-                .await
-                .map_err(to_error)?;
-            if names_manifest_path(&p.path) {
-                return refuse(mcp_unlock_refusal(&p.domain));
-            }
-        }
-        // The write gate its REST twin `resolve_conflict` has (`require_domain_write`).
-        if let Some(refusal) = self
-            .refuse_unwritable(&p.domain, &self.scope_of(&ctx))
-            .await?
-        {
-            return refuse(refusal);
-        }
-        // The resolution comes from the call's own arguments for every peer,
-        // and a call that named none is refused in words that name the
-        // argument to pass: nobody is asked to choose a side.
-        let Some(resolution) = p.resolution.as_deref() else {
-            return refuse(RESOLVE_NEEDS_RESOLUTION);
-        };
-        let (keep, content) = resolution_parts(resolution, p.content.as_deref())?;
-        // The same teaching refusal a share answers: settling a conflict in a
-        // reviewing domain settles it in somebody's draft, so an agent with no
-        // identity is told how to get one rather than handed a protocol error.
-        match self
-            .engine
-            .origin_resolve_expecting(
-                &p.domain,
-                &p.path,
-                keep,
-                content,
-                p.expected_upstream_sha256.as_deref(),
-                self.share_actor(&ctx),
-            )
-            .await
-        {
-            Ok(settled) => ok(settled),
-            Err(e) => overlay_write_error(e),
-        }
+        shown(
+            self.resolve_core(p, &self.scope_of(&ctx), self.share_actor(&ctx))
+                .await,
+            ok,
+        )
     }
 
     #[tool(
@@ -5581,35 +6093,11 @@ impl McpServer {
         if let Some(answer) = self.mounted("withdraw_proposal", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("withdraw_proposal", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        // Read-only first: it does not depend on the name, so it answers the
-        // same for every domain, and it comes before the name check below.
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
-        }
-        // The write gate its REST twin `withdraw_proposal` has (`require_domain_write`).
-        if let Some(refusal) = self
-            .refuse_unwritable(&p.domain, &self.scope_of(&ctx))
-            .await?
-        {
-            return refuse(refusal);
-        }
-        let revert = p.revert.unwrap_or(false);
-        // Nobody is asked: the agent's call is the go-ahead. Teaching text
-        // rather than a protocol error, for the reason `share_changes` answers
-        // it that way: a withdrawal in a reviewing domain is a withdrawal of
-        // somebody's proposal of their draft.
-        match self
-            .engine
-            .origin_withdraw(&p.domain, p.proposal, revert, self.share_actor(&ctx))
-            .await
-        {
-            Ok(withdrawn) => ok(withdrawn),
-            Err(e) => overlay_write_error(e),
-        }
+        shown(
+            self.withdraw_core(p, &self.scope_of(&ctx), self.share_actor(&ctx))
+                .await,
+            ok,
+        )
     }
 
     #[tool(
@@ -5627,88 +6115,36 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<DiscardChangesParams>,
         responses: InputResponses,
+        state: RequestState,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if let Some(answer) = self.mounted("discard_changes", &p, &ctx).await {
-            return answer.map(CallToolResponse::from);
-        }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("discard_changes", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string()).map(CallToolResponse::from);
-        }
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
-        }
-        // On a read-only domain a discard of the MANIFEST puts the team's copy
-        // back, which on a team domain whose lock was switched on here is a
-        // switch-off, and over MCP nobody switches it off (spec A-1). After
-        // the visibility screen, so a stranger learns nothing, and before the
-        // confirmation question. REST keeps the discard for a person.
-        if self.engine.domain_is_read_only(&p.domain).await {
-            self.engine
-                .require_domain(&p.domain, &self.scope_of(&ctx))
-                .await
-                .map_err(to_error)?;
-            if p.paths.iter().any(|path| names_manifest_path(path)) {
-                return refuse(mcp_unlock_refusal(&p.domain)).map(CallToolResponse::from);
-            }
-        }
-        // The write gate its REST twin `discard_domain_changes` has
-        // (`require_domain_write`), ahead of the confirmation question so no
-        // question is put about a discard that would refuse anyway.
-        if let Some(refusal) = self
-            .refuse_unwritable(&p.domain, &self.scope_of(&ctx))
-            .await?
+        // A routed discard is the server's: it asks its question back, and
+        // this session puts it to its own person as a direct session would.
+        if let Some(answer) = self
+            .mounted_confirmed(
+                "discard_changes",
+                &p,
+                responses.0.clone(),
+                state.0.clone(),
+                &ctx,
+            )
+            .await
         {
-            return refuse(refusal).map(CallToolResponse::from);
+            return answer;
         }
+        let scope = self.scope_of(&ctx);
         let actor = self.share_actor(&ctx);
-        let expected = p.expected.unwrap_or_default();
-        let targets: Vec<DiscardTarget> = p
-            .paths
-            .iter()
-            .map(|path| DiscardTarget {
-                path: path.clone(),
-                sha256: expected.get(path).cloned(),
-            })
-            .collect();
+        let p = match self.discard_gate(p, &scope).await? {
+            Ok(p) => p,
+            Err(refusal) => return refuse(refusal).map(CallToolResponse::from),
+        };
         if confirmation_supported(&ctx) {
             match confirmed(&responses.0) {
                 None => {
-                    // The preview is the list narrowed to the named paths, and
-                    // a path the list does not carry refuses here, by name:
-                    // never a question about an action that would refuse
-                    // anyway (the rule `remove_domain` states).
-                    let listed = match self.engine.local_changes(&p.domain, &actor).await {
-                        Ok(listed) => listed,
-                        Err(e) => return overlay_write_error(e).map(CallToolResponse::from),
+                    return match self.discard_preview(&p, &actor).await? {
+                        Ok(preview) => Ok(confirm_question(preview.question).into()),
+                        Err(refusal) => refuse(refusal).map(CallToolResponse::from),
                     };
-                    let known: Vec<Value> =
-                        listed["changes"].as_array().cloned().unwrap_or_default();
-                    let mut chosen = Vec::new();
-                    let mut unknown = Vec::new();
-                    for path in &p.paths {
-                        match known.iter().find(|c| c["path"] == json!(path)) {
-                            Some(change) => chosen.push(change.clone()),
-                            None => unknown.push(path.clone()),
-                        }
-                    }
-                    if !unknown.is_empty() {
-                        return refuse(format!(
-                            "not among this domain's unshared changes: {}; take the paths from origin_status with detail: true, which lists every file that differs",
-                            unknown.join(", ")
-                        ))
-                        .map(CallToolResponse::from);
-                    }
-                    // Guarded only where the caller actually named a digest
-                    // for one of these paths: an `expected` map that names
-                    // none of them guards nothing.
-                    let guarded = p.paths.iter().any(|path| expected.contains_key(path));
-                    let reviewing = listed["mode"] == json!("review");
-                    return Ok(confirm_question(discard_question(
-                        &p.domain, &chosen, guarded, reviewing,
-                    ))
-                    .into());
                 }
                 Some(false) => {
                     return refuse(DISCARD_REFUSAL).map(CallToolResponse::from);
@@ -5716,14 +6152,7 @@ impl McpServer {
                 Some(true) => {}
             }
         }
-        match self
-            .engine
-            .discard_local_changes(&p.domain, &targets, &actor)
-            .await
-        {
-            Ok(report) => ok(report).map(CallToolResponse::from),
-            Err(e) => overlay_write_error(e).map(CallToolResponse::from),
-        }
+        shown(self.discard_now(&p, &actor).await, ok).map(CallToolResponse::from)
     }
 
     #[tool(
@@ -6324,79 +6753,17 @@ impl McpServer {
         Ok(result)
     }
 
-    /// `configure` with a domain: the view of how that domain behaves. A
-    /// domain this caller may not see is the not-found a read of it gets; a
-    /// refusal the engine raises is text the model reads.
+    /// `configure` with a domain, for this session's caller
+    /// ([`McpServer::configure_domain_core`]).
     async fn configure_domain(
         &self,
         p: ConfigureParams,
         ctx: &RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        if p.connect.is_some() || p.token.is_some() || p.host.is_some() || p.restart {
-            return refuse(CONFIGURE_DOMAIN_NO_CONNECT);
-        }
-        // The operator keys stay out of configure whatever else the call names.
-        if p.set
-            .keys()
-            .chain(p.unset.iter())
-            .any(|key| crate::settings::is_operator_key(key))
-        {
-            return refuse(crate::settings::OPERATOR_SETTING_REFUSAL);
-        }
-        let p = self.localized(p, ctx).await?;
-        let domain = p.domain.clone().unwrap_or_default();
-        let scope = self.scope_of(ctx);
-        let answer = if p.set.is_empty() && p.unset.is_empty() {
-            self.engine.domain_settings(&domain, &scope).await
-        } else {
-            // A key only an instance admin may change is asked here first,
-            // as REST asks it, and the engine asks it again. A hidden domain
-            // is the not-found first.
-            if let Err(e) = self.engine.require_domain(&domain, &scope).await {
-                return Err(to_error(e));
-            }
-            // A read-only domain is switched off by a person, never over MCP:
-            // a call naming `read_only` on one is this refusal as a whole,
-            // whatever else it names (spec A-1, A-2). Switching it on where it
-            // is on is the one call that passes: the engine answers it as a
-            // no-op.
-            if self.engine.domain_is_read_only(&domain).await
-                && p.set
-                    .keys()
-                    .chain(p.unset.iter())
-                    .any(|key| key == crystalline_core::READ_ONLY_KEY)
-                && !(p.unset.is_empty()
-                    && p.set.len() == 1
-                    && p.set
-                        .get(crystalline_core::READ_ONLY_KEY)
-                        .map(String::as_str)
-                        == Some(crystalline_core::ReadOnly::On.as_str()))
-            {
-                return refuse(mcp_unlock_refusal(&domain));
-            }
-            let admin = matches!(scope, Scope::Unrestricted | Scope::User { admin: true, .. });
-            if let Some(text) = admin_policy_refusal(
-                p.set.keys().chain(p.unset.iter()),
-                crystalline_core::policy_registry(),
-                admin,
-            ) {
-                return refuse(text);
-            }
-            self.engine
-                .change_domain_settings(&domain, &p.set, &p.unset, &scope)
-                .await
-        };
-        match answer {
-            Ok(view) => self.ok_list(view),
-            Err(
-                EngineError::Invalid(text)
-                | EngineError::Forbidden(text)
-                | EngineError::Refused(text)
-                | EngineError::Conflict(text)
-                | EngineError::DomainReadOnly(text),
-            ) => refuse(text),
-            Err(e) => Err(to_error(e)),
-        }
+        shown(
+            self.configure_domain_core(p, &self.scope_of(ctx)).await,
+            |v| self.ok_list(v),
+        )
     }
 
     /// Applies `configure`'s `set` map then `unset` list, one key at a time
@@ -7453,7 +7820,7 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let read_only = self.engine.read_only();
-        let github_enabled = self.engine.github_enabled();
+        let github_enabled = self.collab_listed();
         let skills_hidden = hidden_skills_surface(self.engine.skills_serve(), &self.gate);
         let mut tools = Self::tool_router().list_all();
         tools.retain(|t| {
@@ -7490,8 +7857,7 @@ impl ServerHandler for McpServer {
         if is_write_tool(name) && read_only {
             return None;
         }
-        if is_collab_tool(name) && hidden_collab_tool(name, read_only, self.engine.github_enabled())
-        {
+        if is_collab_tool(name) && hidden_collab_tool(name, read_only, self.collab_listed()) {
             return None;
         }
         if name == crate::EVOLVE_TOOL_NAME && hidden_evolve_tool(read_only) {
@@ -8619,17 +8985,9 @@ fn refusal_or_error(e: EngineError) -> Result<CallToolResponse, ErrorData> {
 /// A read-only domain's refusal (`EngineError::DomainReadOnly`) is teaching
 /// text for the same reason and goes back the same way.
 ///
-/// **One helper, and the shape is the call site's.** A tool function that
-/// answers [`CallToolResponse`] rather than the bare [`CallToolResult`] this
-/// reads adds `.map(CallToolResponse::from)` where it knows which it is; a
-/// second helper that did only that wrapping was one name for no decision.
-fn overlay_write_error(e: EngineError) -> Result<CallToolResult, ErrorData> {
-    refuse(overlay_refusal(e)?)
-}
-
-/// [`overlay_write_error`]'s rule before it is rendered: `Ok` with the
-/// teaching text a caller must read, `Err` with the protocol error for every
-/// other engine error. The verb cores read their errors through this, so both
+/// `Ok` with the teaching text a caller must read, `Err` with the protocol
+/// error for every other engine error. The verb cores read their errors
+/// through this ([`overlay_verdict`] for the collaboration verbs), so both
 /// doors refuse in the same words.
 fn overlay_refusal(e: EngineError) -> Result<String, ErrorData> {
     match e {

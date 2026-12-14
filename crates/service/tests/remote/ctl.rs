@@ -228,6 +228,13 @@ fn the_remote_allow_lists_are_pinned() {
             "write_reflection",
             "discuss",
             "engram_facts",
+            "share_changes",
+            "update_domain",
+            "origin_status",
+            "resolve_conflict",
+            "withdraw_proposal",
+            "discard_changes",
+            "configure",
         ]
     );
 }

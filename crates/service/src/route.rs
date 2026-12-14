@@ -51,7 +51,7 @@ use crate::engine::{
 /// The tools that change content: refused on a read-only instance for a
 /// mounted domain too, as they are for a local one (the two Reflection
 /// writers are hidden there).
-const WRITE_TOOLS: &[&str] = &[
+pub(crate) const WRITE_TOOLS: &[&str] = &[
     "write_engram",
     "edit_engram",
     "split_engram",
@@ -59,14 +59,23 @@ const WRITE_TOOLS: &[&str] = &[
     "move_engram",
     "write_reflection",
     "discuss",
+    "share_changes",
+    "resolve_conflict",
+    "withdraw_proposal",
+    "discard_changes",
 ];
 use crate::params::*;
 
 /// The forwarded verbs that run long on the server and so wait the long limit
 /// ([`crystalline_remote::Limits::long`]): a move that rewrites links, a
 /// split, a validation or schema inference over a domain, a vocabulary
-/// count, the Reflection writers and the two sweeps.
+/// count, the Reflection writers, the two sweeps, and the three
+/// collaboration verbs that talk to GitHub on the server (a share, a pull,
+/// a withdrawal that closes and re-bases proposals).
 pub const LONG_TOOLS: &[&str] = &[
+    "share_changes",
+    "update_domain",
+    "withdraw_proposal",
     "move_engram",
     "split_engram",
     "validate_engrams",
@@ -220,7 +229,8 @@ pub fn forwarded_args(args: &Value, names: &NameMap, whole_source: bool) -> Valu
 #[derive(Debug)]
 pub enum RouteError {
     /// Refused here, before any source was asked (a move between sources, a
-    /// collaboration or machine-local tool on a mounted domain).
+    /// collaboration call across two places, a machine-local tool on a
+    /// mounted domain).
     Refused(String),
     /// The source that holds the domain did not answer with a result: it
     /// refused in its own words, could not be reached, or the sign-in to it
@@ -564,6 +574,25 @@ pub async fn routed(
                     translate_answer(&mut value, &names);
                     Ok(value)
                 }
+                // A server older than 0.39.0 does not take this tool from a
+                // connected machine: say what that means and where to do it
+                // meanwhile, instead of its allow-list sentence.
+                Err(RemoteFailure::Refused(text))
+                    if COLLAB_TOOLS_039.contains(&tool)
+                        && text
+                            == format!("the tool '{tool}' {}", crate::remote_ctl::NOT_REMOTE) =>
+                {
+                    let page = sources.source_url(&source).and_then(|url| {
+                        let remote = names.remote_of(&domain).unwrap_or(&domain);
+                        crate::web_url::public_source_address(&url, remote).1
+                    });
+                    Err(RouteError::Refused(older_collab_sentence(
+                        &domain,
+                        &source,
+                        tool,
+                        page.as_deref(),
+                    )))
+                }
                 Err(failure) => Err(RouteError::Source {
                     source,
                     domain,
@@ -634,6 +663,31 @@ fn older_server_sentence(url: &str, transfer: Transfer) -> String {
         "The server at {url} runs an older Crystalline that cannot {what} yet; update it to {} or later.",
         crystalline_remote::AGENT_FILES_RELEASE
     )
+}
+
+/// The tools a server takes from a connected machine since 0.39.0: the six
+/// collaboration tools and `configure` with a domain.
+const COLLAB_TOOLS_039: &[&str] = &[
+    "share_changes",
+    "update_domain",
+    "origin_status",
+    "resolve_conflict",
+    "withdraw_proposal",
+    "discard_changes",
+    "configure",
+];
+
+/// What an agent reads when the server behind a mounted domain is older than
+/// 0.39.0 and does not take `tool` from a connected machine: what is needed,
+/// and the domain's page on that server when its address is known.
+fn older_collab_sentence(local: &str, source: &str, tool: &str, page: Option<&str>) -> String {
+    let needs = format!(
+        "'{local}' comes from {source}, which runs an older Crystalline: {tool} on a connected domain needs 0.39.0 there."
+    );
+    match page {
+        Some(page) => format!("{needs} Until then, share it in {source}'s web UI: {page}"),
+        None => needs,
+    }
 }
 
 /// Whether this call is a `write_engram` that carries `expected_checksum`.
@@ -1067,6 +1121,86 @@ pub async fn run_tool_routed(
         Some(Err(e)) => Err(anyhow::anyhow!(e.to_string())),
         None => crate::client::dispatch_engine(engine, tool, args).await,
     }
+}
+
+/// A control socket `origin_*` command on a mounted domain, as the tool it
+/// stands for, sent to the server that holds the domain; `None` for a local
+/// domain, a command without a domain, or a machine with no sources, which
+/// the command answers itself as before.
+///
+/// `origin status`, `update`, `share`, `withdraw` and `resolve` go as
+/// `origin_status`, `update_domain`, `share_changes`, `withdraw_proposal`
+/// and `resolve_conflict`, so the server decides with the connected
+/// account's rights. `origin diff` and `origin discard` read the change
+/// list (`origin_changes`), which has no tool, so they stay local; an agent
+/// discards on a mounted domain with `discard_changes`.
+pub async fn origin_command_routed(
+    engine: &Arc<Engine>,
+    request: &Value,
+) -> Option<Result<Value, RouteError>> {
+    let cmd = request.get("cmd").and_then(Value::as_str)?;
+    let domain = request.get("domain").and_then(Value::as_str)?;
+    let sources = engine.sources()?;
+    sources.routing_table().source_of(domain)?;
+    let field = |key: &str| request.get(key).cloned().unwrap_or(Value::Null);
+    let flag = |key: &str| request.get(key).and_then(Value::as_bool).unwrap_or(false);
+    let (tool, args) = match cmd {
+        "origin_status" => (
+            "origin_status",
+            json!({ "domain": domain, "detail": flag("detail"), "diff": flag("diff") }),
+        ),
+        "origin_update" => ("update_domain", json!({ "domain": domain })),
+        "origin_share" => (
+            "share_changes",
+            json!({
+                "domain": domain,
+                "title": field("title"),
+                "description": field("description"),
+                "proposal": field("proposal"),
+                "files": field("files"),
+                "as_proposal": field("as_proposal"),
+            }),
+        ),
+        "origin_withdraw" => (
+            "withdraw_proposal",
+            json!({ "domain": domain, "proposal": field("proposal"), "revert": field("revert") }),
+        ),
+        "origin_resolve" => {
+            use base64::Engine as _;
+            let content = match request.get("content_b64").and_then(Value::as_str) {
+                Some(b64) => match base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                {
+                    Some(text) => Some(text),
+                    None => {
+                        return Some(Err(RouteError::Refused(
+                            "invalid content_b64: a merged text for a connected domain must be UTF-8 text".to_string(),
+                        )));
+                    }
+                },
+                None => None,
+            };
+            let resolution = match (request.get("keep").and_then(Value::as_str), &content) {
+                (Some(keep), _) => Some(keep.to_string()),
+                (None, Some(_)) => Some("merged".to_string()),
+                (None, None) => None,
+            };
+            (
+                "resolve_conflict",
+                json!({
+                    "domain": domain,
+                    "path": field("path"),
+                    "resolution": resolution,
+                    "content": content,
+                    "expected_upstream_sha256": field("expected_upstream_sha256"),
+                }),
+            )
+        }
+        _ => return None,
+    };
+    routed(engine, tool, &args, &ForwardedAgent::default(), None).await
 }
 
 #[cfg(test)]
