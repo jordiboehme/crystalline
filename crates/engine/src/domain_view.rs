@@ -1146,7 +1146,7 @@ impl<'a> DomainView<'a> {
             source,
         })?;
         let store = store.lock().await;
-        store.begin().await?;
+        let tx = store.begin().await?;
         let done = async {
             // The address the owner's page is keyed on, read before the row
             // goes: the draft's own permalink, or for a tombstone (whose
@@ -1173,7 +1173,7 @@ impl<'a> DomainView<'a> {
         .await;
         match done {
             Ok(permalink) => {
-                store.commit().await?;
+                tx.commit().await?;
                 // Let go first: this waits for the journal's lock, which a large
                 // upload can hold, and every store user would wait with it.
                 drop(store);
@@ -1202,7 +1202,7 @@ impl<'a> DomainView<'a> {
                 })
             }
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 Err(e)
             }
         }

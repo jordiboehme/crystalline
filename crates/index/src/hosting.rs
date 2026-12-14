@@ -205,7 +205,7 @@ pub async fn claim_host_marking_moves(
             took_from,
         });
     }
-    store.begin().await?;
+    let tx = store.begin().await?;
     let claimed = claim_and_mark(
         store,
         domain,
@@ -218,11 +218,11 @@ pub async fn claim_host_marking_moves(
     .await;
     match claimed {
         Ok(claim) => {
-            store.commit().await?;
+            tx.commit().await?;
             Ok(claim)
         }
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             Err(e)
         }
     }

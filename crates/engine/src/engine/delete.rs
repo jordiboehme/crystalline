@@ -271,7 +271,7 @@ impl Engine {
         // unbinding of every reference that named them and, for a MANIFEST,
         // its alias rows land together or not at all. Behind the host-lock
         // fence for a file domain.
-        store.begin().await?;
+        let tx = store.begin().await?;
         let removed = async {
             if let ContentSource::File { root } = &source {
                 self.file_row_fence(&*store, desc.domain_id, root).await?;
@@ -288,9 +288,9 @@ impl Engine {
         }
         .await;
         match removed {
-            Ok(()) => store.commit().await?,
+            Ok(()) => tx.commit().await?,
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 drop(store);
                 // The host lock moved while the file was removed: the file
                 // comes back, so nothing of this delete landed.

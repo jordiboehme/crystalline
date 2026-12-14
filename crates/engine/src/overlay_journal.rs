@@ -880,7 +880,7 @@ pub async fn restore_into(
         // makes every later restore skip it, so one transient database error
         // costs a draft its embeddings for good. A tombstone is left chunkless
         // on purpose: a deletion's content does not belong in the backlog.
-        store.begin().await?;
+        let tx = store.begin().await?;
         let written = async {
             let id = store.upsert_overlay(domain, &entry.actor, &record).await?;
             if !record.tombstone {
@@ -896,9 +896,9 @@ pub async fn restore_into(
         }
         .await;
         match written {
-            Ok(()) => store.commit().await?,
+            Ok(()) => tx.commit().await?,
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 return Err(e);
             }
         }

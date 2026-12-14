@@ -570,7 +570,7 @@ async fn a_write_the_index_refuses_leaves_the_file_as_it_found_it() {
     // A transaction left open makes the index's own BEGIN fail, after the
     // file is already written: the one failure the pre-checks cannot see.
     let store = engine.store();
-    store.lock().await.begin().await.unwrap();
+    store.lock().await.begin().await.unwrap().leave_open();
 
     let replaced = engine
         .write_engram(&capture(
@@ -596,7 +596,9 @@ async fn a_write_the_index_refuses_leaves_the_file_as_it_found_it() {
         "a new file is removed"
     );
 
-    store.lock().await.rollback().await.unwrap();
+    crystalline_index::roll_back_left_open(&*store.lock().await)
+        .await
+        .unwrap();
 }
 
 /// Moves one of ada's drafts, keeping its permalink.

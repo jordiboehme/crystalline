@@ -846,11 +846,11 @@ impl Engine {
             // delete has: the row, its children and the unbinding of every
             // reference that named it land together, behind the source's
             // host-lock fence.
-            store.begin().await?;
+            let tx = store.begin().await?;
             if let ContentSource::File { root } = &src_source
                 && let Err(e) = self.file_row_fence(&*store, src.domain_id, root).await
             {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 drop(store);
                 // The source's lock moved after the destination landed: the
                 // source file comes back, and the engram is in both places
@@ -866,10 +866,10 @@ impl Engine {
                 ));
             }
             if let Err(e) = store.delete_engram(src.domain_id, &src.path).await {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 return Err(e.into());
             }
-            store.commit().await?;
+            tx.commit().await?;
             // The engram has left the source: whatever fails from here, the
             // room and later joins are told where it went.
             told = TellMoved(closing.take());
@@ -944,7 +944,7 @@ impl Engine {
                 }
             };
             let readdressed_row = async {
-                store.begin().await?;
+                let tx = store.begin().await?;
                 let done = async {
                     if let ContentSource::File { root } = &src_source {
                         self.file_row_fence(&*store, src.domain_id, root).await?;
@@ -956,9 +956,9 @@ impl Engine {
                 }
                 .await;
                 match done {
-                    Ok(()) => Ok(store.commit().await?),
+                    Ok(()) => Ok(tx.commit().await?),
                     Err(e) => {
-                        let _ = store.rollback().await;
+                        let _ = tx.rollback().await;
                         Err(e)
                     }
                 }

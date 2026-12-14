@@ -1561,7 +1561,7 @@ async fn an_unguarded_virtual_edit_lands_on_a_concurrent_write_on_postgres() {
 
     // B's write, held open while A's unguarded edit runs.
     let from_b = format!("{}- [fact] from b\n", row.content);
-    b.begin().await.unwrap();
+    let b_tx = b.begin().await.unwrap();
     b.upsert_engram(domain, &rewritten(&row.path, &from_b))
         .await
         .unwrap();
@@ -1575,7 +1575,7 @@ async fn an_unguarded_virtual_edit_lands_on_a_concurrent_write_on_postgres() {
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!edit.is_finished(), "A waits for B's row lock");
-    b.commit().await.unwrap();
+    b_tx.commit().await.unwrap();
     edit.await
         .unwrap()
         .expect("an unguarded edit is last-write-wins");
@@ -1586,7 +1586,7 @@ async fn an_unguarded_virtual_edit_lands_on_a_concurrent_write_on_postgres() {
     // The same race with a checksum: refused, and B's text is what stands.
     let read_sha = sha_hex(&stored);
     let from_b_again = format!("{stored}- [fact] from b again\n");
-    b.begin().await.unwrap();
+    let b_tx = b.begin().await.unwrap();
     b.upsert_engram(domain, &rewritten(&row.path, &from_b_again))
         .await
         .unwrap();
@@ -1599,7 +1599,7 @@ async fn an_unguarded_virtual_edit_lands_on_a_concurrent_write_on_postgres() {
         })
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    b.commit().await.unwrap();
+    b_tx.commit().await.unwrap();
     let err = guarded
         .await
         .unwrap()
@@ -1608,6 +1608,62 @@ async fn an_unguarded_virtual_edit_lands_on_a_concurrent_write_on_postgres() {
     let stored = b.engram_content(domain, &row.path).await.unwrap().unwrap();
     assert!(stored.contains("- [fact] from b again"), "{stored}");
     assert!(!stored.contains("guarded a"), "{stored}");
+}
+
+/// A write whose caller goes away while it is inside its transaction (a
+/// client that times out or disconnects, so its handler future is dropped)
+/// must not leave the store's transaction open: every later write would be
+/// refused with "a transaction is already open" until a restart. B holds a
+/// row lock so A's edit stops inside its transaction; the edit is cancelled
+/// there, B lets go, and A's next write must succeed.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn a_write_cancelled_inside_its_transaction_leaves_the_store_writable_on_postgres() {
+    let Some(scratch) = crate::support::scratch_schema("ctc") else {
+        return;
+    };
+    let a = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
+        .await
+        .unwrap();
+    let b = crystalline_index::PostgresStore::open_in_schema(scratch.url(), scratch.name())
+        .await
+        .unwrap();
+    let engine = Arc::new(virtual_engine(Arc::new(Mutex::new(a))));
+    engine
+        .write_engram(&write_params("Held", "The held body.\n\n- [fact] first"))
+        .await
+        .unwrap();
+    let domain = b.domain_id("notes").await.unwrap().unwrap();
+    let row = b.all_engram_contents(domain).await.unwrap().remove(0);
+
+    let b_tx = b.begin().await.unwrap();
+    b.upsert_engram(
+        domain,
+        &rewritten(&row.path, &format!("{}- [fact] from b\n", row.content)),
+    )
+    .await
+    .unwrap();
+    let edit = {
+        let engine = Arc::clone(&engine);
+        tokio::spawn(async move {
+            engine
+                .edit_engram(&append("held", "- [fact] from a", None))
+                .await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(
+        !edit.is_finished(),
+        "A waits for B's row lock inside its transaction"
+    );
+    edit.abort();
+    let _ = edit.await;
+    b_tx.commit().await.unwrap();
+
+    engine
+        .write_engram(&write_params("After", "The body after.\n\n- [fact] later"))
+        .await
+        .expect("a write after a cancelled one succeeds");
 }
 
 /// The source the split race tests move two bullets out of, with enough left
@@ -1678,7 +1734,7 @@ async fn an_unguarded_split_lands_on_a_concurrent_write_on_postgres() {
     let (engine, b, domain, row) = split_race_setup(scratch.url(), scratch.name()).await;
 
     let from_b = format!("{}- [fact] from b\n", row.content);
-    b.begin().await.unwrap();
+    let b_tx = b.begin().await.unwrap();
     b.upsert_engram(domain, &rewritten(&row.path, &from_b))
         .await
         .unwrap();
@@ -1689,7 +1745,7 @@ async fn an_unguarded_split_lands_on_a_concurrent_write_on_postgres() {
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!split.is_finished(), "A waits for B's row lock");
-    b.commit().await.unwrap();
+    b_tx.commit().await.unwrap();
     let receipt = split
         .await
         .unwrap()
@@ -1724,7 +1780,7 @@ async fn an_unguarded_split_whose_moved_lines_changed_is_refused_and_takes_its_e
     let from_b = row
         .content
         .replace("- [fact] move one", "- [fact] move one, changed by b");
-    b.begin().await.unwrap();
+    let b_tx = b.begin().await.unwrap();
     b.upsert_engram(domain, &rewritten(&row.path, &from_b))
         .await
         .unwrap();
@@ -1735,7 +1791,7 @@ async fn an_unguarded_split_whose_moved_lines_changed_is_refused_and_takes_its_e
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!split.is_finished(), "A waits for B's row lock");
-    b.commit().await.unwrap();
+    b_tx.commit().await.unwrap();
     let err = split
         .await
         .unwrap()
@@ -1762,7 +1818,7 @@ async fn a_guarded_split_is_still_refused_on_any_change() {
     let (engine, b, domain, row) = split_race_setup(scratch.url(), scratch.name()).await;
 
     let from_b = format!("{}- [fact] from b\n", row.content);
-    b.begin().await.unwrap();
+    let b_tx = b.begin().await.unwrap();
     b.upsert_engram(domain, &rewritten(&row.path, &from_b))
         .await
         .unwrap();
@@ -1773,7 +1829,7 @@ async fn a_guarded_split_is_still_refused_on_any_change() {
     };
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!split.is_finished(), "A waits for B's row lock");
-    b.commit().await.unwrap();
+    b_tx.commit().await.unwrap();
     let err = split
         .await
         .unwrap()

@@ -63,11 +63,11 @@ use crate::store::{
     OutboundRef, Page, RebuildKind, RecentFilter, ReferenceCandidates, ReflectionCovered,
     ReflectionDismissal, ReflectionReconcile, ReflectionRow, ReflectionStamp, ScoredPair,
     SearchHit, SearchMode, SearchQuery, SectionVector, SpellingPlan, Store, StoreInfo,
-    StoredEngram, Vocabulary, build_vocabulary, changed_spellings, count_references_to_sql,
-    domain_url_needles, folder_slash, in_transaction, names_a_domain_url, page_window,
-    reference_match, referencing_domains_sql, rename_onto_taken_row, reset_spelled_references_sql,
-    resolve_references_to_sql, resolve_spelled_references_sql, spelled_references_sql,
-    spelling_plan,
+    StoredEngram, Tx, TxKey, Vocabulary, build_vocabulary, changed_spellings,
+    count_references_to_sql, domain_url_needles, folder_slash, in_transaction, names_a_domain_url,
+    page_window, reference_match, referencing_domains_sql, rename_onto_taken_row,
+    reset_spelled_references_sql, resolve_references_to_sql, resolve_spelled_references_sql,
+    spelled_references_sql, spelling_plan,
 };
 use crate::store::{AutomationLease, AutomationRun, LeaseClaim, LeaseHolder};
 use crate::sweep::{SpelledRef, UnresolvedRef};
@@ -5674,14 +5674,21 @@ impl Store for TursoStore {
         Ok(())
     }
 
-    async fn begin(&self) -> Result<()> {
+    async fn begin(&self) -> Result<Tx<'_>> {
+        // A transaction a dropped `Tx` gave up is rolled back here (the
+        // connection settles it before any statement); one still open
+        // without that mark belongs to a live `Tx`.
+        self.conn.settle_abandoned().await;
+        if !self.conn.is_autocommit() {
+            return Err(IndexError::Db("a transaction is already open".into()));
+        }
         self.conn.execute("BEGIN", ()).await?;
         self.coverage.began();
         crate::reader::txn::opened();
-        Ok(())
+        Ok(Tx::new(self))
     }
 
-    async fn commit(&self) -> Result<()> {
+    async fn commit_open(&self, _: TxKey) -> Result<()> {
         let committed = self.conn.execute("COMMIT", ()).await;
         // A refused COMMIT can leave the transaction open: the caller rolls
         // it back, and that ends it.
@@ -5693,7 +5700,7 @@ impl Store for TursoStore {
         Ok(())
     }
 
-    async fn rollback(&self) -> Result<()> {
+    async fn rollback_open(&self, _: TxKey) -> Result<()> {
         // A rollback reverts any chunk mutation made in the transaction, so a
         // snapshot recomputed mid-transaction must not survive it.
         let rolled_back = self.conn.execute("ROLLBACK", ()).await;
@@ -5701,6 +5708,15 @@ impl Store for TursoStore {
         crate::reader::txn::closed();
         rolled_back?;
         Ok(())
+    }
+
+    fn abandon(&self, _: TxKey) {
+        // One connection serves every writer, so no statement may run on it
+        // in the background: the connection rolls the transaction back
+        // before its next statement.
+        self.conn.mark_abandoned();
+        self.coverage.ended(true);
+        crate::reader::txn::closed();
     }
 
     fn read_pool(&self) -> Option<Arc<dyn ReadStore>> {

@@ -68,6 +68,7 @@
 use std::hash::{Hash, Hasher};
 use std::mem::size_of;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use turso::params::{IntoParams, Params};
 use turso::{Connection, Row, Statement, Value};
@@ -85,6 +86,13 @@ pub(crate) struct Conn {
     /// keeps no journal: it never writes, and its caller runs the whole read
     /// again instead (see `ReaderBackend` in the `reader` module).
     journalled: bool,
+    /// Set when the store's `Tx` was dropped unsettled: the explicit
+    /// transaction still open on this connection is dead, and the next
+    /// statement rolls it back before it runs ([`Conn::settle_abandoned`]).
+    /// One connection serves every writer, so nothing may run on it in the
+    /// background, and the dead transaction must not take in a later
+    /// autocommit write either.
+    abandoned: AtomicBool,
 }
 
 /// What the connection knows about the explicit transaction it is in.
@@ -182,6 +190,7 @@ impl Conn {
             conn,
             journal: Mutex::new(Journal::Idle),
             journalled: true,
+            abandoned: AtomicBool::new(false),
         }
     }
 
@@ -192,6 +201,22 @@ impl Conn {
             conn,
             journal: Mutex::new(Journal::Idle),
             journalled: false,
+            abandoned: AtomicBool::new(false),
+        }
+    }
+
+    /// Mark the explicit transaction open on this connection as given up:
+    /// the next statement rolls it back first. Never waits, so a `Drop` can
+    /// call it.
+    pub(crate) fn mark_abandoned(&self) {
+        self.abandoned.store(true, Ordering::Release);
+    }
+
+    /// Roll back a transaction [`Conn::mark_abandoned`] gave up, if one is
+    /// still open, and drop its journal.
+    pub(crate) async fn settle_abandoned(&self) {
+        if self.abandoned.swap(false, Ordering::AcqRel) {
+            self.abandon().await;
         }
     }
 
@@ -226,6 +251,7 @@ impl Conn {
                 "prepare_read takes a SELECT: {sql}"
             )));
         }
+        self.settle_abandoned().await;
         self.conn.prepare(sql).await
     }
 
@@ -259,6 +285,7 @@ impl Conn {
             !is_savepoint_statement(sql),
             "the journal cannot follow a savepoint: {sql}"
         );
+        self.settle_abandoned().await;
         let before = self.autocommit().ok();
         let err = match self.once(shape, sql, params.clone()).await {
             Ok(outcome) => {

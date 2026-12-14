@@ -777,7 +777,7 @@ pub async fn reparse_stored_domain_with<'a, S: Store + ?Sized>(
     if !reparse_due(store, domain).await? {
         return Ok(0);
     }
-    store.begin().await?;
+    let tx = store.begin().await?;
     let result = async {
         let stamps = store.file_stamps(domain).await?;
         seam(ReparseStep::StampsRead).await;
@@ -843,11 +843,11 @@ pub async fn reparse_stored_domain_with<'a, S: Store + ?Sized>(
     .await;
     match result {
         Ok(n) => {
-            store.commit().await?;
+            tx.commit().await?;
             Ok(n)
         }
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             Err(e)
         }
     }
@@ -1688,7 +1688,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
         started,
     } = scan;
 
-    store.begin().await?;
+    let tx = store.begin().await?;
     // A walker that lost the domain's host lock while it walked writes
     // nothing: checked inside this transaction, before any row.
     if let Some(walker) = walker.as_deref()
@@ -1697,12 +1697,12 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
         let holder = match store.domain_host_held(domain).await {
             Ok(holder) => holder,
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 return Err(e);
             }
         };
         if holder.as_ref().map(|h| h.instance_id.as_str()) != Some(walker) {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             let by = holder.map_or_else(
                 || "no instance holds its lock now".to_string(),
                 |h| format!("instance {} hosts it now", h.label),
@@ -1727,7 +1727,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
         match store.host_move_text(domain).await {
             Ok(text) => text,
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 return Err(e);
             }
         }
@@ -1770,7 +1770,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
     )
     .await;
     if let Err(e) = apply {
-        let _ = store.rollback().await;
+        let _ = tx.rollback().await;
         return Err(e);
     }
 
@@ -1793,7 +1793,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
             elsewhere.attachments = reconciled.unseen;
         }
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             return Err(e);
         }
     }
@@ -1817,7 +1817,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
             elsewhere.pages = reconciled.unseen;
         }
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             return Err(e);
         }
     }
@@ -1844,7 +1844,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
             elsewhere.files = reconciled.unseen;
         }
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             return Err(e);
         }
     }
@@ -1873,14 +1873,14 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
             {
                 Ok(true) => wrote = true,
                 Ok(false) => {
-                    let _ = store.rollback().await;
+                    let _ = tx.rollback().await;
                     return Err(IndexError::HostMoveChanged(format!(
                         "the walk of '{}' was not applied: another walk changed its host move meanwhile; the next sync applies",
                         report.domain
                     )));
                 }
                 Err(e) => {
-                    let _ = store.rollback().await;
+                    let _ = tx.rollback().await;
                     return Err(e);
                 }
             }
@@ -1894,7 +1894,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
     let resolved = match store.resolve_pending_relations(domain).await {
         Ok(n) => n,
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             return Err(e);
         }
     };
@@ -1903,7 +1903,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
     let links_resolved = match store.resolve_pending_links(domain).await {
         Ok(n) => n,
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             return Err(e);
         }
     };
@@ -1917,7 +1917,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
     match refresh_tag_aliases(store, domain).await {
         Ok(replaced) => wrote |= replaced,
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             return Err(e);
         }
     }
@@ -1927,7 +1927,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
     // exactly while the rebuild is unfinished and a run that died before this
     // point leaves it standing.
     if ends_rebuild && let Err(e) = store.end_rebuild(domain).await {
-        let _ = store.rollback().await;
+        let _ = tx.rollback().await;
         return Err(e);
     }
     // Every file was re-parsed, so the domain's rows are this parser's: the
@@ -1939,7 +1939,7 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
         && report.unread == 0
         && let Err(e) = store.set_parse_generation(domain, PARSE_GENERATION).await
     {
-        let _ = store.rollback().await;
+        let _ = tx.rollback().await;
         return Err(e);
     }
 
@@ -1958,10 +1958,10 @@ pub async fn apply_scan_with_slab<S: Store + ?Sized>(
         .record_sync(domain, &now.rfc3339(), wrote, &refresh_before)
         .await
     {
-        let _ = store.rollback().await;
+        let _ = tx.rollback().await;
         return Err(e);
     }
-    store.commit().await?;
+    tx.commit().await?;
 
     report.duration_ms = duration_ms(started.elapsed());
     Ok(report)
@@ -2294,7 +2294,7 @@ pub async fn resolve_forward_refs<S: Store + ?Sized>(
         return Ok((0, 0));
     }
 
-    store.begin().await?;
+    let tx = store.begin().await?;
     let pass = async {
         let mut counts = Vec::with_capacity(applied.len());
         for (domain, _) in applied.iter() {
@@ -2307,11 +2307,11 @@ pub async fn resolve_forward_refs<S: Store + ?Sized>(
     .await;
     let counts = match pass {
         Ok(counts) => {
-            store.commit().await?;
+            tx.commit().await?;
             counts
         }
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             return Err(e);
         }
     };

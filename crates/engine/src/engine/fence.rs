@@ -301,7 +301,7 @@ impl Engine {
         on_refusal.undo.seal();
         self.take_row_fence_hold().await;
         let store = self.store.lock().await;
-        store.begin().await?;
+        let tx = store.begin().await?;
         let written = async {
             if let Some(refused) = self.reflection_row_fence(&*store, domain_id).await? {
                 return Ok(Some(refused));
@@ -393,14 +393,14 @@ impl Engine {
         }
         .await;
         let committed = match written {
-            Ok(None) => store.commit().await.map_err(EngineError::from),
+            Ok(None) => tx.commit().await.map_err(EngineError::from),
             Ok(Some((refusal, foreign))) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 drop(store);
                 return Err(self.refuse_fenced(refusal, foreign, on_refusal));
             }
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 Err(e)
             }
         };
@@ -723,7 +723,7 @@ impl Engine {
         op: AttachmentRowOp<'_>,
     ) -> Result<()> {
         let store = self.store.lock().await;
-        store.begin().await?;
+        let tx = store.begin().await?;
         let done = async {
             self.file_row_fence(&*store, domain_id, root).await?;
             match op {
@@ -736,9 +736,9 @@ impl Engine {
         }
         .await;
         match done {
-            Ok(()) => Ok(store.commit().await?),
+            Ok(()) => Ok(tx.commit().await?),
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 Err(e)
             }
         }

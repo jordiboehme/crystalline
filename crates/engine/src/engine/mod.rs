@@ -7330,7 +7330,7 @@ impl Engine {
         record: &EngramRecord,
     ) -> Result<()> {
         let store = self.store.lock().await;
-        store.begin().await?;
+        let tx = store.begin().await?;
         let written = async {
             let id = store.upsert_overlay(domain_id, actor, record).await?;
             let chunks = if record.tombstone {
@@ -7357,11 +7357,11 @@ impl Engine {
         .await;
         match written {
             Ok(()) => {
-                store.commit().await?;
+                tx.commit().await?;
                 Ok(())
             }
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 Err(e)
             }
         }
@@ -9680,7 +9680,7 @@ impl Engine {
             record.content = text.to_string();
         }
 
-        store.begin().await?;
+        let tx = store.begin().await?;
         let result = async {
             if let Some(root) = fenced {
                 self.file_row_fence(store, domain_id, root).await?;
@@ -9711,11 +9711,11 @@ impl Engine {
         .await;
         match result {
             Ok(id) => {
-                store.commit().await?;
+                tx.commit().await?;
                 Ok(id)
             }
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 Err(e)
             }
         }
