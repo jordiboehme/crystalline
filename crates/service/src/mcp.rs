@@ -3725,15 +3725,12 @@ impl McpServer {
                     .map_err(remote_engine)
             }),
             "engram_facts" => boxed(async move {
-                #[derive(serde::Deserialize)]
-                struct FactsArgs {
-                    domain: String,
-                    #[serde(default)]
-                    permalinks: Vec<String>,
-                    #[serde(default)]
-                    folders: Vec<String>,
-                }
-                let p: FactsArgs = remote_args(args)?;
+                let p: FactsParams = remote_args(args)?;
+                let p = self
+                    .engine
+                    .localized_for(&p, &caller.scope)
+                    .await
+                    .map_err(remote_engine)?;
                 let mut value = self
                     .engine
                     .engram_facts_for(&p.domain, &p.permalinks, &p.folders, &caller.scope)

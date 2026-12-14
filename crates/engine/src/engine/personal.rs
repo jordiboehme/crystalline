@@ -124,14 +124,27 @@ impl Engine {
         folders: &[String],
         scope: &Scope,
     ) -> Result<Value> {
-        self.engram_facts_capped(domain, permalinks, folders, scope, FACTS_CAP)
+        self.engram_facts_inner(domain, permalinks, folders, scope, FACTS_CAP)
             .await
     }
 
     /// [`Engine::engram_facts_for`] with the cap spelled out, so a test need
     /// not write [`FACTS_CAP`] engrams.
     #[doc(hidden)]
+    #[cfg(any(test, feature = "testing"))]
     pub async fn engram_facts_capped(
+        &self,
+        domain: &str,
+        permalinks: &[String],
+        folders: &[String],
+        scope: &Scope,
+        cap: usize,
+    ) -> Result<Value> {
+        self.engram_facts_inner(domain, permalinks, folders, scope, cap)
+            .await
+    }
+
+    async fn engram_facts_inner(
         &self,
         domain: &str,
         permalinks: &[String],
@@ -151,8 +164,6 @@ impl Engine {
         let globs = globs
             .build()
             .map_err(|e| EngineError::Invalid(format!("the folder globs do not compile: {e}")))?;
-        let listable =
-            |permalink: &str| permalink != "MANIFEST" && !permalink.starts_with("reflections/");
         let mut facts: BTreeMap<String, EngramFact> = BTreeMap::new();
         if let Some(id) = self.reader().domain_id(domain).await? {
             if !permalinks.is_empty() {
@@ -163,7 +174,20 @@ impl Engine {
                 facts.extend(listed.into_iter().filter(|(p, _)| globs.is_match(p)));
             }
         }
-        facts.retain(|p, _| listable(p));
+        // The MANIFEST is no engram row, so only the reflections folder needs
+        // leaving out. It is the file's path that says so: with Reflection off
+        // a file there is indexed as an engram under any `permalink:` it sets.
+        if !facts.is_empty() {
+            let hidden: HashSet<String> = self
+                .reader()
+                .list_engrams(domain, None, None)
+                .await?
+                .into_iter()
+                .filter(|d| crystalline_core::reflection::is_under_reflections(&d.path))
+                .map(|d| d.permalink)
+                .collect();
+            facts.retain(|p, _| !hidden.contains(p));
+        }
         let truncated = facts.len() > cap;
         let facts: Vec<Value> = facts
             .into_values()

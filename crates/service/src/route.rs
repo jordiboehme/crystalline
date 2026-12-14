@@ -58,8 +58,10 @@ const WRITE_TOOLS: &[&str] = &[
 ];
 use crate::params::*;
 
-/// The tools a call can be forwarded with: the server's `REMOTE_TOOLS`, the
-/// fifteen engine verbs and the four Reflection tools.
+/// The tools the server's ctl route accepts: its `REMOTE_TOOLS`, the fifteen
+/// engine verbs, the four Reflection tools and `engram_facts`. A call is
+/// forwarded only when [`shape_of`] gives its tool a shape, which
+/// `engram_facts` never has.
 pub const FORWARDED_TOOLS: &[&str] = crate::remote_ctl::REMOTE_TOOLS;
 
 /// How a tool reaches domains, `None` for one the router leaves alone.

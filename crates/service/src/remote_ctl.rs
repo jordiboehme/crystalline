@@ -104,7 +104,9 @@ fn conditional(request: &Value, data: Value) -> Value {
 /// tool only, `route::shape_of` gives it no shape and the router never
 /// forwards it. Pinned exactly by
 /// `tests/remote/ctl.rs::the_remote_allow_lists_are_pinned`. A connected
-/// machine forwards exactly these (`route::FORWARDED_TOOLS` is this constant).
+/// machine forwards these, except `engram_facts`, which only its own
+/// reflection queue asks for (`route::FORWARDED_TOOLS` is this constant, and
+/// `route::shape_of` gives `engram_facts` no shape).
 pub const REMOTE_TOOLS: &[&str] = &[
     "write_engram",
     "read_engram",

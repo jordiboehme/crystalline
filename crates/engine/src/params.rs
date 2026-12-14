@@ -856,6 +856,20 @@ pub struct PageSettingsChange {
     pub status: Option<String>,
 }
 
+/// Arguments of the remote `engram_facts` tool: the engrams of `domain` a
+/// connected machine asks the facts of, by permalink and by folder glob.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FactsParams {
+    /// The domain, in any spelling the caller knows it by.
+    pub domain: String,
+    /// Permalinks of cited engrams.
+    #[serde(default)]
+    pub permalinks: Vec<String>,
+    /// Folder globs of covered engrams (`*` stays in one folder, `**` crosses).
+    #[serde(default)]
+    pub folders: Vec<String>,
+}
+
 /// Parameters for `discuss`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DiscussParams {
@@ -1361,6 +1375,7 @@ domain_args!(ReflectParams { all domains });
 domain_args!(ReadReflectionParams { one domain });
 domain_args!(WriteReflectionParams { one domain });
 domain_args!(DiscussParams { one domain });
+domain_args!(FactsParams { one domain });
 
 // Every text a tool parameter carries may arrive with CRLF line endings, and is
 // taken as the LF text it means: what Crystalline stores is LF only, and a

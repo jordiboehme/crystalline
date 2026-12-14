@@ -186,3 +186,96 @@ async fn engram_facts_is_no_mcp_tool_and_the_router_leaves_it_alone() {
         "{reply}"
     );
 }
+
+/// A file under `reflections/` is no engram of the domain, whatever
+/// `permalink:` it sets, while Reflection is off.
+#[tokio::test]
+async fn engram_facts_leaves_out_a_file_under_reflections_with_its_own_permalink() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let keeper = server.token_for("keeper").await;
+    write(&server, &keeper, "open", "Plain One", "").await;
+    let dir = server.file("open", "reflections");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("sneaky.md"),
+        "---\ntitle: Sneaky\npermalink: sneaky-page\ntype: note\nstatus: stable\n---\n\n- [fact] hidden\n",
+    )
+    .unwrap();
+    server.engine.sync(None).await.unwrap();
+    let (_, indexed) = server
+        .ctl(
+            Some(&keeper),
+            tool(
+                "read_engram",
+                json!({ "domain": "open", "identifier": "sneaky-page" }),
+            ),
+        )
+        .await;
+    assert_eq!(indexed["ok"], true, "the file is an engram row: {indexed}");
+    let (_, reply) = server
+        .ctl(
+            Some(&keeper),
+            tool(
+                "engram_facts",
+                json!({ "domain": "open", "permalinks": ["sneaky-page", "plain-one"], "folders": ["**"] }),
+            ),
+        )
+        .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let permalinks: Vec<&str> = reply["data"]["facts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["permalink"].as_str().unwrap())
+        .collect();
+    assert!(permalinks.contains(&"plain-one"), "{reply}");
+    assert!(!permalinks.contains(&"sneaky-page"), "{reply}");
+}
+
+/// A renamed domain answers under its old name, and a hidden one is still
+/// the unknown-domain error.
+#[tokio::test]
+async fn engram_facts_resolves_an_old_domain_name_and_still_hides_a_private_one() {
+    use crystalline_core::config::NameOrigin;
+    use crystalline_service::Scope;
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let keeper = server.token_for("keeper").await;
+    write(&server, &keeper, "open", "Old Name Note", "").await;
+    server
+        .engine
+        .rename_domain_local("open", "opened", NameOrigin::Explicit, &Scope::Unrestricted)
+        .await
+        .unwrap();
+    let (_, reply) = server
+        .ctl(
+            Some(&keeper),
+            tool(
+                "engram_facts",
+                json!({ "domain": "open", "permalinks": ["old-name-note"] }),
+            ),
+        )
+        .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["data"]["domain"], "opened");
+    assert_eq!(
+        reply["data"]["facts"].as_array().unwrap().len(),
+        1,
+        "{reply}"
+    );
+
+    let out = server.token_for("out").await;
+    let (_, hidden) = server
+        .ctl(
+            Some(&out),
+            tool(
+                "engram_facts",
+                json!({ "domain": "lab", "folders": ["**"] }),
+            ),
+        )
+        .await;
+    assert_eq!(hidden["ok"], false, "{hidden}");
+    assert!(
+        hidden["error"].as_str().unwrap().contains("not registered"),
+        "{hidden}"
+    );
+}
