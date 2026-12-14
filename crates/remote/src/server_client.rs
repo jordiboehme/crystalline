@@ -328,8 +328,9 @@ pub enum RemoteFailure {
     Confirm {
         /// The refusal, in the server's words.
         message: String,
-        /// What a person is asked.
-        question: Question,
+        /// What a person is asked. Boxed, so every error that carries a
+        /// failure stays small.
+        question: Box<Question>,
     },
     /// The server answered with an HTTP status that is not the protocol (a
     /// proxy's error page, a crash). The body is kept for `status` and
@@ -1582,8 +1583,10 @@ impl Connection {
     ) -> Result<Posted, RemoteFailure> {
         let peer = self.peer();
         let remaining = deadline.saturating_duration_since(Instant::now());
+        // The budget went on work that did answer (a token refresh): the
+        // server is up, so this is no reason to skip it.
         if remaining.is_zero() {
-            return Err(RemoteFailure::TimedOut {
+            return Err(RemoteFailure::Slow {
                 source: peer.source,
                 url: peer.url,
                 after: limit,
@@ -1664,7 +1667,7 @@ impl Connection {
                 {
                     Some(question) => RemoteFailure::Confirm {
                         message: text,
-                        question,
+                        question: Box::new(question),
                     },
                     None => RemoteFailure::Refused(text),
                 },

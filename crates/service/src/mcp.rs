@@ -2744,7 +2744,7 @@ impl McpServer {
             Ok(value) => {
                 // The one domain a read was routed for, as this machine
                 // names it: a one-domain call routes on its first name.
-                let domain = crate::route::named_domains(tool, &args)
+                let domain = crate::route::named_domains(tool, args)
                     .ok()
                     .and_then(|named| named.into_iter().next());
                 // A downloaded picture comes as an image block unless the
@@ -2849,7 +2849,7 @@ impl McpServer {
             };
             match answer {
                 PeerAnswer::Ask(input) => return Some(Ok(input.into())),
-                PeerAnswer::Yes => confirm = Some((&question).into()),
+                PeerAnswer::Yes => confirm = Some(question.as_ref().into()),
                 PeerAnswer::No => {
                     let shown = self
                         .render_mounted(tool, &args, Err(refused(message)))
