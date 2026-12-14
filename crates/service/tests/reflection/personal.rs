@@ -716,3 +716,636 @@ async fn an_admin_over_http_mcp_cannot_cite_a_connected_engram() {
         .unwrap();
     assert_eq!(stored_sources(&fx)[0].checksum, HELD_SUM);
 }
+
+// ---------------------------------------------------------------------------
+// Reading and tracking connected sources.
+// ---------------------------------------------------------------------------
+
+/// Per permalink: checksum, status and change time.
+type Held = BTreeMap<String, (String, String, i64)>;
+
+/// What the fake server `team` holds: per permalink its checksum, status
+/// and change time; whether it stays silent; how many facts calls it took.
+#[derive(Clone, Default)]
+struct Team {
+    calls: Arc<AtomicUsize>,
+    held: Arc<std::sync::Mutex<Held>>,
+    down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Team {
+    /// [`HELD`] with [`HELD_SUM`], current, changed long ago.
+    fn new() -> Team {
+        let team = Team::default();
+        team.set(HELD, HELD_SUM, "current", 1_700_000_000);
+        team
+    }
+
+    fn set(&self, permalink: &str, checksum: &str, status: &str, mtime: i64) {
+        self.held.lock().unwrap().insert(
+            permalink.to_string(),
+            (checksum.to_string(), status.to_string(), mtime),
+        );
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.load(Ordering::SeqCst)
+    }
+
+    /// The ctl endpoint answering `engram_facts` from what it holds.
+    fn app(&self) -> axum::Router {
+        let team = self.clone();
+        axum::Router::new().route(
+            "/api/v1/ctl",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+                let team = team.clone();
+                async move {
+                    if body["tool"] == "engram_facts" {
+                        team.calls.fetch_add(1, Ordering::SeqCst);
+                    }
+                    if team.down.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                    }
+                    let held = team.held.lock().unwrap().clone();
+                    let facts: Vec<Value> = body["args"]["permalinks"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|p| {
+                            let p = p.as_str()?.to_string();
+                            let (checksum, status, mtime) = held.get(&p)?.clone();
+                            Some(json!({
+                                "permalink": p,
+                                "title": "Onboarding",
+                                "status": status,
+                                "checksum": checksum,
+                                "mtime": mtime,
+                            }))
+                        })
+                        .collect();
+                    axum::Json(json!({
+                        "v": 1,
+                        "ok": true,
+                        "data": {
+                            "domain": REMOTE,
+                            "facts": facts,
+                            "truncated": false,
+                            "web_url_template": "https://team.example/d/{domain}/e/{permalink}",
+                        }
+                    }))
+                }
+            }),
+        )
+    }
+}
+
+/// `personal()` with `team` connected and `overview.md` written by the
+/// owner, citing [`HELD`] on it; the call count starts at zero.
+async fn cited_page() -> (Fx, Team) {
+    let fx = personal().await;
+    let team = Team::new();
+    connect_team(&fx, team.app()).await;
+    fx.engine
+        .write_reflection(
+            &citing(&["crystalline://corp/guides/onboarding"]),
+            &ReflectionCaller::owner(),
+        )
+        .await
+        .unwrap();
+    team.calls.store(0, Ordering::SeqCst);
+    (fx, team)
+}
+
+fn eng_queue() -> crystalline_service::params::ReflectParams {
+    crystalline_service::params::ReflectParams {
+        domains: vec!["eng".into()],
+        limit: Some(100),
+        ..Default::default()
+    }
+}
+
+fn queue_items<'a>(queue: &'a Value, what: &str) -> Vec<&'a Value> {
+    queue["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["what"] == what)
+        .collect()
+}
+
+/// The sources the read answers for the `Onboarding` section.
+fn read_sources(read: &Value) -> Value {
+    read["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["heading"] == "Onboarding")
+        .unwrap()["sources"]
+        .clone()
+}
+
+async fn read_overview(fx: &Fx, caller: &ReflectionCaller) -> Value {
+    fx.engine
+        .read_reflection("eng", "overview.md", caller)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_changed_connected_engram_gives_an_update_item() {
+    let (fx, team) = cited_page().await;
+    let queue = fx
+        .engine
+        .reflect(&eng_queue(), &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    assert!(queue_items(&queue, "source_changed").is_empty(), "{queue}");
+    assert!(
+        queue_items(&queue, "source_unavailable").is_empty(),
+        "{queue}"
+    );
+    assert_eq!(team.calls(), 1, "one call for the queue");
+
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    let queue = fx
+        .engine
+        .reflect(&eng_queue(), &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    let changed = queue_items(&queue, "source_changed");
+    assert_eq!(changed.len(), 1, "{queue}");
+    assert_eq!(changed[0]["sources"][0]["state"], "changed", "{queue}");
+    assert_eq!(changed[0]["sources"][0]["domain"], "corp", "{queue}");
+    assert_eq!(changed[0]["sources"][0]["permalink"], HELD);
+    assert_eq!(
+        read_sources(&read_overview(&fx, &ReflectionCaller::owner()).await)[0]["state"],
+        "changed"
+    );
+}
+
+#[tokio::test]
+async fn a_retired_connected_engram_shows_retired() {
+    let (fx, team) = cited_page().await;
+    team.set(HELD, HELD_SUM, "superseded", 1_800_000_000);
+    let read = read_overview(&fx, &ReflectionCaller::owner()).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["state"], "retired", "{read}");
+    assert_eq!(sources[0]["status"], "superseded", "{read}");
+    let queue = fx
+        .engine
+        .reflect(&eng_queue(), &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    assert_eq!(queue_items(&queue, "source_retired").len(), 1, "{queue}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offline_server_leaves_its_sources_unavailable_with_a_note() {
+    let (fx, team) = cited_page().await;
+    team.down.store(true, Ordering::SeqCst);
+    let note =
+        "team cannot be reached right now; its sources show as unavailable until it answers.";
+
+    let started = Instant::now();
+    let read = read_overview(&fx, &ReflectionCaller::owner()).await;
+    assert!(
+        started.elapsed() < DEADLINE + Duration::from_secs(1),
+        "waited {:?}",
+        started.elapsed()
+    );
+    let sources = read_sources(&read);
+    assert_eq!(sources.as_array().unwrap().len(), 1, "kept: {read}");
+    assert_eq!(sources[0]["state"], "unavailable", "{read}");
+    assert_eq!(read["notes"], json!([note]), "{read}");
+
+    let started = Instant::now();
+    let queue = fx
+        .engine
+        .reflect(&eng_queue(), &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    assert!(started.elapsed() < DEADLINE + Duration::from_secs(1));
+    let unavailable = queue_items(&queue, "source_unavailable");
+    assert_eq!(unavailable.len(), 1, "{queue}");
+    assert_eq!(unavailable[0]["source_domain"], "corp", "{queue}");
+    assert!(queue_items(&queue, "source_missing").is_empty(), "{queue}");
+    assert_eq!(queue["notes"], json!([note]), "{queue}");
+    // The page as stored still names it.
+    assert_eq!(stored_sources(&fx).len(), 1);
+}
+
+/// Move the recorded reconcile time of `path` `ago` seconds into the past.
+async fn backdate(fx: &Fx, path: &str, ago: i64) {
+    let store = fx.engine.store();
+    let store = store.lock().await;
+    let id = store.domain_id("eng").await.unwrap().unwrap();
+    let mut state = store
+        .reflection_reconcile(id, path)
+        .await
+        .unwrap()
+        .expect("a recorded reconcile");
+    let at = crystalline_core::time::now()
+        .saturating_sub(crystalline_core::time::saturating_seconds(ago));
+    state.last_reconciled = at.rfc3339();
+    store.set_reflection_reconcile(id, &state).await.unwrap();
+}
+
+#[tokio::test]
+async fn changed_engrams_is_a_number_for_an_owner_private_page() {
+    let fx = personal().await;
+    let team = Team::new();
+    connect_team(&fx, team.app()).await;
+    let owner = ReflectionCaller::owner();
+    let mut p = citing(&["crystalline://corp/guides/onboarding"]);
+    p.markdown = Some(
+        "---\nfreshness: 1d\n---\n# Overview\n\nFor me.\n\n## Onboarding\n\nHow I joined.\n".into(),
+    );
+    fx.engine.write_reflection(&p, &owner).await.unwrap();
+    fx.engine
+        .write_reflection(
+            &WriteReflectionParams {
+                domain: "eng".into(),
+                action: Some("reconciled".into()),
+                path: "overview.md".into(),
+                outcome: Some("updated".into()),
+                version: Some(String::new()),
+                ..Default::default()
+            },
+            &owner,
+        )
+        .await
+        .unwrap();
+    backdate(&fx, "overview.md", 2 * 86_400).await;
+    let stale = crystalline_service::params::ReflectParams {
+        stale: Some(true),
+        ..eng_queue()
+    };
+    let changed = |q: &Value| queue_items(q, "stale")[0]["changed_engrams"].clone();
+
+    let before = changed(&fx.engine.reflect(&stale, &owner).await.unwrap());
+    assert!(before.is_u64(), "a number, not unknown: {before}");
+    // The cited engram changes on the server now.
+    team.set(
+        HELD,
+        HELD_SUM,
+        "current",
+        crystalline_core::time::now().unix_seconds(),
+    );
+    let after = changed(&fx.engine.reflect(&stale, &owner).await.unwrap());
+    assert_eq!(
+        after.as_u64(),
+        Some(before.as_u64().unwrap() + 1),
+        "{after}"
+    );
+}
+
+/// Review Focus 2: once someone else may read the domain, its pages no
+/// longer reach the server: no call, and a stored connected source is too
+/// wide for the page.
+#[tokio::test]
+async fn a_page_that_lost_owner_private_shows_source_too_wide() {
+    let (fx, team) = cited_page().await;
+    let auth = Arc::new(
+        AuthStore::open(&fx.tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("ann", "ann", None, Role::Editor, "pw12345678")
+        .await
+        .unwrap();
+    fx.engine
+        .set_domain_access(Arc::new(DomainAccess::new(auth.clone())));
+    assert!(!fx.engine.owner_private("eng").await.unwrap(), "shared now");
+
+    let queue = fx
+        .engine
+        .reflect(&eng_queue(), &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    let wide = queue_items(&queue, "source_too_wide");
+    assert_eq!(wide.len(), 1, "{queue}");
+    assert_eq!(wide[0]["sources"][0]["permalink"], HELD, "{queue}");
+    assert!(
+        queue_items(&queue, "source_unavailable").is_empty(),
+        "{queue}"
+    );
+    let _ = read_overview(&fx, &ReflectionCaller::owner()).await;
+    assert_eq!(
+        team.calls(),
+        0,
+        "no server call for a page that is not owner-private"
+    );
+}
+
+/// Review Focus 3: a local domain named like the server's domain never
+/// stands in for it, and a mount renamed here still finds the source.
+#[tokio::test]
+async fn a_local_domain_of_the_same_name_does_not_capture_a_connected_source() {
+    let fx = fixture_with(
+        &[("MANIFEST.md", &crate::fixture::manifest("reflection: on\n"))],
+        |cfg, base| {
+            cfg.remote = Some(crystalline_core::config::RemoteConfig {
+                deadline_ms: Some(DEADLINE.as_millis() as u64),
+            });
+            let root = base.join(REMOTE);
+            std::fs::create_dir_all(root.join("guides")).unwrap();
+            std::fs::write(
+                root.join("MANIFEST.md"),
+                crystalline_core::manifest_template(REMOTE, "2026-01-01"),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("guides/onboarding.md"),
+                crate::fixture::engram("Local", "guides/onboarding", "- [fact] local"),
+            )
+            .unwrap();
+            cfg.domains.insert(
+                REMOTE.to_string(),
+                crystalline_core::config::DomainEntry::file(root),
+            );
+        },
+    )
+    .await;
+    let team = Team::new();
+    let url = serve(team.app()).await;
+    connect_team_at(&fx, &url);
+    let owner = ReflectionCaller::owner();
+    fx.engine
+        .write_reflection(&citing(&["crystalline://corp/guides/onboarding"]), &owner)
+        .await
+        .unwrap();
+    assert_eq!(stored_sources(&fx)[0].checksum, HELD_SUM);
+
+    let read = read_overview(&fx, &owner).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["domain"], "corp", "{read}");
+    assert_eq!(
+        sources[0]["state"], "current",
+        "the server's, not the local: {read}"
+    );
+    // The local domain's engram changes: the connected source does not.
+    std::fs::write(
+        fx.tmp.path().join(REMOTE).join("guides/onboarding.md"),
+        crate::fixture::engram("Local", "guides/onboarding", "- [fact] local, changed"),
+    )
+    .unwrap();
+    fx.engine.sync(None).await.unwrap();
+    let queue = fx.engine.reflect(&eng_queue(), &owner).await.unwrap();
+    assert!(queue_items(&queue, "source_changed").is_empty(), "{queue}");
+    assert!(queue_items(&queue, "source_too_wide").is_empty(), "{queue}");
+
+    // The mount is renamed here: the source follows it.
+    fx.engine
+        .sources()
+        .unwrap()
+        .rename_local("corp", "work")
+        .unwrap();
+    let read = read_overview(&fx, &owner).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["domain"], "work", "{read}");
+    assert_eq!(sources[0]["state"], "current", "{read}");
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    let read = read_overview(&fx, &owner).await;
+    assert_eq!(read_sources(&read)[0]["state"], "changed", "{read}");
+}
+
+#[tokio::test]
+async fn read_reflection_gives_a_connected_source_its_server_link() {
+    let (fx, team) = cited_page().await;
+    let read = read_overview(&fx, &ReflectionCaller::owner()).await;
+    let sources = read_sources(&read);
+    assert_eq!(
+        sources[0]["web_url"], "https://team.example/d/handbook/e/guides/onboarding",
+        "{read}"
+    );
+    assert_eq!(sources[0]["state"], "current", "{read}");
+    assert_eq!(sources[0]["title"], "Onboarding", "{read}");
+    assert!(read.get("notes").is_none(), "{read}");
+    assert_eq!(team.calls(), 1, "one call for the read");
+}
+
+/// Review Focus 5, the engine half: an account that is no instance admin
+/// never sees a connected source, and its read asks no server.
+#[tokio::test]
+async fn a_non_admin_reader_does_not_see_connected_sources() {
+    let (fx, team) = cited_page().await;
+    let auth = Arc::new(
+        AuthStore::open(&fx.tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("ann", "ann", None, Role::Editor, "pw12345678")
+        .await
+        .unwrap();
+    fx.engine
+        .set_domain_access(Arc::new(DomainAccess::new(auth.clone())));
+    let ann = ReflectionCaller::person(user("ann", false), "ann");
+    let read = read_overview(&fx, &ann).await;
+    assert_eq!(read_sources(&read), json!([]), "{read}");
+    let section = read["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["heading"] == "Onboarding")
+        .unwrap();
+    assert_eq!(section["hidden_sources"], 1, "{read}");
+    let markdown = read["markdown"].as_str().unwrap();
+    assert!(!markdown.contains(REMOTE), "{markdown}");
+    assert!(!markdown.contains(HELD), "{markdown}");
+    let queue = fx.engine.reflect(&eng_queue(), &ann).await.unwrap();
+    assert!(!queue.to_string().contains(HELD), "{queue}");
+    assert_eq!(team.calls(), 0);
+}
+
+/// Ruling 1: an instance admin over MCP on HTTP is no machine owner: the
+/// page shows no connected source and the server is never asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_admin_over_http_mcp_sees_no_connected_sources_and_causes_no_server_call() {
+    let fx = fixture_with(
+        &[("MANIFEST.md", &crate::fixture::manifest("reflection: on\n"))],
+        |cfg, _| {
+            cfg.auth = Some(crystalline_core::config::AuthConfig {
+                mcp: Some(true),
+                oauth: Some(false),
+                ..Default::default()
+            });
+            cfg.remote = Some(crystalline_core::config::RemoteConfig {
+                deadline_ms: Some(DEADLINE.as_millis() as u64),
+            });
+        },
+    )
+    .await;
+    let auth = Arc::new(
+        AuthStore::open(&fx.tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("boss", "boss", None, Role::Admin, "pw12345678")
+        .await
+        .unwrap();
+    fx.engine
+        .set_domain_access(Arc::new(DomainAccess::new(auth.clone())));
+    auth.set_domain_visibility("eng", true, "boss")
+        .await
+        .unwrap();
+    let team = Team::new();
+    connect_team(&fx, team.app()).await;
+    let admin = user("boss", true);
+    fx.engine
+        .write_reflection(
+            &citing(&["crystalline://corp/guides/onboarding"]),
+            &ReflectionCaller::person(admin.clone(), "boss"),
+        )
+        .await
+        .unwrap();
+    team.calls.store(0, Ordering::SeqCst);
+
+    let token = auth.issue_mcp_token("boss", "agent").await.unwrap().token;
+    let router = crystalline_service::daemon::http_router(
+        fx.engine.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        &[],
+        auth.clone(),
+        None,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let session = McpTestSession::open(&addr, Some(&token)).await;
+    let read = rpc_message(
+        &session
+            .call_tool(
+                "read_reflection",
+                json!({ "domain": "eng", "path": "overview.md" }),
+            )
+            .await,
+    );
+    let text = read.to_string();
+    assert!(read.get("error").is_none(), "{read}");
+    assert!(!text.contains(HELD), "no connected source: {read}");
+    let queue = rpc_message(
+        &session
+            .call_tool("reflect", json!({ "domains": ["eng"] }))
+            .await,
+    );
+    assert!(queue.get("error").is_none(), "{queue}");
+    let text = queue.to_string();
+    assert!(!text.contains(HELD), "{queue}");
+    assert!(
+        !text.contains("source_changed"),
+        "no hidden change either: {queue}"
+    );
+    assert!(!text.contains("source_unavailable"), "{queue}");
+    assert_eq!(team.calls(), 0, "no server call");
+}
+
+/// Ruling 2: the daemon's count tick (what the hooks and the session start
+/// read) never asks a server, and a connected source it cannot check is
+/// no open item.
+#[tokio::test]
+async fn a_hook_path_count_makes_no_server_call() {
+    let (fx, team) = cited_page().await;
+    let before = fx.engine.record_reflect_counts().await.unwrap();
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    let counts = fx.engine.record_reflect_counts().await.unwrap();
+    assert_eq!(team.calls(), 0, "no server call from the count tick");
+    assert_eq!(counts, before, "the connected source is no open item");
+    let nudge = fx
+        .engine
+        .reflect_open_counts(&["eng".to_string()], &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    assert_eq!(
+        nudge
+            .into_iter()
+            .collect::<BTreeMap<_, _>>()
+            .get("eng")
+            .copied(),
+        before.get("eng").map(|n| *n as usize)
+    );
+    assert_eq!(team.calls(), 0);
+    // Asked, the same source is an item.
+    let queue = fx
+        .engine
+        .reflect(&eng_queue(), &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    assert_eq!(queue_items(&queue, "source_changed").len(), 1, "{queue}");
+}
+
+/// Ruling 5 and 6: a server disconnected here leaves its stored sources
+/// unavailable under "<remote> on <server>", asks nothing, and a new write
+/// naming its old mount gets the refusal an unknown domain gets, byte for
+/// byte.
+#[tokio::test]
+async fn a_disconnected_server_leaves_its_sources_unavailable_and_unknown() {
+    let fx = personal().await;
+    let owner = ReflectionCaller::owner();
+    let mut other = citing(&["crystalline://corp/guides/onboarding"]);
+    other.path = "other.md".into();
+    let before = fx
+        .engine
+        .write_reflection(&other, &owner)
+        .await
+        .unwrap_err()
+        .to_string();
+    let team = Team::new();
+    connect_team(&fx, team.app()).await;
+    fx.engine
+        .write_reflection(&citing(&["crystalline://corp/guides/onboarding"]), &owner)
+        .await
+        .unwrap();
+    let key = fx.engine.sources().unwrap().records()[0].key();
+    crystalline_remote::update_sources(&fx.tmp.path().join("remote"), |file| {
+        file.remove("team");
+        Ok(())
+    })
+    .unwrap();
+    fx.engine.sources().unwrap().reload();
+    team.calls.store(0, Ordering::SeqCst);
+
+    let read = read_overview(&fx, &owner).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["state"], "unavailable", "{read}");
+    assert_eq!(sources[0]["domain"], format!("{REMOTE} on {key}"), "{read}");
+    let queue = fx.engine.reflect(&eng_queue(), &owner).await.unwrap();
+    assert_eq!(
+        queue_items(&queue, "source_unavailable").len(),
+        1,
+        "{queue}"
+    );
+    assert!(queue_items(&queue, "source_too_wide").is_empty(), "{queue}");
+    let after = fx
+        .engine
+        .write_reflection(&other, &owner)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(after, before, "the unknown-domain refusal, byte for byte");
+    assert_eq!(team.calls(), 0);
+}
+
+/// A take-in of a section whose connected engram changed records the
+/// server's checksum now, so the item goes.
+#[tokio::test]
+async fn taking_in_a_changed_connected_source_records_its_new_checksum() {
+    let (fx, team) = cited_page().await;
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    let owner = ReflectionCaller::owner();
+    fx.engine
+        .settle_reflection("eng", "overview.md", &[], "taken_in", &owner)
+        .await
+        .unwrap();
+    assert_eq!(stored_sources(&fx)[0].checksum, "7a7a7a");
+    let queue = fx.engine.reflect(&eng_queue(), &owner).await.unwrap();
+    assert!(queue_items(&queue, "source_changed").is_empty(), "{queue}");
+}

@@ -1261,6 +1261,8 @@ pub(crate) fn source_state(src: &r::SourceRef, facts: &SourceFacts) -> (&'static
 /// ([`SourceFacts::shown_domain`]). `status` is the cited engram's status as
 /// it writes it, so a reader sees a section that rests on a draft or a
 /// proposal; absent when the engram is missing or cannot be checked here.
+/// A connected source carries `web_url`, its page on its server, when that
+/// server's address template is known here.
 pub(crate) fn source_view(src: &r::SourceRef, facts: &SourceFacts) -> Value {
     let (state, title) = source_state(src, facts);
     let mut view = json!({ "permalink": src.engram, "title": title, "state": state });
@@ -1271,6 +1273,9 @@ pub(crate) fn source_view(src: &r::SourceRef, facts: &SourceFacts) -> Value {
     }
     if let Some(domain) = facts.shown_domain(src) {
         view["domain"] = json!(domain);
+    }
+    if let Some(url) = facts.web_url(src) {
+        view["web_url"] = json!(url);
     }
     view
 }
@@ -2019,7 +2024,7 @@ impl Engine {
             .map(|n| n.source_ref(""))
             .collect();
         let facts = self
-            .source_facts(&p.domain, access.domain_id, None, wanted.iter())
+            .source_facts(&p.domain, access.domain_id, None, wanted.iter(), None)
             .await?;
         // The engrams a connected server serves, asked of all their servers
         // in one call, by permalink, before the page lock. A preview (the
@@ -2028,7 +2033,10 @@ impl Engine {
         let mounted = if preview {
             None
         } else {
-            Some(self.mounted_source_facts(named.values()).await?)
+            Some(
+                self.mounted_source_facts(&caller.scope, named.values())
+                    .await?,
+            )
         };
         let abs = access.abs(&p.path);
         let baseline_abs = access.abs(&r::baseline_path(&p.path));
@@ -2214,7 +2222,10 @@ impl Engine {
         let sight = if stored_foreign.is_empty() {
             None
         } else {
-            Some(self.source_sight(&caller.scope).await?)
+            Some(
+                self.source_sight(&caller.scope, caller.reaches_mounts)
+                    .await?,
+            )
         };
         let shown_block = match (&sight, current.as_deref()) {
             (Some(sight), Some(page)) => r::block_as_written(&sight.shown_text(page)),
@@ -3279,11 +3290,32 @@ impl Engine {
                 .values()
                 .any(|record| record.sources.iter().any(|src| src.domain.is_some()))
         {
-            Some(self.source_sight(&caller.scope).await?)
+            Some(
+                self.source_sight(&caller.scope, caller.reaches_mounts)
+                    .await?,
+            )
         } else {
             None
         };
         let sees = |src: &r::SourceRef| sight.as_ref().is_none_or(|sight| sight.sees(src));
+        // The engrams the page cites on connected servers, asked of all
+        // their servers in one call, and only for a page that may reach
+        // them, read by the owner through a door that does.
+        let mounted_cited = || {
+            prov.values()
+                .flat_map(|record| record.sources.iter())
+                .filter(|src| src.server.is_some() && sees(src))
+        };
+        let remote = if access.engrams_visible
+            && mounted_cited().next().is_some()
+            && self
+                .asks_mounts(domain, &caller.scope, caller.reaches_mounts)
+                .await?
+        {
+            Some(self.cited_remote_facts(mounted_cited()).await)
+        } else {
+            None
+        };
         let facts = if access.engrams_visible {
             self.source_facts(
                 domain,
@@ -3292,6 +3324,7 @@ impl Engine {
                 prov.values()
                     .flat_map(|record| record.sources.iter())
                     .filter(|src| sees(src)),
+                remote.as_ref(),
             )
             .await?
         } else {
@@ -3349,10 +3382,13 @@ impl Engine {
                         row["hidden_sources"] = json!(hidden);
                     }
                 }
+                // A connected source is never shared on purpose: its
+                // domain's name names no local domain's confirmation.
                 let cited: Vec<&str> = record
                     .map(|rec| {
                         rec.sources
                             .iter()
+                            .filter(|src| src.server.is_none())
                             .filter_map(|src| src.domain.as_deref())
                             .collect()
                     })
@@ -3396,6 +3432,15 @@ impl Engine {
                 answer["live"] =
                     json!({ "present": rooms.participants(domain, &doc, None, None).await });
             }
+        }
+        // One sentence per connected server that did not report the
+        // engrams the page cites there; absent when every one did.
+        let notes = remote
+            .as_ref()
+            .map(super::personal::reflection_notes)
+            .unwrap_or_default();
+        if !notes.is_empty() {
+            answer["notes"] = json!(notes);
         }
         Ok(answer)
     }
@@ -4425,6 +4470,37 @@ impl Engine {
         self.validate_named_reflection_path(domain, inner).await?;
         let abs = access.abs(inner);
         let baseline_abs = access.abs(&r::baseline_path(inner));
+        // A take-in refreshes a connected source's checksum from its
+        // server, asked once before the page lock (no lock waits on a
+        // server), from the page as it stands now; a source the page gains
+        // meanwhile is left as it is.
+        let remote = if outcome == "taken_in"
+            && caller.reaches_mounts
+            && super::personal::caller_is_owner(&caller.scope)
+        {
+            let before = read_opt(&abs)?.unwrap_or_default();
+            let prov = r::read_provenance(&before);
+            // No ids settles the whole page.
+            let mounted: Vec<r::SourceRef> = prov
+                .sections
+                .iter()
+                .filter(|(id, _)| ids.is_empty() || ids.contains(id))
+                .flat_map(|(_, record)| record.sources.iter())
+                .filter(|src| src.server.is_some())
+                .cloned()
+                .collect();
+            if mounted.is_empty()
+                || !self
+                    .asks_mounts(domain, &caller.scope, caller.reaches_mounts)
+                    .await?
+            {
+                None
+            } else {
+                Some(self.cited_remote_facts(mounted.iter()).await)
+            }
+        } else {
+            None
+        };
         let _lock = self.lock_file(&abs).await;
         let text = read_opt(&abs)?.ok_or_else(|| {
             EngineError::NotFound(format!("no reflection '{inner}' in domain '{domain}'"))
@@ -4462,7 +4538,10 @@ impl Engine {
             Vec::new()
         };
         let sight = if cited.iter().any(|src| src.domain.is_some()) {
-            Some(self.source_sight(&caller.scope).await?)
+            Some(
+                self.source_sight(&caller.scope, caller.reaches_mounts)
+                    .await?,
+            )
         } else {
             None
         };
@@ -4473,6 +4552,7 @@ impl Engine {
                 access.domain_id,
                 None,
                 cited.iter().filter(|src| sees(src)),
+                remote.as_ref(),
             )
             .await?;
         let known: BTreeSet<String> = sections

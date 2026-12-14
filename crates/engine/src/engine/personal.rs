@@ -116,6 +116,40 @@ fn older_server_note(source: &str) -> String {
     format!("{source} runs an older Crystalline and cannot report its engrams; update it to 0.39.0")
 }
 
+/// What a Reflection read or queue says once per server that did not report
+/// the engrams its pages cite (`failures`), or cut its answer short
+/// (`truncated`): the sources stay, shown as unavailable, and the reader
+/// learns that their state is unknown, not gone.
+pub(crate) fn reflection_notes(answer: &RemoteFacts) -> Vec<String> {
+    let mut notes: BTreeMap<String, String> = BTreeMap::new();
+    for (source, failure) in answer.failures.values() {
+        let note = match failure {
+            failure if failure.is_unreachable() => format!(
+                "{source} cannot be reached right now; its sources show as unavailable until it answers."
+            ),
+            RemoteFailure::Slow { .. } => format!(
+                "{source} did not answer in time; its sources show as unavailable until it answers."
+            ),
+            RemoteFailure::Refused(text) if text.ends_with(crystalline_remote::NOT_REMOTE) => {
+                older_server_note(source)
+            }
+            failure => format!(
+                "{source} {}; its sources show as unavailable until it answers.",
+                crystalline_remote::missing_from(source, failure).reason
+            ),
+        };
+        notes.entry(source.clone()).or_insert(note);
+    }
+    for source in answer.truncated.values() {
+        notes.entry(source.clone()).or_insert_with(|| {
+            format!(
+                "{source} could not report all cited engrams; the ones it left out show as unavailable."
+            )
+        });
+    }
+    notes.into_values().collect()
+}
+
 /// The facts rows of an `engram_facts` answer, by permalink; `None` when the
 /// answer has no facts list.
 fn facts_of(data: &Value) -> Option<HashMap<String, EngramFact>> {
@@ -247,11 +281,17 @@ impl Engine {
     /// `remote.deadline_ms` for it.
     pub(crate) async fn mounted_source_facts<'a>(
         &self,
+        scope: &Scope,
         sources: impl Iterator<Item = &'a super::sources::NamedSource>,
     ) -> Result<MountedSourceFacts> {
         let mut wanted: BTreeMap<MountedKey, Wanted> = BTreeMap::new();
+        // The local name the writer used, per mounted domain.
+        let mut spelled: BTreeMap<MountedKey, String> = BTreeMap::new();
         for source in sources {
             if let Some(key) = source.mounted_key() {
+                if let Some(mount) = &source.mount {
+                    spelled.entry(key.clone()).or_insert_with(|| mount.clone());
+                }
                 wanted
                     .entry(key)
                     .or_default()
@@ -273,34 +313,76 @@ impl Engine {
                     out.facts.insert(key.clone(), facts);
                 }
                 None => {
-                    let refusal = match answer.failures.get(key) {
-                        Some((source, failure)) => unanswered_refusal(source, failure),
-                        // Its server was disconnected since the names were
-                        // resolved: nothing could be asked.
-                        None => {
-                            let source = self
-                                .sources()
-                                .and_then(|sources| {
-                                    sources
-                                        .records()
-                                        .into_iter()
-                                        .find(|r| r.key() == key.server)
-                                        .map(|r| r.name)
-                                })
-                                .unwrap_or_else(|| key.server.clone());
-                            unreachable_refusal(&source)
+                    return Err(match answer.failures.get(key) {
+                        Some((source, failure)) => {
+                            EngineError::Refused(unanswered_refusal(source, failure))
                         }
-                    };
-                    return Err(EngineError::Refused(refusal));
+                        // Its server was disconnected since the names were
+                        // resolved: the mount is gone, so the name is
+                        // refused as one this machine does not know, in the
+                        // words resolving it would have used.
+                        None => {
+                            let name = spelled.get(key).unwrap_or(&key.remote);
+                            let hidden = self.hidden_for(scope).await?;
+                            self.unknown_domain(name, &hidden)
+                        }
+                    });
                 }
             }
         }
         Ok(out)
     }
 
+    /// The connected servers' facts of the engrams `sources` cite there (a
+    /// source with a `server`), asked in one [`Engine::remote_facts`] call
+    /// by permalink. No such source asks nothing.
+    pub(crate) async fn cited_remote_facts<'a>(
+        &self,
+        sources: impl Iterator<Item = &'a crystalline_core::reflection::SourceRef>,
+    ) -> RemoteFacts {
+        let mut wanted: BTreeMap<MountedKey, Wanted> = BTreeMap::new();
+        for src in sources {
+            if let (Some(server), Some(remote)) = (&src.server, &src.domain) {
+                wanted
+                    .entry(MountedKey {
+                        server: server.clone(),
+                        remote: remote.clone(),
+                    })
+                    .or_default()
+                    .permalinks
+                    .insert(src.engram.clone());
+            }
+        }
+        if wanted.is_empty() {
+            return RemoteFacts::default();
+        }
+        self.remote_facts(&wanted).await
+    }
+
+    /// Whether a read or a queue of `page_domain`'s Reflection by `scope`,
+    /// through a door that `reaches_mounts`
+    /// ([`crate::scope::ReflectionCaller::reaches_mounts`]), asks the
+    /// connected servers for the engrams its pages cite there.
+    pub(crate) async fn asks_mounts(
+        &self,
+        page_domain: &str,
+        scope: &Scope,
+        reaches_mounts: bool,
+    ) -> Result<bool> {
+        Ok(reaches_mounts && self.may_reach_mounts(page_domain, scope).await?)
+    }
+
+    /// The page address template of the connected server `server` (a
+    /// [`SourceRecord::key`]) as its host folder keeps it; `None` when it is
+    /// not connected or has never answered a facts call.
+    pub(crate) fn kept_web_template(&self, server: &str) -> Option<String> {
+        let sources = self.sources()?;
+        let record = sources.records().into_iter().find(|r| r.key() == server)?;
+        crystalline_remote::read_web_template(&record.host_dir(sources.remote_dir()))
+    }
+
     /// The name this machine gives the mounted domain `key` now; `None`
     /// when its server is not connected or no longer mounts it.
-    #[cfg_attr(not(any(test, feature = "testing")), allow(dead_code))]
     pub(crate) fn mounted_local(&self, key: &MountedKey) -> Option<String> {
         let sources = self.sources()?;
         let table = sources.table();
