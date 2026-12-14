@@ -349,6 +349,9 @@ pub fn covers_globs(pact_source: &str) -> Vec<CoverGlob> {
         .filter(|b| b.top_level)
         .filter_map(|b| {
             let (domain, glob) = b.text.split_once('/')?;
+            if domain.is_empty() || glob.is_empty() {
+                return None;
+            }
             GlobBuilder::new(glob)
                 .literal_separator(true)
                 .build()
@@ -386,10 +389,18 @@ pub fn covers_findings(pact: &str) -> Vec<StructureFinding> {
             }
             continue;
         }
-        let Some((_, glob)) = text.split_once('/') else {
+        let Some((domain, glob)) = text.split_once('/') else {
             findings.push(finding(text, NO_DOMAIN));
             continue;
         };
+        if domain.is_empty() {
+            findings.push(finding(text, NO_DOMAIN));
+            continue;
+        }
+        if glob.is_empty() {
+            findings.push(finding(text, NOT_A_VALID_GLOB));
+            continue;
+        }
         if text.contains(' ') && !text.contains(['*', '?', '[']) {
             findings.push(finding(text, READS_AS_A_SENTENCE));
             continue;
@@ -532,6 +543,45 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn covers_with_an_empty_part_is_skipped_and_flagged() {
+        let pact = "## Covers\n\n- /guides/**\n- notes/\n- ok/*.md\n";
+        assert_eq!(
+            covers_globs(pact),
+            vec![CoverGlob {
+                domain: "ok".into(),
+                glob: "*.md".into()
+            }]
+        );
+        let finding = |bullet: &str, reason| StructureFinding {
+            bullet: bullet.to_string(),
+            reason,
+        };
+        assert_eq!(
+            covers_findings(pact),
+            vec![
+                finding("/guides/**", NO_DOMAIN),
+                finding("notes/", NOT_A_VALID_GLOB),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bad_glob_is_flagged_and_an_absent_section_is_empty() {
+        let pact = "## Covers\n\n- notes/[a\n";
+        assert!(covers_globs(pact).is_empty());
+        assert_eq!(
+            covers_findings(pact),
+            vec![StructureFinding {
+                bullet: "notes/[a".into(),
+                reason: NOT_A_VALID_GLOB
+            }]
+        );
+        let none = "## Structure\n\n- guides/**\n";
+        assert!(covers_globs(none).is_empty());
+        assert!(covers_findings(none).is_empty());
     }
 
     #[test]

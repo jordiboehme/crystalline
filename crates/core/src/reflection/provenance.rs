@@ -1252,8 +1252,6 @@ mod tests {
         assert_eq!(old["_page"], older_binary::SectionRecord::default());
     }
 
-    /// `_page` is never a section id: an id line never names it, and a section record keyed by it is refused on
-    /// write instead of being taken for the page record.
     /// A binary from before `server` ignores the key and keeps the record.
     #[test]
     fn an_older_binary_reads_a_source_with_a_server() {
@@ -1269,6 +1267,8 @@ mod tests {
         assert_eq!(old["7f3a9c2e"].sources[0].engram, "runbooks/deploy");
     }
 
+    /// `_page` is never a section id: an id line never names it, and a section record keyed by it is refused on
+    /// write instead of being taken for the page record.
     #[test]
     fn the_page_record_key_is_no_section_id() {
         assert_eq!(
