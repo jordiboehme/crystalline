@@ -2822,12 +2822,17 @@ impl McpServer {
         let mut rounds = 0;
         loop {
             let routed = self.route_mounted(tool, &args, ctx, confirm.take()).await?;
-            let (source, domain, message, question) = match routed {
+            let (source, domain, message, invalid, question) = match routed {
                 Err(crate::route::RouteError::Source {
                     source,
                     domain,
-                    failure: crystalline_remote::RemoteFailure::Confirm { message, question },
-                }) => (source, domain, message, question),
+                    failure:
+                        crystalline_remote::RemoteFailure::Confirm {
+                            message,
+                            invalid,
+                            question,
+                        },
+                }) => (source, domain, message, invalid, question),
                 other => {
                     return Some(
                         self.render_mounted(tool, &args, other)
@@ -2837,10 +2842,16 @@ impl McpServer {
                 }
             };
             rounds += 1;
+            // A no is the server's refusal, in the shape it has without a
+            // question.
             let refused = |text: String| crate::route::RouteError::Source {
                 source: source.clone(),
                 domain: domain.clone(),
-                failure: crystalline_remote::RemoteFailure::Invalid(text),
+                failure: if invalid {
+                    crystalline_remote::RemoteFailure::Invalid(text)
+                } else {
+                    crystalline_remote::RemoteFailure::Refused(text)
+                },
             };
             let answer = if rounds > CONFIRM_ROUNDS {
                 PeerAnswer::No
@@ -2868,7 +2879,7 @@ impl McpServer {
     /// Put a server's `question` about a forwarded call to this session's
     /// person, as [`McpServer::ask_to_disclose`] puts its own: nobody is
     /// asked on a session marked unattended or by a caller that acts for a
-    /// run; a 2026-07-28 peer that declared elicitation gets the question as
+    /// run, and the refusal stands as it is; a 2026-07-28 peer that declared elicitation gets the question as
     /// `input_required`, bound to a single-use state that remembers the
     /// question under `key`; a legacy peer that declared form elicitation
     /// gets an elicitation request on this same call. The box starts
@@ -2879,6 +2890,9 @@ impl McpServer {
         key: &str,
         ctx: &RequestContext<RoleServer>,
     ) -> PeerAnswer {
+        // As a direct session: a caller that acts for a run is never asked,
+        // and its refusal carries no note. An unattended session never
+        // routes at all.
         let caller = self.reflection_caller(ctx);
         if self.gate.unattended
             || self
@@ -2887,7 +2901,7 @@ impl McpServer {
                 .await
                 .unwrap_or(true)
         {
-            return PeerAnswer::NobodyToAsk;
+            return PeerAnswer::No;
         }
         let params = ElicitRequestParams::FormElicitationParams {
             meta: None,
@@ -3874,12 +3888,14 @@ pub(crate) enum RemoteToolError {
     /// which the envelope marks so a connected machine answers it as the same
     /// protocol error.
     Failed { message: String, invalid: bool },
-    /// Refused as the call stands, in `message`, and a person may lift the
-    /// refusal: the envelope carries `question` beside the refusal
-    /// ([`crystalline_remote::CONFIRM_KIND`]), for the machine that
-    /// forwarded the call to put to its person (see [`remote_question`]).
+    /// Refused as the call stands, in `message` (an argument error when
+    /// `invalid`), and a person may lift the refusal: the envelope carries
+    /// `question` as its `confirm` member beside the refusal, for the
+    /// machine that forwarded the call to put to its person (see
+    /// [`remote_question`]).
     Confirm {
         message: String,
+        invalid: bool,
         question: crystalline_remote::Question,
     },
 }
@@ -4202,6 +4218,7 @@ impl McpServer {
                     Err(EngineError::Invalid(message)) if p.disclosed.is_none() => match asked {
                         Some(ask) => Err(RemoteToolError::Confirm {
                             message,
+                            invalid: true,
                             question: remote_question(DISCLOSE_KIND, ask.question, &ask.basis),
                         }),
                         None => Err(remote_engine(EngineError::Invalid(message))),

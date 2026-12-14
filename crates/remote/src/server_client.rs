@@ -60,7 +60,7 @@
 //!   daemon), so a server that cannot be reached fails within it even on a
 //!   call with the long limit.
 //! - **A slow server is not a server that is gone.** Every connection counts
-//!   the connects it opens ([`ConnectLog`]). A call whose connect never
+//!   the connects it opens (`ConnectLog`). A call whose connect never
 //!   finished could not reach the server ([`RemoteFailure::TimedOut`], which
 //!   opens the down window below). A read the server took and did not answer
 //!   in time is [`RemoteFailure::Slow`]: that one call fails and the source
@@ -235,14 +235,12 @@ const NETWORK_HINT: &str =
 /// of a refusal a caller answers as an input error.
 pub const INVALID_KIND: &str = "invalid";
 
-/// The `kind` of an envelope error that a person may lift (0.39.0): the
-/// server refused the call as it stands and asks the machine that forwarded
-/// it to put the envelope's `confirm` question to its person. A yes sends
-/// the call again with a [`Confirmation`] beside its arguments.
-pub const CONFIRM_KIND: &str = "confirm";
-
 /// A question a server puts back to the machine that forwarded a call
-/// (the envelope's `confirm` member, next to `kind: confirm`).
+/// (0.39.0): the `confirm` member of an error envelope whose refusal a
+/// person may lift. The envelope is otherwise the refusal as it always was
+/// (its `error` and, for an argument error, `kind: invalid`), so a machine
+/// older than 0.39.0 reads exactly the refusal it read before. A yes sends
+/// the call again with a [`Confirmation`] beside its arguments.
 ///
 /// `basis` is a digest of what the question was asked about, never the
 /// facts themselves: the server worked it out and recomputes it when the
@@ -324,10 +322,13 @@ pub enum RemoteFailure {
     /// person `question` and, on a yes, sends the call again with a
     /// [`Confirmation`]. A machine that cannot ask anybody gives `message`
     /// as the refusal. Never a failure of the source. An older client reads
-    /// the same envelope as [`RemoteFailure::Refused`].
+    /// the same envelope as the refusal alone.
     Confirm {
         /// The refusal, in the server's words.
         message: String,
+        /// Whether the refusal is an argument error (`kind: invalid`), as
+        /// [`RemoteFailure::Invalid`] is: the shape a no is answered in.
+        invalid: bool,
         /// What a person is asked. Boxed, so every error that carries a
         /// failure stays small.
         question: Box<Question>,
@@ -586,7 +587,7 @@ pub struct ForwardedAgent {
     /// `None` from the CLI and the hooks.
     pub client: Option<String>,
     /// A person's yes to the server's [`Question`] about this call, sent as
-    /// the request's `confirm` member ([`CONFIRM_KIND`]).
+    /// the request's `confirm` member.
     pub confirm: Option<Confirmation>,
     /// The local agent session the call comes from, as this machine names
     /// it. Never sent as it is: the request carries
@@ -1657,21 +1658,21 @@ impl Connection {
                 .and_then(Value::as_str)
                 .unwrap_or("ctl error")
                 .to_string();
-            return Err(match envelope.get("kind").and_then(Value::as_str) {
-                Some(INVALID_KIND) => RemoteFailure::Invalid(text),
-                // A question nobody here can read is a plain refusal.
-                Some(CONFIRM_KIND) => match envelope
-                    .get("confirm")
-                    .cloned()
-                    .and_then(|q| serde_json::from_value::<Question>(q).ok())
-                {
-                    Some(question) => RemoteFailure::Confirm {
-                        message: text,
-                        question: Box::new(question),
-                    },
-                    None => RemoteFailure::Refused(text),
+            let invalid = envelope.get("kind").and_then(Value::as_str) == Some(INVALID_KIND);
+            // A question that does not parse is no question: the refusal
+            // stands as it is.
+            let question = envelope
+                .get("confirm")
+                .cloned()
+                .and_then(|q| serde_json::from_value::<Question>(q).ok());
+            return Err(match (question, invalid) {
+                (Some(question), invalid) => RemoteFailure::Confirm {
+                    message: text,
+                    invalid,
+                    question: Box::new(question),
                 },
-                _ => RemoteFailure::Refused(text),
+                (None, true) => RemoteFailure::Invalid(text),
+                (None, false) => RemoteFailure::Refused(text),
             });
         }
         let etag = envelope

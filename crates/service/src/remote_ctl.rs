@@ -342,12 +342,19 @@ fn verb_envelope(
 ) -> Value {
     match verb {
         Ok(data) => envelope_ok(data),
-        // A refusal a person may lift: the question rides beside it.
-        Err(crate::mcp::RemoteToolError::Confirm { message, question }) => {
-            let mut envelope = envelope_err_kind(
-                reader_message(identity, message),
-                crystalline_remote::CONFIRM_KIND,
-            );
+        // A refusal a person may lift: the refusal's own envelope, with the
+        // question beside it, so an older machine reads the refusal alone.
+        Err(crate::mcp::RemoteToolError::Confirm {
+            message,
+            invalid,
+            question,
+        }) => {
+            let message = reader_message(identity, message);
+            let mut envelope = if invalid {
+                envelope_err_kind(message, crystalline_remote::INVALID_KIND)
+            } else {
+                envelope_err(message)
+            };
             envelope["confirm"] = json!(question);
             envelope
         }

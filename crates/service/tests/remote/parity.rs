@@ -412,7 +412,9 @@ async fn a_confirmation_for_another_basis_is_asked_again() {
 
     let (_, first) = server.ctl(Some(&token), request(None)).await;
     assert_eq!(first["ok"], false, "{first}");
-    assert_eq!(first["kind"], "confirm", "{first}");
+    // The refusal's own envelope, as an older machine reads it, with the
+    // question beside it.
+    assert_eq!(first["kind"], "invalid", "{first}");
     assert!(
         first["error"].as_str().unwrap().contains(TOO_WIDE),
         "{first}"
@@ -433,7 +435,7 @@ async fn a_confirmation_for_another_basis_is_asked_again() {
             request(Some(json!({ "kind": "disclose", "basis": "0".repeat(64) }))),
         )
         .await;
-    assert_eq!(other["kind"], "confirm", "asked again: {other}");
+    assert!(other["confirm"].is_object(), "asked again: {other}");
     assert_eq!(other["confirm"]["basis"], json!(basis));
 
     let mut inside = request(None);
@@ -449,7 +451,7 @@ async fn a_confirmation_for_another_basis_is_asked_again() {
             request(Some(json!({ "kind": "discard", "basis": basis }))),
         )
         .await;
-    assert_eq!(wrong_kind["kind"], "confirm", "{wrong_kind}");
+    assert!(wrong_kind["confirm"].is_object(), "{wrong_kind}");
 
     let (_, landed) = server
         .ctl(
