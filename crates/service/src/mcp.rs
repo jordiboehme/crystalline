@@ -547,9 +547,9 @@ enum PlacePick {
 
 /// Where the place question stands for one call.
 enum PlaceStep {
-    /// The person picked, with the server's removal question that was asked
-    /// beside it, bound, for a pick of the server.
-    Picked(PlacePick, Option<crystalline_remote::Confirmation>),
+    /// The person picked. A pick is never the yes to a removal: the picked
+    /// place's own question follows.
+    Picked(PlacePick),
     /// The answer to send now: the question, or the refusal that lists the
     /// options when nobody can be asked.
     Answer(Result<CallToolResponse, ErrorData>),
@@ -558,16 +558,14 @@ enum PlaceStep {
 /// The form the place question is answered in: one choice of `local`, the
 /// server's name or `cancel`, each titled with what it means.
 fn place_schema(choice: &crate::route::PlaceChoice, removes: bool) -> ElicitationSchema {
-    let values = vec![
-        crystalline_remote::LOCAL_PLACE.to_string(),
-        choice.source.clone(),
-        "cancel".to_string(),
-    ];
-    let titles = vec![
-        choice.local_option(),
-        choice.server_option(removes),
-        "Cancel: change nothing".to_string(),
-    ];
+    let mut values = vec![crystalline_remote::LOCAL_PLACE.to_string()];
+    let mut titles = vec![choice.local_option()];
+    if choice.server_refused.is_none() {
+        values.push(choice.source.clone());
+        titles.push(choice.server_option(removes));
+    }
+    values.push("cancel".to_string());
+    titles.push("Cancel: change nothing".to_string());
     let place = rmcp::model::EnumSchema::builder(values)
         .enum_titles(titles)
         .expect("one title per place")
@@ -590,6 +588,27 @@ fn place_pick(answer: &Value, source: &str) -> PlacePick {
         Some(place) if place == source => PlacePick::Server,
         _ => PlacePick::Cancel,
     }
+}
+
+/// What a session that cannot be asked the place question reads: the
+/// options and the `server` value that picks each.
+fn place_refusal(choice: &crate::route::PlaceChoice, removes: bool) -> PlaceStep {
+    let server = if choice.server_refused.is_none() {
+        format!(
+            " or server: \"{}\" for the one on {}",
+            choice.source, choice.source
+        )
+    } else {
+        String::new()
+    };
+    PlaceStep::Answer(
+        refuse(format!(
+            "{}\nCall again with server: \"{}\" for this machine's copy{server}.",
+            choice.question(removes),
+            crystalline_remote::LOCAL_PLACE,
+        ))
+        .map(CallToolResponse::from),
+    )
 }
 
 /// What a cancelled place question answers: nothing changed.
@@ -624,6 +643,17 @@ fn confirm_question(message: String) -> InputRequiredResult {
         )),
     );
     InputRequiredResult::from_input_requests(requests)
+}
+
+/// [`confirm_question`] bound to a single-use state for `key`, for a
+/// question that follows the place question of a name of two domains, so
+/// its answer is told apart from a new call (Task 15).
+fn bound_confirm_question(message: String, key: String) -> InputRequiredResult {
+    let asked = confirm_question(message);
+    InputRequiredResult::new(
+        asked.input_requests,
+        Some(disclosure_state(key, String::new())),
+    )
 }
 
 /// What the client answered to [`confirm_question`], or `None` when it has not
@@ -813,6 +843,14 @@ fn take_forwarded_state(state: &str, key: &str) -> Option<String> {
         Some((_, basis, until)) if until > std::time::Instant::now() => Some(basis),
         _ => None,
     }
+}
+
+/// Whether `state` is a live question this process asked about `key`,
+/// without taking it.
+fn forwarded_state_is_for(state: &str, key: &str) -> bool {
+    let asks = DISCLOSURE_ASKS.lock().unwrap_or_else(|e| e.into_inner());
+    asks.get(state)
+        .is_some_and(|(asked, _, until)| asked == key && *until > std::time::Instant::now())
 }
 
 /// The form a person answers a disclosure question in: one box, unchecked,
@@ -2924,11 +2962,17 @@ impl McpServer {
     /// a connected server's domains is not known here, so it reads this
     /// machine only (`crystalline_engine::read_limit`).
     fn mount_args<P: serde::Serialize>(&self, p: &P) -> Option<Value> {
-        if self.transport != Transport::Stdio || crystalline_engine::read_limit::current().is_some()
-        {
+        if !self.routes() {
             return None;
         }
         serde_json::to_value(p).ok()
+    }
+
+    /// Whether this session may forward a call to a connected server: a
+    /// local stdio session that acts for no run. Every forwarding path
+    /// passes [`McpServer::route_mounted`], which asks this first.
+    fn routes(&self) -> bool {
+        self.transport == Transport::Stdio && crystalline_engine::read_limit::current().is_none()
     }
 
     /// The agent a call this session routes is forwarded for: its
@@ -2953,6 +2997,11 @@ impl McpServer {
         ctx: &RequestContext<RoleServer>,
         confirm: Option<crystalline_remote::Confirmation>,
     ) -> Option<Result<Value, crate::route::RouteError>> {
+        // The one chokepoint: a session that never routes forwards nothing,
+        // whichever path asked.
+        if !self.routes() {
+            return None;
+        }
         let args = args.clone();
         let agent = crystalline_remote::ForwardedAgent {
             client: client_actor(ctx),
@@ -3154,44 +3203,33 @@ impl McpServer {
     /// that cannot ask (an unattended one, a run, a client without forms) is
     /// refused with the options and the `server` value that picks each.
     /// `removes` says the call removes a domain: the server's own question
-    /// about the removal is asked for first, and a pick of the server is the
-    /// yes to it, bound to what it asked.
+    /// about the removal is fetched first for what it says (kind, engram
+    /// count), and a server that refuses the removal is named and not
+    /// offered. A pick is never the yes to a removal.
     #[allow(clippy::too_many_arguments)]
     async fn ask_place(
         &self,
         tool: &str,
         args: &Value,
-        choice: &crate::route::PlaceChoice,
+        choice: &mut crate::route::PlaceChoice,
         removes: bool,
         responses: &Option<rmcp::model::InputResponses>,
         state: &Option<String>,
         ctx: &RequestContext<RoleServer>,
     ) -> PlaceStep {
         let key = forwarded_key(&format!("{tool}#{PLACE_KEY}"), args);
-        if let Some(basis) = state
+        if state
             .as_deref()
             .and_then(|state| take_forwarded_state(state, &key))
+            .is_some()
         {
             let answer = responses
                 .as_ref()
                 .and_then(|r| r.get(PLACE_KEY))
                 .map(|a| serde_json::to_value(a).unwrap_or_default())
                 .unwrap_or_default();
-            let bound = serde_json::from_str(&basis).ok();
-            return PlaceStep::Picked(place_pick(&answer, &choice.source), bound);
+            return PlaceStep::Picked(place_pick(&answer, &choice.source));
         }
-        let refusal = || {
-            PlaceStep::Answer(
-                refuse(format!(
-                    "{}\nCall again with server: \"{}\" for this machine's copy or server: \"{}\" for the one on {}.",
-                    choice.question(removes),
-                    crystalline_remote::LOCAL_PLACE,
-                    choice.source,
-                    choice.source
-                ))
-                .map(CallToolResponse::from),
-            )
-        };
         let caller = self.reflection_caller(ctx);
         if self.gate.unattended
             || self
@@ -3200,23 +3238,23 @@ impl McpServer {
                 .await
                 .unwrap_or(true)
         {
-            return refusal();
+            return place_refusal(choice, removes);
         }
-        // The server's own question about the removal, so a pick of it is a
-        // yes to exactly that.
-        let bound = if removes {
+        // What a removal on the server would be, from the server's own
+        // question (its kind and engram count), and whether it refuses this
+        // account: a place that refuses is not offered.
+        if removes {
             let mut on_server = args.clone();
             on_server["server"] = json!(choice.source);
             match self.route_mounted(tool, &on_server, ctx, None).await {
                 Some(Err(crate::route::RouteError::Source {
                     failure: crystalline_remote::RemoteFailure::Confirm { question, .. },
                     ..
-                })) => Some(crystalline_remote::Confirmation::from(question.as_ref())),
-                _ => None,
+                })) => choice.learn_from_removal_question(&question.question),
+                Some(Err(e)) => choice.server_refused = Some(e.to_string()),
+                Some(Ok(_)) | None => {}
             }
-        } else {
-            None
-        };
+        }
         let params = ElicitRequestParams::FormElicitationParams {
             meta: None,
             message: choice.question(removes),
@@ -3224,17 +3262,16 @@ impl McpServer {
         };
         if peer_gets_cache_hints(ctx) {
             if !confirmation_supported(ctx) {
-                return refusal();
+                return place_refusal(choice, removes);
             }
             let mut requests = InputRequests::new();
             requests.insert(
                 PLACE_KEY.to_string(),
                 InputRequest::Elicitation(ElicitRequest::new(params)),
             );
-            let basis = serde_json::to_string(&bound).unwrap_or_default();
             return PlaceStep::Answer(Ok(InputRequiredResult::new(
                 Some(requests),
-                Some(disclosure_state(key, basis)),
+                Some(disclosure_state(key, String::new())),
             )
             .into()));
         }
@@ -3243,7 +3280,7 @@ impl McpServer {
             .supported_elicitation_modes()
             .contains(&rmcp::service::ElicitationMode::Form)
         {
-            return refusal();
+            return place_refusal(choice, removes);
         }
         let answer = match ctx
             .peer
@@ -3256,7 +3293,7 @@ impl McpServer {
                 Value::Null
             }
         };
-        PlaceStep::Picked(place_pick(&answer, &choice.source), bound)
+        PlaceStep::Picked(place_pick(&answer, &choice.source))
     }
 
     /// Put a server's `question` about a forwarded call to this session's
@@ -6365,6 +6402,11 @@ impl McpServer {
         state: RequestState,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        // `server` is a place only where this session routes; elsewhere it
+        // is refused, `local` included (ruling 5).
+        if p.server.is_some() && self.transport != Transport::Stdio {
+            return refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from);
+        }
         // `server: "local"` is this machine, also for its own domain a
         // mount of the same name hides: answered here, nothing routes.
         if p.server.as_deref() == Some(crystalline_remote::LOCAL_PLACE) {
@@ -6384,15 +6426,16 @@ impl McpServer {
         }
         // One name, two domains: ask which one is meant (Task 15).
         if p.server.is_none()
+            && self.routes()
             && let Some(domain) = p.domain.clone()
-            && let Some(choice) = crate::route::place_choice(&self.engine, &domain).await
+            && let Some(mut choice) = crate::route::place_choice(&self.engine, &domain).await
         {
             let args = serde_json::to_value(&p).unwrap_or_default();
             return match self
                 .ask_place(
                     "configure",
                     &args,
-                    &choice,
+                    &mut choice,
                     false,
                     &responses.0,
                     &state.0,
@@ -6401,16 +6444,14 @@ impl McpServer {
                 .await
             {
                 PlaceStep::Answer(answer) => answer,
-                PlaceStep::Picked(PlacePick::Cancel, _) => place_cancelled(&domain),
-                PlaceStep::Picked(PlacePick::Local, _) => {
-                    crystalline_engine::hidden_pick::reaching(
-                        &domain,
-                        self.configure_here(p, false, &ctx),
-                    )
-                    .await
-                    .map(CallToolResponse::from)
-                }
-                PlaceStep::Picked(PlacePick::Server, _) => {
+                PlaceStep::Picked(PlacePick::Cancel) => place_cancelled(&domain),
+                PlaceStep::Picked(PlacePick::Local) => crystalline_engine::hidden_pick::reaching(
+                    &domain,
+                    self.configure_here(p, false, &ctx),
+                )
+                .await
+                .map(CallToolResponse::from),
+                PlaceStep::Picked(PlacePick::Server) => {
                     let mut p = p;
                     p.server = Some(choice.source.clone());
                     self.configure_here(p, true, &ctx)
@@ -6526,6 +6567,11 @@ impl McpServer {
         state: RequestState,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
+        // `server` is a place only where this session routes; elsewhere it
+        // is refused, `local` included (ruling 5).
+        if p.server.is_some() && self.transport != Transport::Stdio {
+            return refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from);
+        }
         // `server: "local"` picks this machine's own domain, also one a mount
         // of the same name hides: it is removed here, and nothing routes.
         if p.server.as_deref() == Some(crystalline_remote::LOCAL_PLACE) {
@@ -6534,20 +6580,52 @@ impl McpServer {
             let domain = p.domain.clone();
             return crystalline_engine::hidden_pick::reaching(
                 &domain,
-                self.remove_domain_here(p, &responses.0, false, &ctx),
+                self.remove_domain_here(p, &responses.0, None, &ctx),
             )
             .await;
         }
-        // One name, two domains: ask which one is meant (Task 15).
+        // One name, two domains: ask which one is meant, then that place's
+        // own removal question (Task 15).
         if p.server.is_none()
-            && let Some(choice) = crate::route::place_choice(&self.engine, &p.domain).await
+            && self.routes()
+            && let Some(mut choice) = crate::route::place_choice(&self.engine, &p.domain).await
         {
             let args = serde_json::to_value(&p).unwrap_or_default();
+            let mut on_server = p.clone();
+            on_server.server = Some(choice.source.clone());
+            let server_key = forwarded_key(
+                "remove_domain",
+                &serde_json::to_value(&on_server).unwrap_or_default(),
+            );
+            let local_key = forwarded_key("remove_domain#local", &args);
+            let domain = p.domain.clone();
+            // The answer to the removal question a pick led to.
+            if let Some(asked) = state.0.as_deref() {
+                if forwarded_state_is_for(asked, &server_key) {
+                    return self
+                        .mounted_confirmed(
+                            "remove_domain",
+                            &on_server,
+                            responses.0.clone(),
+                            state.0.clone(),
+                            &ctx,
+                        )
+                        .await
+                        .unwrap_or_else(|| refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from));
+                }
+                if take_forwarded_state(asked, &local_key).is_some() {
+                    return crystalline_engine::hidden_pick::reaching(
+                        &domain,
+                        self.remove_domain_here(p, &responses.0, None, &ctx),
+                    )
+                    .await;
+                }
+            }
             return match self
                 .ask_place(
                     "remove_domain",
                     &args,
-                    &choice,
+                    &mut choice,
                     true,
                     &responses.0,
                     &state.0,
@@ -6556,45 +6634,18 @@ impl McpServer {
                 .await
             {
                 PlaceStep::Answer(answer) => answer,
-                PlaceStep::Picked(PlacePick::Cancel, _) => place_cancelled(&p.domain),
-                // The pick was made knowing what it removes: it is the yes.
-                PlaceStep::Picked(PlacePick::Local, _) => {
-                    let domain = p.domain.clone();
+                PlaceStep::Picked(PlacePick::Cancel) => place_cancelled(&domain),
+                PlaceStep::Picked(PlacePick::Local) => {
                     crystalline_engine::hidden_pick::reaching(
                         &domain,
-                        self.remove_domain_here(p, &None, true, &ctx),
+                        self.remove_domain_here(p, &None, Some(local_key), &ctx),
                     )
                     .await
                 }
-                PlaceStep::Picked(PlacePick::Server, bound) => {
-                    let mut on_server = args;
-                    on_server["server"] = json!(choice.source);
-                    match self
-                        .route_mounted("remove_domain", &on_server, &ctx, bound)
-                        .await
-                    {
-                        Some(Err(crate::route::RouteError::Source {
-                            failure: crystalline_remote::RemoteFailure::Confirm { message, .. },
-                            ..
-                        })) => refuse(format!(
-                            "{message}; what {} asked about changed after the choice, so call remove_domain again",
-                            choice.source
-                        ))
-                        .map(CallToolResponse::from),
-                        routed => self
-                            .render_mounted(
-                                "remove_domain",
-                                &on_server,
-                                routed.unwrap_or_else(|| {
-                                    Err(crate::route::RouteError::Refused(
-                                        crystalline_remote::no_server_sentence(&choice.source),
-                                    ))
-                                }),
-                            )
-                            .await
-                            .map(CallToolResponse::from),
-                    }
-                }
+                PlaceStep::Picked(PlacePick::Server) => self
+                    .mounted_confirmed("remove_domain", &on_server, None, None, &ctx)
+                    .await
+                    .unwrap_or_else(|| refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from)),
             };
         }
         // A mounted domain is removed by its server, under its owner rule:
@@ -6612,17 +6663,18 @@ impl McpServer {
         {
             return answer;
         }
-        self.remove_domain_here(p, &responses.0, false, &ctx).await
+        self.remove_domain_here(p, &responses.0, None, &ctx).await
     }
 
     /// `remove_domain` on this machine's own domain: its gates, its
-    /// question (unless `asked`, a person's pick already made with what it
-    /// removes in view) and the removal.
+    /// question and the removal. `bind` is the key the question is bound to
+    /// when it follows a place question, so its answer is told apart from a
+    /// new call.
     async fn remove_domain_here(
         &self,
         p: RemoveDomainParams,
         responses: &Option<rmcp::model::InputResponses>,
-        asked: bool,
+        bind: Option<String>,
         ctx: &RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let ctx = ctx.clone();
@@ -6657,10 +6709,15 @@ impl McpServer {
             Ok(preview) => preview,
             Err(e) => return refusal_or_error(e),
         };
-        if !asked && confirmation_supported(&ctx) {
+        if confirmation_supported(&ctx) {
             match confirmed(responses) {
                 None => {
-                    return Ok(confirm_question(remove_domain_question(&preview)).into());
+                    let question = remove_domain_question(&preview);
+                    return Ok(match bind {
+                        Some(key) => bound_confirm_question(question, key),
+                        None => confirm_question(question),
+                    }
+                    .into());
                 }
                 Some(false) => {
                     return refuse(removal_not_confirmed(&p.domain)).map(CallToolResponse::from);

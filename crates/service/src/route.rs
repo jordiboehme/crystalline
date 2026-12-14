@@ -1548,6 +1548,14 @@ pub struct PlaceChoice {
     pub remote: String,
     /// The local domain's facts.
     pub local: Value,
+    /// The server's domain's kind (`file`, `team` or `virtual`), when the
+    /// server's removal question said it.
+    pub server_kind: Option<String>,
+    /// Its engram count, when the server's removal question said it.
+    pub server_engrams: Option<u64>,
+    /// Why the server's domain is not offered: the server refused the
+    /// removal for this account, or could not be asked.
+    pub server_refused: Option<String>,
 }
 
 /// The [`PlaceChoice`] for `domain`, when this machine's sources make it a
@@ -1569,6 +1577,9 @@ pub async fn place_choice(engine: &Arc<Engine>, domain: &str) -> Option<PlaceCho
         source: mount.source.clone(),
         remote: mount.remote.clone(),
         local,
+        server_kind: None,
+        server_engrams: None,
+        server_refused: None,
     })
 }
 
@@ -1592,6 +1603,32 @@ impl PlaceChoice {
         )
     }
 
+    /// What the server's removal question says about its domain, without
+    /// a call of its own: its kind from how the question starts and its
+    /// engram count where it names one ("3 engrams", "1 engram"). A
+    /// question in other words leaves both unknown.
+    pub fn learn_from_removal_question(&mut self, question: &str) {
+        self.server_kind = [
+            ("Delete the domain", "virtual"),
+            ("Remove the team domain", "team"),
+            ("Remove the domain", "file"),
+        ]
+        .iter()
+        .find(|(start, _)| question.starts_with(start))
+        .map(|(_, kind)| kind.to_string());
+        let words: Vec<&str> = question
+            .split(|c: char| c.is_whitespace() || c == '(')
+            .collect();
+        self.server_engrams = words.windows(2).find_map(|pair| {
+            let unit = pair[1].trim_end_matches(|c: char| !c.is_alphanumeric());
+            if unit == "engram" || unit == "engrams" {
+                pair[0].parse().ok()
+            } else {
+                None
+            }
+        });
+    }
+
     /// The server's option, in a person's words; `removes` says what a
     /// removal there does.
     pub fn server_option(&self, removes: bool) -> String {
@@ -1599,6 +1636,15 @@ impl PlaceChoice {
             String::new()
         } else {
             format!(" (called '{}' there)", self.remote)
+        };
+        let kind = match &self.server_kind {
+            Some(kind) => format!("a {kind} domain, "),
+            None => String::new(),
+        };
+        let engrams = match self.server_engrams {
+            Some(1) => "1 engram".to_string(),
+            Some(n) => format!("{n} engrams"),
+            None => "engram count unknown".to_string(),
         };
         let effect = if removes {
             format!(
@@ -1608,18 +1654,78 @@ impl PlaceChoice {
         } else {
             String::new()
         };
-        format!("the one on {}{named}{effect}", self.source)
+        format!("the one on {}{named}: {kind}{engrams}{effect}", self.source)
     }
 
-    /// The question, with every option and what it means.
+    /// The question, with every option and what it means. A server that
+    /// refused is named on a line of its own and not offered.
     pub fn question(&self, removes: bool) -> String {
-        format!(
-            "'{}' names two domains. Which one do you mean?\n- local: {}\n- {}: {}\n- cancel: change nothing",
-            self.domain,
-            self.local_option(),
-            self.source,
-            self.server_option(removes)
-        )
+        let local = format!("- local: {}", self.local_option());
+        match &self.server_refused {
+            Some(why) => format!(
+                "'{}' names two domains. {} refuses it for this account: {why}\nWhat now?\n{local}\n- cancel: change nothing",
+                self.domain, self.source
+            ),
+            None => format!(
+                "'{}' names two domains. Which one do you mean?\n{local}\n- {}: {}\n- cancel: change nothing",
+                self.domain,
+                self.source,
+                self.server_option(removes)
+            ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    fn choice() -> PlaceChoice {
+        PlaceChoice {
+            domain: "platform".into(),
+            source: "acme".into(),
+            remote: "platform".into(),
+            local: json!({}),
+            server_kind: None,
+            server_engrams: None,
+            server_refused: None,
+        }
+    }
+
+    /// The server's removal question carries its kind and count.
+    #[test]
+    fn a_removal_question_tells_the_kind_and_the_count() {
+        for (question, kind, engrams) in [
+            (
+                "Remove the team domain 'platform' (3 engrams) from this machine? The local",
+                Some("team"),
+                Some(3),
+            ),
+            (
+                "Delete the domain 'x' and its 1 engram? It lives only in the database",
+                Some("virtual"),
+                Some(1),
+            ),
+            (
+                "Remove the domain 'x' from Crystalline? Its files stay on disk.",
+                Some("file"),
+                None,
+            ),
+            ("Something else entirely", None, None),
+        ] {
+            let mut c = choice();
+            c.learn_from_removal_question(question);
+            assert_eq!(c.server_kind.as_deref(), kind, "{question}");
+            assert_eq!(c.server_engrams, engrams, "{question}");
+        }
+        let mut c = choice();
+        c.learn_from_removal_question("Remove the domain 'x' from Crystalline?");
+        assert!(
+            c.server_option(true)
+                .contains("a file domain, engram count unknown"),
+            "{}",
+            c.server_option(true)
+        );
     }
 }
 

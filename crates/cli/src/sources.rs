@@ -652,9 +652,14 @@ fn markdown_files(dir: &std::path::Path) -> usize {
         .map(|entry| {
             let path = entry.path();
             let name = entry.file_name();
-            if name.to_string_lossy().starts_with('.') {
+            // The entry's own type: a symlink is never followed, so a link
+            // back up the tree cannot loop.
+            let Ok(kind) = entry.file_type() else {
+                return 0;
+            };
+            if name.to_string_lossy().starts_with('.') || kind.is_symlink() {
                 0
-            } else if path.is_dir() {
+            } else if kind.is_dir() {
                 markdown_files(&path)
             } else if path.extension().is_some_and(|e| e == "md") && name != "MANIFEST.md" {
                 1
@@ -1080,6 +1085,21 @@ pub fn sources_block(rows: &[SourceRow]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// Task 15: the local copy's file count never follows a symlink, so a
+    /// link back to a parent folder ends.
+    #[cfg(unix)]
+    #[test]
+    fn markdown_files_does_not_follow_a_symlink_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("MANIFEST.md"), "m").unwrap();
+        std::fs::write(dir.path().join("a.md"), "a").unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("sub").join("b.md"), "b").unwrap();
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("sub").join("loop")).unwrap();
+        std::os::unix::fs::symlink(dir.path().join("a.md"), dir.path().join("linked.md")).unwrap();
+        assert_eq!(super::markdown_files(dir.path()), 2);
+    }
     use super::*;
 
     #[test]
