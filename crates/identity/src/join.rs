@@ -149,6 +149,19 @@ pub enum Holder {
     /// nothing else, because it has no ending of its own to be swept on: see
     /// [`Holder::ends_with_its_holder`].
     Token(String),
+    /// One agent session on a connected machine, whose calls reach this
+    /// server through the account's token (0.39.0). `session` is the digest
+    /// that machine sends for the session, salted per server, never the
+    /// session's own id; `account` is the token's, so a digest named by
+    /// another account ends nothing. Ended when that machine reports the
+    /// session closed (the remote `session_end` command, best effort) and
+    /// by idleness ([`IDLE_JOIN_LIMIT`]) when it cannot.
+    Forwarded {
+        /// The account of the token the calls came with.
+        account: String,
+        /// The connected machine's digest for the session.
+        session: String,
+    },
 }
 
 impl Holder {
@@ -169,6 +182,15 @@ impl Holder {
     /// from inside their agent's request.
     pub fn ends_with_its_holder(&self) -> bool {
         !matches!(self, Holder::Token(_))
+    }
+
+    /// Whether the server object that served the call ends this holder when
+    /// it goes. False for [`Holder::Token`] (see above) and for
+    /// [`Holder::Forwarded`]: a forwarded call is answered by a server object
+    /// built for that one request, and the session it serves ends only when
+    /// its machine says so ([`Joins::end_holder`] on the release).
+    pub fn ends_with_its_server_object(&self) -> bool {
+        self.ends_with_its_holder() && !matches!(self, Holder::Forwarded { .. })
     }
 }
 

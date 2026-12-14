@@ -201,7 +201,8 @@ fn the_remote_allow_lists_are_pinned() {
             "automation_run_record",
             "automation_share",
             "automation_runs",
-            "reflect_mark_stale"
+            "reflect_mark_stale",
+            "session_end"
         ]
     );
     assert_eq!(

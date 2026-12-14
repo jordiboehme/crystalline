@@ -587,7 +587,27 @@ pub struct ForwardedAgent {
     /// A person's yes to the server's [`Question`] about this call, sent as
     /// the request's `confirm` member ([`CONFIRM_KIND`]).
     pub confirm: Option<Confirmation>,
+    /// The local agent session the call comes from, as this machine names
+    /// it. Never sent as it is: the request carries
+    /// [`Connection::session_digest`] of it, so the server holds a draft a
+    /// share link opened for that session alone.
+    pub session: Option<String>,
 }
+
+/// The remote command that tells a server a local agent session ended
+/// (0.39.0), so it ends the draft joins that session held at once: `{cmd,
+/// session}` with the session's digest. Best effort: an older server
+/// refuses the command, an unreachable one never hears it, and either way
+/// its joins end by idleness.
+pub const SESSION_END_COMMAND: &str = "session_end";
+
+/// This process's secret for [`Connection::session_digest`]: random per
+/// process, never stored and never sent.
+static SESSION_SALT: LazyLock<String> = LazyLock::new(|| {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the OS CSPRNG is available");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+});
 
 /// Which sources are down right now, and why. Kept in memory only: one per
 /// process by default ([`Health::shared`]), so every connection to a source
@@ -1466,7 +1486,38 @@ impl Connection {
         if let Some(confirm) = &agent.confirm {
             request["confirm"] = json!(confirm);
         }
+        if let Some(session) = &agent.session {
+            request["session"] = json!(self.session_digest(session));
+        }
         self.ctl_data_within(request, limit, budget).await
+    }
+
+    /// What this server is told a local session is called: a SHA-256 over
+    /// this process's secret, this source and `session`, in hex. The same
+    /// session gets the same digest from one source for as long as this
+    /// process runs, a different one from every other source and process,
+    /// and nobody can work the session's own id back out of it.
+    pub fn session_digest(&self, session: &str) -> String {
+        use sha2::{Digest, Sha256};
+        let text = format!("{}\n{}\n{session}", *SESSION_SALT, self.source.key());
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// Tell the server the local session `session` ended
+    /// ([`SESSION_END_COMMAND`]), within `limit` and as [`Budget::Cut`], so
+    /// it never opens the down window.
+    pub async fn end_session(&self, session: &str, limit: Duration) -> Result<(), RemoteFailure> {
+        let request = json!({
+            "v": 1,
+            "cmd": SESSION_END_COMMAND,
+            "session": self.session_digest(session),
+        });
+        self.ctl_data_within(request, limit, Budget::Cut)
+            .await
+            .map(|_| ())
     }
 
     /// Whether the server lists [`AGENT_FILES_CAPABILITY`] in its `status`

@@ -246,6 +246,10 @@ pub struct SourceSet {
     client_ready: ClientReady,
     /// The limits a forwarded call runs within.
     limits: Limits,
+    /// Every local session a call was forwarded for, with the sources it
+    /// reached: who [`SourceSet::end_session`] tells. Never held across an
+    /// await.
+    sessions: std::sync::Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 /// A routing refresh running in the background: when it began, and where its
@@ -306,6 +310,7 @@ impl SourceSet {
             background: std::sync::Mutex::new(None),
             client_ready: ClientReady::Process,
             limits: Limits::default(),
+            sessions: std::sync::Mutex::new(BTreeMap::new()),
         };
         set.rebuild();
         set
@@ -333,6 +338,7 @@ impl SourceSet {
             background: std::sync::Mutex::new(None),
             client_ready: ClientReady::Process,
             limits: Limits::default(),
+            sessions: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -942,10 +948,41 @@ impl SourceSet {
     ) -> Result<Value, RemoteFailure> {
         let started = std::time::Instant::now();
         let connection = self.connection(source, deadline).await?;
+        if let Some(session) = &agent.session {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(session.clone())
+                .or_default()
+                .insert(source.to_string());
+        }
         let left = deadline.saturating_sub(started.elapsed());
         connection
             .tool_within_as(tool, args, agent, left, budget)
             .await
+    }
+
+    /// Tell every source a call of `session` reached that the session
+    /// ended ([`Connection::end_session`]), each within `limit`, so the
+    /// server ends the draft joins it held for the session at once. Best
+    /// effort and silent: a source that cannot be reached, or an older
+    /// server that refuses the command, ends them by idleness instead, and
+    /// nothing is marked down for it.
+    pub async fn end_session(&self, session: &str, limit: Duration) {
+        let reached = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session)
+            .unwrap_or_default();
+        for source in reached {
+            let Ok(connection) = self.connection(&source, limit).await else {
+                continue;
+            };
+            if let Err(e) = connection.end_session(session, limit).await {
+                tracing::debug!("{source} was not told a session ended: {e}");
+            }
+        }
     }
 
     /// Whether `source`'s server takes files from agents

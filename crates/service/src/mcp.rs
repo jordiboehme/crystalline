@@ -1736,7 +1736,7 @@ impl SessionJoins {
     /// it. De-duplicated, because joining a draft this holder is already
     /// inside answers the key it already holds.
     fn remember(&self, join: &crate::join::Join, key: String) {
-        if !join.holder.ends_with_its_holder() {
+        if !join.holder.ends_with_its_server_object() {
             return;
         }
         let mut keys = self.lock();
@@ -1892,6 +1892,39 @@ pub struct McpServer {
     /// `crystalline mcp` process with a known `--harness` sets it; the
     /// daemon never does, since its bridge records on the way in.
     skills_list: Option<Arc<crate::skills_seen::SkillsListRecorder>>,
+    /// This session as its forwarded calls name it, and the handle whose
+    /// last clone tells the connected servers it ended. See
+    /// [`ForwardedSession`]. Only a stdio session forwards calls, so only
+    /// it has one.
+    forwarded: Option<Arc<ForwardedSession>>,
+}
+
+/// One local session as the calls it forwards to connected servers name it
+/// (`process:<n>`, never sent as it is: each server gets a salted digest,
+/// `crystalline_remote::Connection::session_digest`). When the server
+/// object goes, the servers its calls reached are told, so a draft a share
+/// link opened for this session ends at once. Best effort: it needs a
+/// running runtime, answers nobody and shows no error; a server that is not
+/// told ends the join by idleness.
+struct ForwardedSession {
+    engine: Arc<Engine>,
+    session: String,
+}
+
+impl Drop for ForwardedSession {
+    fn drop(&mut self) {
+        let Some(sources) = self.engine.sources() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let session = std::mem::take(&mut self.session);
+        runtime.spawn(async move {
+            let limit = sources.limits().one_domain;
+            sources.end_session(&session, limit).await;
+        });
+    }
 }
 
 impl McpServer {
@@ -1907,14 +1940,22 @@ impl McpServer {
 
     fn with_transport(engine: Arc<Engine>, transport: Transport) -> McpServer {
         let joins = Arc::new(SessionJoins::new(engine.joins().clone()));
+        let server = NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let forwarded = (transport == Transport::Stdio).then(|| {
+            Arc::new(ForwardedSession {
+                engine: engine.clone(),
+                session: format!("process:{server}"),
+            })
+        });
         McpServer {
             engine,
             transport,
             gate: HarnessGate::default(),
             joins,
-            server: NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            server,
             sessions: None,
             skills_list: None,
+            forwarded,
         }
     }
 
@@ -2669,6 +2710,7 @@ impl McpServer {
         let agent = crystalline_remote::ForwardedAgent {
             client: client_actor(ctx),
             confirm,
+            session: self.forwarded.as_ref().map(|f| f.session.clone()),
         };
         let routing = crate::route::routed(&self.engine, tool, &args, &agent, None);
         let routed = match (ctx.meta.get_progress_token(), self.engine.sources()) {
@@ -3813,6 +3855,9 @@ fn session_key(holder: Option<crate::join::Holder>, account: Option<String>) -> 
         (Some(Holder::Browser(csrf)), _) => format!("browser:{csrf}"),
         (Some(Holder::McpSession(id)), _) => format!("mcp-session:{id}"),
         (Some(Holder::Process(n)), _) => format!("process:{n}"),
+        (Some(Holder::Forwarded { account, session }), _) => {
+            format!("forwarded:{account}:{session}")
+        }
         (Some(Holder::Token(account)), _) | (None, Some(account)) => format!("account:{account}"),
         (None, None) => "instance".to_string(),
     }

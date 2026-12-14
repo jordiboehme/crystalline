@@ -599,3 +599,150 @@ async fn a_modern_client_is_asked_with_input_required_and_a_yes_lands_the_write(
     );
     assert!(server.file("open", "reflections/guides/lab.md").exists());
 }
+
+// --- per-session draft joins (item 3) -----------------------------------
+
+/// keeper's draft `plan` in `team`, and a link that shares it with others.
+async fn shared_plan(server: &RemoteServer) -> String {
+    server
+        .engine
+        .write_engram_as(
+            &serde_json::from_value(
+                json!({ "domain": "team", "title": "Plan", "content": "- [fact] keeper drafted this" }),
+            )
+            .unwrap(),
+            None,
+            &crystalline_service::Scope::User {
+                account: "keeper".into(),
+                admin: false,
+            },
+        )
+        .await
+        .unwrap();
+    server
+        .auth
+        .mint_overlay_grant("team", "plan.md", "keeper", None)
+        .await
+        .unwrap()
+        .token
+}
+
+fn append(line: &str) -> Value {
+    json!({ "identifier": "plan", "domain": "team", "operation": "append", "content": line })
+}
+
+/// How many joins the server holds open now. Ends them all.
+fn open_joins(server: &RemoteServer) -> usize {
+    // The registry answers how many joins an expiry ends; one a moment past
+    // the idle limit ends every join still open, so count only as the last
+    // thing a test does.
+    server.engine.joins().expire_idle(
+        Instant::now() + crystalline_service::join::IDLE_JOIN_LIMIT + Duration::from_secs(1),
+    )
+}
+
+/// Item 3: a draft joined through one local session holds that session
+/// only. Another session of the same account on the same machine is not
+/// inside the draft, and what reaches the server names each session by a
+/// salted digest, never by its own id.
+#[tokio::test]
+async fn a_draft_joined_in_one_session_does_not_hold_another_session_of_the_same_account() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let link = shared_plan(&server).await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "acme", "out").await;
+    machine.mount();
+    let (one, _s1) = connect(McpServer::new(machine.engine.clone())).await;
+    let (two, _s2) = connect(McpServer::new(machine.engine.clone())).await;
+    server.clear_ctl_log();
+
+    call(
+        one.peer(),
+        "read_engram",
+        json!({ "identifier": "plan", "domain": "team", "share_link": link }),
+    )
+    .await
+    .unwrap();
+    call(one.peer(), "edit_engram", append("- [fact] one was here"))
+        .await
+        .unwrap();
+    let refused = call(two.peer(), "edit_engram", append("- [fact] two was here"))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.starts_with("'plan' is keeper's draft, shared with you to read"),
+        "the other session is not inside the draft: {refused}"
+    );
+    let draft = server
+        .engine
+        .overlay_draft_at("team", "keeper", "plan.md")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(draft.content.contains("one was here"));
+    assert!(!draft.content.contains("two was here"));
+
+    let sessions: Vec<String> = tool_requests(&server, "edit_engram")
+        .iter()
+        .map(|r| r["session"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(sessions.len(), 2, "{sessions:?}");
+    assert_ne!(sessions[0], sessions[1]);
+    for session in &sessions {
+        assert_eq!(session.len(), 64, "{session}");
+        assert!(session.chars().all(|c| c.is_ascii_hexdigit()), "{session}");
+    }
+}
+
+/// Item 3: when the local session closes, the local daemon tells the server,
+/// and the server ends that session's join at once instead of half an hour
+/// later.
+#[tokio::test]
+async fn closing_the_local_session_releases_the_draft_join() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let link = shared_plan(&server).await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&server, "acme", "out").await;
+    machine.mount();
+    let (client, served) = connect(McpServer::new(machine.engine.clone())).await;
+    call(
+        client.peer(),
+        "read_engram",
+        json!({ "identifier": "plan", "domain": "team", "share_link": link }),
+    )
+    .await
+    .unwrap();
+    call(
+        client.peer(),
+        "edit_engram",
+        append("- [fact] out was here"),
+    )
+    .await
+    .unwrap();
+    server.clear_ctl_log();
+
+    client.cancel().await.unwrap();
+    drop(served);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !server
+        .ctl_requests()
+        .iter()
+        .any(|r| r["cmd"] == "session_end")
+    {
+        assert!(Instant::now() < deadline, "no release reached the server");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let released = server
+        .ctl_requests()
+        .into_iter()
+        .find(|r| r["cmd"] == "session_end")
+        .unwrap();
+    assert_eq!(
+        released["session"].as_str().unwrap().len(),
+        64,
+        "{released}"
+    );
+    // Give the server a moment to answer the release it just logged.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(open_joins(&server), 0, "the join ended with the session");
+}

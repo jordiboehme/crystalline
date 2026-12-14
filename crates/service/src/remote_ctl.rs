@@ -65,6 +65,7 @@ pub const REMOTE_COMMANDS: &[&str] = &[
     "automation_share",
     "automation_runs",
     "reflect_mark_stale",
+    crystalline_remote::SESSION_END_COMMAND,
 ];
 
 /// The commands whose answer carries an etag, because a client caches it.
@@ -275,6 +276,7 @@ pub(crate) async fn dispatch(
         "hook_status" => hook_status(engine, identity, &scope).await,
         "origin_status" => origin_status(engine, request, &scope).await,
         "origin_changes" => origin_changes(engine, request, identity, &scope).await,
+        crystalline_remote::SESSION_END_COMMAND => Ok(session_end(engine, request, identity)),
         // The two commands that run a verb: an argument error among their
         // failures is told apart by its kind.
         "tool" => {
@@ -598,23 +600,60 @@ async fn remote_file(
 }
 
 /// The caller of a remote call: the token's account, never anything the
-/// request says, as the agent the connected machine forwarded. The holder is
-/// the one a sessionless HTTP peer gets (decision D10): keyed by the
-/// account, ended by `IDLE_JOIN_LIMIT` after the last use.
+/// request says, as the agent the connected machine forwarded.
+///
+/// The holder is the local session the call came from when the request
+/// names one ([`forwarded_session`]): a draft a share link opened holds
+/// that session alone, and ends when the machine reports the session
+/// closed ([`session_end`]) or by `IDLE_JOIN_LIMIT`. A request from a
+/// machine older than 0.39.0 names none and gets the holder a sessionless
+/// HTTP peer gets (decision D10): keyed by the account, ended by idleness.
 fn remote_caller(
     request: &Value,
     identity: &McpIdentity,
     scope: &Scope,
     base: &WebBase,
 ) -> crate::mcp::Caller {
+    let holder = match forwarded_session(request) {
+        Some(session) => crate::join::Holder::Forwarded {
+            account: identity.name.clone(),
+            session,
+        },
+        None => crate::join::Holder::Token(identity.name.clone()),
+    };
     crate::mcp::Caller {
         run_loop: None,
         scope: scope.clone(),
         account: Some(identity.name.clone()),
         client: Some(forwarded_client(request)),
-        holder: Some(crate::join::Holder::Token(identity.name.clone())),
+        holder: Some(holder),
         base: base.clone(),
     }
+}
+
+/// The digest a connected machine names its local session by
+/// (`crystalline_remote::Connection::session_digest`): 64 hex characters,
+/// or `None` for anything else.
+fn forwarded_session(request: &Value) -> Option<String> {
+    request
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
+/// A connected machine's word that one of its sessions ended
+/// ([`crystalline_remote::SESSION_END_COMMAND`]): every draft join that
+/// session held for this account ends now. Answers how many ended; a
+/// session nobody knows ends none.
+fn session_end(engine: &Arc<Engine>, request: &Value, identity: &McpIdentity) -> Value {
+    let ended = forwarded_session(request).map_or(0, |session| {
+        engine.joins().end_holder(&crate::join::Holder::Forwarded {
+            account: identity.name.clone(),
+            session,
+        })
+    });
+    json!({ "ended": ended })
 }
 
 /// A remote `tool` call, through `McpServer::remote_tool` on a server object
