@@ -9,6 +9,10 @@
 //! machine an instance admin stands in for the owner. Only a page of such a
 //! domain, written by the owner, may draw on the domains a connected server
 //! serves ([`Engine::may_reach_mounts`]).
+//!
+//! An agent of the loops (`Scope::Agent`) reads every private domain, the
+//! owner-private ones included: only an admin creates one, so that is access
+//! an admin delegated. [`caller_is_owner`] still refuses an agent.
 
 use super::*;
 use crate::scope::{PageReaders, Scope};
@@ -23,7 +27,11 @@ pub fn caller_is_owner(scope: &Scope) -> bool {
 impl Engine {
     /// Whether `domain` is a local domain only the owner (and the instance admins) may reach.
     pub async fn owner_private(&self, domain: &str) -> Result<bool> {
-        if self.repository_of(domain).is_some()
+        // An entry that cannot be read is no owner's: fail closed.
+        let Ok(entry) = self.domain_entry(domain) else {
+            return Ok(false);
+        };
+        if entry.origin.is_some()
             || !self.knows_domain(domain)
             || self.shadowed_domains().contains(domain)
             || self
@@ -32,10 +40,7 @@ impl Engine {
         {
             return Ok(false);
         }
-        let virtual_domain = self
-            .domain_entry(domain)
-            .is_ok_and(|entry| entry.is_virtual());
-        if virtual_domain && self.store_is_shared().await {
+        if entry.is_virtual() && self.store_is_shared().await {
             return Ok(false);
         }
         let Some(access) = self.domain_access.get() else {

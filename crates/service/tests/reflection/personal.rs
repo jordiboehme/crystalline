@@ -184,3 +184,39 @@ async fn an_admin_caller_may_reach_mounts_for_an_owner_private_domain() {
         .unwrap();
     assert!(!fx.engine.may_reach_mounts("eng", &admin).await.unwrap());
 }
+
+#[tokio::test]
+async fn a_name_a_connected_server_holds_is_never_owner_private() {
+    let fx = fixture(&[]).await;
+    assert!(fx.engine.owner_private("eng").await.unwrap());
+    // A server `acme` that hands out the name `eng` and has never answered:
+    // its `sources.json` record holds the name, with no cache and no network.
+    let remote = fx.tmp.path().join("remote");
+    crystalline_remote::update_sources(&remote, |file| {
+        file.upsert(crystalline_remote::SourceRecord {
+            url: "http://127.0.0.1:9".to_string(),
+            name: "acme".to_string(),
+            account: "ada".to_string(),
+            kind: crystalline_remote::CredentialKind::Token,
+            token_endpoint: None,
+            revocation_endpoint: None,
+            connected_at: crystalline_core::time::now(),
+            mounts: vec![crystalline_remote::MountRecord {
+                remote: "eng".to_string(),
+                local: "eng".to_string(),
+            }],
+            domains: None,
+            from_env: false,
+        });
+        Ok(())
+    })
+    .unwrap();
+    mount(&fx);
+    assert!(!fx.engine.owner_private("eng").await.unwrap());
+    assert!(
+        !fx.engine
+            .may_reach_mounts("eng", &Scope::Unrestricted)
+            .await
+            .unwrap()
+    );
+}
