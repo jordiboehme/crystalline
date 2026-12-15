@@ -121,6 +121,16 @@ fn older_server_note(source: &str) -> String {
 /// (`truncated`): the sources stay, shown as unavailable, and the reader
 /// learns that their state is unknown, not gone.
 pub(crate) fn reflection_notes(answer: &RemoteFacts) -> Vec<String> {
+    reflection_notes_citing(answer, |_| true)
+}
+
+/// [`reflection_notes`] where only the mounted domains `cites` names had
+/// engrams cited: a cut answer for any other domain was asked for folders
+/// alone, and its caller says so in its own words.
+pub(crate) fn reflection_notes_citing(
+    answer: &RemoteFacts,
+    cites: impl Fn(&MountedKey) -> bool,
+) -> Vec<String> {
     let mut notes: BTreeMap<String, String> = BTreeMap::new();
     for (source, failure) in answer.failures.values() {
         let note = match failure {
@@ -140,7 +150,7 @@ pub(crate) fn reflection_notes(answer: &RemoteFacts) -> Vec<String> {
         };
         notes.entry(source.clone()).or_insert(note);
     }
-    for source in answer.truncated.values() {
+    for (_, source) in answer.truncated.iter().filter(|(key, _)| cites(key)) {
         notes.entry(source.clone()).or_insert_with(|| {
             format!(
                 "{source} could not report all cited engrams; the ones it left out show as unavailable."
@@ -340,7 +350,26 @@ impl Engine {
         &self,
         sources: impl Iterator<Item = &'a crystalline_core::reflection::SourceRef>,
     ) -> RemoteFacts {
+        self.cited_and_covered_remote_facts(sources, std::iter::empty())
+            .await
+    }
+
+    /// [`Engine::cited_remote_facts`] with the folder globs a pact's
+    /// `## Covers` names on each mounted domain in the same call, so a
+    /// build asks every server once.
+    pub(crate) async fn cited_and_covered_remote_facts<'a, 'b>(
+        &self,
+        sources: impl Iterator<Item = &'a crystalline_core::reflection::SourceRef>,
+        folders: impl Iterator<Item = (&'b MountedKey, &'b Vec<String>)>,
+    ) -> RemoteFacts {
         let mut wanted: BTreeMap<MountedKey, Wanted> = BTreeMap::new();
+        for (key, globs) in folders {
+            wanted
+                .entry(key.clone())
+                .or_default()
+                .folders
+                .extend(globs.iter().cloned());
+        }
         for src in sources {
             if let (Some(server), Some(remote)) = (&src.server, &src.domain) {
                 wanted

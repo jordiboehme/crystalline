@@ -433,7 +433,8 @@ pub struct StructureFinding {
     /// The bullet's text, backticks stripped.
     pub bullet: String,
     /// Why: [`READS_AS_A_SENTENCE`], [`NOT_A_VALID_GLOB`],
-    /// [`MATCHES_NO_PAGE`] or [`NESTED_NOT_READ`].
+    /// [`MATCHES_NO_PAGE`], [`NESTED_NOT_READ`], [`NO_DOMAIN`] or
+    /// [`COVERS_NOT_PERSONAL`].
     pub reason: &'static str,
 }
 
@@ -445,6 +446,9 @@ pub const NOT_A_VALID_GLOB: &str = "is not a valid glob";
 pub const MATCHES_NO_PAGE: &str = "matches no page";
 /// An indented bullet that holds a path: only top-level bullets are read.
 pub const NESTED_NOT_READ: &str = "nested bullets are not read";
+/// A `## Covers` section on a domain that is not owner-private: it is read
+/// only where nobody but the owner reads the pages, so it reaches nothing.
+pub const COVERS_NOT_PERSONAL: &str = "read only on a domain only you read";
 
 /// The pact's `## Structure` bullets that are not read as the writer likely
 /// meant, checked against `pages` (domain-relative reflection paths, the

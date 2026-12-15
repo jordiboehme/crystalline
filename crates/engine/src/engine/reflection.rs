@@ -2632,6 +2632,23 @@ impl Engine {
                         .collect::<Vec<_>>()
                 );
             }
+            // `## Covers` is read only where nobody but the owner reads the
+            // pages: anywhere else it reaches nothing, and the writer is told.
+            let mut covers = r::covers_findings(&final_text);
+            if !r::covers_globs(&final_text).is_empty() && !self.owner_private(&p.domain).await? {
+                covers.push(r::StructureFinding {
+                    bullet: "## Covers".to_string(),
+                    reason: r::COVERS_NOT_PERSONAL,
+                });
+            }
+            if !covers.is_empty() {
+                receipt["covers_findings"] = json!(
+                    covers
+                        .iter()
+                        .map(|f| json!({ "bullet": f.bullet, "reason": f.reason }))
+                        .collect::<Vec<_>>()
+                );
+            }
         }
         if !unsourced_sections.is_empty() {
             receipt["unsourced_sections"] = json!(unsourced_sections);

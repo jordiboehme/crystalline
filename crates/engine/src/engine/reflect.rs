@@ -15,6 +15,7 @@ use super::sources::{HIDDEN_SOURCE_NOTE, Reach, TOO_WIDE_NOTE, unavailable_note}
 use super::*;
 use crate::scope::{ReflectionCaller, ReflectionRight, Scope};
 
+mod covers;
 mod pages;
 
 pub(crate) use pages::{
@@ -684,7 +685,8 @@ impl Engine {
     /// `domain`'s queue, or `None` when the queue holds none for it (no
     /// engram there is left uncited, or the folder is dismissed with the
     /// version it has now). What a dismiss checks the version it was sent
-    /// against.
+    /// against. A covered folder of a mounted domain (`<mount>/<folder>`)
+    /// is known only from its server, so that one build asks it.
     pub(super) async fn unreflected_version(
         &self,
         domain: &str,
@@ -693,6 +695,14 @@ impl Engine {
         caller: &ReflectionCaller,
         folder: &str,
     ) -> Result<Option<String>> {
+        let mounted_folder = folder
+            .split_once('/')
+            .is_some_and(|(name, _)| self.mounted_key(name).is_some());
+        let mounts = if mounted_folder {
+            Mounts::asked(caller)
+        } else {
+            Mounts::unasked(caller)
+        };
         let items = self
             .detect_reflection(
                 domain,
@@ -701,7 +711,7 @@ impl Engine {
                 threads,
                 &caller.scope,
                 false,
-                Mounts::unasked(caller),
+                mounts,
             )
             .await?;
         Ok(items
@@ -786,22 +796,55 @@ impl Engine {
                 .filter(|src| src.server.is_some())
                 .collect()
         };
-        let owner_private = mounted.is_empty() || self.owner_private(domain).await?;
+        // The pact's `## Covers`: read only on an owner-private domain.
+        let cover_globs = rows
+            .iter()
+            .find(|row| row.path == r::PACT_FILE)
+            .map(|row| r::covers_globs(&row.content))
+            .unwrap_or_default();
+        let owner_private =
+            (mounted.is_empty() && cover_globs.is_empty()) || self.owner_private(domain).await?;
+        let cover_plan = if owner_private {
+            self.cover_plan(
+                domain,
+                &cover_globs,
+                scope,
+                mounts == Mounts::Asked,
+                mounts != Mounts::Hidden,
+            )
+            .await?
+        } else {
+            covers::CoverPlan::default()
+        };
         // A stale count needs the answer even when no page cites a server,
         // so that the mounted domains no page cites are not counted elsewhere.
         let counts_stale = stale && full;
         let remote = if mounts == Mounts::Asked
             && owner_private
-            && (!mounted.is_empty() || counts_stale)
+            && (!mounted.is_empty() || counts_stale || !cover_plan.mounted.is_empty())
             && self.asks_mounts(domain, scope, true).await?
         {
-            Some(self.cited_remote_facts(mounted.iter().copied()).await)
+            Some(
+                self.cited_and_covered_remote_facts(mounted.iter().copied(), cover_plan.folders())
+                    .await,
+            )
         } else {
             None
         };
-        let notes = remote
+        // A cut answer for a domain asked for folders alone is the
+        // covered folders' to tell.
+        let cites: HashSet<super::personal::MountedKey> = mounted
+            .iter()
+            .filter_map(|src| {
+                Some(super::personal::MountedKey {
+                    server: src.server.clone()?,
+                    remote: src.domain.clone()?,
+                })
+            })
+            .collect();
+        let mut notes = remote
             .as_ref()
-            .map(super::personal::reflection_notes)
+            .map(|remote| super::personal::reflection_notes_citing(remote, |k| cites.contains(k)))
             .unwrap_or_default();
         // A connected source nothing was asked about: no item tells of it.
         let unasked =
@@ -835,6 +878,13 @@ impl Engine {
                 .iter()
                 .any(|row| !r::is_pact_file(&row.path) && structure.fits(&row.path));
         let mut cited: HashSet<String> = HashSet::new();
+        // The covered engrams of other domains the pages cite.
+        let mut cover_cited = covers::CoverCited::default();
+        let names = if cover_plan.local.is_empty() {
+            None
+        } else {
+            Some(self.name_table_now().await)
+        };
         // Whether this domain's pages may cite each other domain, asked
         // once per domain for the whole scan.
         let mut covers: HashMap<String, bool> = HashMap::new();
@@ -1027,6 +1077,28 @@ impl Engine {
                     // engram covers nothing of this one.
                     if src.domain.is_none() {
                         cited.insert(src.engram.clone());
+                    }
+                    if let Some(stored) = src.domain.as_deref() {
+                        match &src.server {
+                            Some(server) => {
+                                cover_cited.mounted.insert((
+                                    super::personal::MountedKey {
+                                        server: server.clone(),
+                                        remote: stored.to_string(),
+                                    },
+                                    src.engram.clone(),
+                                ));
+                            }
+                            None => {
+                                if let Some(local) =
+                                    names.as_ref().and_then(|names| names.resolve(stored))
+                                {
+                                    cover_cited
+                                        .local
+                                        .insert((local.to_string(), src.engram.clone()));
+                                }
+                            }
+                        }
                     }
                     // A connected source of a page that is not
                     // owner-private any more is too wide (below), and one
@@ -1474,6 +1546,18 @@ impl Engine {
                 basis,
             });
         }
+        items.extend(
+            self.cover_items(
+                domain,
+                &cover_plan,
+                remote.as_ref(),
+                &cover_cited,
+                &dismissals,
+                &mut dismissed,
+                &mut notes,
+            )
+            .await?,
+        );
         for (path, thread, text) in threads.iter().filter(|_| feedback) {
             if thread.status != ThreadStatus::Open || th::waiting_on(thread) != Waiting::Agent {
                 continue;

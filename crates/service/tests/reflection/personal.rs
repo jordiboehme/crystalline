@@ -731,6 +731,8 @@ struct Team {
     calls: Arc<AtomicUsize>,
     held: Arc<std::sync::Mutex<Held>>,
     down: Arc<std::sync::atomic::AtomicBool>,
+    /// Whether it answers `truncated`, as a server past its cap does.
+    cut: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Team {
@@ -767,21 +769,36 @@ impl Team {
                         tokio::time::sleep(Duration::from_secs(10)).await;
                     }
                     let held = team.held.lock().unwrap().clone();
-                    let facts: Vec<Value> = body["args"]["permalinks"]
-                        .as_array()
-                        .cloned()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter_map(|p| {
-                            let p = p.as_str()?.to_string();
-                            let (checksum, status, mtime) = held.get(&p)?.clone();
-                            Some(json!({
+                    let list = |key: &str| -> Vec<String> {
+                        body["args"][key]
+                            .as_array()
+                            .cloned()
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter_map(|v| v.as_str().map(str::to_string))
+                            .collect()
+                    };
+                    let (permalinks, folders) = (list("permalinks"), list("folders"));
+                    // A folder glob as `<prefix>/**` or `**`, all these tests use.
+                    let in_folder = |p: &str| {
+                        folders.iter().any(|glob| {
+                            glob == "**"
+                                || glob
+                                    .strip_suffix("**")
+                                    .is_some_and(|prefix| p.starts_with(prefix))
+                        })
+                    };
+                    let facts: Vec<Value> = held
+                        .iter()
+                        .filter(|(p, _)| permalinks.contains(p) || in_folder(p))
+                        .map(|(p, (checksum, status, mtime))| {
+                            json!({
                                 "permalink": p,
                                 "title": "Onboarding",
                                 "status": status,
                                 "checksum": checksum,
                                 "mtime": mtime,
-                            }))
+                            })
                         })
                         .collect();
                     axum::Json(json!({
@@ -790,7 +807,7 @@ impl Team {
                         "data": {
                             "domain": REMOTE,
                             "facts": facts,
-                            "truncated": false,
+                            "truncated": team.cut.load(Ordering::SeqCst),
                             "web_url_template": "https://team.example/d/{domain}/e/{permalink}",
                         }
                     }))
@@ -1348,4 +1365,475 @@ async fn taking_in_a_changed_connected_source_records_its_new_checksum() {
     assert_eq!(stored_sources(&fx)[0].checksum, "7a7a7a");
     let queue = fx.engine.reflect(&eng_queue(), &owner).await.unwrap();
     assert!(queue_items(&queue, "source_changed").is_empty(), "{queue}");
+}
+
+// ---------------------------------------------------------------------------
+// `## Covers`: the folders of other domains an owner-private Reflection
+// reflects, as unreflected items.
+// ---------------------------------------------------------------------------
+
+/// The note a queue carries while `team` cannot be reached (Task 6's).
+const TEAM_UNREACHABLE: &str =
+    "team cannot be reached right now; its sources show as unavailable until it answers.";
+
+/// Write `eng`'s PACT.md with `covers` as its `## Covers` bullets; the receipt.
+async fn write_covers(fx: &Fx, covers: &[&str], caller: &ReflectionCaller) -> Value {
+    let bullets: String = covers.iter().map(|c| format!("- {c}\n")).collect();
+    fx.engine
+        .write_reflection(
+            &WriteReflectionParams {
+                domain: "eng".into(),
+                path: "PACT.md".into(),
+                markdown: Some(format!(
+                    "# Pact\n\n## Audience\n\n- me\n\n## Covers\n\n{bullets}"
+                )),
+                ..Default::default()
+            },
+            caller,
+        )
+        .await
+        .unwrap()
+}
+
+/// The `unreflected` items of the queue whose folder starts with `prefix`.
+fn covered<'a>(queue: &'a Value, prefix: &str) -> Vec<&'a Value> {
+    queue_items(queue, "unreflected")
+        .into_iter()
+        .filter(|i| i["folder"].as_str().unwrap_or_default().starts_with(prefix))
+        .collect()
+}
+
+/// The one `unreflected` item of `folder`.
+fn folder_item<'a>(queue: &'a Value, folder: &str) -> &'a Value {
+    let found: Vec<&Value> = queue_items(queue, "unreflected")
+        .into_iter()
+        .filter(|i| i["folder"] == folder)
+        .collect();
+    assert_eq!(found.len(), 1, "one item for {folder}: {queue}");
+    found[0]
+}
+
+/// `team` holding [`HELD`] and `guides/payroll` under `guides/`, and
+/// `policies/leave` under `policies/`; connected to `personal()`.
+async fn covered_team() -> (Fx, Team) {
+    let fx = personal().await;
+    let team = Team::new();
+    team.set("guides/payroll", "9b9b9b", "current", 1_700_000_100);
+    team.set("policies/leave", "3c3c3c", "current", 1_700_000_200);
+    connect_team(&fx, team.app()).await;
+    (fx, team)
+}
+
+fn dismissing(folder: &str, version: &str) -> WriteReflectionParams {
+    WriteReflectionParams {
+        domain: "eng".into(),
+        action: Some("dismiss".into()),
+        folder: Some(folder.into()),
+        version: Some(version.into()),
+        ..Default::default()
+    }
+}
+
+async fn owner_queue(fx: &Fx) -> Value {
+    fx.engine
+        .reflect(&eng_queue(), &ReflectionCaller::owner())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn covers_adds_unreflected_items_from_a_connected_folder() {
+    let (fx, team) = covered_team().await;
+    let owner = ReflectionCaller::owner();
+    let receipt = write_covers(&fx, &["corp/guides/**"], &owner).await;
+    assert!(receipt.get("covers_findings").is_none(), "{receipt}");
+    team.calls.store(0, Ordering::SeqCst);
+
+    let queue = owner_queue(&fx).await;
+    let item = folder_item(&queue, "corp/guides");
+    assert_eq!(item["count"], 2, "{queue}");
+    assert_eq!(
+        item["engrams"],
+        json!(["corp/guides/onboarding", "corp/guides/payroll"]),
+        "{queue}"
+    );
+    assert!(item["version"].as_str().is_some_and(|v| !v.is_empty()));
+    assert_eq!(item["domain"], "eng");
+    // The glob names guides alone: policies are not this page's business.
+    assert_eq!(covered(&queue, "corp/").len(), 1, "{queue}");
+    assert!(
+        queue.get("notes").is_none_or(|n| n == &json!([])),
+        "{queue}"
+    );
+    assert_eq!(team.calls(), 1, "one call for the queue");
+}
+
+/// `notes` beside `eng`: a local domain with `ideas/a`, `ideas/b` and
+/// `misc/c`; `personal()` otherwise.
+async fn personal_with_notes() -> Fx {
+    fixture_with(
+        &[("MANIFEST.md", &crate::fixture::manifest("reflection: on\n"))],
+        |cfg, base| {
+            cfg.remote = Some(crystalline_core::config::RemoteConfig {
+                deadline_ms: Some(DEADLINE.as_millis() as u64),
+            });
+            let root = base.join("notes");
+            std::fs::create_dir_all(root.join("ideas")).unwrap();
+            std::fs::create_dir_all(root.join("misc")).unwrap();
+            std::fs::write(
+                root.join("MANIFEST.md"),
+                crystalline_core::manifest_template("notes", "2026-01-01"),
+            )
+            .unwrap();
+            for permalink in ["ideas/a", "ideas/b", "misc/c"] {
+                std::fs::write(
+                    root.join(format!("{permalink}.md")),
+                    crate::fixture::engram(permalink, permalink, "- [fact] noted"),
+                )
+                .unwrap();
+            }
+            cfg.domains.insert(
+                "notes".to_string(),
+                crystalline_core::config::DomainEntry::file(root),
+            );
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn covers_adds_unreflected_items_from_another_local_domain() {
+    let fx = personal_with_notes().await;
+    let owner = ReflectionCaller::owner();
+    write_covers(&fx, &["notes/ideas/**"], &owner).await;
+    // A page that cites `notes/ideas/b` reflects it.
+    fx.engine
+        .write_reflection(&citing(&["crystalline://notes/ideas/b"]), &owner)
+        .await
+        .unwrap();
+    let queue = owner_queue(&fx).await;
+    let item = folder_item(&queue, "notes/ideas");
+    assert_eq!(item["count"], 1, "{queue}");
+    assert_eq!(item["engrams"], json!(["notes/ideas/a"]), "{queue}");
+    assert_eq!(
+        covered(&queue, "notes/").len(),
+        1,
+        "misc is not covered: {queue}"
+    );
+}
+
+#[tokio::test]
+async fn a_cited_connected_engram_is_not_unreflected() {
+    let (fx, team) = cited_page().await;
+    team.set("guides/payroll", "9b9b9b", "current", 1_700_000_100);
+    write_covers(&fx, &["corp/guides/**"], &ReflectionCaller::owner()).await;
+    team.calls.store(0, Ordering::SeqCst);
+
+    let queue = owner_queue(&fx).await;
+    let item = folder_item(&queue, "corp/guides");
+    assert_eq!(item["count"], 1, "{queue}");
+    assert_eq!(item["engrams"], json!(["corp/guides/payroll"]), "{queue}");
+    assert_eq!(team.calls(), 1, "cited and covered in one call");
+}
+
+#[tokio::test]
+async fn dismissing_a_connected_folder_holds_until_its_engrams_change() {
+    let (fx, team) = covered_team().await;
+    let owner = ReflectionCaller::owner();
+    write_covers(&fx, &["corp/guides/**"], &owner).await;
+    let queue = owner_queue(&fx).await;
+    let version = folder_item(&queue, "corp/guides")["version"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let receipt = fx
+        .engine
+        .write_reflection(&dismissing("corp/guides", &version), &owner)
+        .await
+        .unwrap();
+    assert_eq!(receipt["dismissed"], true, "{receipt}");
+    let queue = owner_queue(&fx).await;
+    assert!(covered(&queue, "corp/").is_empty(), "{queue}");
+
+    // An edit of an engram there does not bring it back.
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    assert!(covered(&owner_queue(&fx).await, "corp/").is_empty());
+
+    // A new engram in the folder does.
+    team.set("guides/benefits", "4d4d4d", "current", 1_800_000_000);
+    let queue = owner_queue(&fx).await;
+    let item = folder_item(&queue, "corp/guides");
+    assert_eq!(item["count"], 3, "{queue}");
+    assert_ne!(item["version"], json!(version), "{queue}");
+}
+
+#[tokio::test]
+async fn covers_on_a_shared_domain_gives_a_finding_and_no_items() {
+    let fx = personal_with_notes().await;
+    let team = Team::new();
+    connect_team(&fx, team.app()).await;
+    let auth = Arc::new(
+        AuthStore::open(&fx.tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("ann", "ann", None, Role::Editor, "pw12345678")
+        .await
+        .unwrap();
+    fx.engine
+        .set_domain_access(Arc::new(DomainAccess::new(auth.clone())));
+    assert!(!fx.engine.owner_private("eng").await.unwrap(), "shared");
+    let owner = ReflectionCaller::owner();
+
+    let receipt = write_covers(&fx, &["corp/guides/**", "notes/ideas/**"], &owner).await;
+    assert_eq!(
+        receipt["covers_findings"],
+        json!([{
+            "bullet": "## Covers",
+            "reason": crystalline_core::reflection::COVERS_NOT_PERSONAL,
+        }]),
+        "{receipt}"
+    );
+    assert_eq!(
+        crystalline_core::reflection::COVERS_NOT_PERSONAL,
+        "read only on a domain only you read"
+    );
+    team.calls.store(0, Ordering::SeqCst);
+    let queue = owner_queue(&fx).await;
+    assert!(covered(&queue, "corp/").is_empty(), "{queue}");
+    assert!(covered(&queue, "notes/").is_empty(), "{queue}");
+    assert_eq!(team.calls(), 0, "no server call");
+}
+
+/// Ruling 4: an offline server changes nothing of its folders: no item,
+/// no version, the dismissal kept, and one note; back online, all is as
+/// it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn covers_of_an_offline_server_change_no_item_and_keep_the_dismissal() {
+    let (fx, team) = covered_team().await;
+    let owner = ReflectionCaller::owner();
+    write_covers(&fx, &["corp/**"], &owner).await;
+    let queue = owner_queue(&fx).await;
+    let guides = folder_item(&queue, "corp/guides")["version"].clone();
+    folder_item(&queue, "corp/policies");
+    fx.engine
+        .write_reflection(&dismissing("corp/guides", guides.as_str().unwrap()), &owner)
+        .await
+        .unwrap();
+
+    team.down.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    let queue = owner_queue(&fx).await;
+    assert!(
+        started.elapsed() < DEADLINE + Duration::from_secs(1),
+        "waited {:?}",
+        started.elapsed()
+    );
+    assert!(covered(&queue, "corp/").is_empty(), "{queue}");
+    assert_eq!(queue["notes"], json!([TEAM_UNREACHABLE]), "{queue}");
+
+    // The dismissal stands as it was (the down window keeps the server
+    // skipped for a while, so the index is read directly).
+    let store = fx.engine.store();
+    let store = store.lock().await;
+    let id = store.domain_id("eng").await.unwrap().unwrap();
+    let held: Vec<(String, String)> = store
+        .reflection_dismissals(id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.folder, d.version))
+        .collect();
+    assert_eq!(
+        held,
+        vec![(
+            "corp/guides".to_string(),
+            guides.as_str().unwrap().to_string()
+        )]
+    );
+}
+
+/// Ruling 4: a cut answer may lack engrams of a folder, so its folders
+/// change nothing, and the queue says so once per glob.
+#[tokio::test]
+async fn covers_of_a_cut_answer_change_no_item_and_say_so() {
+    let (fx, team) = covered_team().await;
+    write_covers(&fx, &["corp/guides/**"], &ReflectionCaller::owner()).await;
+    team.cut.store(true, Ordering::SeqCst);
+    let queue = owner_queue(&fx).await;
+    assert!(covered(&queue, "corp/").is_empty(), "{queue}");
+    assert_eq!(
+        queue["notes"],
+        json!([
+            "corp/guides/** has more engrams than one answer holds; its unreflected items are not complete"
+        ]),
+        "no cited-engram note when nothing is cited: {queue}"
+    );
+}
+
+/// Ruling 5: a Covers line naming a mount whose server was disconnected
+/// asks nothing and says the name is not connected.
+#[tokio::test]
+async fn covers_naming_a_disconnected_server_say_it_is_not_connected() {
+    let (fx, team) = covered_team().await;
+    write_covers(&fx, &["corp/guides/**"], &ReflectionCaller::owner()).await;
+    crystalline_remote::update_sources(&fx.tmp.path().join("remote"), |file| {
+        file.remove("team");
+        Ok(())
+    })
+    .unwrap();
+    fx.engine.sources().unwrap().reload();
+    team.calls.store(0, Ordering::SeqCst);
+    let queue = owner_queue(&fx).await;
+    assert!(covered(&queue, "corp/").is_empty(), "{queue}");
+    assert_eq!(queue["notes"], json!(["corp is not connected"]), "{queue}");
+    assert_eq!(team.calls(), 0);
+}
+
+/// Ruling 2: the hook counts never ask a server for a covered folder; the
+/// local Covers still count.
+#[tokio::test]
+async fn covers_in_a_hook_path_count_make_no_server_call() {
+    let fx = personal_with_notes().await;
+    let team = Team::new();
+    connect_team(&fx, team.app()).await;
+    let owner = ReflectionCaller::owner();
+    // The pact names the connected folder alone first, then the local one
+    // too (its own change is one item either way).
+    write_covers(&fx, &["corp/guides/**"], &owner).await;
+    let before = fx.engine.record_reflect_counts().await.unwrap();
+    write_covers(&fx, &["corp/guides/**", "notes/ideas/**"], &owner).await;
+    team.calls.store(0, Ordering::SeqCst);
+    let counts = fx.engine.record_reflect_counts().await.unwrap();
+    let nudge = fx
+        .engine
+        .reflect_open_counts(&["eng".to_string()], &owner)
+        .await
+        .unwrap();
+    assert_eq!(team.calls(), 0, "no server call from the counts");
+    assert_eq!(
+        counts.get("eng").copied().unwrap_or(0),
+        before.get("eng").copied().unwrap_or(0) + 1,
+        "the local folder counts, the connected one does not"
+    );
+    assert_eq!(
+        nudge
+            .into_iter()
+            .collect::<BTreeMap<_, _>>()
+            .get("eng")
+            .copied(),
+        counts.get("eng").map(|n| *n as usize)
+    );
+    // Asked, both are items.
+    let queue = owner_queue(&fx).await;
+    folder_item(&queue, "corp/guides");
+    folder_item(&queue, "notes/ideas");
+}
+
+/// Ruling 3: a covered local domain the caller may not read gives no item
+/// and is named nowhere in the answer.
+#[tokio::test]
+async fn covers_of_a_domain_the_caller_may_not_read_give_nothing() {
+    let fx = personal_with_notes().await;
+    let owner = ReflectionCaller::owner();
+    write_covers(&fx, &["notes/ideas/**"], &owner).await;
+    folder_item(&owner_queue(&fx).await, "notes/ideas");
+    let limit = Limit {
+        hidden: ["notes".to_string()].into_iter().collect(),
+        ..Default::default()
+    };
+    let queue = within(Some(limit), fx.engine.reflect(&eng_queue(), &owner))
+        .await
+        .unwrap();
+    assert!(covered(&queue, "notes/").is_empty(), "{queue}");
+    // The pact's own text names it (the pact_changed diff); nothing else does.
+    assert!(queue_items(&queue, "unreflected").is_empty(), "{queue}");
+    assert!(
+        queue.get("notes").is_none_or(|n| n == &json!([])),
+        "{queue}"
+    );
+    assert!(!queue.to_string().contains("is not connected"), "{queue}");
+}
+
+/// Ruling 6 (plan correction 7): an instance admin over MCP on HTTP gets
+/// no connected Covers item and causes no server call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn covers_over_http_mcp_give_an_admin_no_connected_items() {
+    let fx = fixture_with(
+        &[("MANIFEST.md", &crate::fixture::manifest("reflection: on\n"))],
+        |cfg, _| {
+            cfg.auth = Some(crystalline_core::config::AuthConfig {
+                mcp: Some(true),
+                oauth: Some(false),
+                ..Default::default()
+            });
+            cfg.remote = Some(crystalline_core::config::RemoteConfig {
+                deadline_ms: Some(DEADLINE.as_millis() as u64),
+            });
+        },
+    )
+    .await;
+    let auth = Arc::new(
+        AuthStore::open(&fx.tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("boss", "boss", None, Role::Admin, "pw12345678")
+        .await
+        .unwrap();
+    fx.engine
+        .set_domain_access(Arc::new(DomainAccess::new(auth.clone())));
+    auth.set_domain_visibility("eng", true, "boss")
+        .await
+        .unwrap();
+    let team = Team::new();
+    connect_team(&fx, team.app()).await;
+    let admin = user("boss", true);
+    write_covers(
+        &fx,
+        &["corp/guides/**"],
+        &ReflectionCaller::person(admin.clone(), "boss"),
+    )
+    .await;
+    team.calls.store(0, Ordering::SeqCst);
+
+    let token = auth.issue_mcp_token("boss", "agent").await.unwrap().token;
+    let router = crystalline_service::daemon::http_router(
+        fx.engine.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        &[],
+        auth.clone(),
+        None,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let session = McpTestSession::open(&addr, Some(&token)).await;
+    let queue = rpc_message(
+        &session
+            .call_tool("reflect", json!({ "domains": ["eng"] }))
+            .await,
+    );
+    assert!(queue.get("error").is_none(), "{queue}");
+    let text = queue.to_string();
+    // The one item is the pact's own change (its diff names the line).
+    assert!(text.contains("total: 1"), "{queue}");
+    assert!(text.contains("pact_changed"), "{queue}");
+    assert!(!text.contains("is not connected"), "{queue}");
+    assert_eq!(team.calls(), 0, "no server call");
+    // The same admin through a door that reaches the servers sees it.
+    let queue = fx
+        .engine
+        .reflect(&eng_queue(), &ReflectionCaller::person(admin, "boss"))
+        .await
+        .unwrap();
+    folder_item(&queue, "corp/guides");
 }
