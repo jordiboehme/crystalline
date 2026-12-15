@@ -381,6 +381,10 @@ async fn a_share_job_carries_the_request_id_that_started_it() {
         .unwrap_or_else(|| panic!("no share line: {text}"));
     assert!(line.contains("share_job{"), "{line}");
     assert!(line.contains("request_id=\"ingress-4711\""), "{line}");
+    // And the job itself, so the status read hands it to the person too.
+    let job = eng.share_job("brand").expect("the job is kept");
+    assert_eq!(job.request_id.as_deref(), Some("ingress-4711"));
+    assert_eq!(job.view()["request_id"], "ingress-4711");
 }
 
 /// A writer into a shared buffer, for a scoped `fmt` subscriber.

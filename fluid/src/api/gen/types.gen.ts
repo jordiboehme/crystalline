@@ -8833,7 +8833,7 @@ export type ShareDomainStatusError = ShareDomainStatusErrors[keyof ShareDomainSt
 
 export type ShareDomainStatusResponses = {
     /**
-     * The job. `state` is `running` with `step` (`preparing`, `uploading`, `committing` or `recording`), `files_total` (the added and modified files it sends) and `files_sent` (how many reached GitHub); `done` with `result`, the body the share answers when it ends within the wait of `POST`; or `failed` with `message`, `step` and `files_sent`. `actor` names who started it and `started` when.
+     * The job. `state` is `running` with `step` (`preparing`, `uploading`, `committing` or `recording`), `files_total` (the added and modified files it sends) and `files_sent` (how many reached GitHub); `done` with `result`, the body the share answers when it ends within the wait of `POST`; or `failed` with `message`, `step`, `files_sent` and `files_total`. `actor` names who started it, `started` when and `request_id` the request that started it (the id its log lines carry, to report a failure with).
      */
     200: {
         [key: string]: unknown;
@@ -8895,7 +8895,7 @@ export type ShareDomainResponses = {
         [key: string]: unknown;
     };
     /**
-     * The share is still running after 20 seconds. It goes on as a job on the server; `GET` on this path follows it. The body is the running job: `id`, `domain`, `actor`, `started`, `state: "running"`, `step`, `files_total` and `files_sent`. A share of this domain while one runs is refused with 409.
+     * The share is still running after 20 seconds. It goes on as a job on the server; `GET` on this path follows it. The body is the running job: `id`, `domain`, `actor`, `started`, `state: "running"`, `step`, `files_total`, `files_sent` and `request_id` (the id of this request). A share of this domain while one runs is refused with 409.
      */
     202: {
         [key: string]: unknown;

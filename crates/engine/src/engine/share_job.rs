@@ -66,6 +66,9 @@ pub struct ShareJob {
     pub actor: String,
     /// When it started.
     pub started: Stamp,
+    /// The id of the request that started it, when there was one: the id its
+    /// log lines carry and the one a person reports.
+    pub request_id: Option<String>,
     /// Where it stands.
     pub state: ShareJobState,
 }
@@ -93,13 +96,16 @@ pub enum ShareJobState {
         step: ShareStep,
         /// How many files had reached the forge by then.
         files_sent: usize,
+        /// The added and modified files it was sending.
+        files_total: usize,
     },
 }
 
 impl ShareJob {
     /// The job as the JSON API answers it: `state` is `running` with the
     /// step and the counts, `done` with `result`, or `failed` with
-    /// `message`, `step` and `files_sent`.
+    /// `message`, `step`, `files_sent` and `files_total`. `request_id` is
+    /// there when a request started the job.
     pub fn view(&self) -> Value {
         let mut view = json!({
             "id": self.id,
@@ -107,6 +113,9 @@ impl ShareJob {
             "actor": self.actor,
             "started": self.started.rfc3339_secs_z(),
         });
+        if let Some(request_id) = &self.request_id {
+            view["request_id"] = json!(request_id);
+        }
         match &self.state {
             ShareJobState::Running {
                 files_total,
@@ -126,11 +135,13 @@ impl ShareJob {
                 message,
                 step,
                 files_sent,
+                files_total,
             } => {
                 view["state"] = json!("failed");
                 view["message"] = json!(message);
                 view["step"] = json!(step.as_str());
                 view["files_sent"] = json!(files_sent);
+                view["files_total"] = json!(files_total);
             }
         }
         view
@@ -153,6 +164,7 @@ pub(crate) struct JobSlot {
     domain: String,
     actor: String,
     started: Stamp,
+    request_id: Option<String>,
     progress: Arc<ShareProgress>,
     /// `None` while it runs.
     end: Option<ShareJobState>,
@@ -165,6 +177,7 @@ impl JobSlot {
             domain: self.domain.clone(),
             actor: self.actor.clone(),
             started: self.started,
+            request_id: self.request_id.clone(),
             state: self.end.clone().unwrap_or_else(|| ShareJobState::Running {
                 files_total: self.progress.files_total(),
                 files_sent: self.progress.files_sent(),
@@ -446,6 +459,7 @@ impl Engine {
             domain: domain.to_string(),
             actor: actor_words(&actor),
             started,
+            request_id: crate::request_id::current_id(),
             progress: progress.clone(),
             end: None,
         };
@@ -560,6 +574,7 @@ impl Engine {
                     message: e.to_string(),
                     step,
                     files_sent,
+                    files_total,
                 }
             }
         });
@@ -577,6 +592,7 @@ mod tests {
             domain: "kb".to_string(),
             actor: "ada".to_string(),
             started: Stamp::default(),
+            request_id: None,
             state,
         };
         let running = job(ShareJobState::Running {
@@ -605,12 +621,18 @@ mod tests {
             message: "GitHub is down".to_string(),
             step: ShareStep::Committing,
             files_sent: 3,
+            files_total: 5,
         })
         .view();
         assert_eq!(failed["state"], "failed");
         assert_eq!(failed["message"], "GitHub is down");
         assert_eq!(failed["step"], "committing");
         assert_eq!(failed["files_sent"], 3);
+        assert_eq!(failed["files_total"], 5);
+        assert!(failed.get("request_id").is_none(), "{failed}");
+        let mut started = job(ShareJobState::Done(json!({})));
+        started.request_id = Some("req-7".to_string());
+        assert_eq!(started.view()["request_id"], "req-7");
     }
 
     #[test]

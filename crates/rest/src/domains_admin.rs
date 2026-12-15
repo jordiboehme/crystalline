@@ -1936,15 +1936,17 @@ pub struct ShareBody {
                            goes on as a job on the server; `GET` on this \
                            path follows it. The body is the running job: \
                            `id`, `domain`, `actor`, `started`, `state: \
-                           \"running\"`, `step`, `files_total` and \
-                           `files_sent`. A share of this domain while one \
-                           runs is refused with 409.",
+                           \"running\"`, `step`, `files_total`, \
+                           `files_sent` and `request_id` (the id of this \
+                           request). A share of this domain while one runs \
+                           is refused with 409.",
             body = Object,
             example = json!({
                 "id": "1765792800000-1",
                 "domain": "kb",
                 "actor": "ada",
                 "started": "2026-12-15T10:00:00Z",
+                "request_id": "3f2a9c41d0b7e85a",
                 "state": "running",
                 "files_total": 3000,
                 "files_sent": 1200,
@@ -2075,8 +2077,10 @@ pub async fn share_now(
                            many reached GitHub); `done` with `result`, the \
                            body the share answers when it ends within the \
                            wait of `POST`; or `failed` with `message`, \
-                           `step` and `files_sent`. `actor` names who started \
-                           it and `started` when.",
+                           `step`, `files_sent` and `files_total`. `actor` \
+                           names who started it, `started` when and \
+                           `request_id` the request that started it (the id \
+                           its log lines carry, to report a failure with).",
             body = Object,
             examples(
                 ("running" = (
@@ -2086,6 +2090,7 @@ pub async fn share_now(
                         "domain": "kb",
                         "actor": "ada",
                         "started": "2026-12-15T10:00:00Z",
+                        "request_id": "3f2a9c41d0b7e85a",
                         "state": "running",
                         "files_total": 3000,
                         "files_sent": 1200,
@@ -2099,6 +2104,7 @@ pub async fn share_now(
                         "domain": "kb",
                         "actor": "ada",
                         "started": "2026-12-15T10:00:00Z",
+                        "request_id": "3f2a9c41d0b7e85a",
                         "state": "done",
                         "result": {
                             "outcome": "committed",
@@ -2120,10 +2126,12 @@ pub async fn share_now(
                         "domain": "kb",
                         "actor": "ada",
                         "started": "2026-12-15T10:00:00Z",
+                        "request_id": "3f2a9c41d0b7e85a",
                         "state": "failed",
                         "message": "GitHub returned an unexpected answer (status 502): Bad Gateway",
                         "step": "committing",
-                        "files_sent": 3000
+                        "files_sent": 3000,
+                        "files_total": 3000
                     })
                 )),
             ),

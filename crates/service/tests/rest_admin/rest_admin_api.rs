@@ -1566,6 +1566,12 @@ async fn the_status_route_reports_a_failure_with_its_step_and_count() {
     .await
     .unwrap();
     let code = refused.status();
+    let started_by = refused
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .expect("every answer names its request id");
     let problem: serde_json::Value = refused.json().await.unwrap();
     assert!(!code.is_success(), "{code} {problem}");
 
@@ -1574,7 +1580,11 @@ async fn the_status_route_reports_a_failure_with_its_step_and_count() {
     assert_eq!(failed["state"], "failed", "{failed}");
     assert_eq!(failed["step"], "committing", "{failed}");
     assert_eq!(failed["files_sent"], 1, "{failed}");
+    assert_eq!(failed["files_total"], 1, "{failed}");
     assert_eq!(failed["message"], problem["detail"], "{failed}");
+    // The job names the request that started it, so a person who reports a
+    // failed share hands over the id its log lines carry.
+    assert_eq!(failed["request_id"], started_by.as_str(), "{failed}");
 }
 
 /// The manifest read carries every registry key, declared and effective, and
