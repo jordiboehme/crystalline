@@ -1605,17 +1605,52 @@ async fn covers_on_a_shared_domain_gives_a_finding_and_no_items() {
     assert_eq!(team.calls(), 0, "no server call");
 }
 
+/// [`covered_team`] whose connections keep their down window for
+/// `window` alone, so a server back up is asked again soon.
+async fn covered_team_with_window(window: Duration) -> (Fx, Team) {
+    let fx = personal().await;
+    let team = Team::new();
+    team.set("guides/payroll", "9b9b9b", "current", 1_700_000_100);
+    team.set("policies/leave", "3c3c3c", "current", 1_700_000_200);
+    let url = serve(team.app()).await;
+    register_team(&fx, &url);
+    fx.engine.set_sources(Arc::new(
+        SourceSet::load(
+            fx.tmp.path().join("remote"),
+            fx.engine.local_domains(),
+            |_| None,
+        )
+        .with_health(crystalline_remote::Health::new(window)),
+    ));
+    (fx, team)
+}
+
+/// The dismissals the index holds for `eng`: folder and version.
+async fn held_dismissals(fx: &Fx) -> Vec<(String, String)> {
+    let store = fx.engine.store();
+    let store = store.lock().await;
+    let id = store.domain_id("eng").await.unwrap().unwrap();
+    store
+        .reflection_dismissals(id)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| (d.folder, d.version))
+        .collect()
+}
+
 /// Ruling 4: an offline server changes nothing of its folders: no item,
 /// no version, the dismissal kept, and one note; back online, all is as
 /// it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn covers_of_an_offline_server_change_no_item_and_keep_the_dismissal() {
-    let (fx, team) = covered_team().await;
+    let window = Duration::from_millis(200);
+    let (fx, team) = covered_team_with_window(window).await;
     let owner = ReflectionCaller::owner();
     write_covers(&fx, &["corp/**"], &owner).await;
     let queue = owner_queue(&fx).await;
     let guides = folder_item(&queue, "corp/guides")["version"].clone();
-    folder_item(&queue, "corp/policies");
+    let policies = folder_item(&queue, "corp/policies")["version"].clone();
     fx.engine
         .write_reflection(&dismissing("corp/guides", guides.as_str().unwrap()), &owner)
         .await
@@ -1632,25 +1667,23 @@ async fn covers_of_an_offline_server_change_no_item_and_keep_the_dismissal() {
     assert!(covered(&queue, "corp/").is_empty(), "{queue}");
     assert_eq!(queue["notes"], json!([TEAM_UNREACHABLE]), "{queue}");
 
-    // The dismissal stands as it was (the down window keeps the server
-    // skipped for a while, so the index is read directly).
-    let store = fx.engine.store();
-    let store = store.lock().await;
-    let id = store.domain_id("eng").await.unwrap().unwrap();
-    let held: Vec<(String, String)> = store
-        .reflection_dismissals(id)
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|d| (d.folder, d.version))
-        .collect();
+    let kept = vec![(
+        "corp/guides".to_string(),
+        guides.as_str().unwrap().to_string(),
+    )];
+    assert_eq!(held_dismissals(&fx).await, kept);
+
+    // Back up, once the short down window has passed: as it was.
+    team.down.store(false, Ordering::SeqCst);
+    tokio::time::sleep(window).await;
+    let queue = owner_queue(&fx).await;
     assert_eq!(
-        held,
-        vec![(
-            "corp/guides".to_string(),
-            guides.as_str().unwrap().to_string()
-        )]
+        covered(&queue, "corp/").len(),
+        1,
+        "guides still dismissed: {queue}"
     );
+    assert_eq!(folder_item(&queue, "corp/policies")["version"], policies);
+    assert_eq!(held_dismissals(&fx).await, kept);
 }
 
 /// Ruling 4: a cut answer may lack engrams of a folder, so its folders
@@ -1836,4 +1869,60 @@ async fn covers_over_http_mcp_give_an_admin_no_connected_items() {
         .await
         .unwrap();
     folder_item(&queue, "corp/guides");
+}
+
+/// Fix round 1: a dismiss of a connected folder whose server is down says
+/// so, within the deadline, and dismisses nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dismissing_a_covers_folder_of_an_offline_server_says_why_and_dismisses_nothing() {
+    let (fx, team) = covered_team().await;
+    let owner = ReflectionCaller::owner();
+    write_covers(&fx, &["corp/guides/**"], &owner).await;
+    let version = folder_item(&owner_queue(&fx).await, "corp/guides")["version"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    team.down.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    let err = fx
+        .engine
+        .write_reflection(&dismissing("corp/guides", &version), &owner)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        started.elapsed() < DEADLINE + Duration::from_secs(1),
+        "waited {:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        err,
+        "team cannot be reached right now; nothing is dismissed"
+    );
+    assert!(held_dismissals(&fx).await.is_empty());
+}
+
+/// Fix round 1: a dismiss of a connected folder whose answer was cut says
+/// so and dismisses nothing.
+#[tokio::test]
+async fn dismissing_a_covers_folder_of_a_cut_answer_says_why_and_dismisses_nothing() {
+    let (fx, team) = covered_team().await;
+    let owner = ReflectionCaller::owner();
+    write_covers(&fx, &["corp/guides/**"], &owner).await;
+    let version = folder_item(&owner_queue(&fx).await, "corp/guides")["version"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    team.cut.store(true, Ordering::SeqCst);
+    let err = fx
+        .engine
+        .write_reflection(&dismissing("corp/guides", &version), &owner)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "corp/guides has more engrams than one answer holds; nothing is dismissed"
+    );
+    assert!(held_dismissals(&fx).await.is_empty());
 }

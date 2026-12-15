@@ -16,7 +16,9 @@ use crystalline_core::reflection as r;
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde_json::json;
 
-use super::super::personal::{MountedKey, RemoteFacts};
+use crystalline_remote::RemoteFailure;
+
+use super::super::personal::{MountedKey, RemoteFacts, unanswered_dismiss};
 use super::super::reflection::EngramFact;
 use super::{Item, item_basis, secs_since_epoch};
 use crate::engine::{Engine, Result};
@@ -48,6 +50,41 @@ pub(super) struct CoverCited {
     pub(super) mounted: HashSet<(MountedKey, String)>,
 }
 
+/// A covered mounted domain whose folders this build could not read.
+#[derive(Debug, Clone)]
+pub(super) struct CoverGap {
+    /// The name the pact gives the mounted domain.
+    shown: String,
+    why: GapWhy,
+}
+
+#[derive(Debug, Clone)]
+enum GapWhy {
+    /// Its server, by its source name, did not answer.
+    Unanswered(String, RemoteFailure),
+    /// Its answer was cut short.
+    Cut,
+}
+
+impl CoverGap {
+    /// Whether `folder` (`<shown>/<folder>`) is one of its folders.
+    pub(super) fn holds(&self, folder: &str) -> bool {
+        folder
+            .split_once('/')
+            .is_some_and(|(name, _)| name == self.shown)
+    }
+
+    /// Why a dismiss of `folder` dismisses nothing.
+    pub(super) fn dismiss_refusal(&self, folder: &str) -> String {
+        match &self.why {
+            GapWhy::Unanswered(source, failure) => unanswered_dismiss(source, failure),
+            GapWhy::Cut => {
+                format!("{folder} has more engrams than one answer holds; nothing is dismissed")
+            }
+        }
+    }
+}
+
 /// A covered domain name that is neither a mount nor a domain here.
 fn not_connected(name: &str) -> String {
     format!("{name} is not connected")
@@ -76,9 +113,13 @@ impl Engine {
     /// Sort the pact's `covers` of `domain`'s Reflection into what a build
     /// by `scope` reads. A mounted name (it wins over a local copy it
     /// shadows) is read only when `ask_mounts`; a local domain only when
-    /// `scope` may read it, and a hidden one silently, so no answer tells
-    /// it from one that does not exist. A name that is neither gets one
-    /// note when `say_unknown` (the caller sees the connected domains).
+    /// `scope` may read it. A local domain `scope` may not read is skipped
+    /// with no item and no note, so nothing names it. A name that is
+    /// neither a mount nor a domain here gets one note, "<name> is not
+    /// connected", when `say_unknown` (the caller sees the connected
+    /// domains). The two are therefore told apart: a caller that may not
+    /// read a domain (a run's read limit) learns that a name it cannot see
+    /// is not unknown here, but never what that domain holds.
     pub(super) async fn cover_plan(
         &self,
         domain: &str,
@@ -143,6 +184,7 @@ impl Engine {
         dismissals: &[crystalline_index::ReflectionDismissal],
         dismissed: &mut Vec<crystalline_index::ReflectionDismissal>,
         notes: &mut Vec<String>,
+        gaps: &mut Vec<CoverGap>,
     ) -> Result<Vec<Item>> {
         notes.extend(plan.notes.iter().cloned());
         let mut local_facts: Vec<(String, BTreeMap<String, EngramFact>)> = Vec::new();
@@ -178,13 +220,23 @@ impl Engine {
                 for glob in globs {
                     notes.push(cut_folder(shown, glob));
                 }
+                gaps.push(CoverGap {
+                    shown: shown.clone(),
+                    why: GapWhy::Cut,
+                });
                 continue;
             }
             let facts = match remote.facts.get(key) {
                 Some(Some(facts)) => facts,
                 // Not answered: the server's note says so already. Gone
                 // since the plan was made: say it is not connected.
-                Some(None) if remote.failures.contains_key(key) => continue,
+                Some(None) if let Some((source, failure)) = remote.failures.get(key) => {
+                    gaps.push(CoverGap {
+                        shown: shown.clone(),
+                        why: GapWhy::Unanswered(source.clone(), failure.clone()),
+                    });
+                    continue;
+                }
                 _ => {
                     let note = not_connected(shown);
                     if !notes.contains(&note) {

@@ -21,7 +21,9 @@ use crate::mounts::{
     Announcement, Hidden, HiddenReason, LocalDomain, Mount, MountTable, RemoteDomain, assign,
     hidden_local_sentence,
 };
-use crate::server_client::{Budget, Connection, CtlAnswer, ForwardedAgent, Limits, RemoteFailure};
+use crate::server_client::{
+    Budget, Connection, CtlAnswer, ForwardedAgent, Health, Limits, RemoteFailure,
+};
 use crate::source_cache::{
     Fetched, HOOK_STATUS_FILE, ROUTING_FILE, STALE_AFTER, cached_offers, fetch_cached, read_cached,
     stale_line, stale_or_missing, unchecked_line,
@@ -103,6 +105,7 @@ async fn open_connection(
     limit: Duration,
     ready: ClientReady,
     limits: Limits,
+    health: Health,
 ) -> Result<Arc<Connection>, RemoteFailure> {
     let name = record.name.clone();
     let started = std::time::Instant::now();
@@ -123,7 +126,8 @@ async fn open_connection(
         Ok(Ok(opened)) => opened.map(|c| {
             Arc::new(
                 c.with_connect_limit(limits.connect)
-                    .with_limit(limits.one_domain),
+                    .with_limit(limits.one_domain)
+                    .with_health(health),
             )
         }),
         Ok(Err(e)) => Err(RemoteFailure::Credential(e.to_string())),
@@ -253,6 +257,9 @@ pub struct SourceSet {
     client_ready: ClientReady,
     /// The limits a forwarded call runs within.
     limits: Limits,
+    /// Where its connections keep their down windows: this process's
+    /// shared record, or a test's own.
+    health: Health,
     /// Every local session a call was forwarded for, with the sources it
     /// reached: who [`SourceSet::end_session`] tells. Never held across an
     /// await.
@@ -317,6 +324,7 @@ impl SourceSet {
             background: std::sync::Mutex::new(None),
             client_ready: ClientReady::Process,
             limits: Limits::default(),
+            health: Health::shared(),
             sessions: std::sync::Mutex::new(BTreeMap::new()),
         };
         set.rebuild();
@@ -345,6 +353,7 @@ impl SourceSet {
             background: std::sync::Mutex::new(None),
             client_ready: ClientReady::Process,
             limits: Limits::default(),
+            health: Health::shared(),
             sessions: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
@@ -366,6 +375,15 @@ impl SourceSet {
     #[doc(hidden)]
     pub fn with_limits(mut self, limits: Limits) -> SourceSet {
         self.limits = limits;
+        self
+    }
+
+    /// The same set keeping its connections' down windows in `health`
+    /// instead of this process's shared record. Tests use one with a short
+    /// window, so a server back up is asked again at once. A test seam only.
+    #[doc(hidden)]
+    pub fn with_health(mut self, health: Health) -> SourceSet {
+        self.health = health;
         self
     }
 
@@ -706,6 +724,7 @@ impl SourceSet {
             limit,
             self.client_ready.clone(),
             self.limits,
+            self.health.clone(),
         )
         .await?;
         self.keep(&opened);
@@ -745,6 +764,7 @@ impl SourceSet {
             let name = record.name.clone();
             let ready = self.client_ready.clone();
             let connect = self.limits;
+            let health = self.health.clone();
             let handle = tasks.spawn(async move {
                 let started = std::time::Instant::now();
                 let (opened, fresh) = match open {
@@ -757,6 +777,7 @@ impl SourceSet {
                             deadline,
                             ready,
                             connect,
+                            health,
                         )
                         .await,
                         true,

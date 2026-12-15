@@ -244,6 +244,16 @@ struct QueueScope {
     pending: Vec<String>,
 }
 
+/// What one detection build finds: the items, the dismissals still in
+/// effect, one note per thing it could not check, and the covered folders
+/// whose server did not report them.
+type Detected = (
+    Vec<Item>,
+    Vec<crystalline_index::ReflectionDismissal>,
+    Vec<String>,
+    Vec<covers::CoverGap>,
+);
+
 /// Whether a queue item is shown to a caller at all. An unreflected item
 /// is about engrams (the folder they sit in and their names), so a caller
 /// who may not see engrams is not told of it, not even as a count.
@@ -703,8 +713,8 @@ impl Engine {
         } else {
             Mounts::unasked(caller)
         };
-        let items = self
-            .detect_reflection(
+        let (items, _, _, gaps) = self
+            .detect_reflection_with_dismissed(
                 domain,
                 access,
                 Detail::Updates,
@@ -714,6 +724,11 @@ impl Engine {
                 mounts,
             )
             .await?;
+        // A covered folder whose server did not report it cannot be
+        // checked: say why, rather than that it has no item.
+        if let Some(gap) = gaps.iter().find(|gap| gap.holds(folder)) {
+            return Err(EngineError::Refused(gap.dismiss_refusal(folder)));
+        }
         Ok(items
             .into_iter()
             .find(|i| {
@@ -738,11 +753,7 @@ impl Engine {
         scope: &Scope,
         stale: bool,
         mounts: Mounts,
-    ) -> Result<(
-        Vec<Item>,
-        Vec<crystalline_index::ReflectionDismissal>,
-        Vec<String>,
-    )> {
+    ) -> Result<Detected> {
         let full = detail == Detail::Full;
         let feedback = detail != Detail::Updates;
         let (rows, host_move, dismissals) = {
@@ -878,6 +889,7 @@ impl Engine {
                 .iter()
                 .any(|row| !r::is_pact_file(&row.path) && structure.fits(&row.path));
         let mut cited: HashSet<String> = HashSet::new();
+        let mut gaps: Vec<covers::CoverGap> = Vec::new();
         // The covered engrams of other domains the pages cite.
         let mut cover_cited = covers::CoverCited::default();
         let names = if cover_plan.local.is_empty() {
@@ -1555,6 +1567,7 @@ impl Engine {
                 &dismissals,
                 &mut dismissed,
                 &mut notes,
+                &mut gaps,
             )
             .await?,
         );
@@ -1593,7 +1606,7 @@ impl Engine {
                 basis: thread_basis(thread),
             });
         }
-        Ok((items, dismissed, notes))
+        Ok((items, dismissed, notes, gaps))
     }
 
     fn page_json(
@@ -1816,7 +1829,7 @@ impl Engine {
                 Err(e) => Err(e),
             };
             match found {
-                Ok((found, gone, said)) => {
+                Ok((found, gone, said, _)) => {
                     items.extend(found);
                     for note in said {
                         if !notes.contains(&note) {

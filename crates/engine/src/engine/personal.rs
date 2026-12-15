@@ -99,6 +99,26 @@ pub(crate) fn unanswered_refusal(source: &str, failure: &RemoteFailure) -> Strin
     }
 }
 
+/// Why a dismiss of a covered folder of a connected server dismisses
+/// nothing when `source` did not report it.
+pub(crate) fn unanswered_dismiss(source: &str, failure: &RemoteFailure) -> String {
+    match failure {
+        failure if failure.is_unreachable() => {
+            format!("{source} cannot be reached right now; nothing is dismissed")
+        }
+        RemoteFailure::Slow { .. } => {
+            format!("{source} did not answer in time; nothing is dismissed")
+        }
+        RemoteFailure::Refused(text) if text.ends_with(crystalline_remote::NOT_REMOTE) => {
+            format!("{}; nothing is dismissed", older_server_note(source))
+        }
+        failure => format!(
+            "{source} {}; nothing is dismissed",
+            crystalline_remote::missing_from(source, failure).reason
+        ),
+    }
+}
+
 /// Why a write is not written when `source` could not be reached at all.
 fn unreachable_refusal(source: &str) -> String {
     format!("{source} cannot be reached right now; the page was not written - try again")
