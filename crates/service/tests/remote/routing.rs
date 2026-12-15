@@ -2462,3 +2462,30 @@ mod runs {
         );
     }
 }
+
+/// A row a connected server answers in `list_domains` is never hosted
+/// here, whatever that server says of itself, and names its server.
+#[tokio::test]
+async fn a_mounted_row_in_list_domains_is_not_hosted_here() {
+    let acme = RemoteServer::start(Options::TOKENS).await;
+    let machine = LocalMachine::start(false).await;
+    machine.connect(&acme, "acme", "keeper").await;
+    machine.mount();
+    let listing = call(&machine, "list_domains", json!({})).await.unwrap();
+    let rows = listing["domains"].as_array().unwrap();
+    let mounted = rows
+        .iter()
+        .find(|d| d["source"] == "acme")
+        .unwrap_or_else(|| panic!("no row from acme: {listing}"));
+    assert_eq!(mounted["hosted_here"], false, "{listing}");
+    assert_eq!(mounted["server"], "acme", "{listing}");
+    if let Some(host) = mounted.get("host").filter(|h| h.is_object()) {
+        assert_eq!(host["hosted_here"], false, "{listing}");
+    }
+    let local = rows
+        .iter()
+        .find(|d| d["name"] == "notes")
+        .unwrap_or_else(|| panic!("no local row: {listing}"));
+    assert!(local.get("server").is_none(), "{listing}");
+    assert!(local.get("hosted_here").is_none(), "{listing}");
+}
