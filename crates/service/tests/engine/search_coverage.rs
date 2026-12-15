@@ -189,13 +189,54 @@ async fn a_hybrid_search_falls_back_to_text_when_the_query_cannot_be_embedded() 
         let answer = search(&engine, &["open"], mode).await;
         assert_eq!(answer["mode"], "text", "{mode}: {answer}");
         assert_eq!(answer["total"], 1, "{mode} still finds the hit: {answer}");
-        let notice = answer["notice"].as_str().unwrap_or_default();
-        assert!(
-            notice.starts_with("Semantic search is not available right now (")
-                && notice.ends_with("), so this is a text search."),
+        assert_eq!(
+            answer["notice"],
+            "Semantic search is not available right now, so this is a text search.",
             "{mode}: {answer}"
         );
     }
     let plain = search(&engine, &["open"], "text").await;
     assert!(plain.get("notice").is_none(), "a text search has no notice");
+}
+
+/// A query with characters the text search reads as operators answers the same
+/// on the fallback as it does in text mode: a result or the same refusal.
+#[tokio::test]
+async fn a_fallback_query_with_operator_characters_answers_like_text_mode() {
+    let (_tmp, engine) = engine_with(Arc::new(crate::support::QueryFailsEmbedder)).await;
+    engine
+        .write_engram(&write("open", "Retry queue gotcha"))
+        .await
+        .unwrap();
+    engine.embed_pending().await.unwrap();
+    for text in [
+        "retry (queue",
+        "\"retry queue",
+        "retry AND",
+        "NOT (",
+        "retry\" OR (",
+    ] {
+        let ask = |mode: &str| SearchParams {
+            query: Some(text.to_string()),
+            domains: vec!["open".to_string()],
+            search_type: Some(mode.to_string()),
+            ..SearchParams::default()
+        };
+        let plain = engine
+            .search_engrams(&ask("text"), &Scope::Unrestricted)
+            .await;
+        for mode in ["hybrid", "semantic"] {
+            let fell = engine
+                .search_engrams(&ask(mode), &Scope::Unrestricted)
+                .await;
+            match (&plain, &fell) {
+                (Ok(p), Ok(f)) => {
+                    assert_eq!(p["total"], f["total"], "{text:?} {mode}");
+                    assert_eq!(f["mode"], "text");
+                }
+                (Err(p), Err(f)) => assert_eq!(p.to_string(), f.to_string(), "{text:?} {mode}"),
+                other => panic!("{text:?} {mode}: text and fallback disagree: {other:?}"),
+            }
+        }
+    }
 }

@@ -146,7 +146,7 @@ impl Engine {
                 // as a text search and say so, instead of failing the call.
                 Err(e) => {
                     crate::query_embed::log_failure(&e, "search");
-                    notice = Some(crate::query_embed::notice(&e));
+                    notice = Some(crate::query_embed::NOTICE.to_string());
                     effective = SearchMode::Text;
                     query.mode = SearchMode::Text;
                 }

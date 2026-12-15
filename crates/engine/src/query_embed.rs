@@ -78,23 +78,10 @@ pub(crate) fn log_failure(err: &IndexError, what: &str) {
     }
 }
 
-/// A short reason for a person: the message without the error's type prefix and
-/// without its closing full stop.
-pub(crate) fn reason(err: &IndexError) -> String {
-    let message = match err {
-        IndexError::Remote(m) | IndexError::Embedding(m) => m.clone(),
-        other => other.to_string(),
-    };
-    message.trim().trim_end_matches('.').to_string()
-}
-
-/// The notice a text-mode fallback carries.
-pub(crate) fn notice(err: &IndexError) -> String {
-    format!(
-        "Semantic search is not available right now ({}), so this is a text search.",
-        reason(err)
-    )
-}
+/// The notice a text-mode fallback carries. It names no reason: the provider's
+/// own message can hold role and Region detail, and the reason is in the log.
+pub(crate) const NOTICE: &str =
+    "Semantic search is not available right now, so this is a text search.";
 
 #[cfg(test)]
 mod tests {
@@ -108,14 +95,5 @@ mod tests {
         assert_eq!(limiter.admit(59_000), None);
         assert_eq!(limiter.admit(65_000), Some(2), "it counts what it skipped");
         assert_eq!(limiter.admit(66_000), None);
-    }
-
-    #[test]
-    fn the_notice_names_the_reason_without_a_full_stop() {
-        let err = IndexError::Remote("Bedrock is busy (throttled).".into());
-        assert_eq!(
-            notice(&err),
-            "Semantic search is not available right now (Bedrock is busy (throttled)), so this is a text search."
-        );
     }
 }
