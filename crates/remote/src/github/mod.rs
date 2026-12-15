@@ -311,8 +311,44 @@ impl GitHubProvider {
     /// Sends a request, mapping a transport-level failure (no response at
     /// all: DNS failure, connection refused, a timeout) to
     /// [`RemoteError::Offline`].
+    ///
+    /// A 403 or 429 that asks for a short wait (see [`short_limit_wait`]) is
+    /// waited out and the same request is sent again, at most
+    /// [`RATE_LIMIT_WAITS`] times for this one call. Every request in this
+    /// provider can be sent again safely: a limit answer means GitHub did
+    /// not do the work. A longer limit comes back as the response, which
+    /// [`check_response`] turns into [`RemoteError::RateLimited`].
     async fn send(&self, builder: reqwest::RequestBuilder) -> Result<Response, RemoteError> {
-        builder.send().await.map_err(|_| RemoteError::Offline)
+        let mut waits = 0;
+        let mut builder = builder;
+        loop {
+            let again = builder.try_clone();
+            let request = builder.build().map_err(|_| RemoteError::Offline)?;
+            let target = request.url().clone();
+            let response = self
+                .client
+                .execute(request)
+                .await
+                .map_err(|_| RemoteError::Offline)?;
+            if waits < RATE_LIMIT_WAITS
+                && let Some(next) = again
+                && let Some(wait) = short_limit_wait(&response)
+            {
+                waits += 1;
+                let wait = wait + jitter();
+                let path = target.path();
+                tracing::warn!(
+                    repo = repo_of_path(path).unwrap_or("-"),
+                    wait = ?wait,
+                    path,
+                    "GitHub asked to wait"
+                );
+                tokio::time::sleep(wait).await;
+                builder = next;
+                continue;
+            }
+            return Ok(response);
+        }
     }
 
     /// Checks a response's status, mapping any non-2xx answer to the
@@ -905,6 +941,57 @@ impl Provider for GitHubProvider {
         self.check(response, None).await?;
         Ok(())
     }
+}
+
+/// The longest wait GitHub may ask for that a call sits out instead of
+/// failing.
+const RATE_LIMIT_WAIT_MAX: Duration = Duration::from_secs(120);
+
+/// How many times one provider call waits out a limit before the limit is
+/// the error.
+const RATE_LIMIT_WAITS: u32 = 5;
+
+/// The wait a rate-limit answer asks for, when it is a limit and the wait is
+/// at most [`RATE_LIMIT_WAIT_MAX`]. `retry-after` (seconds) wins over
+/// `x-ratelimit-reset` (a Unix time), as GitHub documents. Anything else,
+/// including a longer wait, is `None` and goes to [`check_response`].
+fn short_limit_wait(response: &Response) -> Option<Duration> {
+    let status = response.status();
+    if status != StatusCode::FORBIDDEN && status != StatusCode::TOO_MANY_REQUESTS {
+        return None;
+    }
+    let remaining = header(response, "x-ratelimit-remaining");
+    let retry_after = header(response, "retry-after");
+    if remaining.as_deref() != Some("0") && retry_after.is_none() {
+        return None;
+    }
+    let seconds = match retry_after.as_deref().and_then(|v| v.parse::<i64>().ok()) {
+        Some(seconds) => seconds,
+        None => {
+            let reset = header(response, "x-ratelimit-reset")?.parse::<i64>().ok()?;
+            reset.saturating_sub(time::now().unix_seconds())
+        }
+    };
+    let wait = Duration::from_secs(u64::try_from(seconds).unwrap_or(0));
+    (wait <= RATE_LIMIT_WAIT_MAX).then_some(wait)
+}
+
+/// Up to one second of random delay, so callers that were limited together
+/// do not all come back together.
+fn jitter() -> Duration {
+    let mut bytes = [0u8; 2];
+    getrandom::fill(&mut bytes).expect("the OS CSPRNG is available");
+    Duration::from_millis(u64::from(u16::from_le_bytes(bytes)) % 1000)
+}
+
+/// The `owner/name` of a `/repos/{owner}/{name}/...` path, for the log.
+fn repo_of_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/repos/")?;
+    let end = rest
+        .match_indices('/')
+        .nth(1)
+        .map_or(rest.len(), |(i, _)| i);
+    Some(&rest[..end])
 }
 
 /// Checks a response's status, mapping any non-2xx answer to the matching

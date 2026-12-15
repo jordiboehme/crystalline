@@ -617,7 +617,7 @@ async fn rate_limit_headers_map_to_rate_limited_with_a_parsed_reset() {
             StatusCode::FORBIDDEN,
             [
                 ("x-ratelimit-remaining", "0"),
-                ("x-ratelimit-reset", "1700000000"),
+                ("x-ratelimit-reset", "4102444800"),
             ],
             Json(serde_json::json!({"message": "rate limit exceeded"})),
         )
@@ -635,7 +635,7 @@ async fn rate_limit_headers_map_to_rate_limited_with_a_parsed_reset() {
         RemoteError::RateLimited { reset } => {
             assert_eq!(
                 reset,
-                crystalline_core::time::Stamp::from_unix(1_700_000_000, 0)
+                crystalline_core::time::Stamp::from_unix(4_102_444_800, 0)
             );
         }
         other => panic!("expected RateLimited, got {other:?}"),
@@ -647,7 +647,7 @@ async fn retry_after_alone_still_maps_to_rate_limited() {
     async fn handler() -> Response {
         (
             StatusCode::TOO_MANY_REQUESTS,
-            [("retry-after", "30")],
+            [("retry-after", "300")],
             Json(serde_json::json!({"message": "slow down"})),
         )
             .into_response()
@@ -885,7 +885,7 @@ async fn a_rate_limited_403_stays_rate_limited_whatever_the_body_says() {
             StatusCode::FORBIDDEN,
             [
                 ("x-ratelimit-remaining", "0"),
-                ("x-ratelimit-reset", "1700000000"),
+                ("x-ratelimit-reset", "4102444800"),
             ],
             Json(serde_json::json!({"message": SAML_BODY})),
         )
@@ -899,7 +899,7 @@ async fn a_rate_limited_403_stays_rate_limited_whatever_the_body_says() {
         RemoteError::RateLimited { reset } => {
             assert_eq!(
                 reset,
-                crystalline_core::time::Stamp::from_unix(1_700_000_000, 0)
+                crystalline_core::time::Stamp::from_unix(4_102_444_800, 0)
             );
         }
         other => panic!("expected RateLimited, got {other:?}"),

@@ -60,6 +60,11 @@ struct Seen {
     commit_bodies: Vec<Value>,
     ref_updates: usize,
     unknown: Vec<String>,
+    /// Answers the fake gives before it serves a request again, one per
+    /// request, as a status and the headers GitHub sends with a limit.
+    limits: Vec<(StatusCode, Vec<(&'static str, String)>)>,
+    /// Requests the fake received, the limited ones included.
+    requests: usize,
 }
 
 struct Fake {
@@ -92,6 +97,22 @@ async fn handle(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let limited = {
+        let mut seen = fake.seen.lock().unwrap();
+        seen.requests += 1;
+        if seen.limits.is_empty() {
+            None
+        } else {
+            Some(seen.limits.remove(0))
+        }
+    };
+    if let Some((status, headers)) = limited {
+        let mut response = (status, axum::Json(json!({"message": "slow down"}))).into_response();
+        for (name, value) in headers {
+            response.headers_mut().insert(name, value.parse().unwrap());
+        }
+        return response;
+    }
     let origin = spec();
     let mock = &fake.mock;
     let prefix = format!("/repos/{REPO}");
@@ -539,4 +560,63 @@ async fn a_text_larger_than_the_byte_cap_goes_as_a_blob() {
         assert_eq!(&write.path, path);
         assert_eq!(write.write.blob_sha(), sha.as_deref(), "{path}");
     }
+}
+
+fn retry_after(seconds: u64) -> (StatusCode, Vec<(&'static str, String)>) {
+    (
+        StatusCode::TOO_MANY_REQUESTS,
+        vec![("retry-after", seconds.to_string())],
+    )
+}
+
+#[tokio::test]
+async fn a_secondary_limit_with_a_short_retry_after_is_waited_out() {
+    let mock = Arc::new(MockProvider::new());
+    let (fake, provider) = serve(mock).await;
+    fake.seen.lock().unwrap().limits = vec![retry_after(0), retry_after(0)];
+    let started = std::time::Instant::now();
+    let sha = provider
+        .create_blob(&spec(), b"hello")
+        .await
+        .expect("a short limit is waited out");
+    assert_eq!(sha, git_blob_sha(b"hello"));
+    assert_eq!(fake.seen.lock().unwrap().requests, 3);
+    // Nothing asked for beyond the jitter, which stays under 1 s a wait.
+    assert!(started.elapsed() < std::time::Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn a_limit_reset_beyond_two_minutes_fails_at_once_with_the_time() {
+    let mock = Arc::new(MockProvider::new());
+    let (fake, provider) = serve(mock).await;
+    let reset = crystalline_core::time::now().unix_seconds() + 3600;
+    fake.seen.lock().unwrap().limits = vec![(
+        StatusCode::FORBIDDEN,
+        vec![
+            ("x-ratelimit-remaining", "0".to_string()),
+            ("x-ratelimit-reset", reset.to_string()),
+        ],
+    )];
+    let started = std::time::Instant::now();
+    let error = provider.create_blob(&spec(), b"hello").await.unwrap_err();
+    match error {
+        RemoteError::RateLimited { reset: Some(at) } => assert_eq!(at.unix_seconds(), reset),
+        other => panic!("expected the limit with its time, got {other:?}"),
+    }
+    assert_eq!(fake.seen.lock().unwrap().requests, 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
+
+#[tokio::test]
+async fn waits_stop_after_five() {
+    let mock = Arc::new(MockProvider::new());
+    let (fake, provider) = serve(mock).await;
+    fake.seen.lock().unwrap().limits = (0..10).map(|_| retry_after(0)).collect();
+    let error = provider.create_blob(&spec(), b"hello").await.unwrap_err();
+    assert!(
+        matches!(error, RemoteError::RateLimited { .. }),
+        "{error:?}"
+    );
+    // The first try and five retries, then the sixth answer is the error.
+    assert_eq!(fake.seen.lock().unwrap().requests, 6);
 }
