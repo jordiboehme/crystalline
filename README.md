@@ -179,6 +179,10 @@ Crystalline runs the same way in every scenario: a daemon in the middle keeps on
 - [Security](docs/security.md): what Crystalline reads, writes and sends, how to close the local listener, and how to verify a release.
 - Found a rough edge or a missing piece? [Open an issue](https://github.com/jordiboehme/crystalline/issues) - and if Crystalline made your agent a better peer, a star helps others find it.
 
+## Feedback and contributing
+
+Found a bug or have an idea? Open an [issue](https://github.com/jordiboehme/crystalline/issues). Report a security problem in private, as [SECURITY.md](SECURITY.md) describes. How to propose a change, and which tests and checks it needs, is in [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Support
 
 Crystalline is free and open source. If it earned its place in your workflow, you can support the work here:
