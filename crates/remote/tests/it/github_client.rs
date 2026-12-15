@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use crystalline_remote::github::GitHubProvider;
 use crystalline_remote::{
     ChangeKind, CommitIdentities, CommitIdentity, HeadProbe, OriginSpec, ProposalRequest,
-    ProposalState, Provider, RemoteError, TreeWrite,
+    ProposalState, Provider, RemoteError, TreeContent, TreeWrite, git_blob_sha,
 };
 use tokio::net::TcpListener;
 
@@ -327,11 +327,20 @@ async fn create_blob_tree_commit_and_branch_send_the_documented_bodies() {
             &[
                 TreeWrite {
                     path: "a.md".to_string(),
-                    blob_sha: Some(blob_sha.clone()),
+                    write: TreeContent::Blob {
+                        blob_sha: blob_sha.clone(),
+                    },
                 },
                 TreeWrite {
                     path: "b.md".to_string(),
-                    blob_sha: None,
+                    write: TreeContent::Delete,
+                },
+                TreeWrite {
+                    path: "c.md".to_string(),
+                    write: TreeContent::Text {
+                        content: "inline\n".to_string(),
+                        blob_sha: git_blob_sha(b"inline\n"),
+                    },
                 },
             ],
         )
@@ -369,6 +378,12 @@ async fn create_blob_tree_commit_and_branch_send_the_documented_bodies() {
     assert!(
         tree_body["tree"][1]["sha"].is_null(),
         "deleting a path serializes sha: null rather than omitting it"
+    );
+    assert_eq!(tree_body["tree"][2]["path"], "c.md");
+    assert_eq!(tree_body["tree"][2]["content"], "inline\n");
+    assert!(
+        tree_body["tree"][2].get("sha").is_none(),
+        "inline text names no sha, a null one would delete the path"
     );
 
     let commit_body = state.commit_body.lock().unwrap().clone().unwrap();
@@ -467,7 +482,9 @@ async fn a_root_tree_is_posted_without_a_base_tree() {
             &origin(),
             &[TreeWrite {
                 path: "reflections/a.md".to_string(),
-                blob_sha: Some("blobsha1".to_string()),
+                write: TreeContent::Blob {
+                    blob_sha: "blobsha1".to_string(),
+                },
             }],
         )
         .await

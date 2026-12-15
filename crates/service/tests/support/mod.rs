@@ -29,9 +29,10 @@ use std::sync::{Arc, Mutex};
 use crystalline_index::EmbeddingProvider;
 use crystalline_remote::provider::{
     ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeWrite, UpstreamChange,
+    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
+    UpstreamChange,
 };
-use crystalline_remote::{DeviceFlowStart, RemoteError};
+use crystalline_remote::{DeviceFlowStart, RemoteError, git_blob_sha};
 use crystalline_service::engine::ConnectAuth;
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -523,9 +524,72 @@ struct Inner {
     /// Every provider call made so far, in order, for tests asserting on the
     /// exact sequence a share-update or withdraw drives.
     calls: Vec<String>,
+    /// The path of every file a tree write put content at, in call order,
+    /// inline text and blobs alike. Kept apart from `calls`, whose exact
+    /// sequences other tests compare.
+    sent_files: Vec<String>,
 }
 
 impl Inner {
+    /// The 403 [`MockProvider::forbid_writes`] arms, for a tree write: with
+    /// text sent inline, a share's first write is often the tree itself.
+    /// Logged first, like every other injected failure here.
+    fn refuse_forbidden_tree_write(&mut self) -> Result<(), RemoteError> {
+        if self.forbid_writes {
+            self.calls.push("create_tree:forbidden".to_string());
+            return Err(RemoteError::Api {
+                status: 403,
+                message: "Resource not accessible by personal access token".to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Applies `writes` to `files` the way GitHub's tree API does. Inline
+    /// text becomes a blob named by the sha this forge works out from the
+    /// text itself; a blob entry must name a blob this forge holds; a delete
+    /// of a path the tree does not hold is refused when
+    /// `refuse_missing_deletes` is on. Each written file is noted in
+    /// `sent_files`.
+    fn apply_writes(
+        &mut self,
+        files: &mut BTreeMap<String, Vec<u8>>,
+        writes: &[TreeWrite],
+        refuse_missing_deletes: bool,
+    ) -> Result<(), RemoteError> {
+        for write in writes {
+            match &write.write {
+                TreeContent::Text { content, .. } => {
+                    let bytes = content.as_bytes().to_vec();
+                    self.blobs.insert(git_blob_sha(&bytes), bytes.clone());
+                    files.insert(write.path.clone(), bytes);
+                    self.sent_files.push(write.path.clone());
+                }
+                TreeContent::Blob { blob_sha } => {
+                    let content =
+                        self.blobs
+                            .get(blob_sha)
+                            .cloned()
+                            .ok_or_else(|| RemoteError::Api {
+                                status: 404,
+                                message: format!("no blob {blob_sha}"),
+                            })?;
+                    files.insert(write.path.clone(), content);
+                    self.sent_files.push(write.path.clone());
+                }
+                TreeContent::Delete => {
+                    if files.remove(&write.path).is_none() && refuse_missing_deletes {
+                        return Err(RemoteError::Api {
+                            status: 422,
+                            message: format!("cannot delete {}: not in the tree", write.path),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `ancestor` is reachable from `commit` through parent links.
     fn is_ancestor(&self, ancestor: &str, commit: &str) -> bool {
         let mut stack = vec![commit.to_string()];
@@ -667,7 +731,7 @@ impl MockProvider {
         inner.commit_counter += 1;
         let id = format!("commit{}", inner.commit_counter);
         for content in files.values() {
-            let sha = sha256_hex(content);
+            let sha = git_blob_sha(content);
             inner.blobs.insert(sha, content.clone());
         }
         inner.commits.insert(
@@ -916,6 +980,11 @@ impl MockProvider {
         self.inner.lock().unwrap().calls.clone()
     }
 
+    /// The path of every file a tree write put content at, in call order.
+    pub fn sent_files(&self) -> Vec<String> {
+        self.inner.lock().unwrap().sent_files.clone()
+    }
+
     /// Sets the review standing and feedback items a later
     /// `proposal_feedback` call reports for `number`.
     pub fn set_feedback(&self, number: u64, feedback: Feedback) {
@@ -941,8 +1010,9 @@ impl MockProvider {
 
     /// Makes every write to this forge answer GitHub's 403 - the shape a
     /// credential that authenticated fine but cannot push to this repository
-    /// comes back as. Checked on the first write a share makes, which is
-    /// enough: the share never reaches the second one.
+    /// comes back as. Checked on the blob and tree writes, one of which is
+    /// the first write a share makes, which is enough: the share never
+    /// reaches the second one.
     pub fn forbid_writes(&self) {
         self.inner.lock().unwrap().forbid_writes = true;
     }
@@ -1093,12 +1163,12 @@ impl Provider for MockProvider {
                 None => files.push(UpstreamChange {
                     path: path.clone(),
                     kind: ChangeKind::Added,
-                    blob_sha: Some(sha256_hex(content)),
+                    blob_sha: Some(git_blob_sha(content)),
                 }),
                 Some(old) if old != content => files.push(UpstreamChange {
                     path: path.clone(),
                     kind: ChangeKind::Modified,
-                    blob_sha: Some(sha256_hex(content)),
+                    blob_sha: Some(git_blob_sha(content)),
                 }),
                 Some(_) => {}
             }
@@ -1212,7 +1282,7 @@ impl Provider for MockProvider {
         _origin: &OriginSpec,
         content: &[u8],
     ) -> Result<String, RemoteError> {
-        let sha = sha256_hex(content);
+        let sha = git_blob_sha(content);
         let mut inner = self.inner.lock().unwrap();
         // Logged before the failure check, like every other injected failure
         // here, so a refused write still leaves a trace of the attempt.
@@ -1234,38 +1304,19 @@ impl Provider for MockProvider {
         writes: &[TreeWrite],
     ) -> Result<String, RemoteError> {
         let mut inner = self.inner.lock().unwrap();
-        let mut files = inner
-            .commits
-            .get(parent_commit)
-            .ok_or_else(|| RemoteError::RepoNotFound {
-                repo: origin.repo.clone(),
-            })?
-            .files
-            .clone();
-        for write in writes {
-            match &write.blob_sha {
-                Some(sha) => {
-                    let content =
-                        inner
-                            .blobs
-                            .get(sha)
-                            .cloned()
-                            .ok_or_else(|| RemoteError::Api {
-                                status: 404,
-                                message: format!("no blob {sha}"),
-                            })?;
-                    files.insert(write.path.clone(), content);
+        inner.refuse_forbidden_tree_write()?;
+        // A commit, or a tree an earlier call built: GitHub's batched tree
+        // writes are each built on the tree the batch before returned.
+        let mut files = match inner.commits.get(parent_commit) {
+            Some(commit) => commit.files.clone(),
+            None => inner.trees.get(parent_commit).cloned().ok_or_else(|| {
+                RemoteError::RepoNotFound {
+                    repo: origin.repo.clone(),
                 }
-                None => {
-                    if files.remove(&write.path).is_none() && inner.refuse_missing_deletes {
-                        return Err(RemoteError::Api {
-                            status: 422,
-                            message: format!("cannot delete {}: not in the tree", write.path),
-                        });
-                    }
-                }
-            }
-        }
+            })?,
+        };
+        let refuse_missing_deletes = inner.refuse_missing_deletes;
+        inner.apply_writes(&mut files, writes, refuse_missing_deletes)?;
         inner.tree_counter += 1;
         let id = format!("tree{}", inner.tree_counter);
         inner.trees.insert(id.clone(), files);
@@ -1279,20 +1330,9 @@ impl Provider for MockProvider {
         writes: &[TreeWrite],
     ) -> Result<String, RemoteError> {
         let mut inner = self.inner.lock().unwrap();
+        inner.refuse_forbidden_tree_write()?;
         let mut files = BTreeMap::new();
-        for write in writes {
-            if let Some(sha) = &write.blob_sha {
-                let content = inner
-                    .blobs
-                    .get(sha)
-                    .cloned()
-                    .ok_or_else(|| RemoteError::Api {
-                        status: 404,
-                        message: format!("no blob {sha}"),
-                    })?;
-                files.insert(write.path.clone(), content);
-            }
-        }
+        inner.apply_writes(&mut files, writes, false)?;
         inner.tree_counter += 1;
         let id = format!("tree{}", inner.tree_counter);
         inner.trees.insert(id.clone(), files);

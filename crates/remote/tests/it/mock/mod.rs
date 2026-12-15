@@ -4,7 +4,7 @@
 //! It models a fake commit graph (commits as maps of repo-relative path to
 //! bytes, with parent links), branches as name to commit id, per-branch ETags
 //! that bump on every branch move, a compare computed by diffing two commit
-//! snapshots, blobs addressed by content hash and tarballs wrapped in the
+//! snapshots, blobs addressed by their git blob sha and tarballs wrapped in the
 //! single top-level directory GitHub's tarball endpoint uses. The write side
 //! (`create_blob`/`create_tree`/`create_commit`/`create_branch`/
 //! `create_proposal`) works for real against the same in-memory graph, so a
@@ -36,7 +36,8 @@ use std::sync::Mutex;
 use crystalline_remote::RemoteError;
 use crystalline_remote::provider::{
     ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeWrite, UpstreamChange,
+    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
+    UpstreamChange, git_blob_sha,
 };
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -44,7 +45,8 @@ use sha2::{Digest, Sha256};
 use tar::Header;
 
 /// The lowercase hex SHA-256 digest of `bytes`, matching the encoding the
-/// crate under test uses for blob shas and base stamps.
+/// crate under test uses for base stamps. Blobs are named by their git blob
+/// sha ([`git_blob_sha`]), as on GitHub.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -198,6 +200,46 @@ struct Inner {
 }
 
 impl Inner {
+    /// Applies `writes` to `files` the way GitHub's tree API does, and
+    /// returns them as `(path, blob sha)` pairs. Inline text becomes a blob
+    /// whose sha this forge works out from the text itself, so a caller's
+    /// own idea of that sha is never taken on trust; a blob entry must name
+    /// a blob this forge holds.
+    fn apply_writes(
+        &mut self,
+        files: &mut BTreeMap<String, Vec<u8>>,
+        writes: &[TreeWrite],
+    ) -> Result<Vec<(String, Option<String>)>, RemoteError> {
+        let mut recorded = Vec::with_capacity(writes.len());
+        for write in writes {
+            match &write.write {
+                TreeContent::Text { content, .. } => {
+                    let sha = git_blob_sha(content.as_bytes());
+                    self.blobs.insert(sha.clone(), content.as_bytes().to_vec());
+                    files.insert(write.path.clone(), content.as_bytes().to_vec());
+                    recorded.push((write.path.clone(), Some(sha)));
+                }
+                TreeContent::Blob { blob_sha } => {
+                    let content =
+                        self.blobs
+                            .get(blob_sha)
+                            .cloned()
+                            .ok_or_else(|| RemoteError::Api {
+                                status: 404,
+                                message: format!("no blob {blob_sha}"),
+                            })?;
+                    files.insert(write.path.clone(), content);
+                    recorded.push((write.path.clone(), Some(blob_sha.clone())));
+                }
+                TreeContent::Delete => {
+                    files.remove(&write.path);
+                    recorded.push((write.path.clone(), None));
+                }
+            }
+        }
+        Ok(recorded)
+    }
+
     /// Whether `ancestor` is reachable from `commit` through parent links.
     fn is_ancestor(&self, ancestor: &str, commit: &str) -> bool {
         let mut stack = vec![commit.to_string()];
@@ -344,7 +386,7 @@ impl MockProvider {
         inner.commit_counter += 1;
         let id = format!("commit{}", inner.commit_counter);
         for content in files.values() {
-            let sha = sha256_hex(content);
+            let sha = git_blob_sha(content);
             inner.blobs.insert(sha, content.clone());
         }
         inner.commits.insert(
@@ -786,12 +828,12 @@ impl Provider for MockProvider {
                 None => files.push(UpstreamChange {
                     path: path.clone(),
                     kind: ChangeKind::Added,
-                    blob_sha: Some(sha256_hex(content)),
+                    blob_sha: Some(git_blob_sha(content)),
                 }),
                 Some(old) if old != content => files.push(UpstreamChange {
                     path: path.clone(),
                     kind: ChangeKind::Modified,
-                    blob_sha: Some(sha256_hex(content)),
+                    blob_sha: Some(git_blob_sha(content)),
                 }),
                 Some(_) => {}
             }
@@ -886,7 +928,7 @@ impl Provider for MockProvider {
         if let Some(hook) = hook {
             hook();
         }
-        let sha = sha256_hex(content);
+        let sha = git_blob_sha(content);
         let mut inner = self.inner.lock().unwrap();
         inner.blobs.insert(sha.clone(), content.to_vec());
         inner.calls.push(format!("create_blob:{sha}"));
@@ -900,40 +942,20 @@ impl Provider for MockProvider {
         writes: &[TreeWrite],
     ) -> Result<String, RemoteError> {
         let mut inner = self.inner.lock().unwrap();
-        let mut files = inner
-            .commits
-            .get(parent_commit)
-            .ok_or_else(|| RemoteError::RepoNotFound {
-                repo: origin.repo.clone(),
-            })?
-            .files
-            .clone();
-        for write in writes {
-            match &write.blob_sha {
-                Some(sha) => {
-                    let content =
-                        inner
-                            .blobs
-                            .get(sha)
-                            .cloned()
-                            .ok_or_else(|| RemoteError::Api {
-                                status: 404,
-                                message: format!("no blob {sha}"),
-                            })?;
-                    files.insert(write.path.clone(), content);
+        // A commit, or a tree an earlier call built: GitHub's batched tree
+        // writes are each built on the tree the batch before returned.
+        let mut files = match inner.commits.get(parent_commit) {
+            Some(commit) => commit.files.clone(),
+            None => inner.trees.get(parent_commit).cloned().ok_or_else(|| {
+                RemoteError::RepoNotFound {
+                    repo: origin.repo.clone(),
                 }
-                None => {
-                    files.remove(&write.path);
-                }
-            }
-        }
+            })?,
+        };
+        let recorded = inner.apply_writes(&mut files, writes)?;
         inner.tree_counter += 1;
         let id = format!("tree{}", inner.tree_counter);
         inner.trees.insert(id.clone(), files);
-        let recorded: Vec<(String, Option<String>)> = writes
-            .iter()
-            .map(|write| (write.path.clone(), write.blob_sha.clone()))
-            .collect();
         inner.tree_writes.insert(id.clone(), recorded);
         inner.calls.push(format!("create_tree:{id}"));
         Ok(id)
@@ -946,22 +968,11 @@ impl Provider for MockProvider {
     ) -> Result<String, RemoteError> {
         let mut inner = self.inner.lock().unwrap();
         let mut files = BTreeMap::new();
-        for write in writes {
-            if let Some(sha) = &write.blob_sha {
-                let content = inner
-                    .blobs
-                    .get(sha)
-                    .cloned()
-                    .ok_or_else(|| RemoteError::Api {
-                        status: 404,
-                        message: format!("no blob {sha}"),
-                    })?;
-                files.insert(write.path.clone(), content);
-            }
-        }
+        let recorded = inner.apply_writes(&mut files, writes)?;
         inner.tree_counter += 1;
         let id = format!("tree{}", inner.tree_counter);
         inner.trees.insert(id.clone(), files);
+        inner.tree_writes.insert(id.clone(), recorded);
         inner.calls.push(format!("create_root_tree:{id}"));
         Ok(id)
     }

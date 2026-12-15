@@ -11,4 +11,5 @@ mod discard;
 mod github_app;
 mod github_auth;
 mod github_client;
+mod large_share;
 mod lifecycle;

@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Arc;
 
-use crate::support::{MockProvider, StubConnectAuth, device_flow_start, fake_auth, sha256_hex};
+use crate::support::{MockProvider, StubConnectAuth, device_flow_start, fake_auth};
 use crystalline_core::config::{GitHubConfig, GlobalConfig, ResponseFormat, ServiceConfig};
 use crystalline_index::TursoStore;
 use crystalline_remote::{RemoteError, StoredToken, TokenStore};
@@ -2279,7 +2279,7 @@ async fn discard_changes_names_why_a_proposals_copy_is_not_at_hand() {
         .unwrap();
     assert_eq!(out["outcome"], "proposed", "{out}");
     std::fs::remove_dir_all(origins_dir.join("brand").join("proposed")).unwrap();
-    mock.fail_blob(&sha256_hex(&shared));
+    mock.fail_blob(&crystalline_remote::git_blob_sha(&shared));
     std::fs::write(
         root.join("notes/a.md"),
         engram("Alpha", "notes/a", "alpha v3"),

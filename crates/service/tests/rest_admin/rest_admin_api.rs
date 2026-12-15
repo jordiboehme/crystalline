@@ -2002,7 +2002,7 @@ async fn a_discard_on_an_open_proposal_restores_the_proposals_content() {
     // A proposal shared by an older version kept no copy here.
     let state_dir = fx._tmp.path().join("origins").join("kb");
     std::fs::remove_dir_all(state_dir.join("proposed")).unwrap();
-    mock.fail_blob(&crate::support::sha256_hex(proposed));
+    mock.fail_blob(&crystalline_remote::git_blob_sha(proposed));
     std::fs::write(kb_root.join("shared.md"), again).unwrap();
     let report: serde_json::Value = discard(&fx).await.unwrap().json().await.unwrap();
     assert_eq!(

@@ -28,7 +28,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use crystalline_core::config::{GitHubConfig, GlobalConfig, ServiceConfig};
 use crystalline_index::TursoStore;
 use crystalline_remote::provider::{
-    ChangeKind, OriginSpec, ProposalRequest, ProposalState, Provider, TreeWrite,
+    ChangeKind, OriginSpec, ProposalRequest, ProposalState, Provider, TreeContent, TreeWrite,
 };
 use crystalline_remote::reflections_backup::BACKUP_BRANCH;
 use crystalline_remote::state::OriginState;
@@ -754,7 +754,20 @@ async fn repo_route(
             .iter()
             .map(|entry| TreeWrite {
                 path: entry["path"].as_str().unwrap().to_string(),
-                blob_sha: entry["sha"].as_str().map(str::to_string),
+                write: match (entry.get("content"), entry.get("sha")) {
+                    (Some(content), None) => {
+                        let content = content.as_str().unwrap().to_string();
+                        TreeContent::Text {
+                            blob_sha: crystalline_remote::git_blob_sha(content.as_bytes()),
+                            content,
+                        }
+                    }
+                    (None, Some(Value::String(sha))) => TreeContent::Blob {
+                        blob_sha: sha.clone(),
+                    },
+                    (None, Some(Value::Null)) => TreeContent::Delete,
+                    other => panic!("a tree entry of no known shape: {other:?}"),
+                },
             })
             .collect();
         let tree = match body["base_tree"].as_str() {

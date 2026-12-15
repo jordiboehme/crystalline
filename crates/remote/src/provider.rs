@@ -78,14 +78,62 @@ pub struct CompareResult {
     pub truncated: bool,
 }
 
-/// A tree entry for a proposed commit. `blob_sha: None` deletes the path.
+/// A tree entry for a proposed commit: one path and what happens to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TreeWrite {
     /// The repo-relative path being written or deleted.
     pub path: String,
-    /// The sha of an already-uploaded blob (see
-    /// [`Provider::create_blob`]), or `None` to delete `path`.
-    pub blob_sha: Option<String>,
+    /// What the tree holds at `path` afterwards.
+    pub write: TreeContent,
+}
+
+/// What a [`TreeWrite`] puts at its path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TreeContent {
+    /// UTF-8 text that travels inline in the tree write, so no blob upload
+    /// is needed. `blob_sha` is the sha the forge gives that text
+    /// ([`git_blob_sha`]), worked out here so a share can record it before
+    /// the forge answers.
+    Text {
+        /// The file's text.
+        content: String,
+        /// The git blob sha of `content`.
+        blob_sha: String,
+    },
+    /// A blob the forge already holds: one uploaded with
+    /// [`Provider::create_blob`] or one a share recorded earlier.
+    Blob {
+        /// The blob's sha.
+        blob_sha: String,
+    },
+    /// Removes the path from the tree.
+    Delete,
+}
+
+impl TreeContent {
+    /// The blob sha the path holds afterwards, `None` for a deletion.
+    pub fn blob_sha(&self) -> Option<&str> {
+        match self {
+            TreeContent::Text { blob_sha, .. } | TreeContent::Blob { blob_sha } => Some(blob_sha),
+            TreeContent::Delete => None,
+        }
+    }
+}
+
+/// The git blob sha of `bytes`: the SHA-1 of `"blob {len}\0"` followed by
+/// the bytes, in lower-case hex. It is the sha a forge gives a file with
+/// this content, whether it came as a blob upload or inline in a tree.
+pub fn git_blob_sha(bytes: &[u8]) -> String {
+    use sha1::{Digest, Sha1};
+    let mut hasher = Sha1::new();
+    hasher.update(format!("blob {}\0", bytes.len()).as_bytes());
+    hasher.update(bytes);
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
 }
 
 /// A request to open a review proposal (a GitHub pull request) for a share.
@@ -678,9 +726,34 @@ mod tests {
     fn tree_write_with_no_blob_sha_means_delete() {
         let delete = TreeWrite {
             path: "notes/retired.md".to_string(),
-            blob_sha: None,
+            write: TreeContent::Delete,
         };
-        assert_eq!(delete.blob_sha, None);
+        assert_eq!(delete.write.blob_sha(), None);
+    }
+
+    #[test]
+    fn git_blob_sha_matches_git() {
+        assert_eq!(
+            git_blob_sha(b"hello\n"),
+            "ce013625030ba8dba906f756967f9e9ca394464a"
+        );
+        // The empty blob every git repository knows.
+        assert_eq!(
+            git_blob_sha(b""),
+            "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391"
+        );
+    }
+
+    #[test]
+    fn an_inline_text_names_the_sha_of_its_content() {
+        let text = TreeContent::Text {
+            content: "hello\n".to_string(),
+            blob_sha: git_blob_sha(b"hello\n"),
+        };
+        assert_eq!(
+            text.blob_sha(),
+            Some("ce013625030ba8dba906f756967f9e9ca394464a")
+        );
     }
 
     #[test]

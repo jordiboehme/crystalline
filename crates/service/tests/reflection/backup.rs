@@ -560,15 +560,11 @@ async fn two_subpaths_on_one_branch_upload_only_their_own_changes() {
     let first = fx.engine.reflection_backup_tick(Instant::now()).await;
     assert_eq!(first.len(), 2, "{first:?}");
     assert!(first.iter().all(|(_, r)| r.is_ok()), "{first:?}");
-    let blobs = |mock: &MockProvider| {
-        mock.calls()
-            .iter()
-            .filter(|c| c.starts_with("create_blob:"))
-            .count()
-    };
+    // Every file a tree write put content at, inline text and blobs alike.
+    let sent = |mock: &MockProvider| mock.sent_files().len();
     // `ops` moved the branch after `eng`'s backup; `eng` changes one page.
     // Its baseline moves too, but baselines stay on this disk.
-    let before = blobs(&mock);
+    let before = sent(&mock);
     fx.engine
         .write_reflection(&in_domain("eng", "one.md", "# Changed\n"), &agent())
         .await
@@ -581,7 +577,7 @@ async fn two_subpaths_on_one_branch_upload_only_their_own_changes() {
         ),
         "{again:?}"
     );
-    assert_eq!(blobs(&mock), before + 1, "the changed page alone");
+    assert_eq!(sent(&mock), before + 1, "the changed page alone");
     // And `ops`, whose head `eng` just moved, has nothing to send.
     fx.engine.mark_reflection_dirty("ops", BackupCause::Settled);
     let ops = fx.engine.reflection_backup_tick(Instant::now()).await;
@@ -589,7 +585,7 @@ async fn two_subpaths_on_one_branch_upload_only_their_own_changes() {
         matches!(ops[..], [(_, Ok(BackupOutcome::NothingToBackUp))]),
         "{ops:?}"
     );
-    assert_eq!(blobs(&mock), before + 1, "no upload for ops");
+    assert_eq!(sent(&mock), before + 1, "no upload for ops");
     let head = mock.branch_commit(BACKUP_BRANCH).unwrap();
     let paths = mock.commit_paths(&head);
     assert!(

@@ -24,6 +24,7 @@ pub mod app_store;
 pub mod auth;
 mod types;
 
+use std::ops::Range;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -38,7 +39,8 @@ use crate::error::RemoteError;
 use crate::github::app::{CommitIdentities, CommitIdentity};
 use crate::provider::{
     ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeWrite, UpstreamChange,
+    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
+    UpstreamChange,
 };
 use types::{
     BlobResponse, CloseProposalRequest, CommitResponse, CompareFile, CompareResponse,
@@ -74,6 +76,15 @@ const COMPARE_PER_PAGE: usize = 100;
 /// callers fall back to a tarball diff against the base snapshot.
 const COMPARE_FILES_CAP: usize = 300;
 
+/// The most entries one `POST git/trees` call carries. A tree write with
+/// more is sent in batches, each built on the tree the one before returned.
+pub const TREE_BATCH_ENTRIES: usize = 1000;
+
+/// The most bytes of inline text one `POST git/trees` call carries, counted
+/// as the text appears in the JSON body. A single text larger than this goes
+/// as a blob upload instead.
+pub const TREE_BATCH_BYTES: usize = 4 * 1024 * 1024;
+
 /// How many attempts a stack write makes in total. GitHub answers 409 while
 /// the stack is being modified elsewhere, which is a race rather than a
 /// refusal, so the write is retried a bounded number of times before the
@@ -102,6 +113,120 @@ pub struct GitHubProvider {
     /// Who [`Provider::create_commit`] names as author and committer; `None`
     /// leaves both to GitHub, which records the token's own identity.
     commit: Option<CommitIdentities>,
+}
+
+impl GitHubProvider {
+    /// Writes `writes` onto `base` (a tree sha, or `None` for an empty tree)
+    /// and returns the sha of the resulting tree.
+    ///
+    /// Text travels inline in the `content` field, so a share of text files
+    /// needs no blob calls. The writes go in batches ([`tree_batches`]): the
+    /// first call is built on `base`, each later one on the tree the call
+    /// before returned, and the last answer is the result. A text too large
+    /// for one batch is uploaded as a blob first.
+    async fn write_tree(
+        &self,
+        origin: &OriginSpec,
+        base: Option<String>,
+        writes: &[TreeWrite],
+    ) -> Result<String, RemoteError> {
+        let (owner, name) = split_repo(&origin.repo)?;
+        let mut entries = Vec::with_capacity(writes.len());
+        let mut weights = Vec::with_capacity(writes.len());
+        for write in writes {
+            let (sha, content, weight) = match &write.write {
+                TreeContent::Text { content, blob_sha } => {
+                    let weight = json_escaped_len(content);
+                    if weight > TREE_BATCH_BYTES {
+                        let sha = self.create_blob(origin, content.as_bytes()).await?;
+                        if &sha != blob_sha {
+                            return Err(RemoteError::Api {
+                                status: 0,
+                                message: format!(
+                                    "GitHub stored {} as blob {sha}, not as {blob_sha}",
+                                    write.path
+                                ),
+                            });
+                        }
+                        (Some(Some(sha)), None, 0)
+                    } else {
+                        (None, Some(content.clone()), weight)
+                    }
+                }
+                TreeContent::Blob { blob_sha } => (Some(Some(blob_sha.clone())), None, 0),
+                TreeContent::Delete => (Some(None), None, 0),
+            };
+            entries.push(TreeEntryRequest {
+                path: write.path.clone(),
+                mode: "100644",
+                kind: "blob",
+                sha,
+                content,
+            });
+            weights.push(weight);
+        }
+
+        let tree_path = format!("/repos/{owner}/{name}/git/trees");
+        let mut entries = entries.into_iter();
+        let mut base_tree = base;
+        for batch in tree_batches(&weights) {
+            let body = CreateTreeRequest {
+                base_tree: base_tree.take(),
+                tree: entries.by_ref().take(batch.len()).collect(),
+            };
+            let response = self
+                .send(self.request(Method::POST, &tree_path).json(&body))
+                .await?;
+            let response = self.check(response, Some(&origin.repo)).await?;
+            let body: ShaResponse = parse_json(response).await?;
+            base_tree = Some(body.sha);
+        }
+        // `tree_batches` always yields at least one batch, so a tree came back.
+        base_tree.ok_or_else(|| RemoteError::Api {
+            status: 0,
+            message: "no tree was written".to_string(),
+        })
+    }
+}
+
+/// Splits tree entries, given the inline bytes each carries, into the
+/// ranges one `POST git/trees` call each sends: at most
+/// [`TREE_BATCH_ENTRIES`] entries and at most [`TREE_BATCH_BYTES`] inline
+/// bytes per call, in order. An entry over the byte cap on its own still
+/// gets a batch of its own. No entries is one empty batch, so a tree is
+/// still written.
+fn tree_batches(weights: &[usize]) -> Vec<Range<usize>> {
+    let mut batches = Vec::new();
+    let mut start = 0;
+    let mut bytes = 0usize;
+    for (index, &weight) in weights.iter().enumerate() {
+        if index > start
+            && (index - start == TREE_BATCH_ENTRIES
+                || bytes.saturating_add(weight) > TREE_BATCH_BYTES)
+        {
+            batches.push(start..index);
+            start = index;
+            bytes = 0;
+        }
+        bytes = bytes.saturating_add(weight);
+    }
+    if start < weights.len() || batches.is_empty() {
+        batches.push(start..weights.len());
+    }
+    batches
+}
+
+/// How many bytes `text` takes as a JSON string body, without its quotes:
+/// a quote, a backslash and the short control escapes take two bytes, any
+/// other control character six (`\u00XX`), every other byte one.
+fn json_escaped_len(text: &str) -> usize {
+    text.bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        })
+        .sum()
 }
 
 impl GitHubProvider {
@@ -441,26 +566,7 @@ impl Provider for GitHubProvider {
         let response = self.check(response, Some(&origin.repo)).await?;
         let commit: CommitResponse = parse_json(response).await?;
 
-        let entries = writes
-            .iter()
-            .map(|write| TreeEntryRequest {
-                path: write.path.clone(),
-                mode: "100644",
-                kind: "blob",
-                sha: write.blob_sha.clone(),
-            })
-            .collect();
-        let body = CreateTreeRequest {
-            base_tree: Some(commit.tree.sha),
-            tree: entries,
-        };
-        let tree_path = format!("/repos/{owner}/{name}/git/trees");
-        let response = self
-            .send(self.request(Method::POST, &tree_path).json(&body))
-            .await?;
-        let response = self.check(response, Some(&origin.repo)).await?;
-        let body: ShaResponse = parse_json(response).await?;
-        Ok(body.sha)
+        self.write_tree(origin, Some(commit.tree.sha), writes).await
     }
 
     async fn create_root_tree(
@@ -468,27 +574,7 @@ impl Provider for GitHubProvider {
         origin: &OriginSpec,
         writes: &[TreeWrite],
     ) -> Result<String, RemoteError> {
-        let (owner, name) = split_repo(&origin.repo)?;
-        let entries = writes
-            .iter()
-            .map(|write| TreeEntryRequest {
-                path: write.path.clone(),
-                mode: "100644",
-                kind: "blob",
-                sha: write.blob_sha.clone(),
-            })
-            .collect();
-        let body = CreateTreeRequest {
-            base_tree: None,
-            tree: entries,
-        };
-        let tree_path = format!("/repos/{owner}/{name}/git/trees");
-        let response = self
-            .send(self.request(Method::POST, &tree_path).json(&body))
-            .await?;
-        let response = self.check(response, Some(&origin.repo)).await?;
-        let body: ShaResponse = parse_json(response).await?;
-        Ok(body.sha)
+        self.write_tree(origin, None, writes).await
     }
 
     async fn create_commit(
@@ -1304,6 +1390,75 @@ fn build_feedback(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The three wire shapes of a tree entry: a blob names its sha, a
+    /// deletion sends `"sha": null`, and inline text sends `content` with no
+    /// `sha` key at all, since a null one beside it would delete the path.
+    #[test]
+    fn a_tree_entry_has_three_wire_shapes() {
+        let entry = |sha, content| TreeEntryRequest {
+            path: "a.md".to_string(),
+            mode: "100644",
+            kind: "blob",
+            sha,
+            content,
+        };
+        assert_eq!(
+            serde_json::to_value(entry(Some(Some("b10b".to_string())), None)).unwrap(),
+            serde_json::json!({"path": "a.md", "mode": "100644", "type": "blob", "sha": "b10b"})
+        );
+        assert_eq!(
+            serde_json::to_value(entry(Some(None), None)).unwrap(),
+            serde_json::json!({"path": "a.md", "mode": "100644", "type": "blob", "sha": null})
+        );
+        assert_eq!(
+            serde_json::to_value(entry(None, Some("hi\n".to_string()))).unwrap(),
+            serde_json::json!({"path": "a.md", "mode": "100644", "type": "blob", "content": "hi\n"})
+        );
+    }
+
+    #[test]
+    fn tree_batches_split_on_entries_and_on_bytes() {
+        assert_eq!(tree_batches(&[]), vec![0..0]);
+        assert_eq!(tree_batches(&[1, 2, 3]), vec![0..3]);
+        assert_eq!(
+            tree_batches(&vec![10; 2 * TREE_BATCH_ENTRIES + 1]),
+            vec![
+                0..TREE_BATCH_ENTRIES,
+                TREE_BATCH_ENTRIES..2 * TREE_BATCH_ENTRIES,
+                2 * TREE_BATCH_ENTRIES..2 * TREE_BATCH_ENTRIES + 1
+            ]
+        );
+        let half = TREE_BATCH_BYTES / 2;
+        assert_eq!(
+            tree_batches(&[half, half, 1, half]),
+            vec![0..2, 2..4],
+            "exactly the cap fits, one byte more starts a new call"
+        );
+        assert_eq!(
+            tree_batches(&[0, TREE_BATCH_BYTES + 1, 0]),
+            vec![0..1, 1..2, 2..3],
+            "an entry over the cap goes alone"
+        );
+    }
+
+    #[test]
+    fn the_byte_cap_counts_text_as_the_json_body_carries_it() {
+        assert_eq!(json_escaped_len("abc"), 3);
+        assert_eq!(json_escaped_len("a\nb"), 4);
+        assert_eq!(json_escaped_len("\"\\\t"), 6);
+        assert_eq!(json_escaped_len("\u{1}"), 6);
+        assert_eq!(json_escaped_len("\u{e4}"), 2, "UTF-8 is sent as it is");
+        for text in [
+            "plain",
+            "line\n\"quoted\"\t\\",
+            "\u{0}\u{1f}\u{7f}",
+            "Gr\u{fc}\u{df}e",
+        ] {
+            let json = serde_json::to_string(text).unwrap();
+            assert_eq!(json_escaped_len(text), json.len() - 2, "{text:?}");
+        }
+    }
 
     /// GitHub.com's REST base, which `auth_base` maps to `https://github.com`
     /// and `authorized_apps_url` to the page below.

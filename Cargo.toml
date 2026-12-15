@@ -85,6 +85,9 @@ pgvector = { version = "0.4.2", default-features = false, features = ["sqlx"] }
 notify = "9.0.0"
 interprocess = "2.4.11"
 sha2 = "0.11.3"
+# The git blob sha of a file a share sends inline in a tree write
+# (`crystalline_remote::git_blob_sha`), on the same digest line as sha2.
+sha1 = "0.11.0"
 # The webhook signature (`crystalline_core::automation::webhook_signature`):
 # HMAC-SHA256 over the same sha2 line.
 hmac = "0.13.0"

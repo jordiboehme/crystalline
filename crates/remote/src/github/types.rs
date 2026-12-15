@@ -76,16 +76,22 @@ pub(super) struct CreateTreeRequest {
     pub(super) tree: Vec<TreeEntryRequest>,
 }
 
-/// One entry of a tree write. `sha: None` serializes as `"sha": null`, which
-/// is how the Git Data API deletes `path` from the tree; omitting the field
-/// entirely would leave `path` untouched instead.
+/// One entry of a tree write, in one of three shapes. `sha: Some(Some(_))`
+/// points `path` at a blob GitHub holds. `sha: Some(None)` serializes as
+/// `"sha": null`, which is how the Git Data API deletes `path`. An entry
+/// with `content` carries the file's text inline, and GitHub creates the
+/// blob itself; it must leave `sha` out (`None`), since a `"sha": null`
+/// beside it would delete the path instead.
 #[derive(Debug, Serialize)]
 pub(super) struct TreeEntryRequest {
     pub(super) path: String,
     pub(super) mode: &'static str,
     #[serde(rename = "type")]
     pub(super) kind: &'static str,
-    pub(super) sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) sha: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) content: Option<String>,
 }
 
 /// `POST .../git/commits` request body. `author` and `committer` are left
