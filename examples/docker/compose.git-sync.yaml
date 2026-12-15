@@ -67,6 +67,8 @@ services:
       - knowledge:/knowledge:ro
       - crystalline-data:/data
     restart: unless-stopped
+    # Docker stops a container after 10 s. A running share needs up to 70 s.
+    stop_grace_period: 75s
 
 volumes:
   knowledge:

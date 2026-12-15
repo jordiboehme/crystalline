@@ -102,6 +102,8 @@ services:
       - ./knowledge:/knowledge
       - crystalline-data:/data
     restart: unless-stopped
+    # Docker stops a container after 10 s. A running share needs up to 70 s.
+    stop_grace_period: 75s
 
   # An optional standby on the same database. It waits until the first
   # instance stops or dies, then takes over. It answers /health with
