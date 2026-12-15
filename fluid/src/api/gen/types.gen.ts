@@ -8795,6 +8795,46 @@ export type WithdrawDomainProposalResponses = {
 
 export type WithdrawDomainProposalResponse = WithdrawDomainProposalResponses[keyof WithdrawDomainProposalResponses];
 
+export type ShareDomainStatusData = {
+    body?: never;
+    path: {
+        /**
+         * The registered team domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/sync/share';
+};
+
+export type ShareDomainStatusErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller may not share on this instance (an admin, or an editor when `github.share_identity` is `personal`, the default with a GitHub App; on a domain GitHub governs, whoever may write it), or the trusted-header identity names a disabled account.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain, a domain with no team origin, or no share of this domain ran since this server started.
+     */
+    404: ProblemDetail;
+};
+
+export type ShareDomainStatusError = ShareDomainStatusErrors[keyof ShareDomainStatusErrors];
+
+export type ShareDomainStatusResponses = {
+    /**
+     * The job. `state` is `running` with `step` (`preparing`, `uploading`, `committing` or `recording`), `files_total` (the added and modified files it sends) and `files_sent` (how many reached GitHub); `done` with `result`, the body the share answers when it ends within the wait of `POST`; or `failed` with `message`, `step` and `files_sent`. `actor` names who started it and `started` when.
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type ShareDomainStatusResponse = ShareDomainStatusResponses[keyof ShareDomainStatusResponses];
+
 export type ShareDomainData = {
     body: ShareBody;
     path: {
@@ -8821,7 +8861,7 @@ export type ShareDomainErrors = {
      */
     404: ProblemDetail;
     /**
-     * The domain has no team origin to share with, GitHub is switched off on this instance, or it is on but no account is connected.
+     * The domain has no team origin to share with, GitHub is switched off on this instance, it is on but no account is connected, or a share of this domain is already running (the detail says who started it and when).
      */
     409: ProblemDetail;
     /**
@@ -8845,6 +8885,12 @@ export type ShareDomainResponses = {
      * A `proposed` or `updated` outcome also names where the proposal sits in its chain: `stack_number` is the chain's number on the forge and `stack_position` is `[layer, open layers]` with a 1-based layer. Both are null off the stacked path - an unstacked forge, a lone proposal - rather than absent, so one reader handles either path. On the stacked path `stack_position` is always set while `stack_number` is null when the call that groups the chain on the forge has not landed yet, so a client keys off `stack_position` to decide whether it is looking at a layer at all and names the stack number only when it has one.
      */
     200: {
+        [key: string]: unknown;
+    };
+    /**
+     * The share is still running after 20 seconds. It goes on as a job on the server; `GET` on this path follows it. The body is the running job: `id`, `domain`, `actor`, `started`, `state: "running"`, `step`, `files_total` and `files_sent`. A share of this domain while one runs is refused with 409.
+     */
+    202: {
         [key: string]: unknown;
     };
 };

@@ -133,6 +133,9 @@ impl GitHubProvider {
         let (owner, name) = split_repo(&origin.repo)?;
         let mut entries = Vec::with_capacity(writes.len());
         let mut weights = Vec::with_capacity(writes.len());
+        // Which entries carry their text inline: each counts as sent when
+        // the tree call that carried it returned (`crate::progress`).
+        let mut inline = Vec::with_capacity(writes.len());
         for write in writes {
             let (sha, content, weight) = match &write.write {
                 TreeContent::Text { content, blob_sha } => {
@@ -148,6 +151,7 @@ impl GitHubProvider {
                                 ),
                             });
                         }
+                        crate::progress::sent(1);
                         (Some(Some(sha)), None, 0)
                     } else {
                         (None, Some(content.clone()), weight)
@@ -156,6 +160,7 @@ impl GitHubProvider {
                 TreeContent::Blob { blob_sha } => (Some(Some(blob_sha.clone())), None, 0),
                 TreeContent::Delete => (Some(None), None, 0),
             };
+            inline.push(content.is_some());
             entries.push(TreeEntryRequest {
                 path: write.path.clone(),
                 mode: "100644",
@@ -170,6 +175,7 @@ impl GitHubProvider {
         let mut entries = entries.into_iter();
         let mut base_tree = base;
         for batch in tree_batches(&weights) {
+            let carried = inline[batch.clone()].iter().filter(|i| **i).count();
             let body = CreateTreeRequest {
                 base_tree: base_tree.take(),
                 tree: entries.by_ref().take(batch.len()).collect(),
@@ -180,6 +186,7 @@ impl GitHubProvider {
             let response = self.check(response, Some(&origin.repo)).await?;
             let body: ShaResponse = parse_json(response).await?;
             base_tree = Some(body.sha);
+            crate::progress::sent(carried);
         }
         // `tree_batches` always yields at least one batch, so a tree came back.
         base_tree.ok_or_else(|| RemoteError::Api {

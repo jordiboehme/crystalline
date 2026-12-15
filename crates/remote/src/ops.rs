@@ -2812,6 +2812,7 @@ async fn propose_inner(
     let tree_sha = provider
         .create_tree(spec, &state.base_commit, &collected.writes)
         .await?;
+    crate::progress::committing();
     let commit_sha = provider
         .create_commit(
             spec,
@@ -3646,6 +3647,7 @@ async fn commit_direct(
         let tree_sha = provider
             .create_tree(spec, &state.base_commit, &collected.writes)
             .await?;
+        crate::progress::committing();
         let commit_sha = provider
             .create_commit(
                 spec,
@@ -3982,6 +3984,13 @@ async fn collect_changes(
     local: &crate::changes::LocalChanges,
     description: Option<&str>,
 ) -> Result<CollectedChanges, RemoteError> {
+    crate::progress::uploading(
+        local
+            .changes
+            .iter()
+            .filter(|change| !matches!(change, LocalChange::Deleted { .. }))
+            .count(),
+    );
     let mut out = CollectedChanges {
         writes: Vec::new(),
         files: Vec::new(),
@@ -4003,6 +4012,9 @@ async fn collect_changes(
                 keep_proposed_copy(state_dir, path, &bytes);
                 let size = bytes.len() as u64;
                 let write = tree_content(provider, spec, &bytes).await?;
+                if matches!(write, TreeContent::Blob { .. }) {
+                    crate::progress::sent(1);
+                }
                 let blob_sha = write.blob_sha().map(str::to_string);
                 out.writes.push(TreeWrite {
                     path: to_repo_relative(path, spec.subpath.as_deref()),
@@ -4026,6 +4038,9 @@ async fn collect_changes(
                 keep_proposed_copy(state_dir, path, &bytes);
                 let size = bytes.len() as u64;
                 let write = tree_content(provider, spec, &bytes).await?;
+                if matches!(write, TreeContent::Blob { .. }) {
+                    crate::progress::sent(1);
+                }
                 let blob_sha = write.blob_sha().map(str::to_string);
                 out.writes.push(TreeWrite {
                     path: to_repo_relative(path, spec.subpath.as_deref()),
@@ -4142,6 +4157,7 @@ async fn update_open_proposal(
     let tree_sha = provider
         .create_tree(spec, &state.base_commit, &collected.writes)
         .await?;
+    crate::progress::committing();
     let commit_sha = provider
         .create_commit(spec, &effective_title, &tree_sha, &parents)
         .await?;
@@ -4263,6 +4279,7 @@ async fn stack_new_layer(
     let tree_sha = provider
         .create_tree(spec, &top_head, &collected.writes)
         .await?;
+    crate::progress::committing();
     let commit_sha = provider
         .create_commit(
             spec,
@@ -4768,6 +4785,7 @@ async fn amend_layer(
     let tree_sha = provider
         .create_tree(spec, &below_head, &collected.writes)
         .await?;
+    crate::progress::committing();
     let commit_sha = provider
         .create_commit(
             spec,

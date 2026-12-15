@@ -144,6 +144,7 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "GET /api/v1/domains/{domain}/sync",
     "POST /api/v1/domains/{domain}/sync",
     "GET /api/v1/domains/{domain}/sync/changes",
+    "GET /api/v1/domains/{domain}/sync/share",
     "POST /api/v1/domains/{domain}/sync/share",
     "POST /api/v1/domains/{domain}/sync/proposals/{number}/withdraw",
     "GET /api/v1/domains/{domain}/sync/conflicts/{id}",
@@ -485,6 +486,10 @@ struct Inner {
     /// gate stays open once released - a second, racing download proceeds
     /// too, rather than hanging.
     tarball_gate: Option<tokio::sync::watch::Receiver<bool>>,
+    /// The same kind of gate for `create_commit`, set through
+    /// `MockProvider::block_commit`: a share waits on it after its files went
+    /// up and before its commit is made.
+    commit_gate: Option<tokio::sync::watch::Receiver<bool>>,
     /// The branch each proposal carries, filled by `create_proposal` and by
     /// `MockProvider::register_proposal_branch` for a proposal a test seeded
     /// straight into origin state.
@@ -882,6 +887,15 @@ impl MockProvider {
     pub fn block_tarball(&self) -> tokio::sync::watch::Sender<bool> {
         let (tx, rx) = tokio::sync::watch::channel(false);
         self.inner.lock().unwrap().tarball_gate = Some(rx);
+        tx
+    }
+
+    /// Arms a gate that holds every `create_commit` until the returned
+    /// sender flips it open, so a test can catch a share in the middle. The
+    /// gate stays open once released.
+    pub fn block_commit(&self) -> tokio::sync::watch::Sender<bool> {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.inner.lock().unwrap().commit_gate = Some(rx);
         tx
     }
 
@@ -1347,6 +1361,16 @@ impl Provider for MockProvider {
         tree: &str,
         parents: &[String],
     ) -> Result<String, RemoteError> {
+        // Cloned out from under the std mutex so nothing is held across the
+        // await, as `tarball` does.
+        let gate = self.inner.lock().unwrap().commit_gate.clone();
+        if let Some(mut rx) = gate {
+            while !*rx.borrow() {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
         let mut inner = self.inner.lock().unwrap();
         let files = inner
             .trees

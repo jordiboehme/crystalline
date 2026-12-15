@@ -846,20 +846,26 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 Ok(share) => share,
                 Err(message) => return (envelope_err(message), false),
             };
+            // As a job that this connection waits for: a CLI that is
+            // stopped meanwhile drops the wait, not the share.
             match shared
                 .engine
-                .origin_share_with(
+                .run_share(
                     share.domain,
-                    share.title,
-                    share.description,
-                    share.proposal,
-                    share.files.as_deref(),
-                    share.as_proposal,
+                    crate::engine::ShareRequest {
+                        title: share.title.map(str::to_string),
+                        description: share.description.map(str::to_string),
+                        proposal: share.proposal,
+                        files: share.files,
+                        as_proposal: share.as_proposal,
+                    },
                     ShareActor::Owner,
+                    None,
                 )
                 .await
             {
-                Ok(data) => (envelope_ok(data), false),
+                Ok(crate::engine::ShareRun::Finished(data)) => (envelope_ok(data), false),
+                Ok(crate::engine::ShareRun::Running(job)) => (envelope_ok(job.view()), false),
                 Err(e) => (envelope_err(e.to_string()), false),
             }
         }

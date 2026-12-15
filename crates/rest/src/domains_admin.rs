@@ -19,7 +19,7 @@ use super::{
     ApiError, ApiJson, ApiPath, ApiQuery, Caller, ProblemDetail, RestState, refuse_read_only,
     require_domain_read, require_domain_write,
 };
-use crate::engine::{EngineError, PreviewCredential, ShareActor};
+use crate::engine::{EngineError, PreviewCredential, ShareActor, ShareRequest, ShareRun};
 use crate::review::{FoldChoice, ReviewModeConfirm};
 use crate::scope::DomainRight;
 use crystalline_engine::params::Readers as EngineReaders;
@@ -1931,6 +1931,27 @@ pub struct ShareBody {
             ),
         ),
         (
+            status = 202,
+            description = "The share is still running after 20 seconds. It \
+                           goes on as a job on the server; `GET` on this \
+                           path follows it. The body is the running job: \
+                           `id`, `domain`, `actor`, `started`, `state: \
+                           \"running\"`, `step`, `files_total` and \
+                           `files_sent`. A share of this domain while one \
+                           runs is refused with 409.",
+            body = Object,
+            example = json!({
+                "id": "1765792800000-1",
+                "domain": "kb",
+                "actor": "ada",
+                "started": "2026-12-15T10:00:00Z",
+                "state": "running",
+                "files_total": 3000,
+                "files_sent": 1200,
+                "step": "uploading"
+            }),
+        ),
+        (
             status = 401,
             description = "No identity, or an anonymous one.",
             body = ProblemDetail,
@@ -1957,8 +1978,10 @@ pub struct ShareBody {
         (
             status = 409,
             description = "The domain has no team origin to share with, \
-                           GitHub is switched off on this instance, or it is \
-                           on but no account is connected.",
+                           GitHub is switched off on this instance, it is \
+                           on but no account is connected, or a share of \
+                           this domain is already running (the detail says \
+                           who started it and when).",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -1984,7 +2007,7 @@ pub async fn share_now(
     identity: Identity,
     ApiPath(domain): ApiPath<String>,
     ApiJson(body): ApiJson<ShareBody>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<Response, ApiError> {
     let caller = require_share_role_on(&state, &identity, &domain).await?;
     refuse_archived_share(&state, &identity, &domain).await?;
     refuse_read_only(&state)?;
@@ -1998,20 +2021,153 @@ pub async fn share_now(
              Administration > GitHub connection, then retry the share",
         ));
     }
-    Ok(Json(
-        state
-            .engine
-            .origin_share_with(
-                &domain,
-                body.title.as_deref(),
-                body.description.as_deref(),
-                body.proposal,
-                body.files.as_deref(),
-                body.as_proposal,
-                ShareActor::Account(caller.name().to_string()),
-            )
-            .await?,
-    ))
+    // The share runs as a job, so a proxy that closes this request or a
+    // browser that goes away cannot stop it. A share that ends within the
+    // wait answers as it always did; a longer one answers 202 with where it
+    // stands, and `GET` on this path follows it.
+    let run = state
+        .engine
+        .run_share(
+            &domain,
+            ShareRequest {
+                title: body.title,
+                description: body.description,
+                proposal: body.proposal,
+                files: body.files,
+                as_proposal: body.as_proposal,
+            },
+            ShareActor::Account(caller.name().to_string()),
+            Some(state.engine.share_wait()),
+        )
+        .await?;
+    Ok(match run {
+        ShareRun::Finished(answer) => Json(answer).into_response(),
+        ShareRun::Running(job) => (StatusCode::ACCEPTED, Json(job.view())).into_response(),
+    })
+}
+
+/// `GET /domains/{domain}/sync/share` - the last share of this domain this
+/// server started: running, done with its result, or failed.
+///
+/// Read with the same gates as the share preview's read side: the share
+/// role on this domain, the right to read it, and a team origin.
+#[utoipa::path(
+    get,
+    path = "/api/v1/domains/{domain}/sync/share",
+    tag = "domains",
+    operation_id = "share_domain_status",
+    summary = "Read how the last share of a team domain went.",
+    description = "Admin only, or an editor when this instance shares with personal \
+                   GitHub identities (`github.share_identity` = \
+                   `personal`, the default with a GitHub App). A share runs \
+                   as a job on the server, so it goes on when the request \
+                   that started it closes. This answers the last share of \
+                   the domain this server started, kept until the next one \
+                   starts. A restart forgets it.",
+    params(("domain" = String, Path, description = "The registered team domain.")),
+    responses(
+        (
+            status = 200,
+            description = "The job. `state` is `running` with `step` \
+                           (`preparing`, `uploading`, `committing` or \
+                           `recording`), `files_total` (the added and \
+                           modified files it sends) and `files_sent` (how \
+                           many reached GitHub); `done` with `result`, the \
+                           body the share answers when it ends within the \
+                           wait of `POST`; or `failed` with `message`, \
+                           `step` and `files_sent`. `actor` names who started \
+                           it and `started` when.",
+            body = Object,
+            examples(
+                ("running" = (
+                    summary = "A share is sending its files.",
+                    value = json!({
+                        "id": "1765792800000-1",
+                        "domain": "kb",
+                        "actor": "ada",
+                        "started": "2026-12-15T10:00:00Z",
+                        "state": "running",
+                        "files_total": 3000,
+                        "files_sent": 1200,
+                        "step": "uploading"
+                    })
+                )),
+                ("done" = (
+                    summary = "A share committed onto its branch.",
+                    value = json!({
+                        "id": "1765792800000-1",
+                        "domain": "kb",
+                        "actor": "ada",
+                        "started": "2026-12-15T10:00:00Z",
+                        "state": "done",
+                        "result": {
+                            "outcome": "committed",
+                            "sha": "9f2c1a05e2",
+                            "url": "https://github.com/acme/knowledge/commit/9f2c1a05e2",
+                            "branch": "main",
+                            "added": ["notes/b.md"],
+                            "updated": [],
+                            "deleted": [],
+                            "skipped_large": [],
+                            "summary": "Share 1 new engram in kb"
+                        }
+                    })
+                )),
+                ("failed" = (
+                    summary = "A share failed while it made its commit.",
+                    value = json!({
+                        "id": "1765792800000-1",
+                        "domain": "kb",
+                        "actor": "ada",
+                        "started": "2026-12-15T10:00:00Z",
+                        "state": "failed",
+                        "message": "GitHub returned an unexpected answer (status 502): Bad Gateway",
+                        "step": "committing",
+                        "files_sent": 3000
+                    })
+                )),
+            ),
+        ),
+        (
+            status = 401,
+            description = "No identity, or an anonymous one.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+        (
+            status = 403,
+            description = "The caller may not share on this instance (an \
+                           admin, or an editor when \
+                           `github.share_identity` is `personal`, the default with a GitHub App; on a domain \
+                           GitHub governs, whoever may write it), or the \
+                           trusted-header identity names a disabled account.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+        (
+            status = 404,
+            description = "No such domain, a domain with no team origin, or \
+                           no share of this domain ran since this server \
+                           started.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+    ),
+)]
+pub async fn share_status(
+    State(state): State<RestState>,
+    identity: Identity,
+    ApiPath(domain): ApiPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    require_share_role_on(&state, &identity, &domain).await?;
+    require_domain_read(&state, &identity, &domain).await?;
+    require_team_domain(&state, &domain, Refusal::Missing)?;
+    match state.engine.share_job(&domain) {
+        Some(job) => Ok(Json(job.view())),
+        None => Err(ApiError::not_found(format!(
+            "No share of '{domain}' ran since this server started."
+        ))),
+    }
 }
 
 /// What `POST /domains/{domain}/sync/proposals/{number}/withdraw` takes.

@@ -1,0 +1,178 @@
+//! A share runs as a job of its own (`Engine::start_share`): a caller that
+//! goes away does not stop it, one domain runs one share at a time, and what
+//! the job did is kept in memory until the next share of that domain starts.
+//!
+//! Every test runs against `crate::support::MockProvider`, whose commit gate
+//! holds a share between its file upload and its commit.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::origin::{direct_team, engine_with};
+use crate::support::MockProvider;
+use crystalline_service::engine::{
+    EngineError, ShareActor, ShareJob, ShareJobState, ShareRequest, ShareRun, ShareStep,
+};
+
+/// Waits until the domain's job matches `done`, or fails after ten seconds.
+async fn wait_for(
+    eng: &crystalline_service::Engine,
+    domain: &str,
+    what: &str,
+    done: impl Fn(&ShareJob) -> bool,
+) -> ShareJob {
+    for _ in 0..1000 {
+        if let Some(job) = eng.share_job(domain)
+            && done(&job)
+        {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "the share of '{domain}' never got to {what}: {:?}",
+        eng.share_job(domain)
+    );
+}
+
+fn at_the_commit(job: &ShareJob) -> bool {
+    matches!(
+        job.state,
+        ShareJobState::Running {
+            step: ShareStep::Committing,
+            ..
+        }
+    )
+}
+
+fn finished(job: &ShareJob) -> bool {
+    !matches!(job.state, ShareJobState::Running { .. })
+}
+
+/// The MCP tool and the CLI wait for the share, and a session that closes
+/// while they wait drops that wait. The share goes on: the commit still
+/// reaches the forge, and the job records it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_share_survives_its_caller_going_away() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, _origins) = direct_team(&tmp, mock.clone()).await;
+    let eng = Arc::new(eng);
+    let gate = mock.block_commit();
+
+    let caller = tokio::spawn({
+        let eng = eng.clone();
+        async move {
+            eng.run_share("brand", ShareRequest::default(), ShareActor::Owner, None)
+                .await
+        }
+    });
+    let running = wait_for(&eng, "brand", "its commit", at_the_commit).await;
+    assert_eq!(
+        running.state,
+        ShareJobState::Running {
+            files_total: 1,
+            files_sent: 1,
+            step: ShareStep::Committing,
+        },
+        "the one new file went up before the commit: {running:?}"
+    );
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled());
+
+    gate.send(true).unwrap();
+    let job = wait_for(&eng, "brand", "its end", finished).await;
+    let ShareJobState::Done(result) = &job.state else {
+        panic!("the share ended without its result: {job:?}");
+    };
+    assert_eq!(result["outcome"], "committed", "{result}");
+    assert_eq!(
+        mock.branch_commit("main").unwrap(),
+        result["sha"].as_str().unwrap(),
+        "the commit reached the forge after its caller left"
+    );
+}
+
+/// One share per domain at a time: a second one is refused and the refusal
+/// says who started the running one and when. Once it ends, the next share
+/// starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_share_of_a_running_domain_is_refused_with_who_and_when() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, _origins) = direct_team(&tmp, mock.clone()).await;
+    let eng = Arc::new(eng);
+    let gate = mock.block_commit();
+
+    let first = eng
+        .start_share(
+            "brand",
+            ShareRequest::default(),
+            ShareActor::Account("ada".to_string()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.actor, "ada");
+    assert_eq!(first.domain, "brand");
+    wait_for(&eng, "brand", "its commit", at_the_commit).await;
+
+    let refused = eng
+        .start_share("brand", ShareRequest::default(), ShareActor::Owner)
+        .await
+        .unwrap_err();
+    let EngineError::Conflict(message) = refused else {
+        panic!("a conflict, not {refused:?}");
+    };
+    assert_eq!(
+        message,
+        format!(
+            "A share of 'brand' is already running, started by ada at {}. Wait for it to finish.",
+            first.started.rfc3339_secs_z()
+        )
+    );
+    assert_eq!(
+        eng.share_job("brand").unwrap().id,
+        first.id,
+        "the refusal left the running job alone"
+    );
+
+    gate.send(true).unwrap();
+    wait_for(&eng, "brand", "its end", finished).await;
+    let next = eng
+        .run_share("brand", ShareRequest::default(), ShareActor::Owner, None)
+        .await
+        .unwrap();
+    let ShareRun::Finished(next) = next else {
+        panic!("a share with no wait always finishes: {next:?}");
+    };
+    assert_eq!(next["outcome"], "nothing_to_share", "{next}");
+}
+
+/// The jobs live in memory: an engine that starts over the same state knows
+/// of no share, whatever the one before it ran.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restart_the_status_route_says_no_share_ran() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, origins) = direct_team(&tmp, mock.clone()).await;
+    let eng = Arc::new(eng);
+    eng.run_share("brand", ShareRequest::default(), ShareActor::Owner, None)
+        .await
+        .unwrap();
+    assert!(eng.share_job("brand").is_some());
+
+    let restarted = engine_with(
+        &tmp.path().join("config.yaml"),
+        &origins,
+        mock.clone(),
+        true,
+        false,
+    )
+    .await
+    .with_origin_provider_login("instance-gh");
+    assert!(
+        restarted.share_job("brand").is_none(),
+        "{:?}",
+        restarted.share_job("brand")
+    );
+}

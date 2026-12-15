@@ -189,6 +189,7 @@ use crate::scope::{DomainAccess, DomainRight};
         domains_admin::sync_summary,
         domains_admin::share_changes_preview,
         domains_admin::share_now,
+        domains_admin::share_status,
         domains_admin::withdraw_proposal,
         domains_admin::conflict_detail,
         domains_admin::resolve_conflict,
@@ -1086,7 +1087,7 @@ fn routes(state: RestState) -> Router {
         )
         .route(
             "/domains/{domain}/sync/share",
-            post(domains_admin::share_now),
+            post(domains_admin::share_now).get(domains_admin::share_status),
         )
         .route(
             "/domains/{domain}/sync/proposals/{number}/withdraw",

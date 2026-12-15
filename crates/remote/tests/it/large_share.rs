@@ -23,6 +23,7 @@ use crystalline_remote::github::{GitHubProvider, TREE_BATCH_BYTES, TREE_BATCH_EN
 use crystalline_remote::ops::{
     ProposeOutcome, ShareOptions, declared_reflection_mode, propose, subscribe,
 };
+use crystalline_remote::progress::{ShareProgress, ShareStep, reporting};
 use crystalline_remote::provider::{HeadProbe, OriginSpec, Provider, TreeContent, TreeWrite};
 use crystalline_remote::state::{OriginState, ProposedChange};
 use crystalline_remote::{RemoteError, git_blob_sha};
@@ -65,6 +66,10 @@ struct Seen {
     limits: Vec<(StatusCode, Vec<(&'static str, String)>)>,
     /// Requests the fake received, the limited ones included.
     requests: usize,
+    /// A share's progress, read as each tree call comes in.
+    progress: Option<Arc<ShareProgress>>,
+    /// The files the progress counted as sent when each tree call came in.
+    sent_at_tree_calls: Vec<usize>,
 }
 
 struct Fake {
@@ -157,6 +162,12 @@ async fn handle(
         return ok(json!({"sha": sha, "tree": {"sha": sha}}));
     }
     if tail == "/git/trees" && method == Method::POST {
+        {
+            let mut seen = fake.seen.lock().unwrap();
+            if let Some(sent) = seen.progress.as_ref().map(|p| p.files_sent()) {
+                seen.sent_at_tree_calls.push(sent);
+            }
+        }
         let parsed = json_body();
         let writes: Vec<TreeWrite> = parsed["tree"]
             .as_array()
@@ -478,6 +489,37 @@ fn base_commit(mock: &MockProvider, deletes: usize) -> String {
         .map(|i| (format!("notes/gone-{i:05}.md"), b"gone\n".to_vec()))
         .collect();
     mock.add_commit(files, None)
+}
+
+/// A share counts a file as sent when the tree call that carried it
+/// returned, so a share of many files shows its progress batch by batch.
+#[tokio::test]
+async fn a_share_counts_its_files_as_each_tree_call_returns() {
+    let mock = Arc::new(MockProvider::new());
+    let domain = direct_domain(&mock, &BTreeMap::new()).await;
+    let files = TREE_BATCH_ENTRIES * 2 + 5;
+    for i in 0..files {
+        write(
+            &domain.root.join(format!("notes/n-{i:05}.md")),
+            format!("# Note {i}\n").as_bytes(),
+        );
+    }
+    let (fake, provider) = serve(mock.clone()).await;
+    let progress = Arc::new(ShareProgress::default());
+    fake.seen.lock().unwrap().progress = Some(progress.clone());
+
+    let outcome = reporting(progress.clone(), share_direct(&provider, &domain)).await;
+    assert!(
+        matches!(outcome, ProposeOutcome::Committed(_)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        fake.seen.lock().unwrap().sent_at_tree_calls,
+        vec![0, TREE_BATCH_ENTRIES, TREE_BATCH_ENTRIES * 2]
+    );
+    assert_eq!(progress.files_total(), files);
+    assert_eq!(progress.files_sent(), files);
+    assert_eq!(progress.step(), ShareStep::Committing);
 }
 
 #[tokio::test]

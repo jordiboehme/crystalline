@@ -4693,20 +4693,28 @@ impl McpServer {
         // goes back the same way: `isError` with the words in it, never a
         // protocol error the client renders opaquely. Every other engine error
         // keeps the shape it had.
+        //
+        // The share runs as a job (`Engine::run_share`) and this call waits
+        // for its end: a session that closes meanwhile drops the wait, not
+        // the share.
         match self
             .engine
-            .origin_share_with(
+            .run_share(
                 &p.domain,
-                p.title.as_deref(),
-                p.description.as_deref(),
-                p.proposal,
-                p.files.as_deref(),
-                p.as_proposal,
+                crate::engine::ShareRequest {
+                    title: p.title,
+                    description: p.description,
+                    proposal: p.proposal,
+                    files: p.files,
+                    as_proposal: p.as_proposal,
+                },
                 actor,
+                None,
             )
             .await
         {
-            Ok(shared) => Ok(Verdict::Done(shared)),
+            Ok(crate::engine::ShareRun::Finished(shared)) => Ok(Verdict::Done(shared)),
+            Ok(crate::engine::ShareRun::Running(job)) => Ok(Verdict::Done(job.view())),
             Err(e) => overlay_verdict(e),
         }
     }

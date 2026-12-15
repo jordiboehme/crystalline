@@ -1645,7 +1645,7 @@ pub async fn as_mcp_call<F: std::future::Future>(work: F) -> F::Output {
 }
 
 /// Whether the current task serves an MCP request.
-fn in_mcp_call() -> bool {
+pub(crate) fn in_mcp_call() -> bool {
     MCP_CALL.try_with(|_| ()).is_ok()
 }
 

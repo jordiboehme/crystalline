@@ -24,6 +24,7 @@ pub mod github;
 pub mod merge;
 pub mod mounts;
 pub mod ops;
+pub mod progress;
 pub mod provider;
 pub mod provision_bundle;
 pub mod reflections_backup;

@@ -87,6 +87,9 @@ struct Options {
     /// The daemon's update facts the probe reads; none by default, as for a
     /// router with no daemon behind it.
     update: Option<crystalline_service::rest::UpdateFactsSource>,
+    /// How long `POST /sync/share` waits for its share before it answers
+    /// 202; unset is the served default.
+    share_wait: Option<std::time::Duration>,
 }
 
 struct Fixture {
@@ -226,6 +229,9 @@ async fn serve(opts: Options) -> Fixture {
         .with_state_dir(root.join("state"));
     if let Some(provider) = opts.origin_provider {
         engine = engine.with_origin_provider(provider);
+    }
+    if let Some(wait) = opts.share_wait {
+        engine = engine.with_share_wait(wait);
     }
     let engine = Arc::new(engine);
     engine.sync(None).await.unwrap();
@@ -931,6 +937,16 @@ async fn serve_team_with_mock_manifest(
     personal: bool,
     manifest: &[u8],
 ) -> (Fixture, Arc<crate::support::MockProvider>) {
+    serve_team_waiting(personal, manifest, None).await
+}
+
+/// [`serve_team_with_mock_manifest`] with the wait of `POST /sync/share`
+/// chosen, so a test can see a share outlast it without waiting long.
+async fn serve_team_waiting(
+    personal: bool,
+    manifest: &[u8],
+    share_wait: Option<std::time::Duration>,
+) -> (Fixture, Arc<crate::support::MockProvider>) {
     let mock = Arc::new(crate::support::MockProvider::new());
     let commit = mock.add_commit(std::collections::BTreeMap::from([
         ("MANIFEST.md".to_string(), manifest.to_vec()),
@@ -944,6 +960,7 @@ async fn serve_team_with_mock_manifest(
         github: true,
         personal_identity: personal,
         origin_provider: Some(mock.clone()),
+        share_wait,
         ..Options::default()
     })
     .await;
@@ -1383,6 +1400,167 @@ async fn the_share_routes_commit_on_a_direct_domain() {
             .contains("there is no proposal to amend"),
         "{problem}"
     );
+}
+
+/// `GET /domains/kb/sync/share` as JSON, with its status.
+async fn share_status(
+    fx: &Fixture,
+    session: &(String, String),
+) -> (reqwest::StatusCode, serde_json::Value) {
+    let read = as_session(
+        fx.addr,
+        reqwest::Method::GET,
+        "/api/v1/domains/kb/sync/share",
+        session,
+    )
+    .send()
+    .await
+    .unwrap();
+    let status = read.status();
+    (status, read.json().await.unwrap())
+}
+
+/// Reads the share status until its state is no longer `running`.
+async fn share_status_once_ended(fx: &Fixture, session: &(String, String)) -> serde_json::Value {
+    for _ in 0..1000 {
+        let (status, body) = share_status(fx, session).await;
+        assert_eq!(status, 200, "{body}");
+        if body["state"] != "running" {
+            return body;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the share never ended");
+}
+
+/// A share that takes longer than the POST waits is answered 202 with where
+/// it stands, and the status route follows it to its end. A proxy in front of
+/// the server then never sees a request that runs for minutes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_post_answers_202_with_progress_when_the_share_outlasts_the_wait() {
+    let (fx, mock) = serve_team_waiting(
+        false,
+        KB_MANIFEST_DIRECT,
+        Some(std::time::Duration::from_millis(300)),
+    )
+    .await;
+    let admin = login(fx.addr, "root", "rootpw").await;
+    register_kb(&fx, &admin).await;
+    let kb_root = fx._tmp.path().join("domains-root").join("kb");
+    write_kb_engram(&kb_root, "notes.md", "Notes", "notes");
+    let gate = mock.block_commit();
+
+    let started = as_session(
+        fx.addr,
+        reqwest::Method::POST,
+        "/api/v1/domains/kb/sync/share",
+        &admin,
+    )
+    .json(&serde_json::json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(started.status(), 202, "{}", started.text().await.unwrap());
+    let started: serde_json::Value = started.json().await.unwrap();
+    assert_eq!(started["state"], "running", "{started}");
+    assert_eq!(started["domain"], "kb", "{started}");
+    assert_eq!(started["actor"], "root", "{started}");
+    assert_eq!(started["step"], "committing", "{started}");
+    assert_eq!(started["files_total"], 1, "{started}");
+    assert_eq!(started["files_sent"], 1, "{started}");
+    assert!(
+        started["id"].as_str().is_some_and(|id| !id.is_empty()),
+        "{started}"
+    );
+    assert!(started["started"].as_str().is_some(), "{started}");
+
+    let (status, running) = share_status(&fx, &admin).await;
+    assert_eq!(status, 200, "{running}");
+    assert_eq!(running["id"], started["id"], "{running}");
+    assert_eq!(running["state"], "running", "{running}");
+
+    gate.send(true).unwrap();
+    let ended = share_status_once_ended(&fx, &admin).await;
+    assert_eq!(ended["state"], "done", "{ended}");
+    assert_eq!(ended["id"], started["id"], "{ended}");
+    assert_eq!(ended["result"]["outcome"], "committed", "{ended}");
+    assert_eq!(
+        mock.branch_commit("main").unwrap(),
+        ended["result"]["sha"].as_str().unwrap()
+    );
+}
+
+/// Before any share the status route says none ran. A share that ends within
+/// the wait answers 200 with the share's own body, and the status route then
+/// carries that same body as its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_status_route_reports_done_with_the_result() {
+    let (fx, _mock) = serve_team_with_mock().await;
+    let admin = login(fx.addr, "root", "rootpw").await;
+    register_kb(&fx, &admin).await;
+    let (status, none) = share_status(&fx, &admin).await;
+    assert_eq!(status, 404, "{none}");
+    assert_eq!(
+        none["detail"], "No share of 'kb' ran since this server started.",
+        "{none}"
+    );
+
+    let kb_root = fx._tmp.path().join("domains-root").join("kb");
+    write_kb_engram(&kb_root, "notes.md", "Notes", "notes");
+    let shared = as_session(
+        fx.addr,
+        reqwest::Method::POST,
+        "/api/v1/domains/kb/sync/share",
+        &admin,
+    )
+    .json(&serde_json::json!({"title": "From the UI"}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(shared.status(), 200, "{}", shared.text().await.unwrap());
+    let shared: serde_json::Value = shared.json().await.unwrap();
+    assert_eq!(shared["outcome"], "proposed", "{shared}");
+
+    let (status, done) = share_status(&fx, &admin).await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["domain"], "kb", "{done}");
+    assert_eq!(done["actor"], "root", "{done}");
+    assert_eq!(done["result"], shared, "{done}");
+}
+
+/// A share that fails says so on the status route: the step it failed in and
+/// how many files had reached the forge by then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_status_route_reports_a_failure_with_its_step_and_count() {
+    let (fx, mock) = serve_team_with_mock_manifest(false, KB_MANIFEST_DIRECT).await;
+    let admin = login(fx.addr, "root", "rootpw").await;
+    register_kb(&fx, &admin).await;
+    let kb_root = fx._tmp.path().join("domains-root").join("kb");
+    write_kb_engram(&kb_root, "notes.md", "Notes", "notes");
+    // The files go up, and moving the branch onto the commit fails.
+    mock.set_offline_writes(true);
+
+    let refused = as_session(
+        fx.addr,
+        reqwest::Method::POST,
+        "/api/v1/domains/kb/sync/share",
+        &admin,
+    )
+    .json(&serde_json::json!({}))
+    .send()
+    .await
+    .unwrap();
+    let code = refused.status();
+    let problem: serde_json::Value = refused.json().await.unwrap();
+    assert!(!code.is_success(), "{code} {problem}");
+
+    let (status, failed) = share_status(&fx, &admin).await;
+    assert_eq!(status, 200, "{failed}");
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert_eq!(failed["step"], "committing", "{failed}");
+    assert_eq!(failed["files_sent"], 1, "{failed}");
+    assert_eq!(failed["message"], problem["detail"], "{failed}");
 }
 
 /// The manifest read carries every registry key, declared and effective, and

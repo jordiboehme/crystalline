@@ -2728,7 +2728,7 @@ async fn a_share_records_the_login_it_acted_as_on_the_proposal() {
 
 /// A direct domain registered from the forge: the MANIFEST already declares
 /// `sharing: direct`, so the first share is a commit.
-async fn direct_team(
+pub(super) async fn direct_team(
     tmp: &tempfile::TempDir,
     mock: Arc<MockProvider>,
 ) -> (Engine, std::path::PathBuf, std::path::PathBuf) {

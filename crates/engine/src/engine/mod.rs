@@ -1280,6 +1280,13 @@ pub struct Engine {
     // whole call rather than reasoning about which sub-step actually needs
     // it, simplest and cheap since these calls are already rare and short.
     origin_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    // The share of each domain this process ran last, running or ended, by
+    // domain name: one share per domain at a time. In memory only, so a
+    // restart forgets them. See `share_job`.
+    share_jobs: std::sync::Mutex<HashMap<String, share_job::JobSlot>>,
+    // How long `POST /sync/share` waits for its share before it answers
+    // 202. `share_job::SHARE_WAIT` unless a test chose another.
+    share_wait: std::time::Duration,
     // Per-file lock serializing the checksum-guarded verbs against each other
     // for one file on disk, keyed by absolute path. See `Engine::write_lock`
     // for what it protects and why a compare-then-write without it is a race
@@ -2778,6 +2785,8 @@ impl Engine {
             last_synced: std::sync::Mutex::new(HashMap::new()),
             index_memos: std::sync::Mutex::new(HashMap::new()),
             origin_locks: std::sync::Mutex::new(HashMap::new()),
+            share_jobs: std::sync::Mutex::new(HashMap::new()),
+            share_wait: share_job::SHARE_WAIT,
             write_locks: std::sync::Mutex::new(WriteLocks::default()),
             move_lock: tokio::sync::Mutex::new(()),
             #[cfg(any(test, feature = "testing"))]
@@ -9990,6 +9999,7 @@ mod reflect;
 pub use reflect::{REFLECT_GUIDANCE, STRUCTURE_HINT};
 mod reflection;
 mod reflection_assets;
+mod share_job;
 pub use fence::KEPT_HERE;
 pub use reflection::{
     ANONYMOUS_COMMENT, ANOTHER_INSTANCE, REFUSED_ELSEWHERE_START, REFUSED_HOMELESS,
@@ -9999,6 +10009,7 @@ pub use reflection::{
     ReflectionSearch, SectionAuthors, TARGET_TAKEN,
 };
 pub use reflection_assets::WrittenReflectionAsset;
+pub use share_job::{SHARE_WAIT, ShareJob, ShareJobState, ShareRequest, ShareRun, ShareStep};
 mod manifest_rename;
 mod rename_domain;
 mod root_pin;

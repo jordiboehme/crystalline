@@ -9487,6 +9487,118 @@
       }
     },
     "/api/v1/domains/{domain}/sync/share": {
+      "get": {
+        "tags": [
+          "domains"
+        ],
+        "summary": "Read how the last share of a team domain went.",
+        "description": "Admin only, or an editor when this instance shares with personal GitHub identities (`github.share_identity` = `personal`, the default with a GitHub App). A share runs as a job on the server, so it goes on when the request that started it closes. This answers the last share of the domain this server started, kept until the next one starts. A restart forgets it.",
+        "operationId": "share_domain_status",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "description": "The registered team domain.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The job. `state` is `running` with `step` (`preparing`, `uploading`, `committing` or `recording`), `files_total` (the added and modified files it sends) and `files_sent` (how many reached GitHub); `done` with `result`, the body the share answers when it ends within the wait of `POST`; or `failed` with `message`, `step` and `files_sent`. `actor` names who started it and `started` when.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "examples": {
+                  "done": {
+                    "summary": "A share committed onto its branch.",
+                    "value": {
+                      "actor": "ada",
+                      "domain": "kb",
+                      "id": "1765792800000-1",
+                      "result": {
+                        "added": [
+                          "notes/b.md"
+                        ],
+                        "branch": "main",
+                        "deleted": [],
+                        "outcome": "committed",
+                        "sha": "9f2c1a05e2",
+                        "skipped_large": [],
+                        "summary": "Share 1 new engram in kb",
+                        "updated": [],
+                        "url": "https://github.com/acme/knowledge/commit/9f2c1a05e2"
+                      },
+                      "started": "2026-12-15T10:00:00Z",
+                      "state": "done"
+                    }
+                  },
+                  "failed": {
+                    "summary": "A share failed while it made its commit.",
+                    "value": {
+                      "actor": "ada",
+                      "domain": "kb",
+                      "files_sent": 3000,
+                      "id": "1765792800000-1",
+                      "message": "GitHub returned an unexpected answer (status 502): Bad Gateway",
+                      "started": "2026-12-15T10:00:00Z",
+                      "state": "failed",
+                      "step": "committing"
+                    }
+                  },
+                  "running": {
+                    "summary": "A share is sending its files.",
+                    "value": {
+                      "actor": "ada",
+                      "domain": "kb",
+                      "files_sent": 1200,
+                      "files_total": 3000,
+                      "id": "1765792800000-1",
+                      "started": "2026-12-15T10:00:00Z",
+                      "state": "running",
+                      "step": "uploading"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity, or an anonymous one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller may not share on this instance (an admin, or an editor when `github.share_identity` is `personal`, the default with a GitHub App; on a domain GitHub governs, whoever may write it), or the trusted-header identity names a disabled account.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain, a domain with no team origin, or no share of this domain ran since this server started.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      },
       "post": {
         "tags": [
           "domains"
@@ -9569,6 +9681,26 @@
               }
             }
           },
+          "202": {
+            "description": "The share is still running after 20 seconds. It goes on as a job on the server; `GET` on this path follows it. The body is the running job: `id`, `domain`, `actor`, `started`, `state: \"running\"`, `step`, `files_total` and `files_sent`. A share of this domain while one runs is refused with 409.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "actor": "ada",
+                  "domain": "kb",
+                  "files_sent": 1200,
+                  "files_total": 3000,
+                  "id": "1765792800000-1",
+                  "started": "2026-12-15T10:00:00Z",
+                  "state": "running",
+                  "step": "uploading"
+                }
+              }
+            }
+          },
           "401": {
             "description": "No identity, or an anonymous one.",
             "content": {
@@ -9600,7 +9732,7 @@
             }
           },
           "409": {
-            "description": "The domain has no team origin to share with, GitHub is switched off on this instance, or it is on but no account is connected.",
+            "description": "The domain has no team origin to share with, GitHub is switched off on this instance, it is on but no account is connected, or a share of this domain is already running (the detail says who started it and when).",
             "content": {
               "application/problem+json": {
                 "schema": {

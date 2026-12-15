@@ -2659,6 +2659,7 @@ impl Engine {
         )
         .await
         .inspect_err(|e| self.drop_github_credential_on_auth(e))
+        .inspect(|_| crystalline_remote::progress::enter(ShareStep::Recording))
         {
             Ok(outcome) => {
                 let mut receipt = origin::propose_outcome_json(&outcome);
