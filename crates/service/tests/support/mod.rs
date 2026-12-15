@@ -1745,6 +1745,35 @@ impl EmbeddingProvider for TopicEmbedder {
     }
 }
 
+/// A provider that embeds documents like [`TopicEmbedder`] and fails every
+/// query, as Bedrock does when it is throttled past its retries.
+pub struct QueryFailsEmbedder;
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for QueryFailsEmbedder {
+    async fn embed(&self, texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+        Ok(texts.iter().map(|t| TopicEmbedder::embed_one(t)).collect())
+    }
+
+    async fn embed_queries(&self, _texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+        Err(crystalline_index::IndexError::Remote(
+            "Bedrock is busy or unreachable (throttled).".to_string(),
+        ))
+    }
+
+    fn model_id(&self) -> &str {
+        "topic-model"
+    }
+
+    fn dims(&self) -> usize {
+        4
+    }
+
+    fn max_input_tokens(&self) -> usize {
+        512
+    }
+}
+
 /// A provider that answers like [`TopicEmbedder`] after sleeping `delay`, for
 /// the probe timeout path.
 pub struct SleepyEmbedder {

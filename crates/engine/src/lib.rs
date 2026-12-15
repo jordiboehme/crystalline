@@ -28,6 +28,7 @@ pub mod pending;
 pub mod persisted;
 #[doc(hidden)]
 pub mod poller;
+mod query_embed;
 pub mod read_limit;
 pub mod registration;
 mod rename;

@@ -17,6 +17,12 @@ const RETRY: &str = "The retry queue doubles its backoff on every failure.\nA de
 /// Two virtual domains, `open` and `lab`, with the topic provider installed
 /// and no embed worker, so a write stays unembedded until `embed_pending`.
 async fn engine() -> (tempfile::TempDir, Arc<Engine>) {
+    engine_with(Arc::new(crate::support::TopicEmbedder)).await
+}
+
+async fn engine_with(
+    provider: Arc<dyn crystalline_index::EmbeddingProvider>,
+) -> (tempfile::TempDir, Arc<Engine>) {
     let tmp = tempfile::tempdir().unwrap();
     let store = Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap()));
     let mut cfg = GlobalConfig::default();
@@ -30,12 +36,7 @@ async fn engine() -> (tempfile::TempDir, Arc<Engine>) {
     });
     let config_path = tmp.path().join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
-    let engine = Engine::new(
-        store,
-        cfg,
-        Some(Arc::new(crate::support::TopicEmbedder)),
-        Some(config_path),
-    );
+    let engine = Engine::new(store, cfg, Some(provider), Some(config_path));
     (tmp, Arc::new(engine))
 }
 
@@ -172,4 +173,29 @@ async fn a_sweep_decides_its_mode_on_the_domains_the_caller_can_see() {
             .unwrap();
         assert_eq!(owner["mode"], mode, "{owner}");
     }
+}
+
+/// The provider embeds documents and fails the query: every embedding mode
+/// answers as a text search that says why, and still finds the hit.
+#[tokio::test]
+async fn a_hybrid_search_falls_back_to_text_when_the_query_cannot_be_embedded() {
+    let (_tmp, engine) = engine_with(Arc::new(crate::support::QueryFailsEmbedder)).await;
+    engine
+        .write_engram(&write("open", "Retry queue gotcha"))
+        .await
+        .unwrap();
+    engine.embed_pending().await.unwrap();
+    for mode in ["hybrid", "semantic"] {
+        let answer = search(&engine, &["open"], mode).await;
+        assert_eq!(answer["mode"], "text", "{mode}: {answer}");
+        assert_eq!(answer["total"], 1, "{mode} still finds the hit: {answer}");
+        let notice = answer["notice"].as_str().unwrap_or_default();
+        assert!(
+            notice.starts_with("Semantic search is not available right now (")
+                && notice.ends_with("), so this is a text search."),
+            "{mode}: {answer}"
+        );
+    }
+    let plain = search(&engine, &["open"], "text").await;
+    assert!(plain.get("notice").is_none(), "a text search has no notice");
 }

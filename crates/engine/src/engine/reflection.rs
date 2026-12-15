@@ -3651,25 +3651,29 @@ impl Engine {
         if mode != SearchMode::Text
             && let Some(provider) = &provider
         {
-            let qvec = provider
-                .embed_queries(&[query.to_string()])
-                .await
-                .map_err(|e| EngineError::Internal(e.to_string()))?
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            let store = self.store.lock().await;
-            match store
-                .reflection_vector_hits(access.domain_id, &qvec, &self.model_id)
-                .await
-            {
-                Ok(v) => vectors = v,
-                // Vectors of another model or width: text until the worker
-                // has re-embedded the pages (R57).
-                Err(crystalline_index::IndexError::StaleEmbeddings { .. }) => {
-                    mode = SearchMode::Text
+            match provider.embed_queries(&[query.to_string()]).await {
+                // No vector hits when the query cannot be embedded: the page
+                // ranking falls back to its text score.
+                Err(e) => {
+                    crate::query_embed::log_failure(&e, "reflection search");
+                    mode = SearchMode::Text;
                 }
-                Err(e) => return Err(e.into()),
+                Ok(qvecs) => {
+                    let qvec = qvecs.into_iter().next().unwrap_or_default();
+                    let store = self.store.lock().await;
+                    match store
+                        .reflection_vector_hits(access.domain_id, &qvec, &self.model_id)
+                        .await
+                    {
+                        Ok(v) => vectors = v,
+                        // Vectors of another model or width: text until the worker
+                        // has re-embedded the pages (R57).
+                        Err(crystalline_index::IndexError::StaleEmbeddings { .. }) => {
+                            mode = SearchMode::Text
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
             }
         }
         let floor = f64::from(crystalline_index::rank::DEFAULT_MIN_SIMILARITY);

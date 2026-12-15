@@ -1004,3 +1004,46 @@ async fn an_authors_own_drafts_can_fill_the_advisory_and_the_cut_stands() {
         "his advisory is the team's engram, and names no draft of hers: {bobs}"
     );
 }
+
+/// A probe the provider cannot embed returns no neighbours instead of an
+/// error, and the write whose receipt asked for them has already succeeded.
+#[tokio::test]
+async fn a_write_receipt_has_no_similar_list_when_the_probe_cannot_be_embedded() {
+    let (tmp, store) = fresh_store().await;
+    let embedding = build(
+        &tmp,
+        Arc::clone(&store),
+        Some(Arc::new(crate::support::TopicEmbedder)),
+        None,
+        None,
+    );
+    two_retry_engrams(&embedding).await;
+    embedding.embed_pending().await.unwrap();
+
+    let failing = build(
+        &tmp,
+        store,
+        Some(Arc::new(crate::support::QueryFailsEmbedder)),
+        None,
+        None,
+    );
+    let found = failing
+        .similar_engrams(
+            &format!("Retry queue gotcha\n{RETRY}"),
+            Some(("open", "retry-queue-gotcha")),
+            &Scope::Unrestricted,
+        )
+        .await
+        .expect("a failed probe embedding is no error");
+    assert!(found.is_empty());
+
+    failing
+        .write_engram(&write("open", "Retry third note", RETRY, None))
+        .await
+        .expect("the write succeeds");
+    let mut receipt = retry_receipt();
+    failing
+        .attach_similar(&mut receipt, retry_probe(), &Scope::Unrestricted)
+        .await;
+    assert!(receipt.get("similar").is_none(), "{receipt}");
+}
