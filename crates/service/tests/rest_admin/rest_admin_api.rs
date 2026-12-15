@@ -1465,19 +1465,33 @@ async fn the_post_answers_202_with_progress_when_the_share_outlasts_the_wait() {
     assert_eq!(started["state"], "running", "{started}");
     assert_eq!(started["domain"], "kb", "{started}");
     assert_eq!(started["actor"], "root", "{started}");
-    assert_eq!(started["step"], "committing", "{started}");
-    assert_eq!(started["files_total"], 1, "{started}");
-    assert_eq!(started["files_sent"], 1, "{started}");
     assert!(
         started["id"].as_str().is_some_and(|id| !id.is_empty()),
         "{started}"
     );
     assert!(started["started"].as_str().is_some(), "{started}");
+    assert!(started["step"].as_str().is_some(), "{started}");
+    assert!(
+        started["files_sent"].as_u64().unwrap() <= started["files_total"].as_u64().unwrap(),
+        "{started}"
+    );
 
-    let (status, running) = share_status(&fx, &admin).await;
-    assert_eq!(status, 200, "{running}");
-    assert_eq!(running["id"], started["id"], "{running}");
-    assert_eq!(running["state"], "running", "{running}");
+    // The gate holds the share at its commit, so the status route sees it
+    // get there with its one file sent.
+    let mut at_commit = serde_json::Value::Null;
+    for _ in 0..1000 {
+        let (status, running) = share_status(&fx, &admin).await;
+        assert_eq!(status, 200, "{running}");
+        assert_eq!(running["id"], started["id"], "{running}");
+        assert_eq!(running["state"], "running", "{running}");
+        if running["step"] == "committing" {
+            at_commit = running;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(at_commit["files_total"], 1, "{at_commit}");
+    assert_eq!(at_commit["files_sent"], 1, "{at_commit}");
 
     gate.send(true).unwrap();
     let ended = share_status_once_ended(&fx, &admin).await;
