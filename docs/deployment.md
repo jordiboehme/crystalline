@@ -379,6 +379,8 @@ configuration, not to a flag on one process's command line.
 sudo systemctl enable --now crystalline
 ```
 
+The unit runs `serve` in the foreground, so since 0.40.0 the service stops with exit status 1 when its HTTP port is taken, for example by a daemon a user started on 7411. systemd tries again a few times and then marks the service failed. Free the port, or move the endpoint with `CRYSTALLINE_SERVICE_HTTP`, and start the service again.
+
 The unit runs `crystalline serve` in the foreground under a dynamic service
 user: the index and socket live in `/var/lib/crystalline`, the model cache in
 `/var/cache/crystalline` and the config in `/etc/crystalline/config.yaml`.
@@ -501,7 +503,7 @@ Pod Identity does not set a Region. Set `embeddings.region` or the environment v
 
 ### The IAM policy
 
-The `us.` model ID is an inference profile. A call to it can run in any of three Regions, so the role needs the profile and the foundation model in each of them:
+The `us.` model ID is an inference profile. A call to it can run in any of three Regions, so the role needs the inference profile in the Region you call and the foundation model in each of the three Regions:
 
 ```json
 {
@@ -873,6 +875,7 @@ spec:
       labels:
         app: crystalline
     spec:
+      terminationGracePeriodSeconds: 75
       containers:
         - name: crystalline
           image: ghcr.io/jordiboehme/crystalline:latest
@@ -904,6 +907,8 @@ spec:
               path: /ready
               port: 7411
 ```
+
+A graceful stop waits up to 60 seconds for a running share, so the grace period is 75 seconds. With the Kubernetes default of 30 seconds a rollout cuts a running share. See [Stopping and restarting](operations.md#stopping-and-restarting).
 
 The secret `crystalline-db` holds the database URL and the secret key, for example `kubectl create secret generic crystalline-db --from-literal=url=postgres://... --from-literal=secret-key="$(openssl rand -base64 32)"`. Run commands in the pod, for example `kubectl exec deploy/crystalline -- crystalline users add agent-build --role editor --mcp-token build`.
 
