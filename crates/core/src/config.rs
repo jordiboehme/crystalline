@@ -511,7 +511,11 @@ impl GlobalConfig {
     /// config. A running daemon's own answer is the engine's
     /// (`Engine::auth_mcp_state`), resolved from the address it bound.
     pub fn auth_mcp_configured(&self) -> McpAuth {
-        McpAuth::resolve(self.auth_mcp_setting(), self.configured_http().as_deref())
+        McpAuth::resolve_published(
+            self.auth_mcp_setting(),
+            self.configured_http().as_deref(),
+            self.service_public_url(),
+        )
     }
 
     /// Whether OAuth would be served on the configured address
@@ -1618,25 +1622,42 @@ pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:7411";
 /// name can resolve to anything.
 pub fn bind_is_loopback(addr: &str) -> bool {
     if let Ok(socket) = addr.parse::<std::net::SocketAddr>() {
-        return socket.ip().is_loopback();
+        return socket.ip().to_canonical().is_loopback();
     }
     let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
+    host_is_loopback(host)
+}
+
+/// Whether a bare host (an IP, `[v6]` or a name) is loopback: 127.0.0.0/8,
+/// `::1` (an IPv4-mapped loopback included) or `localhost`.
+fn host_is_loopback(host: &str) -> bool {
     let host = host
         .strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host);
     match host.parse::<std::net::IpAddr>() {
-        Ok(ip) => ip.is_loopback(),
+        Ok(ip) => ip.to_canonical().is_loopback(),
         Err(_) => host.eq_ignore_ascii_case("localhost"),
     }
+}
+
+/// The host of `service.public_url` when it names a machine other than this
+/// one: `None` when unset, unparseable, or loopback. A server published at
+/// such a host sits behind a reverse proxy other machines reach, even when
+/// it binds loopback itself.
+pub fn public_url_host(public_url: Option<&str>) -> Option<String> {
+    let url = url::Url::parse(public_url?.trim()).ok()?;
+    let host = url.host_str()?.to_string();
+    (!host_is_loopback(&host)).then_some(host)
 }
 
 /// The effective `auth.mcp`: whether every MCP request over HTTP must sign in.
 ///
 /// An explicit `true` or `false` always wins. Unset, it is on where the HTTP
 /// endpoint binds an address other machines can reach ([`bind_is_loopback`]
-/// says no) and off on loopback or with no HTTP endpoint at all, which has no
-/// network door. A daemon resolves it once from the address it binds and
+/// says no), or binds loopback behind a reverse proxy that `service.public_url`
+/// names on another machine ([`public_url_host`]). It is off on loopback with
+/// no such URL, and with no HTTP endpoint at all, which has no network door. A daemon resolves it once from the address it binds and
 /// every reader asks that one answer; see [`GlobalConfig::auth_mcp_configured`]
 /// for a caller with no daemon.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1647,17 +1668,43 @@ pub struct McpAuth {
     pub explicit: bool,
     /// The address the HTTP endpoint binds, `None` when it serves no HTTP.
     pub http: Option<String>,
+    /// The host of `service.public_url` when it is not loopback: where the
+    /// server is published through a reverse proxy. Only the host, never the
+    /// full URL. `None` without such a URL or without an HTTP endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<String>,
 }
 
 impl McpAuth {
-    /// Resolve the effective value from the setting and the bound address.
+    /// Resolve the effective value from the setting and the bound address,
+    /// with no public URL.
     pub fn resolve(setting: Option<bool>, http: Option<&str>) -> McpAuth {
-        let reachable = http.is_some_and(|addr| !bind_is_loopback(addr));
-        McpAuth {
-            on: setting.unwrap_or(reachable),
+        McpAuth::resolve_published(setting, http, None)
+    }
+
+    /// Resolve the effective value from the setting, the bound address and
+    /// `service.public_url`. A public URL counts only where there is an HTTP
+    /// endpoint for a proxy to forward to.
+    pub fn resolve_published(
+        setting: Option<bool>,
+        http: Option<&str>,
+        public_url: Option<&str>,
+    ) -> McpAuth {
+        let published = http.and_then(|_| public_url_host(public_url));
+        let mut mcp = McpAuth {
+            on: false,
             explicit: setting.is_some(),
             http: http.map(str::to_string),
-        }
+            published,
+        };
+        mcp.on = setting.unwrap_or(mcp.reachable());
+        mcp
+    }
+
+    /// Whether other machines can reach the server: its bind is not
+    /// loopback, or it is published at a public URL on another host.
+    pub fn reachable(&self) -> bool {
+        self.listens_on_network() || self.published.is_some()
     }
 
     /// Whether the HTTP endpoint binds an address other machines can reach.
@@ -1673,18 +1720,38 @@ impl McpAuth {
     }
 
     /// The value for a person: `on (default, listens on 0.0.0.0:7411)`,
-    /// `on (set)`, `off (default, loopback)`, `off (default, no HTTP
-    /// endpoint)` or `off (set)`. Status, doctor and the start log say it the
-    /// same way.
+    /// `on (default, public URL kb.example.com)`, `on (set)`,
+    /// `off (default, loopback)`, `off (default, no HTTP endpoint)` or
+    /// `off (set)`. Status, doctor, the Agents page and the start log say it
+    /// the same way.
     pub fn display(&self) -> String {
+        self.describe(true)
+    }
+
+    /// [`McpAuth::display`] without the bind address and the public URL
+    /// host, which are operator settings: `on (default, listens on the
+    /// network)`, `on (default, public URL)`, `on (set)`,
+    /// `off (default, loopback)`, `off (default, no HTTP endpoint)` or
+    /// `off (set)`. What the JSON API hands the Agents page, since no REST
+    /// answer carries an operator setting.
+    pub fn display_without_addresses(&self) -> String {
+        self.describe(false)
+    }
+
+    fn describe(&self, addresses: bool) -> String {
         let value = if self.on { "on" } else { "off" };
         if self.explicit {
             return format!("{value} (set)");
         }
-        match (&self.http, self.listens_on_network()) {
-            (Some(addr), true) => format!("{value} (default, listens on {addr})"),
-            (Some(_), false) => format!("{value} (default, loopback)"),
-            (None, _) => format!("{value} (default, no HTTP endpoint)"),
+        match (&self.http, self.listens_on_network(), &self.published) {
+            (Some(addr), true, _) if addresses => format!("{value} (default, listens on {addr})"),
+            (Some(_), true, _) => format!("{value} (default, listens on the network)"),
+            (Some(_), false, Some(host)) if addresses => {
+                format!("{value} (default, public URL {host})")
+            }
+            (Some(_), false, Some(_)) => format!("{value} (default, public URL)"),
+            (Some(_), false, None) => format!("{value} (default, loopback)"),
+            (None, _, _) => format!("{value} (default, no HTTP endpoint)"),
         }
     }
 
@@ -2569,6 +2636,55 @@ mod tests {
         let off = McpAuth::resolve(Some(false), Some("0.0.0.0:7411"));
         assert!(!off.on && off.explicit && off.listens_on_network());
         assert_eq!(off.display(), "off (set)");
+    }
+
+    /// A loopback bind behind a reverse proxy that `service.public_url` names
+    /// on another machine is reachable: an unset `auth.mcp` is on there, and
+    /// only the host is shown. A loopback public URL changes nothing, and an
+    /// explicit false still wins.
+    #[test]
+    fn a_public_url_on_another_host_counts_as_reachable() {
+        let url = Some("https://kb.example.com/team/");
+        let mcp = McpAuth::resolve_published(None, Some("127.0.0.1:7411"), url);
+        assert!(mcp.on && !mcp.explicit && mcp.reachable());
+        assert!(!mcp.listens_on_network());
+        assert_eq!(mcp.published.as_deref(), Some("kb.example.com"));
+        assert_eq!(mcp.display(), "on (default, public URL kb.example.com)");
+        assert_eq!(mcp.display_without_addresses(), "on (default, public URL)");
+        assert_eq!(
+            McpAuth::resolve(None, Some("0.0.0.0:7411")).display_without_addresses(),
+            "on (default, listens on the network)"
+        );
+        let config = GlobalConfig {
+            service: Some(ServiceConfig {
+                public_url: Some("https://kb.example.com".to_string()),
+                ..ServiceConfig::default()
+            }),
+            ..GlobalConfig::default()
+        };
+        assert!(config.auth_mcp_configured().on);
+        assert!(config.auth_oauth_configured());
+        let off = McpAuth::resolve_published(Some(false), Some("127.0.0.1:7411"), url);
+        assert!(!off.on && off.reachable());
+        assert_eq!(off.display(), "off (set)");
+        // No HTTP endpoint: nothing for a proxy to forward to.
+        assert!(!McpAuth::resolve_published(None, None, url).on);
+    }
+
+    #[test]
+    fn a_loopback_public_url_leaves_auth_mcp_off() {
+        for url in [
+            "http://localhost:7411",
+            "http://127.0.0.1:7411/",
+            "http://[::1]:7411",
+            "not a url",
+        ] {
+            let mcp = McpAuth::resolve_published(None, Some("127.0.0.1:7411"), Some(url));
+            assert!(!mcp.on, "{url}");
+            assert_eq!(mcp.published, None, "{url}");
+            assert_eq!(mcp.display(), "off (default, loopback)", "{url}");
+        }
+        assert!(bind_is_loopback("[::ffff:127.0.0.1]:7411"));
     }
 
     /// `auth.oauth` unset follows the effective `auth.mcp`, derived from the

@@ -4638,12 +4638,13 @@ pub(crate) fn resolve_http(flag: Option<&str>, config: &GlobalConfig) -> Option<
 }
 
 /// The effective `auth.mcp` for an HTTP endpoint that binds `http` (`None`:
-/// no HTTP endpoint): `auth.mcp` when set, else on exactly when `http` is an
-/// address other machines can reach. Resolved once per start from the
-/// address the endpoint actually binds and pinned on the engine, which every
-/// other reader asks.
+/// no HTTP endpoint): `auth.mcp` when set, else on exactly when other
+/// machines can reach the server: `http` is not loopback, or
+/// `service.public_url` names another host (a reverse proxy in front).
+/// Resolved once per start from the address the endpoint actually binds and
+/// pinned on the engine, which every other reader asks.
 fn resolve_mcp_auth(config: &GlobalConfig, http: Option<&str>) -> McpAuth {
-    McpAuth::resolve(config.auth_mcp_setting(), http)
+    McpAuth::resolve_published(config.auth_mcp_setting(), http, config.service_public_url())
 }
 
 /// Say at start what MCP sign-in is on a reachable bind: the WARN for an
@@ -4655,7 +4656,11 @@ fn announce_mcp_auth(mcp: &McpAuth) {
     let Some(addr) = mcp.http.as_deref() else {
         return;
     };
-    if let Some(line) = open_mcp_warning(addr, mcp.on) {
+    let warning = match &mcp.published {
+        Some(host) if !mcp.listens_on_network() => published_mcp_warning(host, mcp.on),
+        _ => open_mcp_warning(addr, mcp.on),
+    };
+    if let Some(line) = warning {
         tracing::warn!("{line}");
     }
     if let Some(line) = mcp_sign_in_line(mcp) {
@@ -4663,12 +4668,23 @@ fn announce_mcp_auth(mcp: &McpAuth) {
     }
 }
 
-/// The INFO line for MCP sign-in on an address other machines can reach,
-/// `None` on loopback, without HTTP and with sign-in off.
+/// The INFO line for MCP sign-in on a server other machines can reach: by
+/// its bind, or else by the host of its public URL (only the host, never the
+/// full URL). `None` on loopback with no public URL, without HTTP and with
+/// sign-in off.
 fn mcp_sign_in_line(mcp: &McpAuth) -> Option<String> {
     let addr = mcp.http.as_deref()?;
-    (mcp.on && mcp.listens_on_network())
-        .then(|| format!("MCP sign-in is on because this server listens on {addr}"))
+    if !mcp.on {
+        return None;
+    }
+    if mcp.listens_on_network() {
+        return Some(format!(
+            "MCP sign-in is on because this server listens on {addr}"
+        ));
+    }
+    mcp.published
+        .as_deref()
+        .map(|host| format!("MCP sign-in is on because this server is published at {host}"))
 }
 
 /// Resolve the HTTP `Host` allow-list from the flag then the config. The
@@ -4736,7 +4752,7 @@ fn exposure_override_notice(
 
 /// The startup warning for a daemon that serves MCP over HTTP with no sign-in
 /// on an address other machines can reach: `auth.mcp` off and a bind that is
-/// not loopback. Since 0.39.1 an unset `auth.mcp` is on there, so only an
+/// not loopback. Since 0.40.0 an unset `auth.mcp` is on there, so only an
 /// explicit `false` gets here. `None` otherwise.
 ///
 /// A warning, not a refusal: a trusted network is a real reason to keep the
@@ -4757,6 +4773,22 @@ fn open_mcp_warning(addr: &str, auth_mcp: bool) -> Option<String> {
          crystalline config unset auth.mcp (or CRYSTALLINE_AUTH_MCP=true), then give each agent \
          a token with crystalline users mcp-token <name>"
     ))
+}
+
+/// The startup warning for a daemon that binds loopback behind a reverse
+/// proxy (`service.public_url` names `host`, another machine) with
+/// `auth.mcp` set to false. `None` while sign-in is on.
+fn published_mcp_warning(host: &str, auth_mcp: bool) -> Option<String> {
+    (!auth_mcp).then(|| {
+        format!(
+            "this server is published at {host} through service.public_url, and auth.mcp is off \
+             because it is set to false. Any client that reaches that address is served over MCP \
+             with no sign-in: it can read and change every shared domain, register folders and \
+             change settings. Turn sign-in on with crystalline config unset auth.mcp (or \
+             CRYSTALLINE_AUTH_MCP=true), then give each agent a token with crystalline users \
+             mcp-token <name>"
+        )
+    })
 }
 
 /// Render an HTTP resolution for the notice above: an address, or the words
@@ -6287,6 +6319,30 @@ mod tests {
             assert!(!quiet.on, "{http:?}");
             assert_eq!(mcp_sign_in_line(&quiet), None, "{http:?}");
         }
+        // Behind a public URL on another host: the INFO line names the
+        // host only, and an explicit false warns.
+        let mut published = GlobalConfig::default();
+        crate::settings::apply(
+            &mut published,
+            "service.public_url",
+            "https://kb.example.com/kb",
+        )
+        .unwrap();
+        let behind = resolve_mcp_auth(&published, Some("127.0.0.1:7411"));
+        assert!(behind.on);
+        assert_eq!(
+            mcp_sign_in_line(&behind).as_deref(),
+            Some("MCP sign-in is on because this server is published at kb.example.com")
+        );
+        crate::settings::apply(&mut published, "auth.mcp", "false").unwrap();
+        let behind_off = resolve_mcp_auth(&published, Some("127.0.0.1:7411"));
+        assert!(!behind_off.on);
+        assert_eq!(mcp_sign_in_line(&behind_off), None);
+        let line = published_mcp_warning("kb.example.com", behind_off.on).expect("a warning");
+        assert!(line.contains("published at kb.example.com"), "{line}");
+        assert!(!line.contains("https://"), "{line}");
+        assert_eq!(published_mcp_warning("kb.example.com", true), None);
+
         // A flag that binds a reachable address over a loopback config is
         // what decides, not the config's own address.
         let flagged = resolve_mcp_auth(

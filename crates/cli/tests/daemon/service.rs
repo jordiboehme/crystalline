@@ -7778,3 +7778,72 @@ fn doctor_and_status_name_the_source() {
     let (_, out) = env.run(&["doctor", "--config", config]);
     assert!(out.contains("  auth.mcp: on (set)\n"), "{out}");
 }
+
+/// A loopback bind behind a reverse proxy that `service.public_url` names on
+/// another host is a shared server: an unset `auth.mcp` is on, an MCP request
+/// without a token is answered 401, and the start log names the host only.
+#[test]
+fn an_unset_auth_mcp_is_on_behind_a_public_url() {
+    let env = Env::new("mcppublished");
+    env.setup_domain("eng");
+    let (ok, out) = env.run(&[
+        "config",
+        "set",
+        "service.public_url",
+        "https://kb.example.com",
+    ]);
+    assert!(ok, "{out}");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&addr, Duration::from_secs(20), &mut child);
+    assert_eq!(post_mcp_initialize(&addr), 401);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains("MCP sign-in is on because this server is published at kb.example.com"),
+        "{text}"
+    );
+    // The sign-in line names the host, never the full URL. (The web UI line
+    // prints the URL people open, which is its job.)
+    let line = text
+        .lines()
+        .find(|l| l.contains("MCP sign-in is on"))
+        .unwrap();
+    assert!(!line.contains("https://"), "{line}");
+    let (ok, out) = env.run(&["status"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("\nauth.mcp: on (default, public URL kb.example.com)\n"),
+        "{out}"
+    );
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
+}
+
+/// A public URL that names this machine is no reverse proxy for other
+/// machines: on a loopback bind an unset `auth.mcp` stays off.
+#[test]
+fn a_loopback_public_url_keeps_auth_mcp_off() {
+    let env = Env::new("mcplocalurl");
+    env.setup_domain("eng");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let (ok, out) = env.run(&[
+        "config",
+        "set",
+        "service.public_url",
+        &format!("http://{addr}"),
+    ]);
+    assert!(ok, "{out}");
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&addr, Duration::from_secs(20), &mut child);
+    assert_eq!(post_mcp_initialize(&addr), 200);
+    let (ok, out) = env.run(&["status"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("\nauth.mcp: off (default, loopback)\n"),
+        "{out}"
+    );
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
+}

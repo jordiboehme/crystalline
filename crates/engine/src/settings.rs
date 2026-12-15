@@ -1131,7 +1131,11 @@ pub fn with_bound_http(
     effective: &GlobalConfig,
     http: Option<&str>,
 ) -> Vec<SettingView> {
-    let mcp = crystalline_core::config::McpAuth::resolve(effective.auth_mcp_setting(), http);
+    let mcp = crystalline_core::config::McpAuth::resolve_published(
+        effective.auth_mcp_setting(),
+        http,
+        effective.service_public_url(),
+    );
     for view in &mut views {
         if view.source != SettingSource::Default {
             continue;

@@ -49,7 +49,7 @@ services:
     environment:
       CRYSTALLINE_SERVICE_HTTP: "0.0.0.0:7411"
       # Every agent that connects over HTTP signs in with a personal MCP
-      # token. On 0.0.0.0 that is also the default since 0.39.1; it is set
+      # token. On 0.0.0.0 that is also the default since 0.40.0; it is set
       # here so the intent is plain. Set to false, anyone who can reach the
       # port is served with no sign-in. Read-only stops writes, not reads: they could read every
       # shared domain. Leave this off only when everyone who can reach the

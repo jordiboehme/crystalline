@@ -52,6 +52,13 @@ async fn setup(
             public_url: Some("https://kb.example.com".into()),
             ..Default::default()
         }),
+        // These tests drive the open tier. A public URL on another host turns
+        // an unset auth.mcp on, so it is set off here, as an operator who
+        // keeps the open tier behind a proxy does.
+        auth: Some(crystalline_core::config::AuthConfig {
+            mcp: Some(false),
+            ..Default::default()
+        }),
         ..GlobalConfig::default()
     };
     let overlay = EnvOverlay::from_vars(

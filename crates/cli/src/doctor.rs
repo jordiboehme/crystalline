@@ -373,8 +373,10 @@ pub struct ServiceDoctor {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_mismatch: Vec<crystalline_service::shaping::ConfigMismatch>,
     /// The effective `auth.mcp` and why, as `status` says it:
-    /// `on (default, listens on 0.0.0.0:7411)`, `on (set)`,
-    /// `off (default, loopback)` or `off (set)`. The running daemon's own
+    /// `on (default, listens on 0.0.0.0:7411)`,
+    /// `on (default, public URL kb.example.com)`, `on (set)`,
+    /// `off (default, loopback)`, `off (default, no HTTP endpoint)` or
+    /// `off (set)`. The running daemon's own
     /// answer, else the one the configured address gives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_mcp: Option<String>,
