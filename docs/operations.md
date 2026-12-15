@@ -12,17 +12,17 @@ Fluid shows the id with the error. The "Copy details" button copies a short text
 
 A tool call over MCP has an id of the form `<request id>-<JSON-RPC id>`. The first part is the request id. The second part is the id of the call in the client, cut to 16 characters. Search for the whole text or for the first part.
 
-The JSON log has two kinds of fields. Event fields are at the top level of the line, next to `timestamp`, `level`, `message` and `target`. The context of a request or a share job is in the span objects: `span` is the innermost one and `spans` is the list of all of them. Only some lines repeat the context as event fields. So `request failed` and `tool failed` have `request_id` at the top level, but a line of the same request at another level has it only as `span.request_id`.
+The JSON log has two kinds of fields. Event fields are at the top level of the line, next to `timestamp`, `level`, `message` and `target`. The context of a request or a share job is in the span objects: `span` is the innermost one and `spans` is the list of all of them. Every line written while a request or a share job runs also has `request_id` and `job` at the top level, also a line written inside a library's span. So one filter on `request_id` or `job` finds every line.
 
 | Field | Where | What it holds |
 |---|---|---|
-| `request_id` | top level of `request failed` and `tool failed`; `span.request_id` on every line written while the request runs | The id above |
+| `request_id` | top level of every line written while the request runs, and of every line of a share job the request started | The id above |
 | `method`, `route`, `account` | top level of `request failed`; in the `request` span for other lines | The HTTP method, the matched route and the signed-in account |
 | `domain` | top level of `share failed`, `share refused` and `tool failed`; `span.domain` in a share job | The domain a share or a tool call works on |
-| `job` | `span.job` on every line of a share job | The id of a share job. A share runs after its request has ended, so its span also carries the `request_id` that started it |
+| `job` | top level of every line of a share job | The id of a share job. A share runs after its request has ended, so its lines also carry the `request_id` that started it |
 | `github_request_id` | top level of `GitHub answered an error` | The id GitHub gave to its answer. Give it to GitHub support when GitHub is at fault |
 
-Your log platform may name the span fields differently. Search for the id as plain text in the line when a field search finds nothing.
+The span objects stay as they were, so a filter on `span.request_id` still works for the lines it found before. Search for the id as plain text in the line when a field search finds nothing.
 
 The steps for a user report:
 
@@ -37,11 +37,12 @@ At the default level these lines are written. The table lists them by message.
 
 | Message | Level | What it means | Check first |
 |---|---|---|---|
-| `request failed` | error | A request ended with a server error (status 500 or more). Fields: `request_id`, `method`, `route`, `status`, `account`, `error` | The `error` field. Then the lines of the same `request_id` just before it |
+| `request failed` | error | A request ended with a server error (status 500 or more, but not 503, see `request refused`). Fields: `request_id`, `method`, `route`, `status`, `account`, `error` | The `error` field. Then the lines of the same `request_id` just before it |
 | `tool failed` | error | An MCP tool call failed on the server. Fields: `tool`, `domain`, `account`, `client`, `request_id`, `rpc_id`, `reported_id`, `error`. The caller got only a fixed sentence with `reported_id` | The `error` field. Search for `reported_id` to find the call |
 | `panic` | error | Code stopped with a panic. Fields: `thread`, `location`, `payload` and, when it is on, `backtrace` | `location` and `payload`. Send them with your report. A panic is always a bug |
-| `share failed` | error | A share stopped because of a fault. Fields: `domain`, `actor`, `step`, `files_sent`, `files_total`, `error` | `step` tells where it stopped: `preparing`, `uploading`, `committing` or `recording`. Then look for `GitHub answered an error` with the same time |
-| `share refused` | warn | A share stopped for a reason the person can fix, for example a read-only domain, a missing permission or a conflict. It is not a fault of the server, so alert on `error` and not on this line | The `error` field. Tell the user |
+| `share failed` | error | A share stopped because of a fault. Fields: `job`, `request_id`, `domain`, `actor`, `step`, `files_sent`, `files_total`, `error`. The person saw only a sentence with the request id, or the job id when no request started it | `step` tells where it stopped: `preparing`, `uploading`, `committing` or `recording`. Then look for `GitHub answered an error` with the same time |
+| `share refused` | warn | A share stopped for a reason the person can fix, for example a read-only domain, a missing permission or a conflict. Fields: the same as `share failed`. It is not a fault of the server, so alert on `error` and not on this line | The `error` field. Tell the user |
+| `request refused` | warn | The server turned a request away with status 503: a stream cap, the sign-in limiter, a busy co-editing session, or a database that is busy or does not answer. Fields: `request_id`, `method`, `route`, `status`, `account`, `error`, `suppressed`. One line per route every 10 minutes; `suppressed` counts the ones left out. The person got a sentence that says to try again | The `error` field. Many in a row means the server is at a limit |
 | `<job> failing` | warn | A background job failed for the first time. `job` names it and `key` says for what. Jobs are `origin poll`, `reflection backup`, `host lock renewal`, `co-editing save` and `sealed secret read` | The `error` field. The job tries again on its own |
 | `<job> still failing` | warn | The job fails still. The line comes again after some time, with `since` and `failures`. In between the repeats are at debug level | How long it has been going on (`since`). A job that fails for hours needs you |
 | `<job> recovered` | info | The job works again. Fields: `failures`, `since` | Nothing. It closes the `failing` line of the same `job` and `key` |
@@ -68,12 +69,12 @@ The server writes one JSON object per line with `CRYSTALLINE_LOG_FORMAT=json`. T
 |---|---|
 | Everything that went wrong | `level:error` |
 | Everything that went wrong or may soon | `level:error OR level:warn` |
-| The error lines of one request | `@request_id:<id>` |
-| Every line of one request | `@span.request_id:<id>` |
-| Every line of one share | `@span.job:<job id>` |
-| One MCP call of a user | `@reported_id:<id>` or `@span.request_id:<request id>` |
+| The error lines of one request | `level:error @request_id:<id>` |
+| Every line of one request | `@request_id:<id>` |
+| Every line of one share | `@job:<job id>` |
+| One MCP call of a user | `@reported_id:<id>` or `@request_id:<request id>` |
 | A job that does not recover | `msg:"<job> still failing"`, for example `msg:"origin poll still failing"` |
-| Every failed or refused share of one domain | `msg:"share failed" @domain:<name>` |
+| Every failed or refused share of one domain | `(msg:"share failed" OR msg:"share refused") @domain:<name>` |
 | What GitHub said | `msg:"GitHub answered an error"` |
 | One GitHub answer for GitHub support | `@github_request_id:<id>` |
 | What one person did | `@account:<name>` |
