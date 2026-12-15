@@ -128,6 +128,7 @@ pub async fn fixture_with_provider_and(
                 api_key_env: None,
                 region: None,
                 dimensions: None,
+                background_requests_per_minute: None,
             });
             tweak(cfg, base);
         },

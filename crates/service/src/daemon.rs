@@ -3914,7 +3914,9 @@ pub async fn run_embed_tick(
                 // embed worker hands over to) retries the pairs a failed
                 // batch left, and only while the model is loaded anyway.
                 engine.mark_contradiction_retry();
-                if engine.embed_in_flight() {
+                // A pass in flight walks the backlog already; a paused one
+                // is started by the embed worker when the pause ends.
+                if engine.embed_in_flight() || engine.embed_paused().is_some() {
                     continue;
                 }
                 // The reflection backlog asks for an embed too, but never

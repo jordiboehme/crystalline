@@ -1676,6 +1676,13 @@ pub struct EmbeddingsConfig {
     /// default 1024. The other providers ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimensions: Option<usize>,
+    /// The most provider calls a minute the background embedding pass may
+    /// make on this instance. Absent means no cap, except for `bedrock`, where
+    /// absent means 30. Search queries never count against it. Each instance
+    /// keeps its own count, so on several pods that share one database the
+    /// account sees up to this many calls a minute from every pod.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_requests_per_minute: Option<u32>,
 }
 
 /// The shape `EmbeddingsConfig` is read in, before its checks run.
@@ -1691,6 +1698,9 @@ struct EmbeddingsConfigRaw {
     region: Option<String>,
     #[serde(default)]
     dimensions: Option<usize>,
+    /// Read as any value, so a wrong one gets a message that names the key.
+    #[serde(default)]
+    background_requests_per_minute: Option<serde_json::Value>,
 }
 
 impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
@@ -1712,6 +1722,20 @@ impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
                 ));
             }
         }
+        let background_requests_per_minute = match raw.background_requests_per_minute {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .filter(|n| *n > 0)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        format!(
+                            "embeddings.background_requests_per_minute must be a positive whole number, got {value}"
+                        )
+                    })?,
+            ),
+        };
         Ok(EmbeddingsConfig {
             provider: raw.provider,
             model: raw.model,
@@ -1719,6 +1743,7 @@ impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
             api_key_env: raw.api_key_env,
             region: raw.region,
             dimensions: raw.dimensions,
+            background_requests_per_minute,
         })
     }
 }
@@ -3421,6 +3446,37 @@ mod tests {
             serde_yaml_ng::to_string(&cfg).unwrap(),
             format!("domains: {{}}\n{text}")
         );
+    }
+
+    #[test]
+    fn background_requests_per_minute_loads_and_round_trips() {
+        let text = "embeddings:\n  provider: bedrock\n  model: us.cohere.embed-v4:0\n  background_requests_per_minute: 120\n";
+        let cfg: GlobalConfig = serde_yaml_ng::from_str(text).unwrap();
+        assert_eq!(
+            cfg.embeddings
+                .as_ref()
+                .unwrap()
+                .background_requests_per_minute,
+            Some(120)
+        );
+        assert_eq!(
+            serde_yaml_ng::to_string(&cfg).unwrap(),
+            format!("domains: {{}}\n{text}")
+        );
+    }
+
+    #[test]
+    fn background_requests_per_minute_must_be_a_positive_whole_number() {
+        for bad in ["0", "-5", "2.5", "fast", "99999999999"] {
+            let msg = load_error(&format!(
+                "embeddings:\n  provider: openai-compatible\n  model: m\n  background_requests_per_minute: {bad}\n"
+            ));
+            assert!(
+                msg.contains("embeddings.background_requests_per_minute"),
+                "{bad}: {msg}"
+            );
+            assert!(msg.contains("positive whole number"), "{bad}: {msg}");
+        }
     }
 
     #[test]

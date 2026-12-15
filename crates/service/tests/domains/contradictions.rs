@@ -2684,6 +2684,7 @@ fn no_floor(cfg: &mut GlobalConfig) {
         api_key_env: None,
         region: None,
         dimensions: None,
+        background_requests_per_minute: None,
     });
 }
 

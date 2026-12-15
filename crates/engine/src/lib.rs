@@ -9,6 +9,7 @@ pub mod collab;
 pub mod domain_view;
 pub mod draft_merge;
 pub mod draft_start;
+mod embed_pace;
 pub mod engine;
 pub mod harness_cli;
 pub mod hidden_pick;

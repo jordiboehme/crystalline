@@ -52,6 +52,56 @@ pub const EMBED_BATCH_SIZE: usize = 16;
 /// may leave a shorter batch at the end of a page.
 pub const EMBED_PAGE_SIZE: usize = 512;
 
+/// What kind of failure an embedding call ended in, read by the background
+/// pass to decide whether to go on, skip a batch or pause.
+///
+/// The provider decides the kind when it builds the error, from the status or
+/// the error type it got, never from message text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EmbedErrorKind {
+    /// The service is busy or out of reach after the provider's own retries:
+    /// throttled, overloaded, down, unreachable or timed out. Later calls may
+    /// work.
+    Unavailable,
+    /// The service refuses this instance: no credentials, access denied or a
+    /// model that is not enabled. Every call fails the same way until an
+    /// operator acts.
+    Refused,
+    /// The call failed because of this batch's input, or for a reason that
+    /// says nothing about the next batch.
+    Input,
+}
+
+impl EmbedErrorKind {
+    /// The kind in lower case, for logs and the status report.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EmbedErrorKind::Unavailable => "unavailable",
+            EmbedErrorKind::Refused => "refused",
+            EmbedErrorKind::Input => "input",
+        }
+    }
+}
+
+impl std::fmt::Display for EmbedErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl IndexError {
+    /// The kind of an embedding failure: [`IndexError::RemoteUnavailable`] and
+    /// [`IndexError::RemoteRefused`] say it, every other error (a local
+    /// model's included) is [`EmbedErrorKind::Input`].
+    pub fn embed_kind(&self) -> EmbedErrorKind {
+        match self {
+            IndexError::RemoteUnavailable(_) => EmbedErrorKind::Unavailable,
+            IndexError::RemoteRefused(_) => EmbedErrorKind::Refused,
+            _ => EmbedErrorKind::Input,
+        }
+    }
+}
+
 /// Turns text into unit-normalized embedding vectors.
 ///
 /// `embed` is for documents (chunk text, embedded bare). `embed_queries` is for
@@ -359,6 +409,7 @@ mod tests {
             api_key_env: None,
             region: None,
             dimensions: None,
+            background_requests_per_minute: None,
         }
     }
 
@@ -370,6 +421,7 @@ mod tests {
             api_key_env: None,
             region: None,
             dimensions: None,
+            background_requests_per_minute: None,
         }
     }
 
@@ -410,6 +462,7 @@ mod tests {
             api_key_env: None,
             region: Some("us-west-2".into()),
             dimensions: None,
+            background_requests_per_minute: None,
         };
         let err = provider_from_config(&cfg)
             .await
@@ -428,6 +481,7 @@ mod tests {
             api_key_env: None,
             region: Some("us-west-2".into()),
             dimensions: None,
+            background_requests_per_minute: None,
         };
         assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@1024");
         cfg.dimensions = Some(512);

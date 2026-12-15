@@ -41,6 +41,7 @@ fn old_engine(store: Arc<Mutex<dyn Store>>) -> Arc<Engine> {
         api_key_env: None,
         region: None,
         dimensions: None,
+        background_requests_per_minute: None,
     });
     Arc::new(Engine::new(
         store,
@@ -350,6 +351,7 @@ async fn a_remote_provider_never_prunes_the_model_cache() {
         api_key_env: None,
         region: None,
         dimensions: None,
+        background_requests_per_minute: None,
     });
     let engine = engine_over_a_fresh_store(cfg, false).await;
     engine.prune_model_cache(cache.clone()).await;

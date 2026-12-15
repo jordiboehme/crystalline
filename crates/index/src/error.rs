@@ -115,6 +115,16 @@ pub enum IndexError {
     /// A remote embedding endpoint returned an error or was unreachable.
     #[error("remote embedding error: {0}")]
     Remote(String),
+    /// A remote embedding service is busy or out of reach after its own
+    /// retries: throttled, overloaded, down or timed out. Worth trying again
+    /// later, not now. See [`crate::embed::EmbedErrorKind::Unavailable`].
+    #[error("remote embedding error: {0}")]
+    RemoteUnavailable(String),
+    /// A remote embedding service refuses this instance: no credentials, no
+    /// access or a model that is not enabled. Every call fails the same way
+    /// until an operator acts. See [`crate::embed::EmbedErrorKind::Refused`].
+    #[error("remote embedding error: {0}")]
+    RemoteRefused(String),
     /// Semantic search was asked to compare against embeddings from a different
     /// model or dimensionality than the active provider. The index is being
     /// re-embedded; callers surface this as "reindex in progress" rather than

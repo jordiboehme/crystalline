@@ -840,10 +840,21 @@ impl Engine {
                         if self.contradiction_model().map(|m| m.repo) != Some(model.repo) {
                             break;
                         }
+                        // A background call like the embed pass's: held by
+                        // the breaker and paced by the same rate cap.
+                        if self.embed_paused().is_some() {
+                            error = Some(
+                                "observation lines could not be embedded: embedding is paused while the provider is unavailable"
+                                    .to_string(),
+                            );
+                            break;
+                        }
                         let texts: Vec<String> =
                             batch.iter().map(|(_, t)| (*t).clone()).collect();
+                        self.take_embed_token().await;
                         match provider.embed(&texts).await {
                             Ok(vectors) if vectors.len() == batch.len() => {
+                                self.embed_batch_succeeded().await;
                                 let rows: Vec<ObservationVector> = batch
                                     .iter()
                                     .zip(vectors)
@@ -890,7 +901,12 @@ impl Engine {
                             }
                             Err(e) => {
                                 error =
-                                    Some(format!("observation lines could not be embedded: {e}"))
+                                    Some(format!("observation lines could not be embedded: {e}"));
+                                let kind = e.embed_kind();
+                                if kind != crystalline_index::EmbedErrorKind::Input {
+                                    self.embed_batch_failed(kind, &e).await;
+                                    break;
+                                }
                             }
                         }
                     }

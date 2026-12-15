@@ -122,7 +122,7 @@ impl RemoteProvider {
                 // be restarting or briefly unreachable.
                 let outcome = if e.is_timeout() || e.is_connect() {
                     AttemptOutcome::Transient {
-                        err: e.into(),
+                        err: IndexError::RemoteUnavailable(e.to_string()),
                         retry_after: None,
                     }
                 } else {
@@ -146,7 +146,16 @@ impl RemoteProvider {
             };
             let body = response.text().await.unwrap_or_default();
             let body = body.chars().take(500).collect::<String>();
-            let err = IndexError::Remote(format!("endpoint returned {status}: {body}"));
+            let message = format!("endpoint returned {status}: {body}");
+            // The kind the background pass reads: a busy endpoint pauses it, a
+            // refused key pauses it longer, anything else skips one batch.
+            let err = if transient {
+                IndexError::RemoteUnavailable(message)
+            } else if code == 401 || code == 403 {
+                IndexError::RemoteRefused(message)
+            } else {
+                IndexError::Remote(message)
+            };
             return Err(if transient {
                 AttemptOutcome::Transient { err, retry_after }
             } else {
@@ -311,6 +320,7 @@ mod tests {
             api_key_env: None,
             region: None,
             dimensions: None,
+            background_requests_per_minute: None,
         };
         RemoteProvider::build(&cfg, Duration::from_millis(0)).unwrap()
     }
@@ -378,11 +388,55 @@ mod tests {
             .await
             .expect_err("a 400 must fail immediately");
         assert!(matches!(err, IndexError::Remote(_)));
+        assert_eq!(err.embed_kind(), crate::embed::EmbedErrorKind::Input);
         assert_eq!(
             count.load(Ordering::SeqCst),
             1,
             "a non-transient status is never retried"
         );
+    }
+
+    // A 401 or 403 is a refused key: no retry, and the kind says so, so the
+    // background pass pauses instead of sending the next batch.
+    #[tokio::test]
+    async fn a_refused_key_is_refused_and_not_retried() {
+        for status in [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN] {
+            let count = Arc::new(AtomicUsize::new(0));
+            let app = Router::new()
+                .route(
+                    "/embeddings",
+                    post(move |State(count): State<Arc<AtomicUsize>>| async move {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        (status, "no").into_response()
+                    }),
+                )
+                .with_state(count.clone());
+            let base = spawn(app).await;
+
+            let err = provider(&base)
+                .embed(&["hello".to_string()])
+                .await
+                .expect_err("a refused key fails");
+            assert_eq!(
+                err.embed_kind(),
+                crate::embed::EmbedErrorKind::Refused,
+                "{status}"
+            );
+            assert_eq!(count.load(Ordering::SeqCst), 1, "{status} is not retried");
+        }
+    }
+
+    // An endpoint nobody listens on is unreachable, not a bad batch.
+    #[tokio::test]
+    async fn an_unreachable_endpoint_is_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let err = provider(&base)
+            .embed(&["hello".to_string()])
+            .await
+            .expect_err("nobody listens");
+        assert_eq!(err.embed_kind(), crate::embed::EmbedErrorKind::Unavailable);
     }
 
     // A persistent 503 exhausts the retry budget: four requests total (the
@@ -408,7 +462,8 @@ mod tests {
             .embed(&["hello".to_string()])
             .await
             .expect_err("a persistent 503 must fail after the retry budget");
-        assert!(matches!(err, IndexError::Remote(_)));
+        assert!(matches!(err, IndexError::RemoteUnavailable(_)));
+        assert_eq!(err.embed_kind(), crate::embed::EmbedErrorKind::Unavailable);
         assert_eq!(
             count.load(Ordering::SeqCst),
             4,

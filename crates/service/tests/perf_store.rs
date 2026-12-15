@@ -256,6 +256,7 @@ async fn rig(settings: &Settings, store: Arc<Mutex<dyn Store>>, db: Option<PathB
             api_key_env: None,
             region: None,
             dimensions: None,
+            background_requests_per_minute: None,
         }),
         ..GlobalConfig::default()
     };

@@ -159,13 +159,13 @@ impl BedrockProvider {
         // its own (and caches them) when it signs a request.
         let credentials = sdk
             .credentials_provider()
-            .ok_or_else(|| IndexError::Remote(NO_CREDENTIALS.into()))?;
+            .ok_or_else(|| IndexError::RemoteRefused(NO_CREDENTIALS.into()))?;
         if let Err(e) = credentials.provide_credentials().await {
             tracing::warn!(
                 cause = %cause_chain(&e),
                 "the AWS credential chain found no credentials"
             );
-            return Err(IndexError::Remote(NO_CREDENTIALS.into()));
+            return Err(IndexError::RemoteRefused(NO_CREDENTIALS.into()));
         }
 
         let mut config = aws_sdk_bedrockruntime::config::Builder::from(&sdk);
@@ -254,33 +254,42 @@ fn normalize(vector: &mut [f32]) {
     }
 }
 
-/// The sentence for an error the SDK gave up on, after its own retries.
+/// The sentence for an error the SDK gave up on, after its own retries. Its
+/// kind is [`IndexError::RemoteUnavailable`], so the background pass pauses.
 fn busy(kind: &str) -> IndexError {
-    IndexError::Remote(format!(
+    IndexError::RemoteUnavailable(format!(
         "Bedrock is busy or unreachable ({kind}), the batch is tried again in the next pass."
     ))
 }
 
 /// One plain sentence for a failed `InvokeModel` call, never the SDK's debug
-/// text.
+/// text. The error's variant carries the kind the background pass reads:
+/// busy or unreachable is [`IndexError::RemoteUnavailable`]; access denied, a
+/// model that is not there or not enabled and a request that could not be
+/// signed is [`IndexError::RemoteRefused`]; a request Bedrock found wrong
+/// (this batch's text) is [`IndexError::Remote`].
 fn call_error(err: SdkError<InvokeModelError, HttpResponse>, model: &str) -> IndexError {
     match err {
         SdkError::ServiceError(context) => {
             let status = context.raw().status().as_u16();
             let err = context.into_err();
             let rejected = || {
-                IndexError::Remote(format!(
+                format!(
                     "Bedrock rejected the request: {}",
                     err.message().or(err.code()).unwrap_or("no reason given")
-                ))
+                )
             };
             match &err {
-                InvokeModelError::AccessDeniedException(_) => IndexError::Remote(format!(
+                InvokeModelError::AccessDeniedException(_) => IndexError::RemoteRefused(format!(
                     "Bedrock refused access: the role needs bedrock:InvokeModel on the inference profile {model} and on the foundation model in every Region the profile routes to (for us.cohere.embed-v4:0: us-east-1, us-east-2 and us-west-2)."
                 )),
+                // The model is not there or not enabled: every batch fails
+                // the same way until an operator acts.
+                InvokeModelError::ResourceNotFoundException(_) => {
+                    IndexError::RemoteRefused(rejected())
+                }
                 InvokeModelError::ValidationException(_)
-                | InvokeModelError::ResourceNotFoundException(_)
-                | InvokeModelError::ModelErrorException(_) => rejected(),
+                | InvokeModelError::ModelErrorException(_) => IndexError::Remote(rejected()),
                 InvokeModelError::ThrottlingException(_) => busy("throttled"),
                 InvokeModelError::ServiceQuotaExceededException(_) => busy("quota exceeded"),
                 InvokeModelError::ModelNotReadyException(_) => busy("model not ready"),
@@ -289,7 +298,8 @@ fn call_error(err: SdkError<InvokeModelError, HttpResponse>, model: &str) -> Ind
                 InvokeModelError::InternalServerException(_) => busy("internal error"),
                 _ if status == 429 => busy("throttled"),
                 _ if status >= 500 => busy(&format!("HTTP {status}")),
-                _ => rejected(),
+                _ if status == 401 || status == 403 => IndexError::RemoteRefused(rejected()),
+                _ => IndexError::Remote(rejected()),
             }
         }
         SdkError::TimeoutError(_) => busy("timeout"),
@@ -306,7 +316,9 @@ fn call_error(err: SdkError<InvokeModelError, HttpResponse>, model: &str) -> Ind
                 cause = %cause_chain(&other),
                 "the Bedrock request could not be built or sent"
             );
-            IndexError::Remote("The Bedrock request could not be built.".into())
+            // Mostly credentials that could not be resolved or signed with,
+            // which every later batch hits too.
+            IndexError::RemoteRefused("The Bedrock request could not be built.".into())
         }
     }
 }
@@ -395,6 +407,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::embed::EmbedErrorKind;
 
     const MODEL: &str = "us.cohere.embed-v4:0";
 
@@ -522,6 +535,7 @@ mod tests {
             api_key_env: None,
             region: Some("us-west-2".to_string()),
             dimensions,
+            background_requests_per_minute: None,
         }
     }
 
@@ -682,6 +696,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn throttling_past_the_retries_is_unavailable() {
+        let (base, _fake) = fake_bedrock(|_, _| {
+            failure(
+                StatusCode::TOO_MANY_REQUESTS,
+                "ThrottlingException",
+                "Too many requests.",
+            )
+        })
+        .await;
+        let provider = provider(&base, None, "throttled-kind").await;
+
+        let err = provider.embed(&texts(1)).await.unwrap_err();
+
+        assert_eq!(err.embed_kind(), EmbedErrorKind::Unavailable);
+    }
+
+    #[tokio::test]
     async fn service_unavailable_past_the_retries_is_busy() {
         for (status, code, partition) in [
             (
@@ -704,7 +735,9 @@ mod tests {
                 fake_bedrock(move |_, _| failure(status, code, "Try again later.")).await;
             let provider = provider(&base, None, partition).await;
 
-            let err = provider.embed(&texts(1)).await.unwrap_err().to_string();
+            let err = provider.embed(&texts(1)).await.unwrap_err();
+            assert_eq!(err.embed_kind(), EmbedErrorKind::Unavailable, "{code}");
+            let err = err.to_string();
 
             assert!(
                 err.contains("Bedrock is busy or unreachable ("),
@@ -730,7 +763,9 @@ mod tests {
         .await;
         let provider = provider(&base, None, "access-denied").await;
 
-        let err = provider.embed(&texts(1)).await.unwrap_err().to_string();
+        let err = provider.embed(&texts(1)).await.unwrap_err();
+        assert_eq!(err.embed_kind(), EmbedErrorKind::Refused);
+        let err = err.to_string();
 
         assert!(
             err.contains(
@@ -753,12 +788,37 @@ mod tests {
         .await;
         let provider = provider(&base, None, "validation").await;
 
-        let err = provider.embed(&texts(1)).await.unwrap_err().to_string();
+        let err = provider.embed(&texts(1)).await.unwrap_err();
+        assert_eq!(err.embed_kind(), EmbedErrorKind::Input);
+        let err = err.to_string();
 
         assert!(
             err.contains(
                 "Bedrock rejected the request: Malformed input request, please reformat your input and try again."
             ),
+            "{err}"
+        );
+        assert_eq!(fake.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_is_not_there_is_refused() {
+        let (base, fake) = fake_bedrock(|_, _| {
+            failure(
+                StatusCode::NOT_FOUND,
+                "ResourceNotFoundException",
+                "Model not found.",
+            )
+        })
+        .await;
+        let provider = provider(&base, None, "not-found").await;
+
+        let err = provider.embed(&texts(1)).await.unwrap_err();
+
+        assert_eq!(err.embed_kind(), EmbedErrorKind::Refused);
+        assert!(
+            err.to_string()
+                .contains("Bedrock rejected the request: Model not found."),
             "{err}"
         );
         assert_eq!(fake.calls(), 1);

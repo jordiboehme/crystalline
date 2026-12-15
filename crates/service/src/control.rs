@@ -1456,6 +1456,17 @@ async fn embed_onto_response(engine: &Engine, embed: bool, data: &mut Value) {
         Ok(EmbedOutcome::AlreadyRunning) => {
             map.insert("embed_scheduled".to_string(), json!(true));
         }
+        Ok(EmbedOutcome::Paused {
+            chunks,
+            retry_in,
+            kind,
+        }) => {
+            map.insert("embedded_chunks".to_string(), json!(chunks));
+            map.insert(
+                "embed_paused".to_string(),
+                json!({ "kind": kind.as_str(), "retry_in_secs": retry_in.as_secs() }),
+            );
+        }
         Err(e) => {
             map.insert("embed_error".to_string(), json!(e.to_string()));
         }

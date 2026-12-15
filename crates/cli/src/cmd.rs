@@ -33,6 +33,7 @@ fn embeddings_config(cfg: &GlobalConfig) -> EmbeddingsConfig {
         api_key_env: None,
         region: None,
         dimensions: None,
+        background_requests_per_minute: None,
     })
 }
 
@@ -3501,6 +3502,7 @@ pub async fn status_value(route: IndexRoute, cfg: &GlobalConfig) -> Result<serde
             "embedded_chunks": active_embedded,
             "total_chunks": coverage.total_chunks,
             "hybrid_available": hybrid_available,
+            "backlog": coverage.backlog_for(&active_model) + reflection.backlog_for(&active_model),
             "models": coverage.models,
         },
         "contradictions": {
@@ -3734,6 +3736,28 @@ pub(crate) fn embeddings_line(emb: &serde_json::Value) -> String {
     line
 }
 
+/// The lines under the embeddings line: the backlog, always, and the pause
+/// while background embedding is paused. The backlog comes from the
+/// embeddings block, or from an older daemon's activity block.
+pub(crate) fn embedding_pace_lines(data: &serde_json::Value) -> Vec<String> {
+    let emb = &data["embeddings"];
+    let mut lines = Vec::new();
+    if let Some(paused) = emb.get("paused") {
+        lines.push(format!(
+            "  embedding: paused until {} ({})",
+            paused["until"].as_str().unwrap_or("unknown"),
+            paused["kind"].as_str().unwrap_or("unknown")
+        ));
+    }
+    let backlog = emb["backlog"]
+        .as_u64()
+        .or_else(|| data["activity"]["embedding_backlog"].as_u64());
+    if let Some(backlog) = backlog {
+        lines.push(format!("  embedding backlog: {backlog} chunks"));
+    }
+    lines
+}
+
 /// Render a status report (the daemon's or the in-process one) as human
 /// text. `daemon_note` says where the numbers come from - the one line that
 /// keeps a fallback read from masquerading as the daemon's view.
@@ -3810,6 +3834,9 @@ pub fn render_status(data: &serde_json::Value, daemon_note: &str) {
         data["fts_mode"].as_str().unwrap_or("unknown")
     );
     println!("{}", embeddings_line(&data["embeddings"]));
+    for line in embedding_pace_lines(data) {
+        println!("{line}");
+    }
 
     // What a host move left only on another instance of a shared
     // database: one line per domain, until a walk finds the files or a
@@ -3922,10 +3949,6 @@ pub fn render_status(data: &serde_json::Value, daemon_note: &str) {
                 domain,
                 entry["for_secs"].as_u64().unwrap_or(0)
             );
-        }
-        let backlog = activity["embedding_backlog"].as_u64().unwrap_or(0);
-        if backlog > 0 {
-            println!("  embedding backlog: {backlog} chunks");
         }
     }
 
@@ -6242,7 +6265,32 @@ mod contradictions_status_tests {
 
 #[cfg(test)]
 mod embeddings_line_tests {
-    use super::embeddings_line;
+    use super::{embedding_pace_lines, embeddings_line};
+
+    #[test]
+    fn the_backlog_is_always_shown_and_the_pause_while_it_lasts() {
+        let calm = serde_json::json!({ "embeddings": { "backlog": 0 } });
+        assert_eq!(
+            embedding_pace_lines(&calm),
+            ["  embedding backlog: 0 chunks"]
+        );
+        let paused = serde_json::json!({ "embeddings": {
+            "backlog": 1200,
+            "paused": { "until": "2026-12-15T10:05:00Z", "kind": "unavailable" },
+        }});
+        assert_eq!(
+            embedding_pace_lines(&paused),
+            [
+                "  embedding: paused until 2026-12-15T10:05:00Z (unavailable)",
+                "  embedding backlog: 1200 chunks",
+            ]
+        );
+        let older = serde_json::json!({ "embeddings": {}, "activity": { "embedding_backlog": 7 } });
+        assert_eq!(
+            embedding_pace_lines(&older),
+            ["  embedding backlog: 7 chunks"]
+        );
+    }
 
     #[test]
     fn the_embeddings_line_names_the_device_when_the_report_has_one() {

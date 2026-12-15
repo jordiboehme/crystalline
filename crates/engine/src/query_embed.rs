@@ -55,7 +55,7 @@ static LIMITER: WarnLimiter = WarnLimiter::new();
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// The error and its source chain on one line.
-fn cause_chain(err: &IndexError) -> String {
+pub(crate) fn cause_chain(err: &IndexError) -> String {
     let mut chain = err.to_string();
     let mut source = err.source();
     while let Some(cause) = source {

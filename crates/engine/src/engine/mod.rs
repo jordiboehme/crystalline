@@ -986,6 +986,9 @@ pub struct Engine {
     // One embedding pass at a time, whoever asks: the worker, a verb that just
     // wrote, the daemon's startup task or the self-heal tick. See [`EmbedGate`].
     embed_gate: Arc<std::sync::Mutex<EmbedGate>>,
+    // The background embedding pass's breaker and rate cap. See
+    // [`crate::embed_pace`].
+    embed_pace: Arc<std::sync::Mutex<crate::embed_pace::Pace>>,
     // The channel the contradiction worker listens on. `None` outside the
     // daemon, where nothing scores.
     contradiction_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
@@ -2287,6 +2290,15 @@ pub enum EmbedOutcome {
     /// it: that pass walks the backlog again and covers whatever this caller
     /// had just written. Nothing was dropped and nothing needs re-asking.
     AlreadyRunning,
+    /// Background embedding is paused because the provider failed as `kind`:
+    /// either the pause held this pass back (`chunks` is `0`), or a batch of
+    /// this pass failed and ended it after `chunks` chunks. The next pass may
+    /// start in `retry_in`; the embed worker starts it then by itself.
+    Paused {
+        chunks: usize,
+        retry_in: std::time::Duration,
+        kind: crystalline_index::EmbedErrorKind,
+    },
 }
 
 impl EmbedOutcome {
@@ -2294,7 +2306,7 @@ impl EmbedOutcome {
     /// reading as zero.
     pub fn embedded(self) -> usize {
         match self {
-            EmbedOutcome::Embedded { chunks, .. } => chunks,
+            EmbedOutcome::Embedded { chunks, .. } | EmbedOutcome::Paused { chunks, .. } => chunks,
             EmbedOutcome::AlreadyRunning => 0,
         }
     }
@@ -2676,6 +2688,7 @@ impl Engine {
             watch_tx: None,
             embed_tx: None,
             embed_gate: Arc::default(),
+            embed_pace: Arc::default(),
             contradiction_tx: None,
             contradiction_gate: Arc::default(),
             contradiction_state: std::sync::Mutex::default(),
@@ -11108,6 +11121,7 @@ pub async fn build_provider(config: &GlobalConfig) -> Option<Arc<dyn EmbeddingPr
                 api_key_env: None,
                 region: None,
                 dimensions: None,
+                background_requests_per_minute: None,
             });
     match provider_from_config(&ecfg).await {
         Ok(p) => Some(Arc::from(p)),
@@ -11122,21 +11136,44 @@ pub async fn build_provider(config: &GlobalConfig) -> Option<Arc<dyn EmbeddingPr
 /// burst coalesced so queued signals never stack redundant passes. Ends
 /// when every sender is gone, which only happens alongside the engine
 /// itself going away.
+///
+/// While background embedding is paused (the provider failed, see
+/// `embed_pace`) a request starts no pass: the work stays pending
+/// and the worker starts one pass by itself when the pause ends, whether or
+/// not anything was written since. That pass's first batch is the probe.
 pub async fn run_embed_worker(
     engine: Arc<Engine>,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<()>,
 ) {
-    while rx.recv().await.is_some() {
+    // When the pass the pause holds back is due.
+    let mut resume_at: Option<tokio::time::Instant> = None;
+    loop {
+        match resume_at {
+            Some(at) => {
+                tokio::select! {
+                    got = rx.recv() => {
+                        if got.is_none() {
+                            return;
+                        }
+                    }
+                    _ = tokio::time::sleep_until(at) => {}
+                }
+            }
+            None => {
+                if rx.recv().await.is_none() {
+                    return;
+                }
+            }
+        }
         while rx.try_recv().is_ok() {}
+        if let Some((left, _)) = engine.embed_paused() {
+            resume_at = Some(tokio::time::Instant::now() + left);
+            continue;
+        }
+        resume_at = None;
         match engine.embed_pending_outcome().await {
             Ok(EmbedOutcome::Embedded { chunks, .. }) => {
                 if chunks > 0 {
-                    // The count the daemon's startup pass used to log itself.
-                    // It belongs here now that every pass comes through the
-                    // worker, and stays at info: the worker coalesces a burst
-                    // of requests into one pass, so a large first index is
-                    // one line, not thousands.
-                    tracing::info!("embedded {chunks} chunk(s)");
                     // The engine passive-checkpoints on its own past a
                     // hardcoded un-backfilled-frame threshold, so this is disk
                     // reclamation of the post-bulk-embed high-water mark, not
@@ -11152,6 +11189,17 @@ pub async fn run_embed_worker(
                 // skipped by its settled digest, so asking after every pass
                 // stays cheap.
                 engine.request_contradictions();
+            }
+            Ok(EmbedOutcome::Paused {
+                chunks, retry_in, ..
+            }) => {
+                if chunks > 0 {
+                    engine.checkpoint_wal().await;
+                }
+                // No contradiction pass: it would embed observation lines
+                // through the same provider. The pass after the pause hands
+                // over.
+                resume_at = Some(tokio::time::Instant::now() + retry_in);
             }
             Ok(EmbedOutcome::AlreadyRunning) => {}
             Err(e) => tracing::warn!("background embed failed: {e}"),
