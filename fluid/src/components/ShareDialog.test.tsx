@@ -1321,7 +1321,9 @@ describe("the share dialog", () => {
       expect(
         await within(dialog).findByText(/Sharing 120 of 3000 changes/),
       ).toBeInTheDocument();
-      expect(within(dialog).getByText(/uploading/i)).toBeInTheDocument();
+      expect(within(dialog).getByRole("status")).toHaveTextContent(
+        /uploading/i,
+      );
       expect(
         await within(dialog).findByText(
           acrossElements(/opened proposal #7/i),
@@ -1398,6 +1400,108 @@ describe("the share dialog", () => {
         expect(posts()).toBe(1);
       },
     );
+
+    it("follows the running job when the POST was cut off with no answer at all", async () => {
+      let posted = false;
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) => {
+          if (init?.method === "POST") {
+            posted = true;
+            throw new ApiProblem(0, "network error", "could not reach");
+          }
+          return posted ? running(70) : null;
+        },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(/Sharing 70 of 3000 changes/),
+      ).toBeInTheDocument();
+      expect(posts()).toBe(1);
+    });
+
+    it("keeps the count out of the live region", async () => {
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": () => running(900),
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await within(dialog).findByText(/Sharing 900 of 3000 changes/);
+
+      const live = within(dialog).getByRole("status");
+      expect(live).toHaveTextContent("Uploading the files.");
+      expect(live).not.toHaveTextContent(/900/);
+    });
+
+    it("ends the wait with a plain sentence when the server loses the share", async () => {
+      let reads = 0;
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) => {
+          if (init?.method === "POST") {
+            return running(5);
+          }
+          reads += 1;
+          return null;
+        },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(
+          "The server lost track of this share, maybe because it restarted. Open the changes again to see what is still unshared.",
+          {},
+          { timeout: 6000 },
+        ),
+      ).toBeInTheDocument();
+      expect(within(dialog).queryByText(/Sharing 5 of/)).toBeNull();
+      const after = reads;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2600));
+      });
+      expect(reads).toBe(after);
+    });
+
+    it("stops after three failed status reads in a row and says what the last one said", async () => {
+      let reads = 0;
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) => {
+          if (init?.method === "POST") {
+            return running(5);
+          }
+          reads += 1;
+          if (reads === 1) {
+            return null;
+          }
+          throw new ApiProblem(500, "boom", "the status broke");
+        },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      // The first poll answers 404 only if it is the first read after the
+      // POST, so the opening read above is the one that returned null.
+      expect(
+        await within(dialog).findByText(
+          /the status broke/,
+          {},
+          { timeout: 10000 },
+        ),
+      ).toBeInTheDocument();
+      expect(reads).toBe(4);
+    });
 
     it("follows a share that is already running when the dialog opens", async () => {
       serve({

@@ -124,10 +124,13 @@ import { refreshAfterWrite } from "../query/refreshAfterWrite";
 const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
 
-/** The refusal face, the same one every other screen announces a problem in. */
 /** How often a running share is asked about. */
 const SHARE_POLL_MS = 2000;
 
+/** Failed status reads in a row after which following a share stops. */
+const SHARE_POLL_MISSES = 3;
+
+/** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
   "rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200";
 
@@ -343,6 +346,15 @@ export default function ShareDialogBody({
   // What the status read in flight sees: the read is made by TanStack, not by
   // a render, so it asks the ref for whether a share is being followed.
   const followingRef = useRef(false);
+  const missesRef = useRef(0);
+
+  /** Stop following a share without an answer for it, and say why. */
+  const giveUp = (sentence: string) => {
+    followingRef.current = false;
+    missesRef.current = 0;
+    setJob(null);
+    setProblem(sentence);
+  };
 
   /** Act on a job view: follow it, or end on what it ended with. */
   const adopt = (view: ShareJob | null, endedOnly = false) => {
@@ -375,8 +387,30 @@ export default function ShareDialogBody({
   useQuery({
     queryKey: shareJobKey(domain),
     queryFn: async () => {
-      const view = await fetchShareJob(domain);
-      if (view !== null && (followingRef.current || view.state === "running")) {
+      let view: ShareJob | null;
+      try {
+        view = await fetchShareJob(domain);
+      } catch (error) {
+        if (!followingRef.current) {
+          throw error;
+        }
+        // A read that fails while following is tried again, and the third in
+        // a row ends the wait with what it said.
+        missesRef.current += 1;
+        if (missesRef.current >= SHARE_POLL_MISSES) {
+          giveUp(problemDetail(error as Error));
+        }
+        return null;
+      }
+      missesRef.current = 0;
+      if (view === null && followingRef.current) {
+        giveUp(
+          "The server lost track of this share, maybe because it restarted. Open the changes again to see what is still unshared.",
+        );
+      } else if (
+        view !== null &&
+        (followingRef.current || view.state === "running")
+      ) {
         adopt(view, true);
       }
       return view;
@@ -432,7 +466,7 @@ export default function ShareDialogBody({
       // answer is the job's status, not an error, and not a second share.
       if (
         error instanceof ApiProblem &&
-        (error.status === 409 || error.status === 504)
+        (error.status === 409 || error.status === 504 || error.status === 0)
       ) {
         try {
           if (adopt(await fetchShareJob(domain))) {
@@ -735,12 +769,14 @@ export default function ShareDialogBody({
             // asked again every two seconds. Nothing here starts a second
             // one, and closing the dialog leaves the share running.
             <div className="mt-3 flex flex-col gap-3">
-              <Dialog.Description
-                role="status"
-                className="text-sm text-slate-600 dark:text-slate-300"
-              >
+              {/* The count moves every poll, so it is drawn but not read out;
+                  the live region below changes only with the step. */}
+              <Dialog.Description className="text-sm text-slate-600 dark:text-slate-300">
                 {`Sharing ${String(job.filesSent)} of ${String(job.filesTotal)} changes. ${shareStepSentence(job.step)}`}
               </Dialog.Description>
+              <p role="status" className="sr-only">
+                {shareStepSentence(job.step)}
+              </p>
               <div className="flex justify-end">
                 <button
                   type="button"
