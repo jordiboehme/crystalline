@@ -56,7 +56,6 @@ import {
 import { Dialog } from "radix-ui";
 import { useLocation } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { keyLabel } from "../platform";
 import type {
   AnchorState,
@@ -1541,9 +1540,7 @@ export function ReflectionThreads({
         </button>
       )}
       {showResolved && resolved.error && (
-        <p role="alert" className={`text-sm ${ALERT}`}>
-          {problemDetail(resolved.error)}
-        </p>
+        <ProblemNotice error={resolved.error} className={`text-sm ${ALERT}`} />
       )}
       {drafting !== null && (
         <CommentForm
@@ -2078,9 +2075,7 @@ function ReopenAction({
         Reopen
       </button>
       {reopen.error && (
-        <p role="alert" className={`w-full ${ALERT}`}>
-          {problemDetail(reopen.error)}
-        </p>
+        <ProblemNotice error={reopen.error} className={`w-full ${ALERT}`} />
       )}
     </>
   );

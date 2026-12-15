@@ -77,7 +77,7 @@ export default function AdminInvites() {
     refreshAfterWrite(queryClient, { queryKey: INVITES_KEY });
 
   function problem(error: Error) {
-    setNotice({ kind: "problem", text: problemDetail(error) });
+    setNotice({ kind: "problem", text: problemDetail(error), error });
   }
 
   // A revoked link leaves the list with the buttons that revoked it, so the
@@ -118,7 +118,13 @@ export default function AdminInvites() {
         Links that let someone join this instance. Each link works once.
       </PageHeader>
 
-      {notice && <NoticeLine kind={notice.kind} text={notice.text} />}
+      {notice && (
+        <NoticeLine
+          kind={notice.kind}
+          text={notice.text}
+          error={notice.error}
+        />
+      )}
 
       {link !== null && (
         <ShownOnce
@@ -176,7 +182,11 @@ export default function AdminInvites() {
           </Labelled>
         </div>
         {invites.error && (
-          <NoticeLine kind="problem" text={problemDetail(invites.error)} />
+          <NoticeLine
+            kind="problem"
+            text={problemDetail(invites.error)}
+            error={invites.error}
+          />
         )}
         {invites.isPending ? (
           <p className="text-sm text-muted">Loading...</p>

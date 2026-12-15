@@ -35,7 +35,6 @@ import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type { ReflectionDoc, TreeNode } from "../api/reflection";
 import {
   fetchReflectionTree,
@@ -539,12 +538,11 @@ function PactValue({
         )}
       </span>
       {create.error && (
-        <span
-          role="alert"
+        <ProblemNotice
+          error={create.error}
+          inline
           className="rounded bg-red-50 px-2 py-1 text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(create.error)}
-        </span>
+        />
       )}
     </span>
   );

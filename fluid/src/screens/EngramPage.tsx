@@ -55,7 +55,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 
 import { discardChanges, refusalSentence } from "../api/admin";
 import { conflictOf, saveEngram } from "../api/writes";
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import type { EngramDetail } from "../api/engram";
@@ -184,7 +184,9 @@ export default function EngramPage() {
   const [sharingThis, setSharingThis] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   /** Why the last discard was refused, said inside the strip that asked. */
-  const [discardProblem, setDiscardProblem] = useState<string | null>(null);
+  const [discardProblem, setDiscardProblem] = useState<Error | string | null>(
+    null,
+  );
   /**
    * Where the keyboard goes when the question is dropped.
    *
@@ -300,7 +302,7 @@ export default function EngramPage() {
    * included. The ticked text shows while the save is out; a refusal puts
    * the stored text back, and a conflict reads the engram again.
    */
-  const [tickProblem, setTickProblem] = useState<string | null>(null);
+  const [tickProblem, setTickProblem] = useState<Error | string | null>(null);
   const tick = useMutation({
     mutationFn: ({ content, at }: { content: string; at: EngramDetail }) =>
       saveEngram(at.domain, at.permalink, content, at.checksum ?? ""),
@@ -321,7 +323,7 @@ export default function EngramPage() {
         });
         return;
       }
-      setTickProblem(problemDetail(error));
+      setTickProblem(error);
     },
   });
   const { mutate: saveTick } = tick;
@@ -521,7 +523,7 @@ export default function EngramPage() {
       });
     },
     onError: (error: Error) => {
-      setDiscardProblem(problemDetail(error));
+      setDiscardProblem(error);
     },
   });
 
@@ -925,12 +927,10 @@ export default function EngramPage() {
               it.
             */}
             {tickProblem !== null && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={tickProblem}
                 className="mb-3 rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {tickProblem}
-              </p>
+              />
             )}
             <Markdown
               source={tick.isPending ? tick.variables.content : engram.content}

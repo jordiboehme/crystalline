@@ -204,7 +204,7 @@ function UsersScreen() {
       select(new Set());
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
     onSettled: () =>
       void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY }),
@@ -221,7 +221,7 @@ function UsersScreen() {
       void navigate(usersAddress(searchParams, created.name));
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -246,7 +246,7 @@ function UsersScreen() {
       });
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -300,18 +300,21 @@ function UsersScreen() {
         </p>
       </header>
 
-      {notice && (
-        <p
-          role={notice.kind === "problem" ? "alert" : "status"}
-          className={
-            notice.kind === "problem"
-              ? "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-              : "rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-          }
-        >
-          {notice.text}
-        </p>
-      )}
+      {notice &&
+        (notice.kind === "problem" ? (
+          <ProblemNotice
+            error={notice.error ?? notice.text}
+            message={notice.text}
+            className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
+          />
+        ) : (
+          <p
+            role="status"
+            className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+          >
+            {notice.text}
+          </p>
+        ))}
 
       <div
         className={

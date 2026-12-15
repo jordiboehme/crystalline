@@ -1373,6 +1373,42 @@ describe("the share dialog", () => {
       ).toBeInTheDocument();
     });
 
+    it("names the job, its step, the files sent and the request that started it", async () => {
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) =>
+          init?.method === "POST"
+            ? running(5)
+            : {
+                id: "1-1",
+                domain: "eng",
+                actor: "ada",
+                started: "2026-12-15T10:00:00Z",
+                request_id: "req-9",
+                state: "failed",
+                step: "uploading",
+                files_sent: 5,
+                files_total: 3000,
+                message: "GitHub refused the upload of notes/a.md",
+              },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(
+          /^job 1-1 - uploading - 5 of 3000 files sent - \d\d:\d\d:\d\d - request req-9$/,
+          {},
+          { timeout: 6000 },
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(dialog).getByRole("button", { name: "Copy details" }),
+      ).toBeVisible();
+    });
+
     it.each([
       [504, "gateway timeout"],
       [409, "a share of this domain is already running"],

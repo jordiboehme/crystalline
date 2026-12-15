@@ -45,7 +45,7 @@ export interface WithdrawProposalDialogProps {
    * the page behind it: a refusal announced under one is unreachable to
    * anything reading the screen. The row closes the dialog and says it.
    */
-  onProblem: (detail: string) => void;
+  onProblem: (problem: Error) => void;
 }
 
 export function WithdrawProposalDialog(

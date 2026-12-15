@@ -103,6 +103,23 @@ export interface ProblemContext {
 /** The header the server names each request's id in. */
 export const REQUEST_ID_HEADER = "x-request-id";
 
+/** When each request that could not reach the server was last logged. */
+const unreachedSince = new Map<string, number>();
+
+/** How long a request that keeps failing stays one failure in the console. */
+const LOG_AGAIN_AFTER_MS = 60_000;
+
+/** Whether this failure of `request` is new enough to write to the console. */
+function firstFailure(request: string): boolean {
+  const now = Date.now();
+  const last = unreachedSince.get(request);
+  if (last !== undefined && now - last < LOG_AGAIN_AFTER_MS) {
+    return false;
+  }
+  unreachedSince.set(request, now);
+  return true;
+}
+
 /** A path as it may be shown: the query and the fragment cut off. */
 function shownPath(path: string): string {
   return path.split(/[?#]/, 1)[0] ?? "";
@@ -218,9 +235,15 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     });
   } catch (error) {
     const cause = error instanceof Error ? error.message : String(error);
-    // Once, here: the screens show the detail, and this is the line an
-    // operator asks for. A cancelled request is the app's own doing.
-    if (!(error instanceof Error && error.name === "AbortError")) {
+    // Once per failure: the screens show the detail, and this is the line
+    // an operator asks for. A retry or the next poll of the same request is
+    // the same failure, so it is not written again until that request gets
+    // through or a minute has passed. A cancelled request is the app's own
+    // doing.
+    if (
+      !(error instanceof Error && error.name === "AbortError") &&
+      firstFailure(`${method} ${where.path}`)
+    ) {
       console.error(
         `Fluid: ${method} ${where.path} did not reach the server:`,
         error,
@@ -232,6 +255,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     });
   }
 
+  unreachedSince.delete(`${method} ${where.path}`);
   if (!response.ok) {
     throw await problemFrom(response, where);
   }

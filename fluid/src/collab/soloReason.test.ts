@@ -27,4 +27,15 @@ describe("soloReason", () => {
       "Editing solo. The live connection could not be opened.",
     );
   });
+
+  it("names a refused or a missing engram when a read after a 1006 says so", () => {
+    expect(soloReason(1006, 403)).toBe(
+      "Editing solo. You no longer have access to this engram.",
+    );
+    expect(soloReason(1006, 404)).toBe(
+      "Editing solo. This engram was deleted.",
+    );
+    expect(soloReason(1006, 500)).toBe(soloReason(1006));
+    expect(soloReason(1006, null)).toBe(soloReason(1006));
+  });
 });

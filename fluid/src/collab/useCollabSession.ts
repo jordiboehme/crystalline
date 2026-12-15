@@ -503,6 +503,7 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
         setSaveDetail(null);
         setConflict(null);
         setMergeNotice(false);
+        setCloseCode(null);
         setGeneration((current) => current + 1);
       },
     };

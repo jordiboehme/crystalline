@@ -88,7 +88,7 @@ export default function AdminAgents() {
     refreshAfterWrite(queryClient, { queryKey: AGENTS_KEY });
 
   function problem(error: Error) {
-    setNotice({ kind: "problem", text: problemDetail(error) });
+    setNotice({ kind: "problem", text: problemDetail(error), error });
   }
 
   const rows = agents.data?.agents ?? [];
@@ -120,7 +120,13 @@ export default function AdminAgents() {
         </div>
       )}
 
-      {notice && <NoticeLine kind={notice.kind} text={notice.text} />}
+      {notice && (
+        <NoticeLine
+          kind={notice.kind}
+          text={notice.text}
+          error={notice.error}
+        />
+      )}
 
       {revealed && (
         <ShownOnce
@@ -163,7 +169,11 @@ export default function AdminAgents() {
           Agents on this instance
         </h2>
         {agents.error && (
-          <NoticeLine kind="problem" text={problemDetail(agents.error)} />
+          <NoticeLine
+            kind="problem"
+            text={problemDetail(agents.error)}
+            error={agents.error}
+          />
         )}
         {agents.isPending ? (
           <p className="text-sm text-muted">Loading...</p>

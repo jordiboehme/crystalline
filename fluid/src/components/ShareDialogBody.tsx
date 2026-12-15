@@ -101,7 +101,8 @@ import {
   sharePlanKey,
   syncStatusKey,
 } from "../api/admin";
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem } from "../api/client";
+import { ShareJobProblem } from "../api/problemReport";
 import { ProblemNotice } from "./ProblemNotice";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
@@ -206,7 +207,9 @@ export default function ShareDialogBody({
   /** What the last discard did, said in one line above the list. */
   const [receipt, setReceipt] = useState<DiscardReceipt | null>(null);
   /** A discard that failed outright, said inside the strip that asked. */
-  const [discardProblem, setDiscardProblem] = useState<string | null>(null);
+  const [discardProblem, setDiscardProblem] = useState<Error | string | null>(
+    null,
+  );
   /** The draft conflict being settled over this dialog, or null. */
   const [settling, setSettling] = useState<DraftConflict | null>(null);
   /** Draft conflicts settled from a refusal's list, which leave that list. */
@@ -348,6 +351,11 @@ export default function ShareDialogBody({
   // a render, so it asks the ref for whether a share is being followed.
   const followingRef = useRef(false);
   const missesRef = useRef(0);
+  /** The last running view followed, so a share the server lost track of
+   *  can still be named by its job and the request that started it. */
+  const lastJobRef = useRef<Extract<ShareJob, { state: "running" }> | null>(
+    null,
+  );
   /** Whether this dialog followed the share whose outcome it shows. */
   const [followed, setFollowed] = useState(false);
 
@@ -365,6 +373,7 @@ export default function ShareDialogBody({
       return false;
     }
     if (view.state === "running") {
+      lastJobRef.current = view;
       followingRef.current = true;
       setFollowed(true);
       setJob(view);
@@ -377,7 +386,19 @@ export default function ShareDialogBody({
         setProblem(null);
         setOutcome(describeOutcome(view.result));
       } else {
-        setProblem(new Error(view.message));
+        // The job failed after its POST was answered: name it by its job,
+        // its step, the files sent and the request that started it.
+        setProblem(
+          new ShareJobProblem(view.message, {
+            domain,
+            jobId: view.id,
+            step: view.step,
+            filesSent: view.filesSent,
+            filesTotal:
+              view.filesTotal ?? lastJobRef.current?.filesTotal ?? null,
+            requestId: view.requestId ?? lastJobRef.current?.requestId ?? null,
+          }),
+        );
       }
     }
     return false;
@@ -408,10 +429,20 @@ export default function ShareDialogBody({
       }
       missesRef.current = 0;
       if (view === null && followingRef.current) {
+        const sentence =
+          "The server lost track of this share, maybe because it restarted. Open the changes again to see what is still unshared.";
+        const last = lastJobRef.current;
         giveUp(
-          new Error(
-            "The server lost track of this share, maybe because it restarted. Open the changes again to see what is still unshared.",
-          ),
+          last === null
+            ? new Error(sentence)
+            : new ShareJobProblem(sentence, {
+                domain,
+                jobId: last.id,
+                step: last.step,
+                filesSent: last.filesSent,
+                filesTotal: last.filesTotal,
+                requestId: last.requestId,
+              }),
         );
       } else if (
         view !== null &&
@@ -540,7 +571,7 @@ export default function ShareDialogBody({
       setReceipt(result);
     },
     onError: (error: Error) => {
-      setDiscardProblem(problemDetail(error));
+      setDiscardProblem(error);
     },
   });
 

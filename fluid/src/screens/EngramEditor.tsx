@@ -37,6 +37,7 @@ import { heldJoin } from "../api/draftLinks";
 import { ASSETS_PREFIX, attachmentsKey, listAttachments } from "../api/files";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import type { EngramDetail, SimilarEngram } from "../api/engram";
+import { ApiProblem } from "../api/client";
 import { engramDetailKey, fetchEngramDetail } from "../api/engram";
 import { NEIGHBORHOOD_DEPTH, fetchGraph, graphKey } from "../api/graph";
 import type { Vocabulary } from "../api/vocabulary";
@@ -264,6 +265,37 @@ interface EngramSurfaceOptions {
  * The room's binding with its undo manager, which `roomUndo` hands to the
  * grid as the same instance `yCollab` uses.
  */
+/**
+ * The quiet line that says why the editor edits alone. A 1006 hides why the
+ * room refused this tab, so the engram is read once more: a 403 says the
+ * access is gone, a 404 that the engram is. Any other answer keeps the
+ * connection sentence, which names the close code.
+ */
+function SoloLine({
+  domain,
+  permalink,
+  closeCode,
+}: {
+  domain: string;
+  permalink: string;
+  closeCode: number | null;
+}) {
+  const reread = useQuery({
+    queryKey: ["solo-reason", domain, permalink],
+    queryFn: () => fetchEngramDetail(domain, permalink),
+    enabled: closeCode === 1006,
+    retry: false,
+    staleTime: Infinity,
+  });
+  const readStatus =
+    reread.error instanceof ApiProblem ? reread.error.status : null;
+  return (
+    <p role="status" className="text-sm text-slate-500 dark:text-slate-400">
+      {soloReason(closeCode, readStatus)}
+    </p>
+  );
+}
+
 function roomUndoStack(room: Room): Extension[] {
   const undoManager = new Y.UndoManager(room.ytext);
   return [
@@ -1125,7 +1157,7 @@ function Surface({
     }
   });
   const soloProblem =
-    !inRoom && session.notice?.kind === "problem" ? session.notice.text : null;
+    !inRoom && session.notice?.kind === "problem" ? session.notice : null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -1266,16 +1298,16 @@ function Surface({
             </p>
           )}
           {soloProblem !== null && (
-            <p role="alert" className={ALERT}>
-              {soloProblem}
-            </p>
+            <ProblemNotice
+              error={soloProblem.error ?? soloProblem.text}
+              message={soloProblem.text}
+              className={ALERT}
+            />
           )}
           {inRoom &&
             collab.saveState === "failed" &&
             collab.saveDetail !== null && (
-              <p role="alert" className={ALERT}>
-                {collab.saveDetail}
-              </p>
+              <ProblemNotice error={collab.saveDetail} className={ALERT} />
             )}
           {inRoom && collab.mergeNotice && (
             <p
@@ -1320,9 +1352,7 @@ function Surface({
           {attachError !== null && (
             // The same face a refused save wears: the server, or this tab on
             // the server's rules, would not take what was just handed to it.
-            <p role="alert" className={ALERT}>
-              {attachError}
-            </p>
+            <ProblemNotice error={attachError} className={ALERT} />
           )}
           {/*
             No room to join, and the attempt is over rather than still running:
@@ -1331,12 +1361,11 @@ function Surface({
             any more, the engram was deleted, or the connection failed.
           */}
           {!inRoom && collab.status === "failed" && (
-            <p
-              role="status"
-              className="text-sm text-slate-500 dark:text-slate-400"
-            >
-              {soloReason(collab.closeCode)}
-            </p>
+            <SoloLine
+              domain={engram.domain}
+              permalink={engram.permalink}
+              closeCode={collab.closeCode}
+            />
           )}
           {movedTo !== null && (
             <p role="status" className={AMBER_BANNER}>

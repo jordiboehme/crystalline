@@ -1644,7 +1644,12 @@ export async function shareDomain(
  * typed off the wire, because a body that is neither a job nor an outcome
  * must not pass for either.
  */
-export type ShareJob =
+export type ShareJob = {
+  /** The job's id. */
+  id: string;
+  /** The id of the request that started it, when the server names it. */
+  requestId: string | null;
+} & (
   | {
       state: "running";
       step: string;
@@ -1652,7 +1657,15 @@ export type ShareJob =
       filesSent: number;
     }
   | { state: "done"; result: unknown }
-  | { state: "failed"; message: string; step: string; filesSent: number };
+  | {
+      state: "failed";
+      message: string;
+      step: string;
+      filesSent: number;
+      /** Null from a server that does not send it. */
+      filesTotal: number | null;
+    }
+);
 
 /**
  * Read a body as a share job, or null when it is not one. A share's own
@@ -1660,25 +1673,32 @@ export type ShareJob =
  */
 export function readShareJob(body: unknown): ShareJob | null {
   const record = asObject(body);
-  if (record === null || asString(record.id) === null) {
+  const id = record === null ? null : asString(record.id);
+  if (record === null || id === null) {
     return null;
   }
+  const requestId = asString(record.request_id);
   switch (record.state) {
     case "running":
       return {
+        id,
+        requestId,
         state: "running",
         step: asString(record.step) ?? "",
         filesTotal: asNumber(record.files_total) ?? 0,
         filesSent: asNumber(record.files_sent) ?? 0,
       };
     case "done":
-      return { state: "done", result: record.result };
+      return { id, requestId, state: "done", result: record.result };
     case "failed":
       return {
+        id,
+        requestId,
         state: "failed",
         message: asString(record.message) ?? "The share failed.",
         step: asString(record.step) ?? "",
         filesSent: asNumber(record.files_sent) ?? 0,
+        filesTotal: asNumber(record.files_total),
       };
     default:
       return null;

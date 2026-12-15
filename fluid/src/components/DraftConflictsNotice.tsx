@@ -23,9 +23,10 @@ import { useState } from "react";
 
 import type { DraftConflict } from "../api/admin";
 import { draftConflictsKey, fetchDraftConflicts } from "../api/admin";
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem } from "../api/client";
 import { ConflictDialog } from "./ConflictDialog";
 import { FOCUS_RING } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** How many paths the notice draws before it counts the rest. */
 const SHOWN = 8;
@@ -57,9 +58,7 @@ export function DraftConflictsNotice({
   });
 
   const problem =
-    drafts.error === null || nothingForYou(drafts.error)
-      ? null
-      : problemDetail(drafts.error);
+    drafts.error === null || nothingForYou(drafts.error) ? null : drafts.error;
   const conflicts = drafts.data?.conflicts ?? [];
   const merged = drafts.data?.merged ?? [];
   const settleNote = drafts.data?.settleNote ?? null;
@@ -94,9 +93,7 @@ export function DraftConflictsNotice({
   return (
     <section aria-label="Your drafts" className={NOTICE_CLASSES}>
       {problem !== null && (
-        <p role="alert" className={ALERT_CLASSES}>
-          {problem}
-        </p>
+        <ProblemNotice error={problem} className={ALERT_CLASSES} />
       )}
       {conflicts.length === 1 && only !== undefined && (
         <p role="status">

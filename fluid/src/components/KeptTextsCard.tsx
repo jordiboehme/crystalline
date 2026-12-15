@@ -15,7 +15,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useState } from "react";
 
-import { problemDetail } from "../api/client";
 import type { KeptTextEntry } from "../api/kept";
 import {
   dropKeptText,
@@ -32,6 +31,7 @@ import { DestructiveAction, READ_ONLY_REASON } from "./DestructiveAction";
 import { KeptTextDialog } from "./KeptTextDialog";
 import { BUTTON } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 export function KeptTextsCard({
   domain,
@@ -43,7 +43,7 @@ export function KeptTextsCard({
   const { capabilities } = useAuth();
   const queryClient = useQueryClient();
   const [showing, setShowing] = useState<KeptTextEntry | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const drop = useMutation({
     mutationFn: (id: string) => dropKeptText(domain, id),
     onSuccess: (_, id) => {
@@ -51,7 +51,7 @@ export function KeptTextsCard({
       queryClient.removeQueries({ queryKey: keptTextKey(domain, id) });
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
     onSettled: () => {
       void refreshAfterWrite(queryClient, { queryKey: keptKey(domain) });
@@ -71,12 +71,10 @@ export function KeptTextsCard({
         comments that could not be saved. Copy what you need back, then drop it.
       </p>
       {problem !== null && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={problem}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problem}
-        </p>
+        />
       )}
       {rows.length === 0 ? (
         <p className="text-sm text-ink-3">No kept texts.</p>

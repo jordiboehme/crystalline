@@ -153,7 +153,7 @@ export function UserDetail({
           queryClient.setQueryData(key, page);
         }
       }
-      onNotice({ kind: "problem", text: problemDetail(error) });
+      onNotice({ kind: "problem", text: problemDetail(error), error });
     },
     onSettled: () => void invalidate(),
   });
@@ -168,7 +168,7 @@ export function UserDetail({
       void invalidate();
     },
     onError: (error: Error) => {
-      onNotice({ kind: "problem", text: problemDetail(error) });
+      onNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -184,7 +184,7 @@ export function UserDetail({
       void invalidate();
     },
     onError: (error: Error) => {
-      onNotice({ kind: "problem", text: problemDetail(error) });
+      onNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -207,7 +207,7 @@ export function UserDetail({
       });
     },
     onError: (error: Error) => {
-      onNotice({ kind: "problem", text: problemDetail(error) });
+      onNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -221,7 +221,7 @@ export function UserDetail({
       void navigate(listTo, { replace: true });
     },
     onError: (error: Error) => {
-      onNotice({ kind: "problem", text: problemDetail(error) });
+      onNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 

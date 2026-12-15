@@ -508,6 +508,25 @@ describe("what a failure carries for a report", () => {
     }
   });
 
+  it("logs a failure once, not again for its retry or the next poll", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    try {
+      await api("/domains/once").catch(() => undefined);
+      await api("/domains/once").catch(() => undefined);
+      await api("/domains/once").catch(() => undefined);
+      expect(logged).toHaveBeenCalledTimes(1);
+      // Another request is another failure.
+      await api("/domains/other").catch(() => undefined);
+      expect(logged).toHaveBeenCalledTimes(2);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
   it("says offline only when the browser says it is offline", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);

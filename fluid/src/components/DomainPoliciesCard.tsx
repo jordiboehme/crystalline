@@ -47,7 +47,6 @@ import { useRef, useState } from "react";
 import { syncStatusKey } from "../api/admin";
 import { deliverySentence, useAutomation } from "../api/automation";
 import type { AutomationResponse } from "../api/automation";
-import { problemDetail } from "../api/client";
 import {
   domainTreeKey,
   manifestDetailKey,
@@ -74,6 +73,7 @@ import {
 import { DOMAIN_LOCK_LINE } from "./DomainLockChip";
 import { BUTTON, FIELD } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
@@ -192,7 +192,7 @@ export function DomainPoliciesCard({
   );
   // The delivery only: no sweep of the domain.
   const automation = useAutomation(domain, { counts: false }, triggerOn).data;
-  const [problem, setProblem] = useState<Record<string, string>>({});
+  const [problem, setProblem] = useState<Record<string, Error | null>>({});
   const [notice, setNotice] = useState<Record<string, string>>({});
   // The pending switch that needs a confirmation (direct sharing, read_only
   // or the Reflection): the row whose select shows the asked value while the
@@ -204,7 +204,7 @@ export function DomainPoliciesCard({
     mutationFn: (change: [string, string]) =>
       setDomainPolicies(domain, { [change[0]]: change[1] }),
     onSuccess: (written, [key]) => {
-      setProblem((p) => ({ ...p, [key]: "" }));
+      setProblem((p) => ({ ...p, [key]: null }));
       setNotice((n) => ({
         ...n,
         [key]: written.draft ? DRAFT_LINE : (written.note ?? ""),
@@ -250,7 +250,7 @@ export function DomainPoliciesCard({
       }
     },
     onError: (error: Error, [key]) => {
-      setProblem((p) => ({ ...p, [key]: problemDetail(error) }));
+      setProblem((p) => ({ ...p, [key]: error }));
     },
   });
 
@@ -463,10 +463,11 @@ export function DomainPoliciesCard({
                       {notice[row.key]}
                     </p>
                   )}
-                  {(problem[row.key] ?? "") !== "" && (
-                    <p role="alert" className={`mt-1 ${ALERT_CLASSES}`}>
-                      {problem[row.key]}
-                    </p>
+                  {problem[row.key] != null && (
+                    <ProblemNotice
+                      error={problem[row.key] as Error}
+                      className={`mt-1 ${ALERT_CLASSES}`}
+                    />
                   )}
                 </div>
               </div>

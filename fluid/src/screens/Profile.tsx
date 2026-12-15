@@ -120,6 +120,9 @@ const POLL_MS = 3000;
 interface Notice {
   kind: "problem" | "done";
   text: string;
+  /** The failure behind a problem, so it can be reported; absent for a
+   *  sentence the screen wrote itself. */
+  error?: Error | undefined;
 }
 
 /** The card's one primary: the way in most people will take. */
@@ -202,7 +205,7 @@ function DisplayNameForm({ user }: { user: User }) {
       void refreshAfterWrite(queryClient, { queryKey: USERS_QUERY_KEY });
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -420,14 +423,19 @@ function landingNotice(params: URLSearchParams): Notice | null {
 
 /** A notice line: an alert for bad news, a status for good. */
 function NoticeLine({ notice }: { notice: Notice }) {
+  if (notice.kind === "problem") {
+    return (
+      <ProblemNotice
+        error={notice.error ?? notice.text}
+        message={notice.text}
+        className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
+      />
+    );
+  }
   return (
     <p
-      role={notice.kind === "problem" ? "alert" : "status"}
-      className={
-        notice.kind === "problem"
-          ? "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-          : "rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-      }
+      role="status"
+      className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
     >
       {notice.text}
     </p>
@@ -482,7 +490,7 @@ function GithubLinkPanel({
       void refreshAfterWrite(queryClient, { queryKey: MY_GITHUB_LINK_KEY });
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
   const olderSignIn = sharer && !link.linked && older.data?.connected === true;
@@ -515,6 +523,7 @@ function GithubLinkPanel({
           setup && capabilities.role !== "admin"
             ? startRefusal(error)
             : problemDetail(error),
+        error,
       });
     },
   });
@@ -536,7 +545,7 @@ function GithubLinkPanel({
       void refreshAfterWrite(queryClient, { queryKey: MY_GITHUB_IDENTITY_KEY });
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -671,7 +680,7 @@ function SsoIdentityCard({ user }: { user: User }) {
       // Including the refusal that keeps an account reachable, whose words
       // name `crystalline users passwd`. A house message pasted over it would
       // leave somebody stuck with no idea what to do next.
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -687,7 +696,7 @@ function SsoIdentityCard({ user }: { user: User }) {
       navigateTo(started.location);
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -723,18 +732,7 @@ function SsoIdentityCard({ user }: { user: User }) {
         </p>
       </div>
 
-      {notice && (
-        <p
-          role={notice.kind === "problem" ? "alert" : "status"}
-          className={
-            notice.kind === "problem"
-              ? "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-              : "rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-          }
-        >
-          {notice.text}
-        </p>
-      )}
+      {notice && <NoticeLine notice={notice} />}
 
       {identities.isError && (
         <ProblemNotice
@@ -877,7 +875,7 @@ function IdentityPanel() {
       // Including the one refusal that is nobody's mistake: there is one
       // sign-in slot per instance, and somebody else is in it. The server says
       // so in its own words, and waiting is the whole of the fix.
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -899,7 +897,7 @@ function IdentityPanel() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -919,7 +917,7 @@ function IdentityPanel() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -935,18 +933,7 @@ function IdentityPanel() {
 
   return (
     <>
-      {notice && (
-        <p
-          role={notice.kind === "problem" ? "alert" : "status"}
-          className={
-            notice.kind === "problem"
-              ? "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-              : "rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-          }
-        >
-          {notice.text}
-        </p>
-      )}
+      {notice && <NoticeLine notice={notice} />}
 
       {identity.error && (
         <ProblemNotice
@@ -967,12 +954,10 @@ function IdentityPanel() {
         was said rather than restated.
       */}
       {failure !== null && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={failure}
           className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-        >
-          {failure}
-        </p>
+        />
       )}
 
       {capabilities.readOnly ? (
@@ -1268,7 +1253,7 @@ export function AgentAccessCard() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -1286,7 +1271,7 @@ export function AgentAccessCard() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -1297,7 +1282,7 @@ export function AgentAccessCard() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -1319,18 +1304,7 @@ export function AgentAccessCard() {
         </p>
       </div>
 
-      {notice && (
-        <p
-          role={notice.kind === "problem" ? "alert" : "status"}
-          className={
-            notice.kind === "problem"
-              ? "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-              : "rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-          }
-        >
-          {notice.text}
-        </p>
-      )}
+      {notice && <NoticeLine notice={notice} />}
 
       {tokens.error && (
         <ProblemNotice
@@ -1733,7 +1707,7 @@ export function OauthGrantsCard() {
         void invalidate();
         return;
       }
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -1760,18 +1734,7 @@ export function OauthGrantsCard() {
         </p>
       </div>
 
-      {notice && (
-        <p
-          role={notice.kind === "problem" ? "alert" : "status"}
-          className={
-            notice.kind === "problem"
-              ? "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-              : "rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-          }
-        >
-          {notice.text}
-        </p>
-      )}
+      {notice && <NoticeLine notice={notice} />}
 
       {grants.error && (
         <ProblemNotice

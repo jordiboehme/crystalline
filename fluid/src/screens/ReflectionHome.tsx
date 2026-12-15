@@ -589,9 +589,11 @@ function SearchSection({ domain }: { domain: string }): ReactElement {
         </button>
       </form>
       {search.error && (
-        <p className="text-sm text-red-800 dark:text-red-200">
-          {problemDetail(search.error)}
-        </p>
+        <ProblemNotice
+          error={search.error}
+          alert={false}
+          className="text-sm text-red-800 dark:text-red-200"
+        />
       )}
       {status !== null && (
         <p className="text-caption text-slate-600 dark:text-slate-300">

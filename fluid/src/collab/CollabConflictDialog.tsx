@@ -15,6 +15,7 @@ import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 
 import type { CollabConflict } from "./useCollabSession";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 export interface CollabConflictDialogProps {
   conflict: CollabConflict;
@@ -76,12 +77,10 @@ export function CollabConflictDialog({
             {conflict.detail}
           </Dialog.Description>
           {problem !== null && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={problem}
               className="mt-2 rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problem}
-            </p>
+            />
           )}
           <div className={deleted ? "mt-3" : "mt-3 grid gap-3 sm:grid-cols-2"}>
             {!deleted && (

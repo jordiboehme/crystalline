@@ -19,7 +19,6 @@ import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useState } from "react";
 
-import { problemDetail } from "../api/client";
 import { absoluteUrl } from "../base";
 import {
   draftLinksKey,
@@ -49,7 +48,7 @@ export function DraftLinkDialog({
 }: DraftLinkDialogProps): ReactElement {
   const queryClient = useQueryClient();
   const [minted, setMinted] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
 
   const links = useQuery({
     queryKey: draftLinksKey(domain, path),
@@ -73,7 +72,7 @@ export function DraftLinkDialog({
       refresh();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -81,7 +80,7 @@ export function DraftLinkDialog({
     mutationFn: (id: number) => revokeDraftLink(id),
     onSuccess: refresh,
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -106,12 +105,10 @@ export function DraftLinkDialog({
           </Dialog.Description>
 
           {problem && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={problem}
               className="mt-3 rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problem}
-            </p>
+            />
           )}
 
           {minted && (

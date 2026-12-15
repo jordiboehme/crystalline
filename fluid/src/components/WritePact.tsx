@@ -12,7 +12,6 @@ import { BookOpen } from "lucide-react";
 import type { ReactElement } from "react";
 import { useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { saveReflection } from "../api/reflection";
 import { PACT_PATH, invalidateReflection } from "../api/reflectionDomains";
 import { reflectionEditRoute } from "../paths";
@@ -78,9 +77,11 @@ export function WritePact({
         Write the pact
       </button>
       {write.error && (
-        <span role="alert" className="ml-2 text-red-800 dark:text-red-200">
-          {problemDetail(write.error)}
-        </span>
+        <ProblemNotice
+          error={write.error}
+          inline
+          className="ml-2 text-red-800 dark:text-red-200"
+        />
       )}
     </>
   );

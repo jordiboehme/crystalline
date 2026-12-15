@@ -26,7 +26,6 @@ import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router";
 
 import { renameDomain } from "../api/admin";
-import { problemDetail } from "../api/client";
 import { conflictOf } from "../api/writes";
 import type { ManifestDetail, ManifestSections } from "../api/domain";
 import {
@@ -69,6 +68,7 @@ import { useTheme } from "../theme/context";
 import NotFound from "./NotFound";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "../components/ProblemNotice";
+import { problemDetail } from "../api/client";
 
 /**
  * The MANIFEST's stand-in permalink in the draft store. A domain's MANIFEST
@@ -323,7 +323,7 @@ function EditorSurface({
   /** Set when `holdSave` is reached, i.e. when a save really starts. */
   const saveStarted = useRef(false);
   /** Why a rename that followed a landed save did not go through. */
-  const [renameProblem, setRenameProblem] = useState<string | null>(null);
+  const [renameProblem, setRenameProblem] = useState<Error | null>(null);
   /** Whether the last save that landed became the caller's draft. */
   const [savedAsDraft, setSavedAsDraft] = useState(false);
 
@@ -416,9 +416,7 @@ function EditorSurface({
           // it and is told why the name did not follow.
           exit.disarm();
           setRenameProblem(
-            problemDetail(
-              error instanceof Error ? error : new Error(String(error)),
-            ),
+            error instanceof Error ? error : new Error(String(error)),
           );
         }
         return receipt;
@@ -517,18 +515,21 @@ function EditorSurface({
           <h1 className="text-title">Editing {domain} MANIFEST</h1>
         </div>
         <div className="flex items-center gap-2">
-          {session.notice && (
-            <p
-              role={session.notice.kind === "problem" ? "alert" : "status"}
-              className={
-                session.notice.kind === "problem"
-                  ? "rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-                  : "text-sm text-slate-500 dark:text-slate-400"
-              }
-            >
-              {session.notice.text}
-            </p>
-          )}
+          {session.notice &&
+            (session.notice.kind === "problem" ? (
+              <ProblemNotice
+                error={session.notice.error ?? session.notice.text}
+                message={session.notice.text}
+                className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
+              />
+            ) : (
+              <p
+                role="status"
+                className="text-sm text-slate-500 dark:text-slate-400"
+              >
+                {session.notice.text}
+              </p>
+            ))}
           {session.dirty && !session.notice && (
             <p className="text-sm text-slate-500 dark:text-slate-400">
               Unsaved changes
@@ -590,13 +591,10 @@ function EditorSurface({
         </p>
       )}
       {renameProblem && (
-        <p
-          role="alert"
-          className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          The MANIFEST is saved with the old name, but the domain was not
-          renamed. {renameProblem}
-        </p>
+        <ProblemNotice
+          error={renameProblem}
+          message={`The MANIFEST is saved with the old name, but the domain was not renamed. ${problemDetail(renameProblem)}`}
+        />
       )}
       {session.offeredDraft && (
         <aside

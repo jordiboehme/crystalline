@@ -21,7 +21,6 @@ import {
   fetchSyncStatus,
   syncStatusKey,
 } from "../api/admin";
-import { problemDetail } from "../api/client";
 import { fetchManifest, manifestKey, treeQuery } from "../api/domain";
 import { isNoKeptRight, keptQuery } from "../api/kept";
 import type { ManifestSections } from "../api/domain";
@@ -327,12 +326,7 @@ function Settings({
                   <h2 id="domain-kept" className="text-section">
                     Kept texts
                   </h2>
-                  <p
-                    role="alert"
-                    className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-                  >
-                    {kept.error !== null && problemDetail(kept.error)}
-                  </p>
+                  {kept.error !== null && <ProblemNotice error={kept.error} />}
                 </section>
               )}
             </div>

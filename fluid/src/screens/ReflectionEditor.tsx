@@ -957,15 +957,9 @@ function Surface({
           Not saved yet. Your text is kept as a draft on this device.
         </p>
       )}
-      {refusal !== null && (
-        <p role="alert" className={ALERT}>
-          {refusal}
-        </p>
-      )}
+      {refusal !== null && <ProblemNotice error={refusal} className={ALERT} />}
       {attachError !== null && (
-        <p role="alert" className={ALERT}>
-          {attachError}
-        </p>
+        <ProblemNotice error={attachError} className={ALERT} />
       )}
       {/*
         Mounted from the start and filled when the room ends, so a screen

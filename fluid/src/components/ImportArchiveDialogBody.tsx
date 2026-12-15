@@ -33,7 +33,6 @@ import type {
   ArchiveNotTaken,
   ArchiveReport,
 } from "../api/admin";
-import { problemDetail } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
@@ -41,6 +40,7 @@ import type { ImportArchiveDialogProps } from "./ImportArchiveDialog";
 import { BUTTON, Chip, FIELD } from "./primitives";
 import type { ChipVariant } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** What happens to an entry whose path or permalink is already taken. */
 type Policy = "skip" | "overwrite";
@@ -96,7 +96,7 @@ export default function ImportArchiveDialogBody({
   const [policy, setPolicy] = useState<Policy>("skip");
   const [preview, setPreview] = useState<ArchiveReport | null>(null);
   const [result, setResult] = useState<ArchiveReport | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   /**
    * Which archive the reports on screen are allowed to be about.
    *
@@ -136,7 +136,7 @@ export default function ImportArchiveDialogBody({
       // file that is not a zip - is about the whole upload, so no half-report
       // stands beside it.
       setPreview(null);
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -159,7 +159,7 @@ export default function ImportArchiveDialogBody({
       void refreshAfterWrite(queryClient, { queryKey: DOMAINS_QUERY_KEY });
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -190,12 +190,10 @@ export default function ImportArchiveDialogBody({
 
           <div className="mt-3 flex flex-col gap-3">
             {problem !== null && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={problem}
                 className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {problem}
-              </p>
+              />
             )}
 
             {step !== "done" && (

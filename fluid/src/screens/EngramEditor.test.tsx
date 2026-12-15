@@ -3183,6 +3183,30 @@ describe("the engram editor with no session to join", () => {
     }
   });
 
+  it("reads the engram once after a 1006 and says when it is gone", async () => {
+    collabMock.mockReturnValue({
+      ...soloCollabSession(),
+      mode: "solo",
+      status: "failed",
+      closeCode: 1006,
+    });
+    let reads = 0;
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        reads += 1;
+        if (reads > 1) {
+          throw new ApiProblem(404, "not found", "no such engram");
+        }
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    expect(
+      await screen.findByText("Editing solo. This engram was deleted."),
+    ).toHaveAttribute("role", "status");
+    expect(reads).toBe(2);
+  });
+
   it("says nothing about solo when no session was ever attempted", async () => {
     collabMock.mockReturnValue({
       ...soloCollabSession(),

@@ -7,8 +7,12 @@
  * not a button name; the line and the button sit beside it in the same box.
  * A copy confirms in a polite live region that is in the document from the
  * start and empties itself (`useSaid`). It is not a `status` role, because
- * several screens already hold a status line and look for one.
+ * several screens already hold a status line and look for one. Inside a
+ * dialog with a live region of its own (the share dialog) this is a second,
+ * polite one, and it stays empty until Copy details is pressed.
  */
+
+import { useMemo } from "react";
 
 import { problemDetail } from "../api/client";
 import { problemLine, problemReport } from "../api/problemReport";
@@ -21,16 +25,45 @@ export const PROBLEM_BOX =
 
 export function ProblemNotice({
   error,
+  message,
+  alert = true,
+  inline = false,
   className = PROBLEM_BOX,
 }: {
-  error: Error;
+  /**
+   * The failure, or the screen's own sentence for one. A sentence becomes
+   * an error once, when it first shows, so its line keeps that time.
+   */
+  error: Error | string;
+  /** The sentence to show when the screen words the failure itself; the
+   *  failure's own detail by default. */
+  message?: string | undefined;
+  /** Whether the message is announced; false where the screen draws the
+   *  failure in place of its content rather than as news. */
+  alert?: boolean;
+  /** Drawn inside a line of text: spans rather than blocks. */
+  inline?: boolean;
   /** The box's classes; the message keeps the box's own text style. */
   className?: string;
 }) {
+  const failure = useMemo(
+    () => (typeof error === "string" ? new Error(error) : error),
+    [error],
+  );
+  const role = alert ? "alert" : undefined;
+  const text = message ?? problemDetail(failure);
+  if (inline) {
+    return (
+      <span className={className}>
+        <span role={role}>{text}</span>{" "}
+        <ProblemDetails error={failure} inline />
+      </span>
+    );
+  }
   return (
     <div className={className}>
-      <p role="alert">{problemDetail(error)}</p>
-      <ProblemDetails error={error} />
+      <p role={role}>{text}</p>
+      <ProblemDetails error={failure} />
     </div>
   );
 }
@@ -40,11 +73,22 @@ export function ProblemNotice({
  * prints the message in its own words (the server-down screen, the page that
  * stopped working).
  */
-export function ProblemDetails({ error }: { error: Error }) {
+export function ProblemDetails({
+  error,
+  inline = false,
+}: {
+  error: Error;
+  inline?: boolean;
+}) {
   const [said, say] = useSaid();
+  const Box = inline ? "span" : "div";
   return (
-    <div className="mt-1 flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs">
-      <span className="font-mono opacity-90">{problemLine(error)}</span>
+    <Box
+      className={`${inline ? "inline-flex" : "mt-1 flex"} flex-wrap items-baseline gap-x-3 gap-y-1 text-xs`}
+    >
+      <span className="min-w-0 font-mono wrap-anywhere opacity-90">
+        {problemLine(error)}
+      </span>
       <button
         type="button"
         onClick={() => {
@@ -55,7 +99,7 @@ export function ProblemDetails({ error }: { error: Error }) {
         Copy details
       </button>
       <span aria-live="polite">{said}</span>
-    </div>
+    </Box>
   );
 }
 

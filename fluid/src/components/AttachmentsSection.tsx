@@ -31,13 +31,13 @@ import { FolderInput, Replace, Trash2 } from "lucide-react";
 import type { ChangeEvent, ReactElement, RefObject } from "react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { problemDetail } from "../api/client";
 import type { AssetHome, AttachmentRow } from "../api/files";
 import { assetRefsIn } from "../editor/imageFormat";
 import { formatBytes } from "../format";
 import { BUTTON, Chip, FOCUS_RING, IconButton, RAIL_LABEL } from "./primitives";
 import { useEngramAssetHome } from "./useEngramAssetHome";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 export interface AttachmentsSectionProps {
   /** The domain the paths are relative to. */
@@ -146,7 +146,7 @@ export function AttachmentsSection({
   });
   const [asking, setAsking] = useState<Asking | null>(null);
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Error | string | null>(null);
   /** The row buttons that open a question, by {@link openerKey}. */
   const openers = useRef(new Map<string, HTMLButtonElement>());
   /** The files' name links, by path. */
@@ -205,9 +205,7 @@ export function AttachmentsSection({
         focusAfter.current = { kind: "file", path: question.path };
         setAsking(null);
       } catch (cause) {
-        setFailure(
-          cause instanceof Error ? problemDetail(cause) : String(cause),
-        );
+        setFailure(cause instanceof Error ? cause : String(cause));
       } finally {
         setBusy(false);
       }
@@ -236,12 +234,10 @@ export function AttachmentsSection({
         Attachments
       </h2>
       {failure !== null && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={failure}
           className="mb-2 text-caption text-red-700 dark:text-red-300"
-        >
-          {failure}
-        </p>
+        />
       )}
       <ul className="flex flex-col">
         {referenced.map((path) => {

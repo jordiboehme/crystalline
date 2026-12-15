@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem } from "../api/client";
 import type { AssetResolver } from "../api/files";
 import { changedVersions } from "../api/assetVersions";
 import type {
@@ -221,9 +221,11 @@ export default function ReflectionPage(): ReactElement {
   }
   if (status.error) {
     return (
-      <p className="text-sm text-red-800 dark:text-red-200">
-        {problemDetail(status.error)}
-      </p>
+      <ProblemNotice
+        error={status.error}
+        alert={false}
+        className="text-sm text-red-800 dark:text-red-200"
+      />
     );
   }
   if (status.data.state !== "on") {
@@ -455,7 +457,7 @@ function PageBody({
    */
   const { capabilities } = useAuth();
   const { domainLocked, lockKnown } = useDomainWritable(domain);
-  const [tickProblem, setTickProblem] = useState<string | null>(null);
+  const [tickProblem, setTickProblem] = useState<Error | string | null>(null);
   const tick = useMutation({
     mutationFn: ({
       markdown,
@@ -479,7 +481,7 @@ function PageBody({
         error instanceof ApiProblem &&
         error.status === 409 &&
         error.detail.startsWith("stale edit");
-      setTickProblem(stale ? PAGE_CHANGED : problemDetail(error));
+      setTickProblem(stale ? PAGE_CHANGED : error);
       void queryClient.invalidateQueries({
         queryKey: reflectionDocKey(domain, path),
       });
@@ -899,12 +901,10 @@ function PageBody({
           />
         )}
         {tickProblem !== null && (
-          <p
-            role="alert"
+          <ProblemNotice
+            error={tickProblem}
             className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 print:hidden dark:bg-red-950 dark:text-red-200"
-          >
-            {tickProblem}
-          </p>
+          />
         )}
         <article
           ref={articleRef}

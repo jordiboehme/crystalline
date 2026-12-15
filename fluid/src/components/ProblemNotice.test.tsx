@@ -43,6 +43,13 @@ describe("ProblemNotice", () => {
     ).toBeVisible();
   });
 
+  it("lets the details line wrap inside a narrow box, the id in full", () => {
+    render(<ProblemNotice error={failure()} />);
+    const line = screen.getByText(/^HTTP 502/);
+    expect(line).toHaveClass("min-w-0", "wrap-anywhere");
+    expect(line).toHaveTextContent("request 3f2a9c");
+  });
+
   it("copies the details and says so politely", async () => {
     const writeText = vi.fn((_text: string) => Promise.resolve());
     Object.defineProperty(navigator, "clipboard", {

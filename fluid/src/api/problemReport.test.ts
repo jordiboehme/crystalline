@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ApiProblem } from "./client";
-import { problemLine, problemReport } from "./problemReport";
+import { ShareJobProblem, problemLine, problemReport } from "./problemReport";
 
 const AT = "2026-12-15T13:03:22.000Z";
 
@@ -98,5 +98,48 @@ describe("problemReport", () => {
     expect(text).toContain("Message: x is undefined");
     expect(text).toContain("Error: TypeError");
     expect(text).toMatch(/^Time: \d{4}-/m);
+  });
+});
+
+describe("a failed share job", () => {
+  const failed = () =>
+    new ShareJobProblem("GitHub is down", {
+      domain: "eng",
+      jobId: "1-1",
+      step: "committing",
+      filesSent: 1200,
+      filesTotal: 3000,
+      requestId: "req-9",
+      at: AT,
+    });
+
+  it("names the job, the step, the files and the request in the line", () => {
+    expect(problemLine(failed())).toBe(
+      `job 1-1 - committing - 1200 of 3000 files sent - ${clock(AT)} - request req-9`,
+    );
+  });
+
+  it("copies the job's facts and the request that started it", () => {
+    const text = problemReport(failed());
+    expect(text).toContain("Message: GitHub is down");
+    expect(text).toContain("Request: POST /domains/eng/sync/share");
+    expect(text).toContain("Job: 1-1");
+    expect(text).toContain("Step: committing");
+    expect(text).toContain("Files sent: 1200 of 3000");
+    expect(text).toContain("Request id: req-9");
+    expect(text).toContain(`Time: ${AT}`);
+  });
+
+  it("leaves out what the job does not know", () => {
+    const bare = new ShareJobProblem("lost", {
+      domain: "eng",
+      jobId: "1-1",
+      step: null,
+      filesSent: null,
+      filesTotal: null,
+      requestId: null,
+      at: AT,
+    });
+    expect(problemLine(bare)).toBe(`job 1-1 - ${clock(AT)}`);
   });
 });
