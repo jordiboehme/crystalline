@@ -32,6 +32,13 @@ pub use crystalline_remote::progress::ShareStep;
 /// proxy in front of the server (an AWS load balancer cuts at 60 s).
 pub const SHARE_WAIT: Duration = Duration::from_secs(20);
 
+/// How long a stopping server waits for a running share before it ends
+/// anyway (`Engine::wait_for_running_shares`). Before shares ran as jobs, a
+/// graceful stop waited for the request that carried one; a share that is
+/// still sending after a minute is cut, and its next try picks up where the
+/// forge's state says it stopped.
+pub const SHARE_SHUTDOWN_WAIT: Duration = Duration::from_secs(60);
+
 /// What a share carries besides its domain and its actor: the arguments of
 /// [`Engine::origin_share_with`], owned, so the job's own task can hold them.
 #[derive(Debug, Clone, Default)]
@@ -201,6 +208,74 @@ fn cause_chain(error: &EngineError) -> String {
     chain
 }
 
+/// Whether a share that ended with `error` failed through a fault of the
+/// server or the forge (logged at ERROR) rather than being refused for a
+/// reason its caller can act on (logged at WARN).
+///
+/// Faults: GitHub unreachable, rate limited or answering 5xx, a local file,
+/// store or state error, an internal error, a panic. Refusals: everything
+/// the caller can change, such as a refused or invalid request, a running
+/// share, a GitHub 4xx permission or policy answer, a missing connection.
+/// Every variant is named, so a new one has to be put on one side.
+fn is_fault(error: &EngineError) -> bool {
+    match error {
+        EngineError::Io { .. } | EngineError::Internal(_) | EngineError::ConfigMaybeStored(_) => {
+            true
+        }
+        EngineError::Remote(remote) => remote_is_fault(remote),
+        EngineError::UnknownDomain { .. }
+        | EngineError::NotFound(_)
+        | EngineError::Ambiguous(_)
+        | EngineError::Conflict(_)
+        | EngineError::Invalid(_)
+        | EngineError::ReadOnly
+        | EngineError::DomainReadOnly(_)
+        | EngineError::Forbidden(_)
+        | EngineError::ConfirmationRequired(_)
+        | EngineError::EnvTokenConnect
+        | EngineError::ConnectInProgress
+        | EngineError::Refused(_) => false,
+    }
+}
+
+/// [`is_fault`] for a forge error.
+fn remote_is_fault(error: &RemoteError) -> bool {
+    match error {
+        RemoteError::Offline
+        | RemoteError::RateLimited { .. }
+        | RemoteError::BaseUnavailable
+        | RemoteError::Io(_)
+        | RemoteError::WorkingTree { .. }
+        | RemoteError::State(_)
+        | RemoteError::AppCredential(_)
+        | RemoteError::VaultUnavailable
+        | RemoteError::VaultKeyMismatch { .. } => true,
+        // Status 0 is this client's own word for an answer it could not use.
+        RemoteError::Api { status, .. } => *status >= 500 || *status == 0,
+        RemoteError::NotEnabled
+        | RemoteError::NotConnected
+        | RemoteError::AuthPending
+        | RemoteError::AuthExpired
+        | RemoteError::SsoAuthorizationRequired { .. }
+        | RemoteError::OauthAppRestricted { .. }
+        | RemoteError::UserNotFound { .. }
+        | RemoteError::RepoNotFound { .. }
+        | RemoteError::NotADomain { .. }
+        | RemoteError::ConflictsPending { .. }
+        | RemoteError::ProposalNotFound { .. }
+        | RemoteError::NoWithdrawTarget { .. }
+        | RemoteError::ConflictNotFound { .. }
+        | RemoteError::StacksUnsupported
+        | RemoteError::Refused(_)
+        | RemoteError::NotFastForward { .. }
+        | RemoteError::BranchProtected { .. }
+        | RemoteError::Credential { .. }
+        | RemoteError::ServerCredential { .. }
+        | RemoteError::AppNotInstalled { .. }
+        | RemoteError::EndpointMissing { .. } => false,
+    }
+}
+
 /// The span a share job runs in. Every field the job is found by in the log
 /// is declared here, so a later one (the request id) is one more field.
 fn job_span(domain: &str, actor: &ShareActor, id: &str) -> tracing::Span {
@@ -279,6 +354,51 @@ impl Engine {
             .map(JobSlot::job)
     }
 
+    /// Whether a share job runs now, of any domain. The idle exit waits
+    /// while one does.
+    pub fn share_running(&self) -> bool {
+        self.running_share_domains().next().is_some()
+    }
+
+    fn running_share_domains(&self) -> std::vec::IntoIter<String> {
+        self.share_jobs
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|slot| slot.end.is_none())
+            .map(|slot| slot.domain.clone())
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+
+    /// Waits for every running share job to end, for at most `limit`: a
+    /// stopping server calls this before it lets go of the index, so a
+    /// share is not cut in the middle. Logs each share it waits for, and
+    /// each one still running when `limit` runs out.
+    pub async fn wait_for_running_shares(&self, limit: Duration) {
+        let running: Vec<String> = self.running_share_domains().collect();
+        if running.is_empty() {
+            return;
+        }
+        for domain in &running {
+            tracing::info!(domain, "waiting for a running share");
+        }
+        let deadline = tokio::time::Instant::now() + limit;
+        while self.share_running() {
+            if tokio::time::Instant::now() >= deadline {
+                for domain in self.running_share_domains() {
+                    tracing::warn!(
+                        domain,
+                        limit_secs = limit.as_secs(),
+                        "share cut by shutdown"
+                    );
+                }
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// How long `POST /sync/share` waits for its share: [`SHARE_WAIT`].
     pub fn share_wait(&self) -> Duration {
         self.share_wait
@@ -307,6 +427,7 @@ impl Engine {
             return Err(EngineError::ReadOnly);
         }
         self.domain_entry(domain)?;
+        self.refuse_shadowed(domain)?;
         self.refuse_read_only_domain(domain, &crate::scope::Scope::Unrestricted)
             .await?;
 
@@ -401,15 +522,32 @@ impl Engine {
             Err(e) => {
                 let step = slot.progress.step();
                 let files_sent = slot.progress.files_sent();
-                tracing::error!(
-                    domain,
-                    actor = %slot.actor,
-                    step = step.as_str(),
-                    files_sent,
-                    files_total = slot.progress.files_total(),
-                    error = %cause_chain(e),
-                    "share failed"
-                );
+                let files_total = slot.progress.files_total();
+                let actor = slot.actor.as_str();
+                let error = cause_chain(e);
+                // A refusal the caller can act on is no fault of the server,
+                // and an operator alerting on ERROR is not paged for it.
+                if is_fault(e) {
+                    tracing::error!(
+                        domain,
+                        actor,
+                        step = step.as_str(),
+                        files_sent,
+                        files_total,
+                        error,
+                        "share failed"
+                    );
+                } else {
+                    tracing::warn!(
+                        domain,
+                        actor,
+                        step = step.as_str(),
+                        files_sent,
+                        files_total,
+                        error,
+                        "share refused"
+                    );
+                }
                 ShareJobState::Failed {
                     message: e.to_string(),
                     step,
@@ -465,6 +603,56 @@ mod tests {
         assert_eq!(failed["message"], "GitHub is down");
         assert_eq!(failed["step"], "committing");
         assert_eq!(failed["files_sent"], 3);
+    }
+
+    #[test]
+    fn only_a_fault_logs_at_error_and_a_refusal_logs_a_warning() {
+        let faults = [
+            EngineError::Internal("the share stopped unexpectedly".to_string()),
+            EngineError::Io {
+                path: "/x".to_string(),
+                source: std::io::Error::other("disk full"),
+            },
+            EngineError::Remote(RemoteError::Offline),
+            EngineError::Remote(RemoteError::Api {
+                status: 502,
+                message: "Bad Gateway".to_string(),
+            }),
+            EngineError::Remote(RemoteError::Api {
+                status: 0,
+                message: "no tree was written".to_string(),
+            }),
+            EngineError::Remote(RemoteError::State("unreadable".to_string())),
+        ];
+        for fault in &faults {
+            assert!(is_fault(fault), "a fault: {fault:?}");
+        }
+        let refusals = [
+            EngineError::Refused("connect your GitHub account".to_string()),
+            EngineError::Conflict("A share of 'kb' is already running".to_string()),
+            EngineError::Invalid("bad files".to_string()),
+            EngineError::ReadOnly,
+            EngineError::Forbidden("only admins".to_string()),
+            EngineError::Remote(RemoteError::Refused(
+                "there is no proposal to amend".to_string(),
+            )),
+            EngineError::Remote(RemoteError::Api {
+                status: 403,
+                message: "Resource not accessible".to_string(),
+            }),
+            EngineError::Remote(RemoteError::Api {
+                status: 422,
+                message: "Validation Failed".to_string(),
+            }),
+            EngineError::Remote(RemoteError::NotConnected),
+            EngineError::Remote(RemoteError::BranchProtected {
+                branch: "main".to_string(),
+                message: "Changes must be made through a pull request.".to_string(),
+            }),
+        ];
+        for refusal in &refusals {
+            assert!(!is_fault(refusal), "a refusal: {refusal:?}");
+        }
     }
 
     #[test]

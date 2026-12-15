@@ -10009,7 +10009,9 @@ pub use reflection::{
     ReflectionSearch, SectionAuthors, TARGET_TAKEN,
 };
 pub use reflection_assets::WrittenReflectionAsset;
-pub use share_job::{SHARE_WAIT, ShareJob, ShareJobState, ShareRequest, ShareRun, ShareStep};
+pub use share_job::{
+    SHARE_SHUTDOWN_WAIT, SHARE_WAIT, ShareJob, ShareJobState, ShareRequest, ShareRun, ShareStep,
+};
 mod manifest_rename;
 mod rename_domain;
 mod root_pin;

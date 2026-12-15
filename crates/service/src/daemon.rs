@@ -815,10 +815,12 @@ pub async fn run_serve(
     // it ever attaches (Desktop quitting mid-spawn) still ends this daemon.
     if exit_when_idle {
         let idle = shared.clone();
+        let sharing = engine.clone();
         tokio::spawn(run_idle_exit(
             sessions_rx,
             IDLE_EXIT_GRACE,
             shared.watch(),
+            move || sharing.share_running(),
             move || idle.trigger_shutdown("idle exit"),
         ));
     } else {
@@ -1281,6 +1283,13 @@ pub async fn run_serve(
         _ = shared.wait_shutdown() => shared.shutdown_reason(),
     };
     shared.trigger_shutdown(reason);
+
+    // A share runs as a job of its own, so stopping HTTP no longer waits for
+    // it: wait here, bounded, before the departure's deadline starts, so a
+    // running share ends instead of being cut in the middle.
+    engine
+        .wait_for_running_shares(crate::engine::SHARE_SHUTDOWN_WAIT)
+        .await;
 
     // From here the daemon ends in `std::process::exit`, never by returning:
     // see [`Departure`] for why, and for the watchdog that bounds every step
@@ -3665,11 +3674,14 @@ pub(crate) async fn run_heartbeat(
 /// client that reconnects inside it (Desktop restarting its server) keeps the
 /// daemon. Ends quietly on an external shutdown, which `stop` reports; `trip`
 /// is how it asks for its own, so the daemon can record the idle exit as the
-/// reason it stopped.
+/// reason it stopped. While `busy` says a share job runs, the grace starts
+/// over instead of ending the daemon: a share started over HTTP has no
+/// socket session behind it.
 pub(crate) async fn run_idle_exit(
     mut sessions: watch::Receiver<usize>,
     grace: Duration,
     mut stop: watch::Receiver<bool>,
+    busy: impl Fn() -> bool,
     trip: impl FnOnce(),
 ) {
     loop {
@@ -3691,7 +3703,7 @@ pub(crate) async fn run_idle_exit(
                 }
             }
             _ = tokio::time::sleep(grace) => {
-                if *sessions.borrow_and_update() == 0 {
+                if *sessions.borrow_and_update() == 0 && !busy() {
                     tracing::info!(
                         "no client for {}s; exiting, the bounded life of a daemon the Claude Desktop extension started",
                         grace.as_secs()
@@ -5309,6 +5321,34 @@ mod tests {
         );
     }
 
+    /// The idle exit waits while a share job runs: the grace starts over
+    /// until the share has ended, then the daemon goes.
+    #[tokio::test(start_paused = true)]
+    async fn idle_exit_waits_while_a_share_runs() {
+        let (_sessions_tx, sessions_rx) = watch::channel(0usize);
+        let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
+        let trip = shutdown_tx.clone();
+        let sharing = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let busy = sharing.clone();
+        let task = tokio::spawn(run_idle_exit(
+            sessions_rx,
+            Duration::from_secs(5),
+            shutdown_tx.subscribe(),
+            move || busy.load(Ordering::SeqCst),
+            move || {
+                let _ = trip.send(true);
+            },
+        ));
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(!*shutdown_rx.borrow(), "not while the share runs");
+        sharing.store(false, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(11), shutdown_rx.wait_for(|v| *v))
+            .await
+            .expect("the idle exit trips once the share ended")
+            .expect("the shutdown sender is alive");
+        task.await.unwrap();
+    }
+
     /// The idle exit on a paused clock: with no session it trips the shutdown
     /// once the grace has elapsed, and not before.
     #[tokio::test(start_paused = true)]
@@ -5320,6 +5360,7 @@ mod tests {
             sessions_rx,
             Duration::from_secs(5),
             shutdown_tx.subscribe(),
+            || false,
             move || {
                 let _ = trip.send(true);
             },
@@ -5344,6 +5385,7 @@ mod tests {
             sessions_rx,
             Duration::from_secs(5),
             shutdown_tx.subscribe(),
+            || false,
             move || {
                 let _ = trip.send(true);
             },
@@ -5369,6 +5411,7 @@ mod tests {
             sessions_rx,
             Duration::from_secs(5),
             shutdown_tx.subscribe(),
+            || false,
             move || {
                 let _ = trip.send(true);
             },
@@ -5404,6 +5447,7 @@ mod tests {
             sessions_rx,
             Duration::from_secs(5),
             shutdown_tx.subscribe(),
+            || false,
             move || {
                 let _ = trip.send(true);
             },

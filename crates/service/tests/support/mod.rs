@@ -490,6 +490,9 @@ struct Inner {
     /// `MockProvider::block_commit`: a share waits on it after its files went
     /// up and before its commit is made.
     commit_gate: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Makes `create_commit` panic, as a bug in a provider would. Set
+    /// through `MockProvider::panic_on_commit`.
+    panic_on_commit: bool,
     /// The branch each proposal carries, filled by `create_proposal` and by
     /// `MockProvider::register_proposal_branch` for a proposal a test seeded
     /// straight into origin state.
@@ -897,6 +900,12 @@ impl MockProvider {
         let (tx, rx) = tokio::sync::watch::channel(false);
         self.inner.lock().unwrap().commit_gate = Some(rx);
         tx
+    }
+
+    /// Makes every `create_commit` panic, so a test can see what a share
+    /// does when its provider has a bug.
+    pub fn panic_on_commit(&self, panics: bool) {
+        self.inner.lock().unwrap().panic_on_commit = panics;
     }
 
     /// How many times `tarball` has been called so far.
@@ -1363,7 +1372,11 @@ impl Provider for MockProvider {
     ) -> Result<String, RemoteError> {
         // Cloned out from under the std mutex so nothing is held across the
         // await, as `tarball` does.
-        let gate = self.inner.lock().unwrap().commit_gate.clone();
+        let (gate, panics) = {
+            let inner = self.inner.lock().unwrap();
+            (inner.commit_gate.clone(), inner.panic_on_commit)
+        };
+        assert!(!panics, "create_commit was told to panic");
         if let Some(mut rx) = gate {
             while !*rx.borrow() {
                 if rx.changed().await.is_err() {

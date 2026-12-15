@@ -11,7 +11,8 @@ use std::time::Duration;
 use crate::origin::{direct_team, engine_with};
 use crate::support::MockProvider;
 use crystalline_service::engine::{
-    EngineError, ShareActor, ShareJob, ShareJobState, ShareRequest, ShareRun, ShareStep,
+    EngineError, SHARE_SHUTDOWN_WAIT, ShareActor, ShareJob, ShareJobState, ShareRequest, ShareRun,
+    ShareStep,
 };
 
 /// Waits until the domain's job matches `done`, or fails after ten seconds.
@@ -175,4 +176,166 @@ async fn after_a_restart_the_status_route_says_no_share_ran() {
         "{:?}",
         restarted.share_job("brand")
     );
+}
+
+/// A stopping server waits for a running share: the share held at its
+/// commit keeps the wait open, and the commit lands before the wait ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shutdown_waits_for_a_running_share_to_land() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, _origins) = direct_team(&tmp, mock.clone()).await;
+    let eng = Arc::new(eng);
+    let before = mock.branch_commit("main").unwrap();
+    let gate = mock.block_commit();
+    eng.start_share("brand", ShareRequest::default(), ShareActor::Owner)
+        .await
+        .unwrap();
+    wait_for(&eng, "brand", "its commit", at_the_commit).await;
+    assert!(eng.share_running());
+
+    let shutdown = tokio::spawn({
+        let eng = eng.clone();
+        async move { eng.wait_for_running_shares(SHARE_SHUTDOWN_WAIT).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        !shutdown.is_finished(),
+        "the stop waits while the share runs"
+    );
+    assert_eq!(mock.branch_commit("main").unwrap(), before);
+
+    gate.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), shutdown)
+        .await
+        .expect("the stop ends once the share has")
+        .unwrap();
+    assert!(!eng.share_running());
+    let job = eng.share_job("brand").unwrap();
+    let ShareJobState::Done(result) = &job.state else {
+        panic!("the share ended without its result: {job:?}");
+    };
+    assert_eq!(
+        mock.branch_commit("main").unwrap(),
+        result["sha"].as_str().unwrap(),
+        "the commit landed before the stop finished"
+    );
+}
+
+/// The wait is bounded: a share still running when the limit runs out is
+/// named in a warning, and the stop goes on.
+#[tokio::test]
+async fn a_shutdown_cuts_a_share_that_outlasts_its_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, _origins) = direct_team(&tmp, mock.clone()).await;
+    let eng = Arc::new(eng);
+    let _gate = mock.block_commit();
+    let (logs, _guard) = crate::support::capture_logs();
+    eng.start_share("brand", ShareRequest::default(), ShareActor::Owner)
+        .await
+        .unwrap();
+    wait_for(&eng, "brand", "its commit", at_the_commit).await;
+
+    eng.wait_for_running_shares(Duration::from_millis(200))
+        .await;
+    assert!(eng.share_running(), "the share was not waited out");
+    let lines = logs.lines();
+    assert!(
+        lines.iter().any(|l| l.starts_with("INFO")
+            && l.contains("waiting for a running share")
+            && l.contains("brand")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("WARN")
+            && l.contains("share cut by shutdown")
+            && l.contains("brand")),
+        "{lines:#?}"
+    );
+}
+
+/// A share the caller can act on is refused at WARN `share refused`, never
+/// at ERROR; a fault of the forge is ERROR `share failed`.
+#[tokio::test]
+async fn a_refused_share_logs_a_warning_and_a_fault_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, _origins) = direct_team(&tmp, mock.clone()).await;
+    let eng = Arc::new(eng);
+    let (logs, _guard) = crate::support::capture_logs();
+
+    // The amend refusal: a direct domain has no proposal to amend.
+    let refused = eng
+        .run_share(
+            "brand",
+            ShareRequest {
+                proposal: Some(12),
+                ..ShareRequest::default()
+            },
+            ShareActor::Owner,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("no proposal to amend"),
+        "{refused}"
+    );
+    let lines = logs.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("WARN") && l.contains("share refused")),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("ERROR")),
+        "a refusal is no error: {lines:#?}"
+    );
+
+    // Moving the branch fails as GitHub out of reach would.
+    mock.set_offline_writes(true);
+    eng.run_share("brand", ShareRequest::default(), ShareActor::Owner, None)
+        .await
+        .unwrap_err();
+    assert!(
+        logs.lines()
+            .iter()
+            .any(|l| l.starts_with("ERROR") && l.contains("share failed")),
+        "{:#?}",
+        logs.lines()
+    );
+}
+
+/// A share whose provider panics ends `Failed` and does not keep the domain
+/// locked: the next share starts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_share_that_panics_ends_failed_and_frees_the_domain() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, _origins) = direct_team(&tmp, mock.clone()).await;
+    let eng = Arc::new(eng);
+    mock.panic_on_commit(true);
+
+    let first = eng
+        .start_share("brand", ShareRequest::default(), ShareActor::Owner)
+        .await
+        .unwrap();
+    let ended = wait_for(&eng, "brand", "its end", finished).await;
+    assert_eq!(ended.id, first.id);
+    let ShareJobState::Failed { message, .. } = &ended.state else {
+        panic!("a panicked share fails: {ended:?}");
+    };
+    assert!(message.contains("stopped unexpectedly"), "{message}");
+
+    mock.panic_on_commit(false);
+    let next = eng
+        .run_share("brand", ShareRequest::default(), ShareActor::Owner, None)
+        .await
+        .unwrap();
+    let ShareRun::Finished(next) = next else {
+        panic!("a share with no wait always finishes: {next:?}");
+    };
+    assert_eq!(next["outcome"], "committed", "{next}");
 }
