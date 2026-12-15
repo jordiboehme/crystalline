@@ -9964,9 +9964,9 @@ fn to_error(e: EngineError) -> ErrorData {
         // that reads it can retry correctly in one step.
         | EngineError::Refused(_) => ErrorData::invalid_params(e.to_string(), None),
         EngineError::Remote(remote) => remote_to_error(remote),
-        EngineError::Io { .. }
-        | EngineError::Internal(_)
-        | EngineError::ConfigMaybeStored(_) => internal_tool_error(&e),
+        EngineError::Io { .. } | EngineError::Internal(_) => internal_tool_error(&e, None),
+        // A change that may not be stored keeps its own sentence, as on REST.
+        EngineError::ConfigMaybeStored(ref text) => internal_tool_error(&e, Some(text)),
     }
 }
 
@@ -10054,7 +10054,10 @@ fn request_facts(
 /// chain, and for the caller the fixed sentence with the id to report
 /// ([`ToolCall::reported_id`]). The internal text (a path, SQL, a library's
 /// error) is never in the answer.
-fn internal_tool_error(e: &EngineError) -> ErrorData {
+///
+/// `shown` is a sentence the caller keeps (a change that may not be stored),
+/// with the id appended; `None` answers the fixed sentence.
+fn internal_tool_error(e: &EngineError, shown: Option<&str>) -> ErrorData {
     let error = crystalline_engine::request_id::error_chain(e);
     let mut call = TOOL_CALL
         .try_with(|call| ToolCall::clone(call))
@@ -10075,7 +10078,11 @@ fn internal_tool_error(e: &EngineError) -> ErrorData {
         error,
         "tool failed"
     );
-    ErrorData::internal_error(crystalline_engine::request_id::sentence(&reported_id), None)
+    let message = match shown {
+        Some(text) => crate::rest::maybe_stored_detail(text, &reported_id),
+        None => crystalline_engine::request_id::sentence(&reported_id),
+    };
+    ErrorData::internal_error(message, None)
 }
 
 /// A tool call whose task ended without an answer (it panicked, or the

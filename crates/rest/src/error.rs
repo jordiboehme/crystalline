@@ -863,10 +863,19 @@ impl From<EngineError> for ApiError {
             EngineError::Remote(remote) => remote_to_api_error(remote, detail),
             // The internal text (a path, SQL, a library's error) goes to the
             // log only; the caller reads the sentence with the request id.
-            EngineError::Io { .. }
-            | EngineError::Internal(_)
-            | EngineError::ConfigMaybeStored(_) => {
+            EngineError::Io { .. } | EngineError::Internal(_) => {
                 ApiError::hidden(crystalline_engine::request_id::error_chain(&e))
+            }
+            // A change that may not be stored keeps its own sentence: the
+            // person must know whether it was stored and whether to try
+            // again. It still names the request, and its cause goes to the
+            // log like any failure on the server's side.
+            EngineError::ConfigMaybeStored(ref text) => {
+                let id = crystalline_engine::request_id::current_id()
+                    .unwrap_or_else(crystalline_engine::request_id::mint);
+                let mut error = internal_error(maybe_stored_detail(text, &id));
+                error.cause = Some(crystalline_engine::request_id::error_chain(&e));
+                error
             }
         }
     }
@@ -930,6 +939,12 @@ fn remote_to_api_error(e: crystalline_remote::RemoteError, detail: String) -> Ap
         | RemoteError::UserNotFound { .. }
         | RemoteError::ConflictsPending { .. } => unprocessable_error(detail),
     }
+}
+
+/// What a change that may not be stored tells the caller: its own sentence
+/// and the request id to report. Shared with the MCP surface.
+pub fn maybe_stored_detail(text: &str, id: &str) -> String {
+    format!("{} Request id: {id}.", text.trim_end())
 }
 
 /// A 422 for a request the server understood but cannot act on.
@@ -1334,6 +1349,38 @@ mod tests {
         assert_eq!(rendered.status, StatusCode::BAD_REQUEST);
         assert_eq!(rendered.detail, "why", "axum's own message is kept");
         assert_eq!(ApiError::method_not_allowed().title, "method not allowed");
+    }
+
+    /// A change that may not be stored keeps its sentence, so the person
+    /// knows whether to try again, and names the request to report.
+    #[tokio::test]
+    async fn a_change_that_may_not_be_stored_keeps_its_sentence() {
+        let facts = crystalline_engine::request_id::RequestFacts::new(
+            "ingress-42".into(),
+            "PATCH",
+            tracing::Span::none(),
+        );
+        let text = "The change was not stored. Try again.";
+        let response = crystalline_engine::request_id::within(Some(facts), async {
+            ApiError::from(EngineError::ConfigMaybeStored(text.to_string())).into_response()
+        })
+        .await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let cause = response
+            .extensions()
+            .get::<crate::request_id::FailureCause>()
+            .cloned()
+            .expect("the cause goes to the failure line");
+        assert!(cause.0.contains(text), "{}", cause.0);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            body["detail"],
+            "The change was not stored. Try again. Request id: ingress-42."
+        );
+        assert_eq!(body["request_id"], "ingress-42");
     }
 
     #[test]
