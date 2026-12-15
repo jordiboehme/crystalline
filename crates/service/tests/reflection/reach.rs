@@ -420,7 +420,24 @@ async fn a_page_written_before_the_rule_surfaces_once_in_the_queue() {
     assert_eq!(first.len(), 1, "{queue}");
     assert_eq!(first[0]["sources"].as_array().unwrap().len(), 2, "{queue}");
     let (second, _) = too_wide(&fx, &agent()).await;
-    assert_eq!(first, second, "the same item, not a new one");
+    // The item's age counts in whole seconds, so it may tick between the
+    // two calls. It must not go back, which a new item would make it do.
+    let age = |items: &[Value]| items[0]["age_secs"].as_i64().unwrap();
+    assert!(age(&second) >= age(&first), "{first:?} then {second:?}");
+    assert_eq!(
+        without_age(first),
+        without_age(second),
+        "the same item, not a new one"
+    );
+}
+
+/// The items without `age_secs`, which counts whole seconds and may tick
+/// between two calls.
+fn without_age(mut items: Vec<Value>) -> Vec<Value> {
+    for item in &mut items {
+        item.as_object_mut().unwrap().remove("age_secs");
+    }
+    items
 }
 
 /// A `reflection:` block edited on disk cannot be refused: the queue names
