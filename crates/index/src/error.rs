@@ -36,30 +36,70 @@ impl IndexError {
         }
     }
 
-    /// The error of a pool of `pool_size` connections that had none free
-    /// within `waited_secs`. Logged as a WARN at most every 30 seconds, so a
-    /// busy database is seen without a line per waiting request.
-    pub fn pool_busy(pool_size: u32, waited_secs: u64) -> IndexError {
-        static BUSY: std::sync::LazyLock<crystalline_core::log_limit::OncePer> =
+    /// The error of a pool of at most `max` connections whose wait of
+    /// `waited_secs` ran out while it held `size` connections, `idle` of
+    /// them free. `PoolWait::of` tells a busy pool from one whose time
+    /// went into connecting. Logged as a WARN at most every 30 seconds, so
+    /// the cause is seen without a line per waiting request.
+    pub fn pool_timeout(size: u32, idle: u32, max: u32, waited_secs: u64) -> IndexError {
+        static TIMEOUTS: std::sync::LazyLock<crystalline_core::log_limit::OncePer> =
             std::sync::LazyLock::new(|| {
                 crystalline_core::log_limit::OncePer::new(std::time::Duration::from_secs(30))
             });
-        if let Some(suppressed) = BUSY.decide_now("pool") {
+        let wait = PoolWait::of(size, idle, max);
+        if let Some(suppressed) = TIMEOUTS.decide_now(wait.as_str()) {
             tracing::warn!(
-                pool_size,
+                kind = wait.as_str(),
+                size,
+                idle,
+                pool_size = max,
                 waited_secs,
                 suppressed,
-                "the database pool had no free connection in time"
+                "the database pool had no connection ready in time"
             );
         }
-        IndexError::Busy {
-            waited_secs,
-            pool_size,
+        match wait {
+            PoolWait::Busy => IndexError::Busy {
+                waited_secs,
+                pool_size: max,
+            },
+            PoolWait::Unreachable => IndexError::Unreachable { waited_secs },
         }
     }
 }
 
-/// How long a request waits for a free connection of a Postgres pool.
+/// Why a Postgres pool had no connection ready within its wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolWait {
+    /// Every connection was open and in use: the database is busy.
+    Busy,
+    /// The pool had room for a connection, so the wait went into
+    /// connecting: the database did not answer.
+    Unreachable,
+}
+
+impl PoolWait {
+    /// The case of a pool of at most `max` connections that holds `size`,
+    /// `idle` of them free, when its wait ran out.
+    pub fn of(size: u32, idle: u32, max: u32) -> PoolWait {
+        if size >= max && idle == 0 {
+            PoolWait::Busy
+        } else {
+            PoolWait::Unreachable
+        }
+    }
+
+    /// The `kind` field of the log line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PoolWait::Busy => "busy",
+            PoolWait::Unreachable => "unreachable",
+        }
+    }
+}
+
+/// How long a request waits for a connection of a Postgres pool. It also
+/// bounds the pool's first connect at start, which waited 30 s before.
 pub const POOL_ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How many connections the Postgres writer's pool holds.
@@ -96,6 +136,17 @@ pub enum IndexError {
         waited_secs: u64,
         /// How many connections the pool holds.
         pool_size: u32,
+    },
+    /// A Postgres pool had room for a connection but none was ready within
+    /// its wait: the time went into connecting, so the database is down,
+    /// unreachable or refusing connections. The request did nothing.
+    #[error(
+        "The database did not answer within {waited_secs} s, so it may be down or unreachable. \
+         Try again; if it repeats, report it."
+    )]
+    Unreachable {
+        /// How long the request waited for a connection, in seconds.
+        waited_secs: u64,
     },
     /// A schema migration failed.
     #[error("migration error: {0}")]
@@ -288,10 +339,13 @@ impl From<sqlx::Error> for IndexError {
         {
             return IndexError::db(text.clone());
         }
-        // A pool whose wait ran out: the writer's pool, unless the caller
-        // mapped it with the pool it knows (`PostgresStore::acquire`).
+        // A pool whose wait ran out, mapped without the pool in hand: no
+        // connection came, which is all that is known. The stores map it
+        // with their pool's state (`PostgresStore::acquire_failed`).
         if matches!(e, sqlx::Error::PoolTimedOut) {
-            return IndexError::pool_busy(WRITE_POOL_SIZE, POOL_ACQUIRE_TIMEOUT.as_secs());
+            return IndexError::Unreachable {
+                waited_secs: POOL_ACQUIRE_TIMEOUT.as_secs(),
+            };
         }
         let sqlstate = match &e {
             sqlx::Error::Database(db) => db.code().map(|code| code.into_owned()),
@@ -399,21 +453,29 @@ mod db_tests {
         assert_eq!(IndexError::db("plain").sqlstate(), None);
     }
 
-    /// A pool that had no free connection in time is its own error, with
-    /// the sentence a person reads.
+    /// A pool whose wait ran out is busy only when every connection was
+    /// open and none was free; otherwise the time went into connecting.
     #[test]
-    fn a_pool_timeout_is_the_busy_sentence() {
-        let e = IndexError::from(sqlx::Error::PoolTimedOut);
-        assert!(matches!(e, IndexError::Busy { .. }), "{e:?}");
+    fn a_pool_timeout_is_busy_only_when_every_connection_is_in_use() {
+        assert_eq!(PoolWait::of(4, 0, 4), PoolWait::Busy);
+        assert_eq!(PoolWait::of(0, 0, 4), PoolWait::Unreachable);
+        assert_eq!(PoolWait::of(3, 0, 4), PoolWait::Unreachable);
+        assert_eq!(PoolWait::of(4, 1, 4), PoolWait::Unreachable);
         assert_eq!(
-            e.to_string(),
+            IndexError::pool_timeout(4, 0, 4, 5).to_string(),
             "The database is busy: no connection was free within 5 s (pool size 4). \
              Try again; if it repeats, report it."
         );
         assert_eq!(
-            IndexError::pool_busy(9, 5).to_string(),
-            "The database is busy: no connection was free within 5 s (pool size 9). \
+            IndexError::pool_timeout(0, 0, 4, 5).to_string(),
+            "The database did not answer within 5 s, so it may be down or unreachable. \
              Try again; if it repeats, report it."
+        );
+        // Without the pool in hand nothing says it was busy.
+        let e = IndexError::from(sqlx::Error::PoolTimedOut);
+        assert!(
+            matches!(e, IndexError::Unreachable { waited_secs: 5 }),
+            "{e:?}"
         );
     }
 }

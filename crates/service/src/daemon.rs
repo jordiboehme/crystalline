@@ -1306,8 +1306,8 @@ pub async fn run_serve(
                 // stopped stays not ready, as it does on the Turso path.
                 if slot.is_serving() {
                     set_ready(true);
+                    sh.announce_ready(read_only, Some(&addr));
                 }
-                sh.announce_ready(read_only, Some(&addr));
                 return;
             }
             let listener = match tokio::net::TcpListener::bind(&addr).await {

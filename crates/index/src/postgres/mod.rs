@@ -461,7 +461,15 @@ impl PostgresStore {
         )
         .connect_with(connect)
         .await
-        .map_err(IndexError::from)?;
+        .map_err(|e| match e {
+            // The first connect at start: the database did not answer, which
+            // is no busy pool.
+            sqlx::Error::PoolTimedOut => IndexError::db(start_connect_timeout(
+                url,
+                crate::error::POOL_ACQUIRE_TIMEOUT.as_secs(),
+            )),
+            other => IndexError::from(other),
+        })?;
         // The lock, the steps and the unlock all run on this one connection,
         // so the session-level migration lock pairs with its release.
         let mut conn = pool.acquire().await.map_err(IndexError::from)?;
@@ -599,7 +607,11 @@ impl PostgresStore {
     /// store opened without a schema.
     pub async fn drop_schema(&self) -> Result<()> {
         if let Some(schema) = &self.schema {
-            let mut conn = self.pool.acquire().await.map_err(IndexError::from)?;
+            let mut conn = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|e| self.acquire_failed(e))?;
             sqlx::query(AssertSqlSafe(format!(
                 "DROP SCHEMA IF EXISTS {} CASCADE",
                 quote_ident(schema)
@@ -695,6 +707,22 @@ impl PostgresStore {
         Ok(())
     }
 
+    /// The error of a failed acquire from this store's pool. A wait that
+    /// ran out is told apart by the pool's state (busy, or the time went
+    /// into connecting), and names the pool this store holds, whichever it
+    /// is (the writer's or the readers').
+    fn acquire_failed(&self, e: sqlx::Error) -> IndexError {
+        match e {
+            sqlx::Error::PoolTimedOut => IndexError::pool_timeout(
+                self.pool.size(),
+                u32::try_from(self.pool.num_idle()).unwrap_or(u32::MAX),
+                self.pool.options().get_max_connections(),
+                self.pool.options().get_acquire_timeout().as_secs(),
+            ),
+            other => IndexError::from(other),
+        }
+    }
+
     /// Acquire the connection this method runs on: the pinned transaction
     /// connection when a transaction is open, else one borrowed from the pool.
     async fn acquire(&self) -> Result<Conn<'_>> {
@@ -704,15 +732,11 @@ impl PostgresStore {
             Ok(Conn::Pinned(guard))
         } else {
             drop(guard);
-            let conn = self.pool.acquire().await.map_err(|e| match e {
-                // The pool this store holds, whichever it is (the writer's
-                // or the readers'), so the sentence names its size.
-                sqlx::Error::PoolTimedOut => IndexError::pool_busy(
-                    self.pool.options().get_max_connections(),
-                    self.pool.options().get_acquire_timeout().as_secs(),
-                ),
-                other => IndexError::from(other),
-            })?;
+            let conn = self
+                .pool
+                .acquire()
+                .await
+                .map_err(|e| self.acquire_failed(e))?;
             Ok(Conn::Owned(conn))
         }
     }
@@ -1498,6 +1522,22 @@ fn kind_str(kind: DomainKind) -> &'static str {
 /// an `@` anywhere but the one between clean credentials and the host (an
 /// `@` in the query, the path or a password, or one the parser did not read
 /// as the end of the credentials).
+/// The text of a first pool connect at start that got no connection within
+/// `secs`: it names the host and port, never the credentials.
+fn start_connect_timeout(url: &str, secs: u64) -> String {
+    let at = url::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            let host = u.host_str()?.to_string();
+            Some(match u.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host,
+            })
+        })
+        .unwrap_or_else(|| "the configured address".to_string());
+    format!("could not connect to the database at {at} within {secs} s")
+}
+
 pub(crate) fn sanitize_url(raw: &str) -> Option<String> {
     let parsed = url::Url::parse(raw).ok()?;
     if !matches!(parsed.scheme(), "postgres" | "postgresql") {
@@ -4958,7 +4998,11 @@ impl Store for PostgresStore {
     /// transaction connection: that one goes back to the pool at commit.
     async fn try_work_claim(&self, key: &str) -> Result<Option<WorkClaim>> {
         let id = lock_key(self.schema.as_deref(), key);
-        let mut conn = self.pool.acquire().await.map_err(IndexError::from)?;
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| self.acquire_failed(e))?;
         let taken: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
             .bind(id)
             .fetch_one(&mut *conn)
@@ -5954,7 +5998,11 @@ impl Store for PostgresStore {
         if guard.is_some() {
             return Err(IndexError::db("a transaction is already open"));
         }
-        let mut c = self.pool.acquire().await.map_err(IndexError::from)?;
+        let mut c = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| self.acquire_failed(e))?;
         sqlx::query("BEGIN")
             .execute(&mut *c)
             .await
@@ -6377,7 +6425,11 @@ impl ReaderBackend for PostgresStore {
         // A connection an earlier call left behind is never reused: it may
         // still be inside that call's read transaction.
         self.abandon_read();
-        let mut c = self.pool.acquire().await.map_err(IndexError::from)?;
+        let mut c = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| self.acquire_failed(e))?;
         sqlx::query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .execute(&mut *c)
             .await
@@ -6415,6 +6467,50 @@ impl ReaderBackend for PostgresStore {
 
 #[cfg(test)]
 mod tests {
+    /// A first connect at start that got no connection names the host and
+    /// port, never the credentials, and never calls the database busy.
+    #[test]
+    fn a_start_connect_timeout_names_the_host_and_no_secret() {
+        let text = super::start_connect_timeout("postgres://app:s3cret@db.example:6543/x", 5);
+        assert_eq!(
+            text,
+            "could not connect to the database at db.example:6543 within 5 s"
+        );
+        assert!(!text.contains("s3cret"));
+    }
+
+    /// A pool whose database refuses every connect runs out of time while
+    /// connecting, with room for more connections: that reads as a database
+    /// that did not answer, not as a busy one. Needs no Postgres: the port
+    /// is one nothing listens on.
+    #[tokio::test]
+    async fn a_pool_that_cannot_connect_is_not_called_busy() {
+        use super::*;
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let connect: sqlx::postgres::PgConnectOptions =
+            format!("postgres://nobody@127.0.0.1:{port}/none")
+                .parse()
+                .unwrap();
+        let pool = PgPoolOptions::new()
+            .max_connections(4)
+            .acquire_timeout(std::time::Duration::from_millis(500))
+            .connect_lazy_with(connect);
+        let Err(err) = pool.acquire().await else {
+            panic!("a connection to a closed port");
+        };
+        assert!(matches!(err, sqlx::Error::PoolTimedOut), "{err}");
+        let e = IndexError::pool_timeout(
+            pool.size(),
+            u32::try_from(pool.num_idle()).unwrap(),
+            pool.options().get_max_connections(),
+            0,
+        );
+        assert!(matches!(e, IndexError::Unreachable { .. }), "{e:?}");
+    }
+
     /// A read connection's session is read-only and uses the writer's
     /// schema, and its transaction never is the writer's pinned one.
     #[tokio::test]
