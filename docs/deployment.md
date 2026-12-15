@@ -469,6 +469,98 @@ flowchart LR
     G -->|any error| C
 ```
 
+## Embeddings through Amazon Bedrock
+
+A server can compute its search vectors with a model on Amazon Bedrock instead of the local model. This suits a pod with no GPU and a small CPU limit. Set it in `config.yaml`:
+
+```yaml
+embeddings:
+  provider: bedrock
+  model: us.cohere.embed-v4:0
+  region: us-west-2
+  dimensions: 1024
+```
+
+`dimensions` is 256, 512, 1024 or 1536. `endpoint` is optional and takes the URL of a VPC endpoint for `bedrock-runtime`. These keys are not in the settings registry, so they live in `config.yaml` only. There is no environment variable for them.
+
+The text of your engrams goes to Bedrock, in the Regions of your AWS account. The default provider is local and sends nothing.
+
+### Credentials
+
+Crystalline reads its credentials from the standard AWS chain. On EKS the way to give them is EKS Pod Identity. On EKS Auto Mode the Pod Identity agent is built in. The steps are:
+
+1. Create an IAM role with a trust policy for the service `pods.eks.amazonaws.com` that allows `sts:AssumeRole` and `sts:TagSession`.
+2. Create a pod identity association that links the namespace and the service account to that role.
+3. Set that service account on the Deployment of Crystalline.
+
+IRSA, environment variables and `~/.aws` work through the same chain. Never put keys in `config.yaml`. Long-term Bedrock API keys are not used.
+
+Pod Identity does not set a Region. Set `embeddings.region` or the environment variable `AWS_REGION`.
+
+### The IAM policy
+
+The `us.` model ID is an inference profile. A call to it can run in any of three Regions, so the role needs the profile and the foundation model in each of them:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "bedrock:InvokeModel",
+      "Resource": [
+        "arn:aws:bedrock:us-west-2:<account>:inference-profile/us.cohere.embed-v4:0",
+        "arn:aws:bedrock:us-east-1::foundation-model/cohere.embed-v4:0",
+        "arn:aws:bedrock:us-east-2::foundation-model/cohere.embed-v4:0",
+        "arn:aws:bedrock:us-west-2::foundation-model/cohere.embed-v4:0"
+      ]
+    }
+  ]
+}
+```
+
+Replace `<account>` with your account ID. If a service control policy limits Regions, it must allow all three.
+
+When the pod has no internet route, create a VPC endpoint for `bedrock-runtime` and set its URL as `embeddings.endpoint`.
+
+```mermaid
+flowchart LR
+    P[Crystalline pod] -->|credentials| A[Pod Identity agent]
+    A -->|assumes| R[IAM role]
+    P -->|embed request| V[VPC endpoint bedrock-runtime]
+    V --> B[Bedrock]
+    B --> W[us-west-2]
+    B --> E1[us-east-1]
+    B --> E2[us-east-2]
+```
+
+### Quota and pacing
+
+The Bedrock quota counts requests per minute. One request carries up to 96 chunks.
+
+Background embedding has its own cap, `embeddings.background_requests_per_minute`, a positive whole number. When it is absent there is no cap, except for `provider: bedrock`, where it means 30. The cap counts per instance, so with N pods Bedrock sees up to N times the value. A search query never counts against it and never waits.
+
+To choose a value, read the quota of the model in AWS Service Quotas (requests per minute). Divide it by the number of pods and take about half, so searches keep room.
+
+### When Bedrock is down
+
+Background embedding pauses. The first pause is 30 seconds. It doubles after each failed try, up to 10 minutes. When access is refused, the pause is 10 minutes at once. Writes do not restart it during the pause. Search answers in text mode while a query cannot be embedded.
+
+The daemon logs these lines:
+
+- WARN `embedding paused`, with provider, model, kind, pending, retry_in and error
+- WARN `embedding still paused`, at most once an hour
+- INFO `embedding resumed`
+- INFO `embedding caught up`, after a large backlog
+
+`crystalline status` shows the pause and the backlog.
+
+The standalone `crystalline embed` command, with no daemon, has no pause and no cap. On a server, let the daemon do this work.
+
+### Switching the model
+
+A new model or a new dimension embeds everything again. Meanwhile search answers in text mode. `crystalline status` shows the progress.
+
 ## Run on PostgreSQL
 
 Crystalline can keep its durable state in a PostgreSQL database with pgvector instead of in local files. This suits a stateless container or pod that has no volume: a redeploy then keeps every account, session and token, the settings and the domain registry, and the sealed GitHub tokens, App and server sign-ins, so nobody has to sign in or link GitHub again. Use `examples/docker/compose.postgres.yaml` as a start: an immutable image with `CRYSTALLINE_DATABASE_BACKEND=postgres`, `CRYSTALLINE_DATABASE_URL` and `CRYSTALLINE_SECRET_KEY` set, no mounted config.yaml needed. Like the other compose files it sets `CRYSTALLINE_AUTH_MCP=true`, so each agent signs in with its own token (see [An account per agent](#an-account-per-agent)). PostgreSQL 14 or newer is needed. The example runs pgvector 1.0, which needs PostgreSQL 15 or newer; on PostgreSQL 14 keep a pgvector 0.8 image. A new pgvector image does not update a database that already has the extension: a volume made with an older image keeps the old extension version until you run `ALTER EXTENSION vector UPDATE;` in that database.
