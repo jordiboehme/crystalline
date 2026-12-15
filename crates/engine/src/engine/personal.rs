@@ -228,44 +228,123 @@ pub fn caller_is_owner(scope: &Scope) -> bool {
     matches!(scope, Scope::Unrestricted | Scope::User { admin: true, .. })
 }
 
+/// The condition a domain fails that keeps it from being owner-private
+/// ([`Engine::not_owner_private`]): what a refusal, a `## Covers` finding
+/// and `configure` with a domain name to the owner.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotOwnerPrivate {
+    /// It is not a domain registered here.
+    Unknown,
+    /// It has a GitHub origin, so people read it there.
+    Origin,
+    /// A connected server serves a domain under the same name.
+    Connected,
+    /// It lives in a database other instances share.
+    SharedStore,
+    /// The accounts store cannot be read, so its readers are not known.
+    ReadersUnknown,
+    /// This instance has accounts, and the domain is shared with all of them.
+    Shared,
+    /// An account that is no instance admin may read it.
+    Member(String),
+    /// Anyone may read it without signing in.
+    Anonymous,
+}
+
+impl NotOwnerPrivate {
+    /// The reason in one plain sentence, with the command that fixes it
+    /// where one does: `account` is the owner's account for that command.
+    pub fn sentence(&self, domain: &str, account: Option<&str>) -> String {
+        match self {
+            NotOwnerPrivate::Unknown => format!("'{domain}' is not a registered domain"),
+            NotOwnerPrivate::Origin => format!(
+                "'{domain}' has a GitHub origin, so others read it there; a personal domain has no origin"
+            ),
+            NotOwnerPrivate::Connected => {
+                format!("a connected server serves a domain named '{domain}'")
+            }
+            NotOwnerPrivate::SharedStore => {
+                format!("'{domain}' lives in a database other instances share")
+            }
+            NotOwnerPrivate::ReadersUnknown => {
+                "the accounts store cannot be read, so who reads it is not known".to_string()
+            }
+            NotOwnerPrivate::Shared => format!(
+                "this instance has accounts, and '{domain}' is shared with all of them; make it private with: crystalline domain visibility {domain} private --owner {}",
+                account.unwrap_or("<account>")
+            ),
+            NotOwnerPrivate::Member(other) => format!(
+                "the account '{other}' may read '{domain}'; only you and the instance admins may"
+            ),
+            NotOwnerPrivate::Anonymous => {
+                format!("'{domain}' can be read without signing in")
+            }
+        }
+    }
+}
+
+/// The account a command names as a domain's owner for `scope`: the
+/// signed-in account, or `None` for the machine owner, who has none here.
+pub fn owner_account(scope: &Scope) -> Option<&str> {
+    match scope {
+        Scope::User { account, .. } => Some(account),
+        _ => None,
+    }
+}
+
 impl Engine {
     /// Whether `domain` is a local domain only the owner (and the instance admins) may reach.
     pub async fn owner_private(&self, domain: &str) -> Result<bool> {
+        Ok(self.not_owner_private(domain).await?.is_none())
+    }
+
+    /// Why `domain` is not owner-private, or `None` when it is: the first
+    /// condition it fails, checked in the order [`Engine::owner_private`]
+    /// checks them.
+    pub async fn not_owner_private(&self, domain: &str) -> Result<Option<NotOwnerPrivate>> {
         // An entry that cannot be read is no owner's: fail closed.
         let Ok(entry) = self.domain_entry(domain) else {
-            return Ok(false);
+            return Ok(Some(NotOwnerPrivate::Unknown));
         };
-        if entry.origin.is_some()
-            || !self.knows_domain(domain)
-            || self.shadowed_domains().contains(domain)
+        if !self.knows_domain(domain) {
+            return Ok(Some(NotOwnerPrivate::Unknown));
+        }
+        if entry.origin.is_some() {
+            return Ok(Some(NotOwnerPrivate::Origin));
+        }
+        if self.shadowed_domains().contains(domain)
             || self
                 .sources()
                 .is_some_and(|sources| sources.holder_of(domain).is_some())
         {
-            return Ok(false);
+            return Ok(Some(NotOwnerPrivate::Connected));
         }
         if entry.is_virtual() && self.store_is_shared().await {
-            return Ok(false);
+            return Ok(Some(NotOwnerPrivate::SharedStore));
         }
         let Some(access) = self.domain_access.get() else {
             // No accounts store: the machine owner is the only reader. One
             // that could not be opened, or appeared later, fails closed.
-            return Ok(self.readers_unknown().is_none());
+            return Ok(self
+                .readers_unknown()
+                .map(|_| NotOwnerPrivate::ReadersUnknown));
         };
         let internal = |e: anyhow::Error| EngineError::Internal(e.to_string());
         if !access.has_private_record(domain).await.map_err(internal)? {
-            return Ok(false);
+            return Ok(Some(NotOwnerPrivate::Shared));
         }
         let Some(mut accounts) = access.readers_of(domain).await.map_err(internal)? else {
-            return Ok(false);
+            return Ok(Some(NotOwnerPrivate::Shared));
         };
         match access.page_readers(domain).await.map_err(internal)? {
-            PageReaders::Everyone => return Ok(false),
+            PageReaders::Everyone => return Ok(Some(NotOwnerPrivate::Anonymous)),
             PageReaders::Accounts(readers) => accounts.extend(readers),
         }
-        for account in &accounts {
-            if !access.account_is_admin(account).await.map_err(internal)? {
-                return Ok(false);
+        let mut accounts: Vec<String> = accounts.into_iter().collect();
+        accounts.sort();
+        for account in accounts {
+            if !access.account_is_admin(&account).await.map_err(internal)? {
+                return Ok(Some(NotOwnerPrivate::Member(account)));
             }
         }
         // The anonymous tier, and the open MCP tier, which is anonymous
@@ -275,7 +354,7 @@ impl Engine {
             .await
             .map_err(internal)?;
         if anonymous.screen().admits(domain) {
-            return Ok(false);
+            return Ok(Some(NotOwnerPrivate::Anonymous));
         }
         let agent = self
             .config
@@ -289,10 +368,10 @@ impl Engine {
                 .await
                 .map_err(internal)?;
             if open_tier.screen().admits(domain) {
-                return Ok(false);
+                return Ok(Some(NotOwnerPrivate::Anonymous));
             }
         }
-        Ok(true)
+        Ok(None)
     }
 
     /// Whether a write by `scope` into `page_domain` may reach the domains a connected server serves.

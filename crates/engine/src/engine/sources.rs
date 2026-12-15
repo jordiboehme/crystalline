@@ -628,6 +628,18 @@ impl Engine {
                         );
                         continue;
                     }
+                    // The machine owner sees this domain in the list anyway:
+                    // tell them why their page may not cite it. Everyone
+                    // else gets the unknown-domain answer below.
+                    if super::personal::caller_is_owner(scope)
+                        && crate::read_limit::admits_mounts()
+                        && let Some(why) = self.not_owner_private(own).await?
+                    {
+                        return Err(EngineError::Invalid(format!(
+                            "'{name}': '{spelled}' comes from a connected server, and only a page in a domain only you read may cite it. {}.",
+                            why.sentence(own, super::personal::owner_account(scope))
+                        )));
+                    }
                 }
                 return Err(self.unknown_domain(&spelled, hidden));
             };

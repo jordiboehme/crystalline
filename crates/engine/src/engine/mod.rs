@@ -9979,7 +9979,9 @@ pub use origins::{READERS_REQUIRED, leave_out_for_non_admin};
 mod page_life;
 mod page_view;
 mod personal;
-pub use personal::{FACTS_CAP, caller_is_owner, older_server_run_sentence};
+pub use personal::{
+    FACTS_CAP, NotOwnerPrivate, caller_is_owner, older_server_run_sentence, owner_account,
+};
 mod read;
 pub use page_life::RETIRED_STATUS;
 mod reconcile;

@@ -2684,20 +2684,28 @@ impl Engine {
             }
             // `## Covers` is read only where nobody but the owner reads the
             // pages: anywhere else it reaches nothing, and the writer is told.
-            let mut covers = r::covers_findings(&final_text);
-            if !r::covers_globs(&final_text).is_empty() && !self.owner_private(&p.domain).await? {
-                covers.push(r::StructureFinding {
-                    bullet: "## Covers".to_string(),
-                    reason: r::COVERS_NOT_PERSONAL,
-                });
+            let mut covers: Vec<Value> = r::covers_findings(&final_text)
+                .iter()
+                .map(|f| json!({ "bullet": f.bullet, "reason": f.reason }))
+                .collect();
+            // The finding names the condition the domain fails.
+            if !r::covers_globs(&final_text).is_empty()
+                && let Some(why) = self.not_owner_private(&p.domain).await?
+            {
+                covers.push(json!({
+                    "bullet": "## Covers",
+                    "reason": format!(
+                        "{}: {}",
+                        r::COVERS_NOT_PERSONAL,
+                        why.sentence(
+                            &p.domain,
+                            super::personal::owner_account(&caller.scope)
+                        )
+                    ),
+                }));
             }
             if !covers.is_empty() {
-                receipt["covers_findings"] = json!(
-                    covers
-                        .iter()
-                        .map(|f| json!({ "bullet": f.bullet, "reason": f.reason }))
-                        .collect::<Vec<_>>()
-                );
+                receipt["covers_findings"] = json!(covers);
             }
         }
         if !unsourced_sections.is_empty() {

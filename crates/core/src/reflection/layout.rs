@@ -448,6 +448,7 @@ pub const MATCHES_NO_PAGE: &str = "matches no page";
 pub const NESTED_NOT_READ: &str = "nested bullets are not read";
 /// A `## Covers` section on a domain that is not owner-private: it is read
 /// only where nobody but the owner reads the pages, so it reaches nothing.
+/// The PACT.md write receipt follows it with the condition the domain fails.
 pub const COVERS_NOT_PERSONAL: &str = "read only on a domain only you read";
 
 /// The pact's `## Structure` bullets that are not read as the writer likely

@@ -493,22 +493,101 @@ async fn a_page_that_is_not_owner_private_still_refuses_a_connected_source() {
     };
     reflecting(&fx);
     fx.engine.sync(None).await.unwrap();
-    let before = fx
-        .engine
-        .write_reflection(&p, &ReflectionCaller::owner())
-        .await
-        .unwrap_err()
-        .to_string();
+    let ann = ReflectionCaller::person(user("ann", false), "ann");
+    let refusal = |caller: ReflectionCaller| {
+        let fx = &fx;
+        let p = &p;
+        async move {
+            fx.engine
+                .write_reflection(p, &caller)
+                .await
+                .unwrap_err()
+                .to_string()
+        }
+    };
+    let before = refusal(ReflectionCaller::owner()).await;
+    let ann_before = refusal(ann.clone()).await;
     connect_team(&fx, facts_app(Arc::new(AtomicUsize::new(0)), false)).await;
     assert!(!fx.engine.owner_private("eng").await.unwrap(), "shared");
-    let after = fx
-        .engine
-        .write_reflection(&p, &ReflectionCaller::owner())
-        .await
-        .unwrap_err()
-        .to_string();
-    assert_eq!(after, before, "the unknown-domain refusal, byte for byte");
+    assert_eq!(
+        refusal(ann.clone()).await,
+        ann_before,
+        "anyone but the owner: the unknown-domain refusal, byte for byte"
+    );
+    // The owner sees `corp` in the domain list, and is told why and how.
+    let after = refusal(ReflectionCaller::owner()).await;
+    assert_ne!(after, before);
+    assert_eq!(
+        after,
+        "'crystalline://corp/guides/onboarding': 'corp' comes from a connected server, and only a page in a domain only you read may cite it. this instance has accounts, and 'eng' is shared with all of them; make it private with: crystalline domain visibility eng private --owner <account>.",
+    );
+    let boss = ReflectionCaller::person(user("boss", true), "boss");
+    assert!(
+        refusal(boss)
+            .await
+            .ends_with("crystalline domain visibility eng private --owner boss."),
+        "an admin is named as the owner"
+    );
     assert!(!page_written(&fx));
+}
+
+/// Final review, Important 1: `configure` with a domain tells the owner
+/// whether it is owner-private, and why not; nobody else hears of it.
+#[tokio::test]
+async fn domain_settings_show_the_owner_whether_a_domain_is_owner_private() {
+    let (fx, auth) = with_accounts().await;
+    let shown = fx
+        .engine
+        .domain_settings("eng", &user("boss", true))
+        .await
+        .unwrap();
+    assert_eq!(shown["owner_private"], false, "{shown}");
+    assert_eq!(
+        shown["owner_private_why"],
+        "this instance has accounts, and 'eng' is shared with all of them; make it private with: crystalline domain visibility eng private --owner boss"
+    );
+    let ann = fx
+        .engine
+        .domain_settings("eng", &user("ann", false))
+        .await
+        .unwrap();
+    assert!(ann.get("owner_private").is_none(), "{ann}");
+    auth.set_domain_visibility("eng", true, "boss")
+        .await
+        .unwrap();
+    let shown = fx
+        .engine
+        .domain_settings("eng", &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(shown["owner_private"], true, "{shown}");
+    assert!(shown.get("owner_private_why").is_none(), "{shown}");
+}
+
+/// Final review, Important 1: the condition a domain fails is named.
+#[tokio::test]
+async fn not_owner_private_names_the_failed_condition() {
+    use crystalline_service::engine::NotOwnerPrivate;
+    let (fx, auth) = with_accounts().await;
+    assert_eq!(
+        fx.engine.not_owner_private("eng").await.unwrap(),
+        Some(NotOwnerPrivate::Shared)
+    );
+    auth.set_domain_visibility("eng", true, "boss")
+        .await
+        .unwrap();
+    assert_eq!(fx.engine.not_owner_private("eng").await.unwrap(), None);
+    auth.upsert_domain_member("eng", "ann", MemberLevel::Viewer, None, "boss")
+        .await
+        .unwrap();
+    assert_eq!(
+        fx.engine.not_owner_private("eng").await.unwrap(),
+        Some(NotOwnerPrivate::Member("ann".into()))
+    );
+    assert_eq!(
+        fx.engine.not_owner_private("nowhere").await.unwrap(),
+        Some(NotOwnerPrivate::Unknown)
+    );
 }
 
 #[tokio::test]
@@ -1620,7 +1699,10 @@ async fn covers_on_a_shared_domain_gives_a_finding_and_no_items() {
         receipt["covers_findings"],
         json!([{
             "bullet": "## Covers",
-            "reason": crystalline_core::reflection::COVERS_NOT_PERSONAL,
+            "reason": format!(
+                "{}: this instance has accounts, and 'eng' is shared with all of them; make it private with: crystalline domain visibility eng private --owner <account>",
+                crystalline_core::reflection::COVERS_NOT_PERSONAL
+            ),
         }]),
         "{receipt}"
     );
