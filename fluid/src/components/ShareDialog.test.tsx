@@ -1409,6 +1409,39 @@ describe("the share dialog", () => {
       ).toBeVisible();
     });
 
+    it("does not take another share's end for the one it followed", async () => {
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) =>
+          init?.method === "POST"
+            ? { ...running(5), request_id: "req-A" }
+            : {
+                id: "2-2",
+                domain: "eng",
+                actor: "bob",
+                started: "2026-12-15T10:05:00Z",
+                state: "failed",
+                step: "committing",
+                files_sent: 1,
+                message: "bob's share failed",
+              },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(
+          /The share this dialog followed has ended, and another share of this domain started/,
+          {},
+          { timeout: 6000 },
+        ),
+      ).toBeInTheDocument();
+      expect(within(dialog).queryByText(/bob's share failed/)).toBeNull();
+      expect(within(dialog).queryByText(/job 2-2/)).toBeNull();
+    });
+
     it.each([
       [504, "gateway timeout"],
       [409, "a share of this domain is already running"],

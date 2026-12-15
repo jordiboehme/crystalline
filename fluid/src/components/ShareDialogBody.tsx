@@ -363,6 +363,7 @@ export default function ShareDialogBody({
   const giveUp = (failure: Error) => {
     followingRef.current = false;
     missesRef.current = 0;
+    lastJobRef.current = null;
     setJob(null);
     setProblem(failure);
   };
@@ -381,6 +382,10 @@ export default function ShareDialogBody({
     }
     if (endedOnly) {
       followingRef.current = false;
+      // What the running views said fills in only for the same job.
+      const last =
+        lastJobRef.current?.id === view.id ? lastJobRef.current : null;
+      lastJobRef.current = null;
       setJob(null);
       if (view.state === "done") {
         setProblem(null);
@@ -394,9 +399,8 @@ export default function ShareDialogBody({
             jobId: view.id,
             step: view.step,
             filesSent: view.filesSent,
-            filesTotal:
-              view.filesTotal ?? lastJobRef.current?.filesTotal ?? null,
-            requestId: view.requestId ?? lastJobRef.current?.requestId ?? null,
+            filesTotal: view.filesTotal ?? last?.filesTotal ?? null,
+            requestId: view.requestId ?? last?.requestId ?? null,
           }),
         );
       }
@@ -428,7 +432,21 @@ export default function ShareDialogBody({
         return null;
       }
       missesRef.current = 0;
-      if (view === null && followingRef.current) {
+      const followed = lastJobRef.current;
+      if (
+        view !== null &&
+        followingRef.current &&
+        followed !== null &&
+        view.id !== followed.id
+      ) {
+        // The followed share ended and another one started in between two
+        // reads: its outcome and its request are not this dialog's.
+        giveUp(
+          new Error(
+            "The share this dialog followed has ended, and another share of this domain started. Open the changes again to see what is still unshared.",
+          ),
+        );
+      } else if (view === null && followingRef.current) {
         const sentence =
           "The server lost track of this share, maybe because it restarted. Open the changes again to see what is still unshared.";
         const last = lastJobRef.current;
@@ -464,8 +482,10 @@ export default function ShareDialogBody({
     // decide, a 504 among them, and a second POST of a share that is still
     // running on the server is exactly what this dialog must not send.
     retry: false,
-    mutationFn: (asProposal: boolean) =>
-      shareDomain(domain, {
+    mutationFn: (asProposal: boolean) => {
+      // A new share: nothing of a share followed before may fill in its view.
+      lastJobRef.current = null;
+      return shareDomain(domain, {
         ...(ownTitle ? { title: typed } : {}),
         ...(description.trim() !== ""
           ? { description: description.trim() }
@@ -488,7 +508,8 @@ export default function ShareDialogBody({
         // Only when somebody pressed "Share as a proposal": every other share
         // leaves the route to the engine.
         ...(asProposal ? { as_proposal: true } : {}),
-      }),
+      });
+    },
     onSuccess: (result) => {
       setProblem(null);
       // A 202 carries the running job instead of the share's own answer.
