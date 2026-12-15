@@ -122,6 +122,14 @@ pub fn skill(name: &str) -> Option<&'static SkillAsset> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn the_intelligence_skill_tells_how_a_personal_domain_cites_connected_domains() {
+        let text = skill("crystalline-intelligence").unwrap().content;
+        assert!(text.contains(
+            "On a domain only you read, a page may cite engrams of connected domains (by their local name), and the pact's `## Covers` bullets (`<domain>/<folder glob>`) choose which folders count as unreflected. A connected source shown unavailable means its server did not answer: keep it."
+        ));
+    }
+
     /// The approved rule on tentative knowledge, word for word. The skills
     /// may add backticks around the status words and the categories.
     const TENTATIVE_RULE: &str = "Knowledge can be tentative: an engram whose status is draft, proposed, idea, poc or open, or whose observations are [idea] or [question]. Tentative knowledge is not decided, but it can be worth building on. When it shapes an answer, a spec or a plan, name it as tentative and let your person choose: build on it, treat it as an option, or leave it out. When you build on it, say so in what you write (for example \"assumes the proposal X\"), so it can be checked again once X is decided or dropped.";
