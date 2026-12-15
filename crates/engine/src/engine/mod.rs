@@ -11109,6 +11109,8 @@ pub async fn build_provider(config: &GlobalConfig) -> Option<Arc<dyn EmbeddingPr
                 model: crystalline_index::embed::DEFAULT_MODEL_ID.to_string(),
                 endpoint: None,
                 api_key_env: None,
+                region: None,
+                dimensions: None,
             });
     match provider_from_config(&ecfg).await {
         Ok(p) => Some(Arc::from(p)),

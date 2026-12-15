@@ -1159,6 +1159,8 @@ impl Engine {
                         model: model.id.to_string(),
                         endpoint: None,
                         api_key_env: None,
+                        region: None,
+                        dimensions: None,
                     });
                 tokio::spawn(async move {
                     match crystalline_index::update_local_model(&ecfg).await {

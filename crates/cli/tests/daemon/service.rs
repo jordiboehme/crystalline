@@ -1422,6 +1422,8 @@ fn a_stopping_daemon_does_not_wait_for_a_contradiction_model_load() {
             model: "granite-embedding-97m-multilingual-r2".to_string(),
             endpoint: Some(endpoint),
             api_key_env: None,
+            region: None,
+            dimensions: None,
         }),
         evolve: Some(config::EvolveConfig {
             contradictions: Some("full".to_string()),

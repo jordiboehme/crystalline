@@ -309,6 +309,8 @@ mod tests {
             model: "test-model".to_string(),
             endpoint: Some(base.to_string()),
             api_key_env: None,
+            region: None,
+            dimensions: None,
         };
         RemoteProvider::build(&cfg, Duration::from_millis(0)).unwrap()
     }

@@ -96,12 +96,24 @@ pub trait EmbeddingProvider: Send + Sync {
 /// vectors one way in the daemon and another in the standalone fill.
 pub fn configured_model_id(cfg: Option<&EmbeddingsConfig>) -> String {
     match cfg {
+        Some(c) if c.provider.trim() == "bedrock" && !c.model.trim().is_empty() => {
+            format!("{}@{}", c.model, bedrock_dimensions(c))
+        }
         Some(c) if !c.model.trim().is_empty() => match local_model(&c.model) {
             Some(m) if c.provider.trim() == "local" => m.id.to_string(),
             _ => c.model.clone(),
         },
         _ => DEFAULT_MODEL_ID.to_string(),
     }
+}
+
+/// The output dimension a `bedrock` provider uses when the config sets none.
+pub const BEDROCK_DEFAULT_DIMENSIONS: usize = 1024;
+
+/// The output dimension of a `bedrock` configuration: its `dimensions`, or
+/// [`BEDROCK_DEFAULT_DIMENSIONS`].
+pub fn bedrock_dimensions(cfg: &EmbeddingsConfig) -> usize {
+    cfg.dimensions.unwrap_or(BEDROCK_DEFAULT_DIMENSIONS)
 }
 
 /// Build a provider from its configuration. The local provider loads the model
@@ -315,6 +327,8 @@ mod tests {
             model: model.to_string(),
             endpoint: None,
             api_key_env: None,
+            region: None,
+            dimensions: None,
         }
     }
 
@@ -324,7 +338,32 @@ mod tests {
             model: model.to_string(),
             endpoint: Some("https://example.invalid/v1".to_string()),
             api_key_env: None,
+            region: None,
+            dimensions: None,
         }
+    }
+
+    #[test]
+    fn a_bedrock_model_id_carries_its_dimension() {
+        let mut cfg = EmbeddingsConfig {
+            provider: "bedrock".into(),
+            model: "us.cohere.embed-v4:0".into(),
+            endpoint: None,
+            api_key_env: None,
+            region: Some("us-west-2".into()),
+            dimensions: None,
+        };
+        assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@1024");
+        cfg.dimensions = Some(512);
+        assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@512");
+        assert_eq!(bedrock_dimensions(&cfg), 512);
+    }
+
+    #[test]
+    fn an_openai_compatible_model_id_ignores_dimensions() {
+        let mut cfg = remote_cfg("text-embedding-3-small");
+        cfg.dimensions = Some(512);
+        assert_eq!(configured_model_id(Some(&cfg)), "text-embedding-3-small");
     }
 
     #[test]

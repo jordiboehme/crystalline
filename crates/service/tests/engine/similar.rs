@@ -82,6 +82,8 @@ fn build(
             model: model.to_string(),
             endpoint: None,
             api_key_env: None,
+            region: None,
+            dimensions: None,
         });
     }
     cfg.domains

@@ -126,6 +126,8 @@ pub async fn fixture_with_provider_and(
                 model: "fake".into(),
                 endpoint: None,
                 api_key_env: None,
+                region: None,
+                dimensions: None,
             });
             tweak(cfg, base);
         },

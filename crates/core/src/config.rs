@@ -1647,10 +1647,18 @@ pub enum ResponseFormat {
     Json,
 }
 
+/// The output dimensions a `bedrock` embeddings provider accepts.
+pub const BEDROCK_DIMENSIONS: [usize; 4] = [256, 512, 1024, 1536];
+
 /// Embedding provider configuration.
+///
+/// A `bedrock` provider is checked when the config loads: its `model` must be
+/// set and its `dimensions`, when set, must be one of [`BEDROCK_DIMENSIONS`].
+/// The Region is not checked here, because a load never reads the environment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "EmbeddingsConfigRaw")]
 pub struct EmbeddingsConfig {
-    /// The provider name, for example `local` or `openai-compatible`.
+    /// The provider name, for example `local`, `openai-compatible` or `bedrock`.
     pub provider: String,
     /// The model identifier.
     pub model: String,
@@ -1660,6 +1668,59 @@ pub struct EmbeddingsConfig {
     /// The environment variable holding the API key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    /// The AWS Region of the Bedrock endpoint. Absent means the AWS chain
+    /// decides (`AWS_REGION`, then the profile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// The output dimension. For `bedrock` one of 256, 512, 1024 or 1536,
+    /// default 1024. The other providers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<usize>,
+}
+
+/// The shape `EmbeddingsConfig` is read in, before its checks run.
+#[derive(Deserialize)]
+struct EmbeddingsConfigRaw {
+    provider: String,
+    model: String,
+    #[serde(default)]
+    endpoint: Option<String>,
+    #[serde(default)]
+    api_key_env: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    dimensions: Option<usize>,
+}
+
+impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
+    type Error = String;
+
+    fn try_from(raw: EmbeddingsConfigRaw) -> Result<Self, String> {
+        if raw.provider.trim() == "bedrock" {
+            if raw.model.trim().is_empty() {
+                return Err(
+                    "embeddings.model must name a Bedrock model, for example us.cohere.embed-v4:0"
+                        .to_string(),
+                );
+            }
+            if let Some(d) = raw.dimensions
+                && !BEDROCK_DIMENSIONS.contains(&d)
+            {
+                return Err(format!(
+                    "embeddings.dimensions must be 256, 512, 1024 or 1536 for the bedrock provider, got {d}"
+                ));
+            }
+        }
+        Ok(EmbeddingsConfig {
+            provider: raw.provider,
+            model: raw.model,
+            endpoint: raw.endpoint,
+            api_key_env: raw.api_key_env,
+            region: raw.region,
+            dimensions: raw.dimensions,
+        })
+    }
 }
 
 /// Prompt routing configuration.
@@ -3331,6 +3392,44 @@ mod tests {
             Ok(cfg) => panic!("the load should fail, it read {cfg:?}"),
             Err(e) => e.to_string(),
         }
+    }
+
+    #[test]
+    fn bedrock_dimensions_outside_the_allowed_set_are_refused_at_load() {
+        let msg = load_error(
+            "embeddings:\n  provider: bedrock\n  model: us.cohere.embed-v4:0\n  dimensions: 384\n",
+        );
+        assert!(msg.contains("embeddings.dimensions"), "{msg}");
+        assert!(msg.contains("256, 512, 1024 or 1536"), "{msg}");
+    }
+
+    #[test]
+    fn a_bedrock_config_without_a_model_is_refused_at_load() {
+        let msg = load_error("embeddings:\n  provider: bedrock\n  model: ''\n");
+        assert!(msg.contains("embeddings.model"), "{msg}");
+        assert!(msg.contains("us.cohere.embed-v4:0"), "{msg}");
+    }
+
+    #[test]
+    fn a_valid_bedrock_config_loads_and_round_trips() {
+        let text = "embeddings:\n  provider: bedrock\n  model: us.cohere.embed-v4:0\n  region: us-west-2\n  dimensions: 512\n";
+        let cfg: GlobalConfig = serde_yaml_ng::from_str(text).unwrap();
+        let e = cfg.embeddings.as_ref().unwrap();
+        assert_eq!(e.region.as_deref(), Some("us-west-2"));
+        assert_eq!(e.dimensions, Some(512));
+        assert_eq!(
+            serde_yaml_ng::to_string(&cfg).unwrap(),
+            format!("domains: {{}}\n{text}")
+        );
+    }
+
+    #[test]
+    fn dimensions_are_not_checked_for_other_providers() {
+        let cfg: GlobalConfig = serde_yaml_ng::from_str(
+            "embeddings:\n  provider: openai-compatible\n  model: m\n  dimensions: 384\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.embeddings.unwrap().dimensions, Some(384));
     }
 
     fn names(list: &[&str]) -> Vec<String> {

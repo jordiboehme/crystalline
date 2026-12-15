@@ -2682,6 +2682,8 @@ fn no_floor(cfg: &mut GlobalConfig) {
         model: "text-embedding-3-small".to_string(),
         endpoint: Some("http://127.0.0.1:9".to_string()),
         api_key_env: None,
+        region: None,
+        dimensions: None,
     });
 }
 

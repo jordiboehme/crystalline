@@ -31,6 +31,8 @@ fn embeddings_config(cfg: &GlobalConfig) -> EmbeddingsConfig {
         model: crystalline_index::embed::DEFAULT_MODEL_ID.to_string(),
         endpoint: None,
         api_key_env: None,
+        region: None,
+        dimensions: None,
     })
 }
 

@@ -39,6 +39,8 @@ fn old_engine(store: Arc<Mutex<dyn Store>>) -> Arc<Engine> {
         model: OLD_MODEL.to_string(),
         endpoint: None,
         api_key_env: None,
+        region: None,
+        dimensions: None,
     });
     Arc::new(Engine::new(
         store,
@@ -346,6 +348,8 @@ async fn a_remote_provider_never_prunes_the_model_cache() {
         model: "BAAI/bge-small-en-v1.5".to_string(),
         endpoint: Some("https://example.invalid/v1".to_string()),
         api_key_env: None,
+        region: None,
+        dimensions: None,
     });
     let engine = engine_over_a_fresh_store(cfg, false).await;
     engine.prune_model_cache(cache.clone()).await;

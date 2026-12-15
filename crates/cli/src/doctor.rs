@@ -10376,6 +10376,8 @@ mod tests {
             model: "text-embedding-3-small".to_string(),
             endpoint: None,
             api_key_env: None,
+            region: None,
+            dimensions: None,
         });
         let summary = contradiction_summary(&cfg, None, None);
         assert_eq!(summary["line_floor_missing"], true, "{summary}");
@@ -10456,6 +10458,8 @@ mod tests {
             model: "text-embedding-3-small".to_string(),
             endpoint: None,
             api_key_env: None,
+            region: None,
+            dimensions: None,
         });
         let daemon = serde_json::json!({ "contradictions": {
             "pending_pairs": 0, "embedding_model": "granite-x",
@@ -10479,6 +10483,8 @@ mod tests {
             model: "text-embedding-3-small".to_string(),
             endpoint: None,
             api_key_env: None,
+            region: None,
+            dimensions: None,
         });
         let daemon = serde_json::json!({ "contradictions": {
             "pending_pairs": 1, "failing_pairs": 0, "last_error": null,
@@ -10501,6 +10507,8 @@ mod tests {
                 model: "text-embedding-3-small".to_string(),
                 endpoint: None,
                 api_key_env: None,
+                region: None,
+                dimensions: None,
             }),
             ..GlobalConfig::default()
         };
