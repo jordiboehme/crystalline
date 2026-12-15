@@ -137,6 +137,46 @@ describe("api", () => {
     expect((failure as ApiProblem).described).toBe(false);
   });
 
+  it.each([
+    [
+      502,
+      "A proxy in front of Crystalline could not reach it. Crystalline may be restarting. Try again in a minute.",
+    ],
+    [
+      503,
+      "A proxy in front of Crystalline could not reach it. Crystalline may be restarting. Try again in a minute.",
+    ],
+    [
+      504,
+      "A proxy in front of Crystalline stopped waiting for the answer. The work may still be running on the server. Check its state before you try again.",
+    ],
+    [
+      413,
+      "The request is larger than a proxy in front of Crystalline accepts.",
+    ],
+    [429, "Too many requests. Wait a minute and try again."],
+    [
+      500,
+      "The answer did not come from Crystalline. If this repeats, report it with the time and this status.",
+    ],
+  ])(
+    "says what a %i without a problem body means, never 'request failed'",
+    async (status, sentence) => {
+      stubFetch(new Response("<html>gateway</html>", { status }));
+
+      const failure = (await api("/domains").catch(
+        (error: unknown) => error,
+      )) as ApiProblem;
+
+      expect(failure.title).toBe(`The server answered ${String(status)}`);
+      expect(failure.detail).toBe(
+        `The server answered ${String(status)}. ${sentence}`,
+      );
+      expect(failure.message).not.toMatch(/request failed/i);
+      expect(failure.described).toBe(false);
+    },
+  );
+
   it("wraps a transport failure as an ApiProblem too", async () => {
     vi.stubGlobal(
       "fetch",

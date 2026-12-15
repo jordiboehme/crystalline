@@ -75,25 +75,33 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
-import type { DiscardReceipt, DraftConflict, SharePlan } from "../api/admin";
+import type {
+  DiscardReceipt,
+  DraftConflict,
+  ShareJob,
+  SharePlan,
+} from "../api/admin";
 import {
   SYNC_SUMMARY_KEY,
   discardChanges,
   fetchShareChanges,
+  fetchShareJob,
   fetchSyncStatus,
   localChangeKey,
   localChangesKey,
   readDraftConflict,
+  readShareJob,
   readStackPlacement,
   readTeamMarker,
   refusalSentence,
   shareDomain,
+  shareJobKey,
   sharePlanKey,
   syncStatusKey,
 } from "../api/admin";
-import { problemDetail } from "../api/client";
+import { ApiProblem, problemDetail } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
@@ -117,6 +125,9 @@ const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
 
 /** The refusal face, the same one every other screen announces a problem in. */
+/** How often a running share is asked about. */
+const SHARE_POLL_MS = 2000;
+
 const ALERT_CLASSES =
   "rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200";
 
@@ -320,7 +331,68 @@ export default function ShareDialogBody({
   const onlyConflicts =
     draftConflicts.length > 0 && real.length > 0 && free.length === 0;
 
+  // A share that outlives the server's wait goes on as a job there, and this
+  // dialog follows it: `job` is the last view of it and `following` is whether
+  // the status is asked for every two seconds. A share that ends in time never
+  // sets either. The query is gone with the dialog, which stops the asking.
+  const [job, setJob] = useState<Extract<
+    ShareJob,
+    { state: "running" }
+  > | null>(null);
+  const following = job !== null;
+  // What the status read in flight sees: the read is made by TanStack, not by
+  // a render, so it asks the ref for whether a share is being followed.
+  const followingRef = useRef(false);
+
+  /** Act on a job view: follow it, or end on what it ended with. */
+  const adopt = (view: ShareJob | null, endedOnly = false) => {
+    if (view === null) {
+      return false;
+    }
+    if (view.state === "running") {
+      followingRef.current = true;
+      setJob(view);
+      return true;
+    }
+    if (endedOnly) {
+      followingRef.current = false;
+      setJob(null);
+      if (view.state === "done") {
+        setProblem(null);
+        setOutcome(describeOutcome(view.result));
+      } else {
+        setProblem(view.message);
+      }
+    }
+    return false;
+  };
+
+  // Read once on opening, so a dialog opened while a share runs follows it
+  // instead of offering a second one, and then every two seconds while one is
+  // followed. An older, ended job is not shown: it describes a share this
+  // dialog did not start. The query is gone with the dialog, which stops the
+  // asking.
+  useQuery({
+    queryKey: shareJobKey(domain),
+    queryFn: async () => {
+      const view = await fetchShareJob(domain);
+      if (view !== null && (followingRef.current || view.state === "running")) {
+        adopt(view, true);
+      }
+      return view;
+    },
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    enabled: outcome === null,
+    refetchInterval: following ? SHARE_POLL_MS : false,
+  });
+
   const share = useMutation({
+    // Never retried: the app's default retries an error the server did not
+    // decide, a 504 among them, and a second POST of a share that is still
+    // running on the server is exactly what this dialog must not send.
+    retry: false,
     mutationFn: (asProposal: boolean) =>
       shareDomain(domain, {
         ...(ownTitle ? { title: typed } : {}),
@@ -348,9 +420,29 @@ export default function ShareDialogBody({
       }),
     onSuccess: (result) => {
       setProblem(null);
+      // A 202 carries the running job instead of the share's own answer.
+      if (adopt(readShareJob(result))) {
+        return;
+      }
       setOutcome(describeOutcome(result));
     },
-    onError: (error: Error) => {
+    onError: async (error: Error) => {
+      // A 409 says a share of this domain is already running, and a 504 says
+      // a proxy gave up waiting while the server went on. Either way the
+      // answer is the job's status, not an error, and not a second share.
+      if (
+        error instanceof ApiProblem &&
+        (error.status === 409 || error.status === 504)
+      ) {
+        try {
+          if (adopt(await fetchShareJob(domain))) {
+            setProblem(null);
+            return;
+          }
+        } catch {
+          // The status could not be read either: say the first failure.
+        }
+      }
       setProblem(problemDetail(error));
     },
   });
@@ -633,6 +725,28 @@ export default function ShareDialogBody({
                       ? BUTTON.secondary
                       : BUTTON.primary
                   }
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          ) : job !== null ? (
+            // A share the server is still running: what it has done so far,
+            // asked again every two seconds. Nothing here starts a second
+            // one, and closing the dialog leaves the share running.
+            <div className="mt-3 flex flex-col gap-3">
+              <Dialog.Description
+                role="status"
+                className="text-sm text-slate-600 dark:text-slate-300"
+              >
+                {`Sharing ${String(job.filesSent)} of ${String(job.filesTotal)} changes. ${shareStepSentence(job.step)}`}
+              </Dialog.Description>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={onClose}
+                  className={BUTTON.secondary}
                 >
                   Close
                 </button>
@@ -1264,6 +1378,22 @@ function numberSentence(
  * #12`) is never a link: the report carries no address for a stack, only its
  * number, so there is nothing there to point a reader at.
  */
+/** The step a running share is in, in a short sentence. */
+function shareStepSentence(step: string): string {
+  switch (step) {
+    case "preparing":
+      return "Preparing the files.";
+    case "uploading":
+      return "Uploading the files.";
+    case "committing":
+      return "Committing the files.";
+    case "recording":
+      return "Recording the share.";
+    default:
+      return "Still working.";
+  }
+}
+
 function describeOutcome(result: unknown): OutcomeSentence {
   const sentence = describeShareOutcome(result);
   const marker = readTeamMarker(asObject(result)?.team_marker);

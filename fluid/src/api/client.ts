@@ -192,7 +192,8 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
  * alone: the request failed either way, and that is the fact the caller needs.
  */
 async function problemFrom(response: Response): Promise<ApiProblem> {
-  const fallbackTitle = response.statusText || "request failed";
+  const fallbackTitle = `The server answered ${String(response.status)}`;
+  const sentence = statusSentence(response.status);
   const body = await readBody(response);
   if (
     body.kind === "json" &&
@@ -207,7 +208,9 @@ async function problemFrom(response: Response): Promise<ApiProblem> {
     const detail =
       typeof problem.detail === "string" && problem.detail !== ""
         ? problem.detail
-        : title;
+        : title === fallbackTitle
+          ? `${title}. ${sentence}`
+          : title;
     const KNOWN = new Set(["type", "status", "title", "detail", "instance"]);
     const extensions: Record<string, unknown> = {};
     for (const [key, member] of Object.entries(body.value)) {
@@ -220,10 +223,32 @@ async function problemFrom(response: Response): Promise<ApiProblem> {
   return new ApiProblem(
     response.status,
     fallbackTitle,
-    fallbackTitle,
+    `${fallbackTitle}. ${sentence}`,
     {},
     false,
   );
+}
+
+/**
+ * What a status means when the body does not say. A proxy in front of
+ * Crystalline is the usual author of these, so the sentence names it and says
+ * what to do. Kept apart from {@link problemFrom} so the next field a failure
+ * carries has one obvious place to be added.
+ */
+function statusSentence(status: number): string {
+  switch (status) {
+    case 502:
+    case 503:
+      return "A proxy in front of Crystalline could not reach it. Crystalline may be restarting. Try again in a minute.";
+    case 504:
+      return "A proxy in front of Crystalline stopped waiting for the answer. The work may still be running on the server. Check its state before you try again.";
+    case 413:
+      return "The request is larger than a proxy in front of Crystalline accepts.";
+    case 429:
+      return "Too many requests. Wait a minute and try again.";
+    default:
+      return "The answer did not come from Crystalline. If this repeats, report it with the time and this status.";
+  }
 }
 
 /**
