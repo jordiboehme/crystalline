@@ -9458,6 +9458,12 @@ impl Engine {
     /// daemon's sweep. A reindex is never the remedy for a row.
     pub fn forget_domain(&self, name: &str) {
         self.forget_contradiction_domain(name);
+        // Its background failures go with it, with no recovery line.
+        crystalline_index::forget_unreadable(&self.unreadable_engrams, name);
+        self.origin_poll_failures.forget(name);
+        self.backup_failures.forget(name);
+        self.host_renew_failures.forget(name);
+        self.coedit_save_failures.forget(name);
         self.last_synced.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);
@@ -14461,6 +14467,54 @@ mod lock_tests {
                 .count(),
             1
         );
+    }
+
+    /// A broken file that is deleted is not called readable again: the next
+    /// full sync says it is gone.
+    #[tokio::test]
+    async fn a_deleted_unreadable_engram_is_gone_not_readable_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(
+            root.join("notes/broken.md"),
+            "---\ntitle: [unclosed\ntype: engram\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        let engine = file_engine(&root).await;
+        std::fs::remove_file(root.join("notes/broken.md")).unwrap();
+        engine.sync(None).await.unwrap();
+        let taken = lines.take();
+        assert!(
+            !taken.iter().any(|l| l.contains("readable again")),
+            "{taken:?}"
+        );
+        let gone: Vec<&String> = taken
+            .iter()
+            .filter(|l| l.contains("INFO") && l.contains("unreadable engram gone"))
+            .collect();
+        assert_eq!(gone.len(), 1, "{taken:?}");
+        assert!(gone[0].contains("domain=eng"), "{gone:?}");
+        assert!(gone[0].contains("path=notes/broken.md"), "{gone:?}");
+        assert_eq!(engine.unreadable_engrams.failing(), 0);
+    }
+
+    /// A removed domain leaves no unreadable file behind.
+    #[tokio::test]
+    async fn forgetting_a_domain_drops_its_unreadable_engrams() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(
+            root.join("notes/broken.md"),
+            "---\ntitle: [unclosed\ntype: engram\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let engine = file_engine(&root).await;
+        assert_eq!(engine.unreadable_engrams.failing(), 1);
+        engine.forget_domain("eng");
+        assert_eq!(engine.unreadable_engrams.failing(), 0);
     }
 
     /// A heartbeat that finds its lock taken names who holds it now and
