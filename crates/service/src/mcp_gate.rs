@@ -577,7 +577,7 @@ impl RefusalReason {
     }
 }
 
-/// One line per peer per ten minutes for a refused bearer, with the reason
+/// One line per peer and reason per ten minutes for a refused bearer, with the reason
 /// and the kind of credential (`mcp`, `oauth`, `agent`, `other` or `none`),
 /// never the token. "My agent cannot connect" is the question this answers.
 /// A request with no token is INFO: an OAuth client sends one first to learn
@@ -586,14 +586,13 @@ fn log_refusal(peer: Option<std::net::SocketAddr>, reason: RefusalReason, kind: 
     static REFUSALS: std::sync::LazyLock<crystalline_core::log_limit::OncePer> =
         std::sync::LazyLock::new(crystalline_core::log_limit::OncePer::default);
     let peer = peer.map_or_else(|| "-".to_string(), |addr| addr.to_string());
-    let key = peer
-        .rsplit_once(':')
-        .map_or(peer.as_str(), |(ip, _)| ip)
-        .to_string();
-    let Some(suppressed) = REFUSALS.decide_now(&key) else {
+    // Per peer and reason: an OAuth client opens with no token, and the
+    // refusal of the token it sends next must not be silenced by that.
+    let reason = reason.as_str();
+    let ip = peer.rsplit_once(':').map_or(peer.as_str(), |(ip, _)| ip);
+    let Some(suppressed) = REFUSALS.decide_now(&format!("{ip}\n{reason}")) else {
         return;
     };
-    let reason = reason.as_str();
     if reason == RefusalReason::NoToken.as_str() {
         tracing::info!(
             reason,
@@ -1069,14 +1068,19 @@ mod tests {
         }
         let text = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
         let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines.len(), 2, "{text}");
+        // .41: the first request without a token, then the token it sent
+        // next, which must not be silenced by the first line. .42: one
+        // line for two refusals of the same kind.
+        assert_eq!(lines.len(), 3, "{text}");
         assert!(lines[0].contains("INFO"), "{text}");
         assert!(lines[0].contains("reason=\"no_token\""), "{text}");
         assert!(lines[0].contains("peer=192.0.2.41"), "{text}");
         assert!(lines[1].contains("WARN"), "{text}");
         assert!(lines[1].contains("reason=\"unknown\""), "{text}");
         assert!(lines[1].contains("kind=\"mcp\""), "{text}");
-        assert!(lines[1].contains("peer=192.0.2.42"), "{text}");
+        assert!(lines[1].contains("peer=192.0.2.41"), "{text}");
+        assert!(lines[2].contains("WARN"), "{text}");
+        assert!(lines[2].contains("peer=192.0.2.42"), "{text}");
         assert!(!text.contains(&unknown), "never the token: {text}");
     }
 

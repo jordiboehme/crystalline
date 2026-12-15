@@ -4293,6 +4293,12 @@ fn an_occupied_http_address_stops_a_foreground_serve_with_status_1() {
     let line = line_with(&rx, "HTTP endpoint failed on")
         .expect("the daemon reports the HTTP bind it could not take");
     assert_bind_failure_line(&line, &addr);
+    // A process nobody can reach never says it is ready.
+    let rest: Vec<String> = rx.iter().collect();
+    assert!(
+        !rest.iter().any(|l| l.contains(" ready ")),
+        "no ready line from a serve that stops: {rest:#?}"
+    );
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let status = loop {

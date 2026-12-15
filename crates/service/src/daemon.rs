@@ -185,6 +185,8 @@ pub struct Shared {
     /// The status the process exits with: 0, or 1 once [`Shared::fail`]
     /// asked for the stop.
     exit_code: std::sync::atomic::AtomicI32,
+    /// Set once the `ready` line is written, so it is written once.
+    ready_logged: AtomicBool,
     /// The install method detected at start and the last update check,
     /// which the ctl `update_facts` answer reads.
     pub(crate) update: Arc<crate::update::UpdateState>,
@@ -210,6 +212,7 @@ impl Shared {
             idle_exit: None,
             shutdown_reason: std::sync::OnceLock::new(),
             exit_code: std::sync::atomic::AtomicI32::new(0),
+            ready_logged: AtomicBool::new(false),
             update: Arc::new(crate::update::UpdateState::detect(
                 std::path::Path::new(""),
                 &|_| None,
@@ -285,6 +288,24 @@ impl Shared {
         self.exit_code
             .store(1, std::sync::atomic::Ordering::Relaxed);
         self.trigger_shutdown(reason);
+    }
+
+    /// Write the one `ready` line, unless it was written or the daemon is
+    /// already stopping because it failed. `http` is the address served, or
+    /// what the line says instead (`off`, `failed`).
+    fn announce_ready(&self, read_only: bool, http: Option<&str>) {
+        if self.exit_code() != 0 || self.ready_logged.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        log_ready(&ready_facts(
+            &self.engine.config(),
+            self.engine.auth_mcp(),
+            self.engine.github_app_configured(),
+            read_only,
+            http,
+            self.pid,
+            self.started.elapsed(),
+        ));
     }
 
     /// The status the process exits with.
@@ -828,6 +849,7 @@ pub async fn run_serve(
         idle_exit: exit_when_idle.then_some(IDLE_EXIT_GRACE),
         shutdown_reason: std::sync::OnceLock::new(),
         exit_code: std::sync::atomic::AtomicI32::new(0),
+        ready_logged: AtomicBool::new(false),
         update: update.clone(),
     });
     // The extension's bounded life: started now, so a stub that dies before
@@ -1211,8 +1233,15 @@ pub async fn run_serve(
     // not come up stops with status 1: there HTTP is the only way in. A
     // `--daemon` run keeps its socket.
     let http_is_the_way_in = !daemon_flag;
-    if http_addr.is_some() && matches!(early_http, Some(None)) && http_is_the_way_in {
-        shared.fail(HTTP_DID_NOT_COME_UP);
+    // With HTTP on, `ready` is written once the endpoint serves (or, in a
+    // `--daemon` run, once it is known that it does not); with it off, once
+    // the socket accepts.
+    if http_addr.is_some() && matches!(early_http, Some(None)) {
+        if http_is_the_way_in {
+            shared.fail(HTTP_DID_NOT_COME_UP);
+        } else {
+            shared.announce_ready(read_only, Some(HTTP_FAILED));
+        }
     }
     if let Some(addr) = http_addr.clone()
         && !matches!(early_http, Some(None))
@@ -1260,6 +1289,8 @@ pub async fn run_serve(
                     );
                     if http_is_the_way_in {
                         sh.fail(HTTP_DID_NOT_COME_UP);
+                    } else {
+                        sh.announce_ready(read_only, Some(HTTP_FAILED));
                     }
                     // The early endpoint keeps answering the probes, and
                     // nothing there says standby any more.
@@ -1276,6 +1307,7 @@ pub async fn run_serve(
                 if slot.is_serving() {
                     set_ready(true);
                 }
+                sh.announce_ready(read_only, Some(&addr));
                 return;
             }
             let listener = match tokio::net::TcpListener::bind(&addr).await {
@@ -1289,10 +1321,13 @@ pub async fn run_serve(
                     );
                     if http_is_the_way_in {
                         sh.fail(HTTP_DID_NOT_COME_UP);
+                    } else {
+                        sh.announce_ready(read_only, Some(HTTP_FAILED));
                     }
                     return;
                 }
             };
+            sh.announce_ready(read_only, Some(&addr));
             if let Err(err) = run_http(listener, router, rx).await {
                 tracing::error!(
                     addr = %addr,
@@ -1317,15 +1352,9 @@ pub async fn run_serve(
         ),
     };
     let accept = tokio::spawn(accept_loop(listener, shared.clone()));
-    log_ready(&ready_facts(
-        &engine.config(),
-        engine.auth_mcp(),
-        engine.github_app_configured(),
-        read_only,
-        http_addr.as_deref(),
-        shared.pid,
-        shared.started.elapsed(),
-    ));
+    if http_addr.is_none() {
+        shared.announce_ready(read_only, None);
+    }
 
     let reason = tokio::select! {
         signal = &mut stop => signal,
@@ -1682,6 +1711,10 @@ impl Departure {
 /// The shutdown reason of a foreground serve whose HTTP endpoint did not
 /// come up.
 const HTTP_DID_NOT_COME_UP: &str = "the HTTP endpoint did not come up";
+
+/// What the `ready` line says for `http` when a `--daemon` run's endpoint
+/// did not come up.
+const HTTP_FAILED: &str = "failed";
 
 /// The line for an HTTP address that could not be bound: the address, why,
 /// what still works and the two ways to turn the endpoint off, the flag one
