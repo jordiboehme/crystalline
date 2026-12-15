@@ -1324,16 +1324,22 @@ describe("the share dialog", () => {
       expect(within(dialog).getByRole("status")).toHaveTextContent(
         /uploading/i,
       );
+      // The visible sentence and the live region's copy of it.
       expect(
-        await within(dialog).findByText(
+        await within(dialog).findAllByText(
           acrossElements(/opened proposal #7/i),
           {},
           {
             timeout: 6000,
           },
         ),
-      ).toBeInTheDocument();
+      ).toHaveLength(2);
       expect(posts()).toBe(1);
+      // The end is announced once, by the one live region, with the same
+      // sentence the outcome shows.
+      const live = within(dialog).getByRole("status");
+      expect(live).toHaveTextContent(/opened proposal #7/i);
+      expect(within(dialog).getAllByRole("status")).toHaveLength(1);
     });
 
     it("shows the job's message when it failed", async () => {

@@ -347,6 +347,8 @@ export default function ShareDialogBody({
   // a render, so it asks the ref for whether a share is being followed.
   const followingRef = useRef(false);
   const missesRef = useRef(0);
+  /** Whether this dialog followed the share whose outcome it shows. */
+  const [followed, setFollowed] = useState(false);
 
   /** Stop following a share without an answer for it, and say why. */
   const giveUp = (sentence: string) => {
@@ -363,6 +365,7 @@ export default function ShareDialogBody({
     }
     if (view.state === "running") {
       followingRef.current = true;
+      setFollowed(true);
       setJob(view);
       return true;
     }
@@ -676,6 +679,18 @@ export default function ShareDialogBody({
               Done.
             </Dialog.Description>
           )}
+          {/* One polite live region for a followed share, mounted before its
+              text changes and kept across the progress and the outcome view:
+              it says the step when the step changes and the outcome's own
+              sentence once, when the share ends. The visible text is not a
+              live region itself, or it would be read twice. */}
+          <p role="status" className="sr-only">
+            {job !== null
+              ? shareStepSentence(job.step)
+              : outcome !== null && followed
+                ? `${outcome.before}${outcome.link?.label ?? ""}${outcome.after}`
+                : ""}
+          </p>
           {outcome !== null ? (
             <div className="mt-3 flex flex-col gap-3">
               <p className="text-sm">
@@ -770,13 +785,10 @@ export default function ShareDialogBody({
             // one, and closing the dialog leaves the share running.
             <div className="mt-3 flex flex-col gap-3">
               {/* The count moves every poll, so it is drawn but not read out;
-                  the live region below changes only with the step. */}
+                  the live region at the top changes only with the step. */}
               <Dialog.Description className="text-sm text-slate-600 dark:text-slate-300">
                 {`Sharing ${String(job.filesSent)} of ${String(job.filesTotal)} changes. ${shareStepSentence(job.step)}`}
               </Dialog.Description>
-              <p role="status" className="sr-only">
-                {shareStepSentence(job.step)}
-              </p>
               <div className="flex justify-end">
                 <button
                   type="button"
