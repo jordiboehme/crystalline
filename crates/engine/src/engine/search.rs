@@ -401,9 +401,11 @@ impl Engine {
     }
 
     /// Wait, at most `budget`, for the embed worker to clear the backlog.
-    /// Without a worker there is nothing to wait for and no wait happens.
+    /// Without a worker there is nothing to wait for and no wait happens; nor
+    /// while background embedding is paused, since the backlog does not move
+    /// then and every write would pay the whole budget.
     async fn await_embed_backlog(&self, budget: std::time::Duration) {
-        if self.embed_tx.is_none() {
+        if self.embed_tx.is_none() || self.embed_paused().is_some() {
             return;
         }
         let deadline = tokio::time::Instant::now() + budget;

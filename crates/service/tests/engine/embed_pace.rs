@@ -12,9 +12,9 @@ use std::time::Duration;
 use crate::support::{TopicEmbedder, capture_logs};
 use crystalline_core::config::{DomainEntry, EmbeddingsConfig, GlobalConfig};
 use crystalline_index::{EmbedErrorKind, EmbeddingProvider, IndexError, Store, TursoStore};
-use crystalline_service::Scope;
 use crystalline_service::engine::{EmbedOutcome, Engine, run_embed_worker};
 use crystalline_service::params::*;
+use crystalline_service::{Scope, SimilarProbe};
 use tokio::sync::Mutex;
 
 /// What a [`Scripted`] call answers.
@@ -303,6 +303,46 @@ async fn status_shows_the_pause_while_the_breaker_is_open() {
     assert!(
         status["embeddings"]["paused"]["until"].is_string(),
         "{status}"
+    );
+}
+
+/// A body long enough for the similar probe to run.
+const PROBE_BODY: &str = "The retry queue doubles its backoff on every failure.\nA dead-letter ttl bounds how long a retry waits.\nRaising the ttl fixed the stuck retries last time.";
+
+#[tokio::test(start_paused = true)]
+async fn a_write_during_a_pause_does_not_wait_for_the_similar_probe() {
+    let engine = engine_with("openai-compatible", None).await;
+    write_notes(&engine, 2).await;
+    // A wired channel with nobody reading it: the probe would wait for a
+    // worker that clears the backlog.
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let engine = engine.with_embed_channel(tx);
+    let provider = Scripted::new(Answer::Unavailable, 1);
+    engine.set_provider(provider.clone());
+    paused(engine.embed_pending_outcome().await.unwrap());
+
+    engine
+        .write_engram(&write_params("During", PROBE_BODY))
+        .await
+        .unwrap();
+    // The receipt's similar probe, which every write's answer runs.
+    let mut receipt = serde_json::json!({ "domain": "notes", "permalink": "during" });
+    let started = tokio::time::Instant::now();
+    engine
+        .attach_similar(
+            &mut receipt,
+            SimilarProbe::Write {
+                title: "During",
+                description: None,
+                body: PROBE_BODY,
+            },
+            &Scope::Unrestricted,
+        )
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_millis(50),
+        "the probe waited {:?} for a backlog that cannot move",
+        started.elapsed()
     );
 }
 

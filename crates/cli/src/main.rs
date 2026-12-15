@@ -3149,6 +3149,59 @@ fn print_embed_scheduled(data: &serde_json::Value, json: bool) {
     }
 }
 
+/// One prose line when the daemon's embed pass was held back or ended by a
+/// pause, beside the `embed_paused` object the JSON carries. Text mode only.
+fn print_embed_paused(data: &serde_json::Value, json: bool) {
+    if !json && let Some(line) = embed_paused_line(data) {
+        println!("{line}");
+    }
+}
+
+/// The sentence for an `embed_paused` object, or `None` without one.
+fn embed_paused_line(data: &serde_json::Value) -> Option<String> {
+    let paused = data.get("embed_paused")?;
+    let kind = match paused["kind"].as_str() {
+        Some("refused") => "refusing access",
+        _ => "unavailable",
+    };
+    let secs = paused["retry_in_secs"].as_u64().unwrap_or(0);
+    Some(format!(
+        "Embedding is paused because the provider is {kind}. It tries again in {secs} s."
+    ))
+}
+
+#[cfg(test)]
+mod embed_paused_line_tests {
+    use super::embed_paused_line;
+
+    #[test]
+    fn a_paused_embed_gets_one_plain_line() {
+        let unavailable = serde_json::json!({
+            "embedded_chunks": 0,
+            "embed_paused": { "kind": "unavailable", "retry_in_secs": 30 },
+        });
+        assert_eq!(
+            embed_paused_line(&unavailable).as_deref(),
+            Some(
+                "Embedding is paused because the provider is unavailable. It tries again in 30 s."
+            )
+        );
+        let refused = serde_json::json!({
+            "embed_paused": { "kind": "refused", "retry_in_secs": 600 },
+        });
+        assert_eq!(
+            embed_paused_line(&refused).as_deref(),
+            Some(
+                "Embedding is paused because the provider is refusing access. It tries again in 600 s."
+            )
+        );
+        assert_eq!(
+            embed_paused_line(&serde_json::json!({ "embedded_chunks": 3 })),
+            None
+        );
+    }
+}
+
 /// Read a body from an option or stdin when the option is absent.
 fn content_or_stdin(content: Option<String>) -> anyhow::Result<String> {
     match content {
@@ -3739,6 +3792,7 @@ async fn sync_dispatch(
     if let cmd::IndexRoute::Daemon(data) = route {
         print_value(&data, json);
         print_embed_scheduled(&data, json);
+        print_embed_paused(&data, json);
         // Two failure classes ride inside the daemon's JSON as ordinary
         // fields, so the ctl envelope around either is still `ok`: the
         // daemon path needs its own check, the same one `cmd::sync` runs on
@@ -3968,6 +4022,7 @@ async fn reindex_dispatch(
         cmd::IndexRoute::Daemon(data) => {
             print_value(&data, json);
             print_embed_scheduled(&data, json);
+            print_embed_paused(&data, json);
             Ok(())
         }
         // An index that will not open is the one failure where this verb has
