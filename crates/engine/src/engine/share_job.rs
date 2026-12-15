@@ -587,15 +587,7 @@ impl Engine {
                         "share refused"
                     );
                 }
-                // A fault inside the server (a path, a store error, a
-                // panic) reads as the same sentence a quick share's answer
-                // gets; its text is in the line above.
-                let message = match e {
-                    EngineError::Io { .. } | EngineError::Internal(_) => {
-                        crate::request_id::sentence(request_id.unwrap_or(id))
-                    }
-                    _ => e.to_string(),
-                };
+                let message = failure_message(e, request_id, id);
                 ShareJobState::Failed {
                     message,
                     step,
@@ -607,9 +599,60 @@ impl Engine {
     }
 }
 
+/// What a failed share job says to the person. A fault inside the server (a
+/// path, a store error, the server's own origin files, a panic) reads as the
+/// same sentence a quick share's answer gets, with the id of the request
+/// that started it, or else the job's; its text is in the `share failed`
+/// line. Anything else is a refusal the person can act on, said as it is.
+fn failure_message(e: &EngineError, request_id: Option<&str>, job: &str) -> String {
+    match e {
+        EngineError::Io { .. }
+        | EngineError::Internal(_)
+        | EngineError::Remote(
+            crystalline_remote::RemoteError::Io(_) | crystalline_remote::RemoteError::State(_),
+        ) => match request_id {
+            Some(id) => crate::request_id::sentence(id),
+            None => format!(
+                "Something went wrong on the server. Report this job id to your administrator: {job}."
+            ),
+        },
+        _ => e.to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fault inside the server reads as the fixed sentence on a long
+    /// share, as on a quick one: the server's own origin files (a path, the
+    /// state file) too. It names the request that started the share, or
+    /// else the job, and calls each by what it is.
+    #[test]
+    fn a_server_fault_is_the_sentence_with_the_request_or_job_id() {
+        use crystalline_remote::RemoteError;
+        let io = EngineError::Remote(RemoteError::Io(std::io::Error::other(
+            "/var/lib/crystalline/origins/kb.json: denied",
+        )));
+        let state = EngineError::Remote(RemoteError::State(
+            "/var/lib/crystalline/origins/kb.json is damaged".to_string(),
+        ));
+        for e in [&io, &state] {
+            assert_eq!(
+                failure_message(e, Some("req-7"), "1-1"),
+                "Something went wrong on the server. Report this request id to your administrator: req-7."
+            );
+            assert_eq!(
+                failure_message(e, None, "1-1"),
+                "Something went wrong on the server. Report this job id to your administrator: 1-1."
+            );
+        }
+        let refusal = EngineError::Invalid("no changes to share".to_string());
+        assert_eq!(
+            failure_message(&refusal, None, "1-1"),
+            "no changes to share"
+        );
+    }
 
     #[test]
     fn the_view_of_each_state_names_what_a_client_reads() {

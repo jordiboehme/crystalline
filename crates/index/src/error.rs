@@ -39,8 +39,9 @@ impl IndexError {
     /// The error of a pool of at most `max` connections whose wait of
     /// `waited_secs` ran out while it held `size` connections, `idle` of
     /// them free. `PoolWait::of` tells a busy pool from one whose time
-    /// went into connecting. Logged as a WARN at most every 30 seconds, so
-    /// the cause is seen without a line per waiting request.
+    /// went into connecting. Logged at most every 30 seconds per kind, so
+    /// the cause is seen without a line per waiting request: an ERROR when
+    /// the database did not answer, a WARN when it was busy.
     pub fn pool_timeout(size: u32, idle: u32, max: u32, waited_secs: u64) -> IndexError {
         static TIMEOUTS: std::sync::LazyLock<crystalline_core::log_limit::OncePer> =
             std::sync::LazyLock::new(|| {
@@ -48,15 +49,28 @@ impl IndexError {
             });
         let wait = PoolWait::of(size, idle, max);
         if let Some(suppressed) = TIMEOUTS.decide_now(wait.as_str()) {
-            tracing::warn!(
-                kind = wait.as_str(),
-                size,
-                idle,
-                pool_size = max,
-                waited_secs,
-                suppressed,
-                "the database pool had no connection ready in time"
-            );
+            // A database that does not answer is a fault and pages; a busy
+            // one is load.
+            match wait {
+                PoolWait::Unreachable => tracing::error!(
+                    kind = wait.as_str(),
+                    size,
+                    idle,
+                    pool_size = max,
+                    waited_secs,
+                    suppressed,
+                    "the database pool had no connection ready in time"
+                ),
+                PoolWait::Busy => tracing::warn!(
+                    kind = wait.as_str(),
+                    size,
+                    idle,
+                    pool_size = max,
+                    waited_secs,
+                    suppressed,
+                    "the database pool had no connection ready in time"
+                ),
+            }
         }
         match wait {
             PoolWait::Busy => IndexError::Busy {
@@ -472,6 +486,44 @@ mod db_tests {
         assert!(e.source().is_some(), "the driver's error is the source");
         assert_eq!(e.sqlstate(), Some("40001"));
         assert_eq!(IndexError::db("plain").sqlstate(), None);
+    }
+
+    /// An unreachable database is a fault and logs an ERROR; a busy one is
+    /// load and logs a WARN.
+    #[test]
+    fn an_unreachable_pool_logs_an_error_and_a_busy_one_a_warning() {
+        #[derive(Clone, Default)]
+        struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Sink {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let _ = IndexError::pool_timeout(0, 0, 4, 5);
+        let _ = IndexError::pool_timeout(4, 0, 4, 5);
+        let logged = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = logged.lines().map(str::trim_start).collect();
+        assert_eq!(lines.len(), 2, "{logged}");
+        assert!(
+            lines[0].starts_with("ERROR") && lines[0].contains("kind=\"unreachable\""),
+            "{logged}"
+        );
+        assert!(
+            lines[1].starts_with("WARN") && lines[1].contains("kind=\"busy\""),
+            "{logged}"
+        );
     }
 
     /// A pool whose wait ran out is busy only when every connection was

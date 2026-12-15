@@ -59,7 +59,7 @@ The start also writes one line about MCP sign-in. It reads `MCP sign-in is on be
 
 The pause lines of the embedding work are listed in [deployment.md](deployment.md). This page does not list them again.
 
-Some more lines you may see on a Postgres server: a request that gets no database connection in time gets a short answer, and the log has one warning for it with `kind` set to `busy` or `unreachable`. `busy` means the pool held all its connections. `unreachable` means the pool had room, so the time went into connecting. Details are in [Logs](deployment.md#logs).
+Some more lines you may see on a Postgres server: a request that gets no database connection in time gets a short answer, and the log has one line for it with `kind` set to `busy` or `unreachable`. `busy` is a warning and means the pool held all its connections. `unreachable` is an error and means the pool had room, so the time went into connecting. Details are in [Logs](deployment.md#logs).
 
 ## Filters for your log platform
 

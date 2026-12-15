@@ -329,8 +329,13 @@ async fn a_share_that_panics_ends_failed_and_frees_the_domain() {
     };
     // The person reads the same sentence a quick failure gets, naming the
     // job when no request started it; the panic text stays in the log.
-    assert!(message.contains("Report this request id"), "{message}");
-    assert!(message.contains(&first.id), "{message}");
+    assert_eq!(
+        message,
+        &format!(
+            "Something went wrong on the server. Report this job id to your administrator: {}.",
+            first.id
+        )
+    );
     assert!(!message.contains("panicked"), "{message}");
     assert!(!message.contains("stopped unexpectedly"), "{message}");
 
