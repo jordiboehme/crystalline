@@ -111,7 +111,9 @@ async fn start_device_flow_maps_a_non_success_status_to_api() {
         .await
         .unwrap_err();
     match err {
-        RemoteError::Api { status, message } => {
+        RemoteError::Api {
+            status, message, ..
+        } => {
             assert_eq!(status, 400);
             assert!(message.contains("unsupported_grant_type"), "{message}");
         }
@@ -175,7 +177,7 @@ async fn start_device_flow_maps_connection_refused_to_offline() {
     let err = start_device_flow(&format!("http://{addr}"), "client", Some("repo"))
         .await
         .unwrap_err();
-    assert!(matches!(err, RemoteError::Offline), "{err:?}");
+    assert!(matches!(err, RemoteError::Offline { .. }), "{err:?}");
 }
 
 // --- poll_device_flow_once --------------------------------------------------
@@ -240,7 +242,7 @@ async fn poll_device_flow_once_maps_expired_token_to_auth_expired() {
     let err = poll_device_flow_once(&base, "client", "devicecode")
         .await
         .unwrap_err();
-    assert!(matches!(err, RemoteError::AuthExpired), "{err:?}");
+    assert!(matches!(err, RemoteError::AuthExpired { .. }), "{err:?}");
 }
 
 #[tokio::test]
@@ -255,7 +257,9 @@ async fn poll_device_flow_once_maps_access_denied_to_a_403_api_error() {
         .await
         .unwrap_err();
     match err {
-        RemoteError::Api { status, message } => {
+        RemoteError::Api {
+            status, message, ..
+        } => {
             assert_eq!(status, 403);
             assert!(message.contains("declined"), "{message}");
         }
@@ -280,7 +284,9 @@ async fn poll_device_flow_once_maps_an_undocumented_error_code_to_a_clear_messag
         .await
         .unwrap_err();
     match err {
-        RemoteError::Api { status, message } => {
+        RemoteError::Api {
+            status, message, ..
+        } => {
             assert_eq!(
                 status, 200,
                 "status 0 must never be user-visible: {message}"
@@ -304,7 +310,9 @@ async fn poll_device_flow_once_maps_an_undocumented_error_code_with_no_descripti
         .await
         .unwrap_err();
     match err {
-        RemoteError::Api { status, message } => {
+        RemoteError::Api {
+            status, message, ..
+        } => {
             assert_eq!(
                 status, 200,
                 "status 0 must never be user-visible: {message}"
@@ -324,7 +332,7 @@ async fn poll_device_flow_once_maps_connection_refused_to_offline() {
     let err = poll_device_flow_once(&format!("http://{addr}"), "client", "devicecode")
         .await
         .unwrap_err();
-    assert!(matches!(err, RemoteError::Offline), "{err:?}");
+    assert!(matches!(err, RemoteError::Offline { .. }), "{err:?}");
 }
 
 // --- run_device_flow ---------------------------------------------------------
@@ -410,7 +418,7 @@ async fn validate_token_maps_unauthorized_to_auth_expired() {
 
     let err = validate_token(Some(&base), "badtoken").await.unwrap_err();
 
-    assert!(matches!(err, RemoteError::AuthExpired), "{err:?}");
+    assert!(matches!(err, RemoteError::AuthExpired { .. }), "{err:?}");
 }
 
 // --- App user tokens ----------------------------------------------------------
@@ -628,7 +636,7 @@ async fn refresh_maps_bad_refresh_token_to_auth_expired() {
         .await
         .unwrap_err();
 
-    assert!(matches!(err, RemoteError::AuthExpired), "{err:?}");
+    assert!(matches!(err, RemoteError::AuthExpired { .. }), "{err:?}");
 }
 
 #[tokio::test]
@@ -729,7 +737,7 @@ async fn github_user_maps_unauthorized_to_auth_expired() {
 
     let err = github_user(&base, "bad").await.unwrap_err();
 
-    assert!(matches!(err, RemoteError::AuthExpired), "{err:?}");
+    assert!(matches!(err, RemoteError::AuthExpired { .. }), "{err:?}");
 }
 
 #[tokio::test]

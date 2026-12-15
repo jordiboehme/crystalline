@@ -212,10 +212,11 @@ fn cause_chain(error: &EngineError) -> String {
 /// server or the forge (logged at ERROR) rather than being refused for a
 /// reason its caller can act on (logged at WARN).
 ///
-/// Faults: GitHub unreachable, rate limited or answering 5xx, a local file,
-/// store or state error, an internal error, a panic. Refusals: everything
-/// the caller can change, such as a refused or invalid request, a running
-/// share, a GitHub 4xx permission or policy answer, a missing connection.
+/// Faults: GitHub unreachable, rate limited (any 429 too) or answering 5xx,
+/// a local file, store or state error, an internal error, a panic.
+/// Refusals: everything the caller can change, such as a refused or invalid
+/// request, a running share, a GitHub 4xx permission or policy answer, a
+/// missing connection.
 /// Every variant is named, so a new one has to be put on one side.
 fn is_fault(error: &EngineError) -> bool {
     match error {
@@ -241,7 +242,7 @@ fn is_fault(error: &EngineError) -> bool {
 /// [`is_fault`] for a forge error.
 fn remote_is_fault(error: &RemoteError) -> bool {
     match error {
-        RemoteError::Offline
+        RemoteError::Offline { .. }
         | RemoteError::RateLimited { .. }
         | RemoteError::BaseUnavailable
         | RemoteError::Io(_)
@@ -251,11 +252,13 @@ fn remote_is_fault(error: &RemoteError) -> bool {
         | RemoteError::VaultUnavailable
         | RemoteError::VaultKeyMismatch { .. } => true,
         // Status 0 is this client's own word for an answer it could not use.
-        RemoteError::Api { status, .. } => *status >= 500 || *status == 0,
+        // A 429 is GitHub asking to slow down, even without rate-limit
+        // headers.
+        RemoteError::Api { status, .. } => *status >= 500 || *status == 0 || *status == 429,
         RemoteError::NotEnabled
         | RemoteError::NotConnected
         | RemoteError::AuthPending
-        | RemoteError::AuthExpired
+        | RemoteError::AuthExpired { .. }
         | RemoteError::SsoAuthorizationRequired { .. }
         | RemoteError::OauthAppRestricted { .. }
         | RemoteError::UserNotFound { .. }
@@ -617,15 +620,9 @@ mod tests {
                 path: "/x".to_string(),
                 source: std::io::Error::other("disk full"),
             },
-            EngineError::Remote(RemoteError::Offline),
-            EngineError::Remote(RemoteError::Api {
-                status: 502,
-                message: "Bad Gateway".to_string(),
-            }),
-            EngineError::Remote(RemoteError::Api {
-                status: 0,
-                message: "no tree was written".to_string(),
-            }),
+            EngineError::Remote(RemoteError::offline("api.github.com", "connection refused")),
+            EngineError::Remote(RemoteError::api(502, "Bad Gateway".to_string())),
+            EngineError::Remote(RemoteError::api(0, "no tree was written".to_string())),
             EngineError::Remote(RemoteError::State("unreadable".to_string())),
         ];
         for fault in &faults {
@@ -640,14 +637,8 @@ mod tests {
             EngineError::Remote(RemoteError::Refused(
                 "there is no proposal to amend".to_string(),
             )),
-            EngineError::Remote(RemoteError::Api {
-                status: 403,
-                message: "Resource not accessible".to_string(),
-            }),
-            EngineError::Remote(RemoteError::Api {
-                status: 422,
-                message: "Validation Failed".to_string(),
-            }),
+            EngineError::Remote(RemoteError::api(403, "Resource not accessible".to_string())),
+            EngineError::Remote(RemoteError::api(422, "Validation Failed".to_string())),
             EngineError::Remote(RemoteError::NotConnected),
             EngineError::Remote(RemoteError::BranchProtected {
                 branch: "main".to_string(),
@@ -659,6 +650,14 @@ mod tests {
         }
     }
 
+    /// A 429 is GitHub asking this server to slow down, with or without
+    /// rate-limit headers, so it is a fault and never the caller's to fix.
+    #[test]
+    fn a_bare_429_is_a_fault() {
+        let bare = EngineError::Remote(RemoteError::api(429, "Too Many Requests"));
+        assert!(is_fault(&bare), "{bare:?}");
+    }
+
     #[test]
     fn the_log_line_carries_the_whole_cause_chain() {
         let io = EngineError::Io {
@@ -667,10 +666,7 @@ mod tests {
         };
         let chain = cause_chain(&io);
         assert!(chain.contains("disk full"), "{chain}");
-        let api = EngineError::Remote(RemoteError::Api {
-            status: 502,
-            message: "Bad Gateway".to_string(),
-        });
+        let api = EngineError::Remote(RemoteError::api(502, "Bad Gateway".to_string()));
         assert_eq!(
             cause_chain(&api),
             "GitHub returned an unexpected answer (status 502): Bad Gateway"

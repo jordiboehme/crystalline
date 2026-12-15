@@ -177,7 +177,7 @@ impl Engine {
     /// it stays beside that caller.
     fn retry_guidance(e: &RemoteError, landed_guidance: &str) -> String {
         let reason = match e {
-            RemoteError::AuthExpired => "the code expired before it was authorized",
+            RemoteError::AuthExpired { .. } => "the code expired before it was authorized",
             // `poll_device_flow_once` (crates/remote/src/github/auth.rs) maps
             // GitHub's `access_denied` to exactly this status and message; a
             // 403 from elsewhere in the same background task
@@ -188,6 +188,7 @@ impl Engine {
             RemoteError::Api {
                 status: 403,
                 message,
+                ..
             } if message.as_str() == "the sign-in was declined on GitHub" => {
                 "the sign-in was declined on GitHub"
             }
@@ -1673,7 +1674,7 @@ impl Engine {
         })?;
         match renewed {
             Ok(token) => Ok(token),
-            Err(RemoteError::AuthExpired) => Err(self
+            Err(RemoteError::AuthExpired { .. }) => Err(self
                 .personal_token_gone(account, &identity, host.as_deref())
                 .await),
             Err(e) => {

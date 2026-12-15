@@ -443,11 +443,10 @@ async fn subscribe_inner(
     let (head, etag) = match provider.branch_head(spec, None).await? {
         HeadProbe::Changed { head, etag } => (head, etag),
         HeadProbe::Unchanged => {
-            return Err(RemoteError::Api {
-                status: 0,
-                message: "the origin reported no branch head for an unconditional probe"
-                    .to_string(),
-            });
+            return Err(RemoteError::api(
+                0,
+                "the origin reported no branch head for an unconditional probe".to_string(),
+            ));
         }
     };
 
@@ -2229,6 +2228,7 @@ fn stack_no_longer_matches(e: &RemoteError) -> bool {
         RemoteError::Api {
             status: 422,
             message,
+            ..
         } => message.to_lowercase().contains("form a stack"),
         _ => false,
     }
@@ -6094,7 +6094,7 @@ pub async fn fetch_proposed_copies(
                     copy.number,
                     copy.path
                 );
-                if matches!(e, RemoteError::AuthExpired) {
+                if matches!(e, RemoteError::AuthExpired { .. }) {
                     out.auth_expired = true;
                 }
                 Unrestorable::FetchFailed
@@ -6816,9 +6816,11 @@ async fn push_blob_edit(
     edits: &mut Vec<UpstreamEdit>,
     skipped_large: &mut Vec<(String, u64)>,
 ) -> Result<(), RemoteError> {
-    let sha = blob_sha.ok_or_else(|| RemoteError::Api {
-        status: 0,
-        message: format!("the origin reported a change to {rel} without a blob to fetch"),
+    let sha = blob_sha.ok_or_else(|| {
+        RemoteError::api(
+            0,
+            format!("the origin reported a change to {rel} without a blob to fetch"),
+        )
     })?;
     let content = provider.blob(spec, sha).await?;
     if content.len() as u64 > MAX_SHARED_FILE_BYTES {

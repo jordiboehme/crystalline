@@ -89,10 +89,11 @@ impl Forge {
                     files.insert(write.path.clone(), bytes);
                 }
                 TreeContent::Blob { blob_sha } => {
-                    let content = inner.blobs.get(blob_sha).cloned().ok_or(RemoteError::Api {
-                        status: 404,
-                        message: format!("no blob {blob_sha}"),
-                    })?;
+                    let content = inner
+                        .blobs
+                        .get(blob_sha)
+                        .cloned()
+                        .ok_or(RemoteError::api(404, format!("no blob {blob_sha}")))?;
                     files.insert(write.path.clone(), content);
                 }
                 TreeContent::Delete => {
@@ -112,6 +113,7 @@ impl Forge {
 fn not_found(origin: &OriginSpec) -> RemoteError {
     RemoteError::RepoNotFound {
         repo: origin.repo.clone(),
+        answer: None,
     }
 }
 
@@ -173,10 +175,7 @@ impl Provider for Forge {
             .blobs
             .get(sha)
             .cloned()
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no blob {sha}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no blob {sha}")))
     }
 
     async fn read_file(
@@ -411,10 +410,7 @@ impl Provider for Forge {
             .proposals
             .get(&number)
             .map(|p| p.2)
-            .ok_or(RemoteError::Api {
-                status: 404,
-                message: format!("no proposal {number}"),
-            })
+            .ok_or(RemoteError::api(404, format!("no proposal {number}")))
     }
 
     async fn current_user(&self) -> Result<String, RemoteError> {

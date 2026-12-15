@@ -907,9 +907,9 @@ impl From<anyhow::Error> for ApiError {
 fn remote_to_api_error(e: crystalline_remote::RemoteError, detail: String) -> ApiError {
     use crystalline_remote::RemoteError;
     match e {
-        RemoteError::Offline
+        RemoteError::Offline { .. }
         | RemoteError::RateLimited { .. }
-        | RemoteError::AuthExpired
+        | RemoteError::AuthExpired { .. }
         | RemoteError::AuthPending
         | RemoteError::Api { .. }
         | RemoteError::Io(_)

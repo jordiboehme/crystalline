@@ -2186,7 +2186,7 @@ impl Engine {
                     };
                     self.origin_poller.record_result(&name, outcome);
                 }
-                Err(EngineError::Remote(RemoteError::RateLimited { reset })) => {
+                Err(EngineError::Remote(RemoteError::RateLimited { reset, .. })) => {
                     let until = reset.unwrap_or_else(|| wall_now + time::hours(1));
                     tracing::warn!(
                         "origin poll: GitHub is rate limiting this machine; pausing every domain until {}",
@@ -4207,7 +4207,7 @@ impl Engine {
                         )
                         .await;
                         if fetched.auth_expired {
-                            self.drop_github_credential_on_auth(&RemoteError::AuthExpired);
+                            self.drop_github_credential_on_auth(&RemoteError::auth_expired());
                         }
                         unrestorable = fetched.unrestorable;
                     }
@@ -6712,7 +6712,7 @@ impl Engine {
     /// call looks the repository up again (and says so when the App is gone).
     /// Only an App already loaded is touched: this never loads one.
     fn drop_github_credential_on_auth(&self, e: &RemoteError) {
-        if matches!(e, RemoteError::AuthExpired) {
+        if matches!(e, RemoteError::AuthExpired { .. }) {
             self.github_tokens.lock().unwrap().clear();
             if let Some(router) = self.github_app.read().unwrap().ready() {
                 router.app().evict_all();

@@ -10138,9 +10138,9 @@ fn tool_stopped(e: tokio::task::JoinError, call: &ToolCall) -> ErrorData {
 fn remote_to_error(e: RemoteError) -> ErrorData {
     let message = e.to_string();
     match e {
-        RemoteError::Offline
+        RemoteError::Offline { .. }
         | RemoteError::RateLimited { .. }
-        | RemoteError::AuthExpired
+        | RemoteError::AuthExpired { .. }
         | RemoteError::AuthPending
         | RemoteError::Api { .. }
         | RemoteError::Io(_)
@@ -11201,14 +11201,14 @@ mod tests {
     #[test]
     fn transient_remote_errors_map_to_the_internal_error_class() {
         let cases = [
-            RemoteError::Offline,
-            RemoteError::RateLimited { reset: None },
-            RemoteError::AuthExpired,
-            RemoteError::AuthPending,
-            RemoteError::Api {
-                status: 502,
-                message: "bad gateway".to_string(),
+            RemoteError::offline("api.github.com", "connection refused"),
+            RemoteError::RateLimited {
+                reset: None,
+                answer: None,
             },
+            RemoteError::auth_expired(),
+            RemoteError::AuthPending,
+            RemoteError::api(502, "bad gateway".to_string()),
             RemoteError::State("corrupt".to_string()),
             RemoteError::Credential {
                 detail: "locked".to_string(),
@@ -11234,6 +11234,7 @@ mod tests {
             RemoteError::NotConnected,
             RemoteError::RepoNotFound {
                 repo: "acme/brand-knowledge".to_string(),
+                answer: None,
             },
             // Carries a candidate so this loop's `assert_eq!(err.message,
             // message)` below actually exercises that the suggestion clause
@@ -11285,7 +11286,10 @@ mod tests {
         let err = to_error(EngineError::Remote(RemoteError::NotEnabled));
         assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
 
-        let err = to_error(EngineError::Remote(RemoteError::Offline));
+        let err = to_error(EngineError::Remote(RemoteError::offline(
+            "api.github.com",
+            "connection refused",
+        )));
         assert_eq!(err.code, ErrorCode::INTERNAL_ERROR);
     }
 

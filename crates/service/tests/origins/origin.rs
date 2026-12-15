@@ -2428,7 +2428,10 @@ async fn origin_status_survives_a_live_offline_probe_for_a_connected_domain() {
     let probe_error = domains[0]["probe_error"]
         .as_str()
         .expect("probe_error must carry the offline message");
-    assert!(probe_error.contains("offline"), "{probe_error}");
+    assert!(
+        probe_error.contains("Could not reach GitHub"),
+        "{probe_error}"
+    );
 }
 
 #[tokio::test]

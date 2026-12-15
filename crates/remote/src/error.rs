@@ -34,7 +34,11 @@ pub enum RemoteError {
     /// The stored GitHub token no longer works: expired, revoked or the
     /// authorizing app was uninstalled.
     #[error("The GitHub connection has expired or was revoked. Use configure to sign in again.")]
-    AuthExpired,
+    AuthExpired {
+        /// What GitHub answered, when the refusal came from an HTTP answer.
+        /// `None` for a device code or refresh token that expired.
+        answer: Option<GitHubAnswer>,
+    },
 
     /// A SAML-enforced organization refused the token until the OAuth app is
     /// authorized for it (GitHub 403 with an `X-GitHub-SSO: required` header).
@@ -66,6 +70,8 @@ pub enum RemoteError {
     RateLimited {
         /// When the rate limit window resets, if GitHub reported one.
         reset: Option<crystalline_core::time::Stamp>,
+        /// What GitHub answered, when the limit came from an HTTP answer.
+        answer: Option<GitHubAnswer>,
     },
 
     /// A repository-role lookup through the GitHub App found no such login:
@@ -89,6 +95,8 @@ pub enum RemoteError {
     RepoNotFound {
         /// The repository, `owner/name`.
         repo: String,
+        /// What GitHub answered, when the 404 came from an HTTP answer.
+        answer: Option<GitHubAnswer>,
     },
 
     /// The repository, or the given subpath within it, has no MANIFEST.md, so
@@ -118,12 +126,19 @@ pub enum RemoteError {
         more_candidates: usize,
     },
 
-    /// GitHub could not be reached at all: DNS failure, connection refused or
-    /// a timeout.
+    /// GitHub could not be reached at all: DNS failure, connection refused,
+    /// a TLS failure or a timeout. `cause` is the transport error's whole
+    /// source chain, never the URL, so it holds no query string and no
+    /// token.
     #[error(
-        "Could not reach GitHub - you appear to be offline. Everything local keeps working; sharing and updating will succeed once you are back online."
+        "Could not reach GitHub at {host}: {cause}. Check this server's network, proxy and TLS settings."
     )]
-    Offline,
+    Offline {
+        /// The host the request went to, with its port when it has one.
+        host: String,
+        /// What failed, for example `dns error: failed to lookup address`.
+        cause: String,
+    },
 
     /// A share was attempted while conflicts from a previous pull are still
     /// unresolved. Every proposal must be mergeable at creation, so sharing
@@ -226,12 +241,17 @@ pub enum RemoteError {
 
     /// The GitHub API answered in a shape this client did not expect, with no
     /// more specific variant to map it to.
-    #[error("GitHub returned an unexpected answer (status {status}): {message}")]
+    #[error(
+        "GitHub returned an unexpected answer (status {status}): {message}{}",
+        request_id_clause(request_id.as_deref())
+    )]
     Api {
         /// The HTTP status code.
         status: u16,
         /// The response body, or a short description of it.
         message: String,
+        /// GitHub's `x-github-request-id`, when the answer carried one.
+        request_id: Option<String>,
     },
 
     /// A filesystem error while reading or writing origin state, a base
@@ -345,6 +365,26 @@ pub enum RemoteError {
     },
 }
 
+/// What GitHub said in an error answer: the status, GitHub's own message and
+/// the `x-github-request-id` that GitHub support asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubAnswer {
+    /// The HTTP status code.
+    pub status: u16,
+    /// GitHub's `message`, or a short piece of the body.
+    pub message: String,
+    /// GitHub's `x-github-request-id`, when the answer carried one.
+    pub request_id: Option<String>,
+}
+
+/// The ` (GitHub request id X)` clause of [`RemoteError::Api`], empty when
+/// GitHub sent none.
+fn request_id_clause(request_id: Option<&str>) -> String {
+    request_id
+        .map(|id| format!(" (GitHub request id {id})"))
+        .unwrap_or_default()
+}
+
 /// The ` (GitHub Enterprise Server x.y.z)` clause of
 /// [`RemoteError::EndpointMissing`], empty when no version was sent.
 fn ghes_version_clause(version: Option<&str>) -> String {
@@ -363,15 +403,48 @@ impl RemoteError {
         }
     }
 
+    /// GitHub could not be reached at `host`, because of `cause`.
+    pub fn offline(host: impl Into<String>, cause: impl Into<String>) -> Self {
+        RemoteError::Offline {
+            host: host.into(),
+            cause: cause.into(),
+        }
+    }
+
+    /// An expired or revoked connection with no HTTP answer behind it.
+    pub fn auth_expired() -> Self {
+        RemoteError::AuthExpired { answer: None }
+    }
+
+    /// A plain [`RemoteError::Api`] with no GitHub request id: this client's
+    /// own word for an answer it could not use, or a test double.
+    pub fn api(status: u16, message: impl Into<String>) -> Self {
+        RemoteError::Api {
+            status,
+            message: message.into(),
+            request_id: None,
+        }
+    }
+
+    /// What GitHub answered, for the variants built from an error answer.
+    pub fn github_answer(&self) -> Option<&GitHubAnswer> {
+        match self {
+            RemoteError::AuthExpired { answer }
+            | RemoteError::RateLimited { answer, .. }
+            | RemoteError::RepoNotFound { answer, .. } => answer.as_ref(),
+            _ => None,
+        }
+    }
+
     /// Whether a later try may succeed with nobody acting: the network, a
     /// rate limit, a server fault or a sign-in a reconnect restores. A branch
     /// cleanup retries a temporary failure quietly on the next sync and stops
     /// deleting after a permanent one (a branch rule, a missing right).
     pub fn is_temporary(&self) -> bool {
         match self {
-            RemoteError::Offline
+            RemoteError::Offline { .. }
             | RemoteError::RateLimited { .. }
-            | RemoteError::AuthExpired
+            | RemoteError::AuthExpired { .. }
             | RemoteError::NotConnected
             | RemoteError::AuthPending => true,
             RemoteError::Api { status, .. } => *status >= 500 || *status == 429,
@@ -681,22 +754,43 @@ mod tests {
     #[test]
     fn auth_expired_message_is_actionable() {
         assert_eq!(
-            RemoteError::AuthExpired.to_string(),
+            RemoteError::auth_expired().to_string(),
             "The GitHub connection has expired or was revoked. Use configure to sign in again."
         );
     }
 
     #[test]
-    fn offline_message_reassures_local_work_keeps_going() {
+    fn offline_message_names_the_host_and_the_cause() {
         assert_eq!(
-            RemoteError::Offline.to_string(),
-            "Could not reach GitHub - you appear to be offline. Everything local keeps working; sharing and updating will succeed once you are back online."
+            RemoteError::offline("api.github.com", "connection refused").to_string(),
+            "Could not reach GitHub at api.github.com: connection refused. Check this server's network, proxy and TLS settings."
+        );
+    }
+
+    #[test]
+    fn an_api_error_names_github_s_request_id_when_it_has_one() {
+        let plain = RemoteError::api(422, "Validation Failed");
+        assert_eq!(
+            plain.to_string(),
+            "GitHub returned an unexpected answer (status 422): Validation Failed"
+        );
+        let traced = RemoteError::Api {
+            status: 422,
+            message: "Validation Failed".to_string(),
+            request_id: Some("AAAA:1".to_string()),
+        };
+        assert_eq!(
+            traced.to_string(),
+            "GitHub returned an unexpected answer (status 422): Validation Failed (GitHub request id AAAA:1)"
         );
     }
 
     #[test]
     fn rate_limited_message_says_nothing_is_lost() {
-        let err = RemoteError::RateLimited { reset: None };
+        let err = RemoteError::RateLimited {
+            reset: None,
+            answer: None,
+        };
         assert_eq!(
             err.to_string(),
             "GitHub is rate limiting this machine; trying again later. Nothing is lost."
@@ -706,9 +800,12 @@ mod tests {
     #[test]
     fn rate_limited_carries_an_optional_reset_time() {
         let reset = crystalline_core::time::now();
-        let err = RemoteError::RateLimited { reset: Some(reset) };
+        let err = RemoteError::RateLimited {
+            reset: Some(reset),
+            answer: None,
+        };
         match err {
-            RemoteError::RateLimited { reset: got } => assert_eq!(got, Some(reset)),
+            RemoteError::RateLimited { reset: got, .. } => assert_eq!(got, Some(reset)),
             _ => panic!("expected RateLimited"),
         }
     }
@@ -746,6 +843,7 @@ mod tests {
     fn repo_not_found_names_the_repo_and_hints_at_access() {
         let err = RemoteError::RepoNotFound {
             repo: "acme/brand-knowledge".to_string(),
+            answer: None,
         };
         let msg = err.to_string();
         assert!(msg.contains("acme/brand-knowledge"), "{msg}");
@@ -966,10 +1064,7 @@ mod tests {
 
     #[test]
     fn api_error_carries_status_and_message() {
-        let err = RemoteError::Api {
-            status: 502,
-            message: "bad gateway".to_string(),
-        };
+        let err = RemoteError::api(502, "bad gateway".to_string());
         let msg = err.to_string();
         assert!(msg.contains("502"), "{msg}");
         assert!(msg.contains("bad gateway"), "{msg}");
@@ -1009,9 +1104,13 @@ mod tests {
             RemoteError::NotEnabled.to_string(),
             RemoteError::NotConnected.to_string(),
             RemoteError::AuthPending.to_string(),
-            RemoteError::AuthExpired.to_string(),
-            RemoteError::Offline.to_string(),
-            RemoteError::RateLimited { reset: None }.to_string(),
+            RemoteError::auth_expired().to_string(),
+            RemoteError::offline("api.github.com", "connection refused").to_string(),
+            RemoteError::RateLimited {
+                reset: None,
+                answer: None,
+            }
+            .to_string(),
             RemoteError::SsoAuthorizationRequired {
                 org: "acme".to_string(),
                 url: "https://github.com/orgs/acme/sso".to_string(),
@@ -1023,6 +1122,7 @@ mod tests {
             .to_string(),
             RemoteError::RepoNotFound {
                 repo: "acme/brand-knowledge".to_string(),
+                answer: None,
             }
             .to_string(),
             RemoteError::NotADomain {
@@ -1047,11 +1147,7 @@ mod tests {
             RemoteError::BaseUnavailable.to_string(),
             RemoteError::StacksUnsupported.to_string(),
             RemoteError::Refused("withdraw the proposal and share again".to_string()).to_string(),
-            RemoteError::Api {
-                status: 500,
-                message: "boom".to_string(),
-            }
-            .to_string(),
+            RemoteError::api(500, "boom".to_string()).to_string(),
             RemoteError::State("bad".to_string()).to_string(),
             RemoteError::Credential {
                 detail: "boom".to_string(),
@@ -1086,14 +1182,14 @@ mod tests {
 
     #[test]
     fn a_delete_error_is_temporary_only_when_a_later_try_can_succeed() {
-        let api = |status| RemoteError::Api {
-            status,
-            message: "x".to_string(),
-        };
+        let api = |status| RemoteError::api(status, "x".to_string());
         for temporary in [
-            RemoteError::Offline,
-            RemoteError::RateLimited { reset: None },
-            RemoteError::AuthExpired,
+            RemoteError::offline("api.github.com", "connection refused"),
+            RemoteError::RateLimited {
+                reset: None,
+                answer: None,
+            },
+            RemoteError::auth_expired(),
             RemoteError::NotConnected,
             RemoteError::AuthPending,
             api(500),
@@ -1110,6 +1206,7 @@ mod tests {
             api(422),
             RemoteError::RepoNotFound {
                 repo: "team/knowledge".to_string(),
+                answer: None,
             },
             RemoteError::BranchProtected {
                 branch: "crystalline/share-1".to_string(),

@@ -80,10 +80,7 @@ const STACK_RETARGET_MESSAGE: &str =
 
 /// The 422 a misaligned chain answers.
 fn chain_mismatch() -> RemoteError {
-    RemoteError::Api {
-        status: 422,
-        message: STACK_CHAIN_MESSAGE.to_string(),
-    }
+    RemoteError::api(422, STACK_CHAIN_MESSAGE.to_string())
 }
 
 /// Renders proposal numbers the way the recorded stack calls carry them:
@@ -220,14 +217,11 @@ impl Inner {
                     recorded.push((write.path.clone(), Some(sha)));
                 }
                 TreeContent::Blob { blob_sha } => {
-                    let content =
-                        self.blobs
-                            .get(blob_sha)
-                            .cloned()
-                            .ok_or_else(|| RemoteError::Api {
-                                status: 404,
-                                message: format!("no blob {blob_sha}"),
-                            })?;
+                    let content = self
+                        .blobs
+                        .get(blob_sha)
+                        .cloned()
+                        .ok_or_else(|| RemoteError::api(404, format!("no blob {blob_sha}")))?;
                     files.insert(write.path.clone(), content);
                     recorded.push((write.path.clone(), Some(blob_sha.clone())));
                 }
@@ -309,10 +303,7 @@ impl Inner {
         let mut expected = previous_head.map(str::to_string);
         for number in numbers {
             if !self.proposals.contains_key(number) {
-                return Err(RemoteError::Api {
-                    status: 404,
-                    message: format!("no proposal {number}"),
-                });
+                return Err(RemoteError::api(404, format!("no proposal {number}")));
             }
             let base = self.base_branch(*number).unwrap_or_default();
             if let Some(want) = expected.as_deref()
@@ -780,6 +771,7 @@ impl Provider for MockProvider {
         let commit = inner.branches.get(&origin.branch).cloned().ok_or_else(|| {
             RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             }
         })?;
         let current = inner.etags.get(&origin.branch).cloned();
@@ -805,6 +797,7 @@ impl Provider for MockProvider {
         if inner.gc.contains(base) {
             return Err(RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             });
         }
         let base_files = &inner
@@ -812,6 +805,7 @@ impl Provider for MockProvider {
             .get(base)
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?
             .files;
         let head_files = &inner
@@ -819,6 +813,7 @@ impl Provider for MockProvider {
             .get(head)
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?
             .files;
 
@@ -876,10 +871,7 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.blob_reads.push(sha.to_string());
         if inner.failing_blobs.contains(sha) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("blob {sha} failed"),
-            });
+            return Err(RemoteError::api(500, format!("blob {sha} failed")));
         }
         if let Some(bytes) = inner.replaced_blobs.get(sha) {
             return Ok(bytes.clone());
@@ -888,10 +880,7 @@ impl Provider for MockProvider {
             .blobs
             .get(sha)
             .cloned()
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no blob {sha}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no blob {sha}")))
     }
 
     async fn tarball(&self, origin: &OriginSpec, commit: &str) -> Result<Vec<u8>, RemoteError> {
@@ -901,6 +890,7 @@ impl Provider for MockProvider {
             .get(commit)
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?;
         let top = format!("{}-{}", origin.repo.replace('/', "-"), commit);
         let mut builder = tar::Builder::new(Vec::new());
@@ -949,6 +939,7 @@ impl Provider for MockProvider {
             None => inner.trees.get(parent_commit).cloned().ok_or_else(|| {
                 RemoteError::RepoNotFound {
                     repo: origin.repo.clone(),
+                    answer: None,
                 }
             })?,
         };
@@ -991,6 +982,7 @@ impl Provider for MockProvider {
             .cloned()
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?;
         inner.commit_counter += 1;
         let id = format!("commit{}", inner.commit_counter);
@@ -1025,7 +1017,7 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push(format!("delete_branch:{name}"));
         if let Some((status, message)) = inner.delete_failures.get(name).cloned() {
-            return Err(RemoteError::Api { status, message });
+            return Err(RemoteError::api(status, message));
         }
         inner.branches.remove(name);
         inner.etags.remove(name);
@@ -1123,10 +1115,10 @@ impl Provider for MockProvider {
                 .push(format!("update_proposal_base:{number}:{base}"));
         }
         if inner.update_proposal_failures.contains(&number) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("injected update failure for {number}"),
-            });
+            return Err(RemoteError::api(
+                500,
+                format!("injected update failure for {number}"),
+            ));
         }
         // A stacked proposal cannot be retargeted: the repair order is
         // unstack first, then retarget. Title and body edits are unaffected.
@@ -1136,10 +1128,7 @@ impl Provider for MockProvider {
                 .values()
                 .any(|stack| stack.members.contains(&number))
         {
-            return Err(RemoteError::Api {
-                status: 422,
-                message: STACK_RETARGET_MESSAGE.to_string(),
-            });
+            return Err(RemoteError::api(422, STACK_RETARGET_MESSAGE.to_string()));
         }
         if let Some(req) = inner.proposal_requests.get_mut(&number) {
             // Only what the caller supplied is applied: a retarget-only call
@@ -1163,10 +1152,10 @@ impl Provider for MockProvider {
         // injected failure still leaves a trace of the attempt.
         inner.calls.push(format!("close_proposal:{number}"));
         if inner.close_failures.contains(&number) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("injected close failure for {number}"),
-            });
+            return Err(RemoteError::api(
+                500,
+                format!("injected close failure for {number}"),
+            ));
         }
         inner.proposals.insert(number, ProposalState::Declined);
         Ok(())
@@ -1180,10 +1169,10 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push(format!("proposal_feedback:{number}"));
         if inner.feedback_failures.contains(&number) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("injected feedback failure for {number}"),
-            });
+            return Err(RemoteError::api(
+                500,
+                format!("injected feedback failure for {number}"),
+            ));
         }
         Ok(inner.feedback.get(&number).cloned().unwrap_or_default())
     }
@@ -1195,7 +1184,7 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push("list_open_proposals".to_string());
         if inner.open_list_fails {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         let stale = std::mem::take(&mut inner.listed_open_once);
         let mut out = Vec::new();
@@ -1262,10 +1251,7 @@ impl Provider for MockProvider {
             .proposals
             .get(&number)
             .copied()
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no proposal {number}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no proposal {number}")))
     }
 
     async fn list_stacks(
@@ -1279,10 +1265,10 @@ impl Provider for MockProvider {
             None => inner.calls.push("list_stacks".to_string()),
         }
         if inner.list_stacks_fails {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: "injected list_stacks failure".to_string(),
-            });
+            return Err(RemoteError::api(
+                500,
+                "injected list_stacks failure".to_string(),
+            ));
         }
         if !inner.stacks_enabled {
             return Err(RemoteError::StacksUnsupported);
@@ -1311,10 +1297,10 @@ impl Provider for MockProvider {
             return Err(RemoteError::StacksUnsupported);
         }
         if inner.create_stack_fails {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: "injected create_stack failure".to_string(),
-            });
+            return Err(RemoteError::api(
+                500,
+                "injected create_stack failure".to_string(),
+            ));
         }
         inner.validate_chain(numbers, None)?;
         // Stack numbers come off the issue and pull-request sequence, so a
@@ -1346,19 +1332,13 @@ impl Provider for MockProvider {
         }
         if inner.extend_conflicts > 0 {
             inner.extend_conflicts -= 1;
-            return Err(RemoteError::Api {
-                status: 409,
-                message: "Stack is being modified".to_string(),
-            });
+            return Err(RemoteError::api(409, "Stack is being modified".to_string()));
         }
         let top = *inner
             .stacks
             .get(&stack)
             .and_then(|stored| stored.members.last())
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no stack {stack}"),
-            })?;
+            .ok_or_else(|| RemoteError::api(404, format!("no stack {stack}")))?;
         // A closed top blocks the extend, the way the spike saw it: GitHub
         // answers the same base-ref 422 even for a layer branched off that
         // closed member's head.
@@ -1386,10 +1366,7 @@ impl Provider for MockProvider {
             .stacks
             .remove(&stack)
             .map(|_| ())
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no stack {stack}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no stack {stack}")))
     }
 
     async fn current_user(&self) -> Result<String, RemoteError> {

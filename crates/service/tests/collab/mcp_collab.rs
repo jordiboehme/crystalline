@@ -1377,8 +1377,8 @@ async fn a_failed_device_sign_in_logs_the_step_it_failed_at() {
     let tmp = tempfile::tempdir().unwrap();
     let auth = fake_auth(
         Ok(device_flow_start()),
-        Err(RemoteError::AuthExpired),
-        Err(RemoteError::AuthExpired),
+        Err(RemoteError::auth_expired()),
+        Err(RemoteError::auth_expired()),
     );
     let eng = engine_for_connect_with(true, auth.clone(), tmp.path()).await;
 
@@ -1407,8 +1407,8 @@ async fn device_flow_failure_is_reported_once_with_next_steps_then_the_slot_clea
     let tmp = tempfile::tempdir().unwrap();
     let auth = fake_auth(
         Ok(device_flow_start()),
-        Err(RemoteError::AuthExpired),
-        Err(RemoteError::AuthExpired),
+        Err(RemoteError::auth_expired()),
+        Err(RemoteError::auth_expired()),
     );
     let eng = engine_for_connect_with(true, auth.clone(), tmp.path()).await;
 
@@ -1456,7 +1456,7 @@ async fn a_landed_failure_reports_the_real_credential_state_beside_the_error() {
     let tmp = tempfile::tempdir().unwrap();
     let auth = fake_auth(
         Ok(device_flow_start()),
-        Err(RemoteError::AuthExpired),
+        Err(RemoteError::auth_expired()),
         Ok("octocat".to_string()),
     );
     let eng = engine_for_connect_with(true, auth.clone(), tmp.path()).await;
@@ -1499,8 +1499,8 @@ async fn a_disabled_snapshot_leaves_a_landed_outcome_for_the_settings_surface() 
     let tmp = tempfile::tempdir().unwrap();
     let auth = fake_auth(
         Ok(device_flow_start()),
-        Err(RemoteError::AuthExpired),
-        Err(RemoteError::AuthExpired),
+        Err(RemoteError::auth_expired()),
+        Err(RemoteError::auth_expired()),
     );
     let eng = engine_for_connect(auth.clone(), tmp.path()).await;
 

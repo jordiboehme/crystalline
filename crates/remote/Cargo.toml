@@ -50,3 +50,5 @@ tempfile = { workspace = true }
 # `test-util` adds the paused clock the device flow's cadence tests run on;
 # a test-only feature on a dependency the crate already has.
 tokio = { workspace = true, features = ["test-util"] }
+# Captures the log lines of a test with a scoped subscriber.
+tracing-subscriber = { workspace = true }

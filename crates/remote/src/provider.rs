@@ -470,7 +470,7 @@ mod tests {
             _origin: &OriginSpec,
             _etag: Option<&str>,
         ) -> Result<HeadProbe, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn compare(
@@ -479,11 +479,11 @@ mod tests {
             _base: &str,
             _head: &str,
         ) -> Result<CompareResult, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn blob(&self, _origin: &OriginSpec, _sha: &str) -> Result<Vec<u8>, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn read_file(
@@ -500,7 +500,7 @@ mod tests {
             _origin: &OriginSpec,
             _commit: &str,
         ) -> Result<Vec<u8>, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn create_blob(
@@ -508,7 +508,7 @@ mod tests {
             _origin: &OriginSpec,
             _content: &[u8],
         ) -> Result<String, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn create_tree(
@@ -517,7 +517,7 @@ mod tests {
             _parent_commit: &str,
             _writes: &[TreeWrite],
         ) -> Result<String, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn create_commit(
@@ -527,7 +527,7 @@ mod tests {
             _tree: &str,
             _parents: &[String],
         ) -> Result<String, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn create_branch(
@@ -536,7 +536,7 @@ mod tests {
             _name: &str,
             _commit: &str,
         ) -> Result<(), RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn delete_branch(
@@ -544,7 +544,7 @@ mod tests {
             _origin: &OriginSpec,
             _name: &str,
         ) -> Result<(), RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn branch_ref(
@@ -552,7 +552,7 @@ mod tests {
             _origin: &OriginSpec,
             _name: &str,
         ) -> Result<Option<String>, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn update_branch(
@@ -562,7 +562,7 @@ mod tests {
             _commit: &str,
             _force: bool,
         ) -> Result<(), RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn update_proposal(
@@ -573,7 +573,7 @@ mod tests {
             _body: Option<&str>,
             _base: Option<&str>,
         ) -> Result<(), RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn close_proposal(
@@ -581,7 +581,7 @@ mod tests {
             _origin: &OriginSpec,
             _number: u64,
         ) -> Result<(), RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn proposal_feedback(
@@ -589,14 +589,14 @@ mod tests {
             _origin: &OriginSpec,
             _number: u64,
         ) -> Result<Feedback, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn list_open_proposals(
             &self,
             _origin: &OriginSpec,
         ) -> Result<Vec<OpenProposalRef>, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn create_proposal(
@@ -604,7 +604,7 @@ mod tests {
             _origin: &OriginSpec,
             _req: &ProposalRequest,
         ) -> Result<ProposalHandle, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn proposal_state(
@@ -612,15 +612,15 @@ mod tests {
             _origin: &OriginSpec,
             _number: u64,
         ) -> Result<ProposalState, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn current_user(&self) -> Result<String, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
 
         async fn default_branch(&self, _repo: &str) -> Result<String, RemoteError> {
-            Err(RemoteError::Offline)
+            Err(RemoteError::offline("api.github.com", "connection refused"))
         }
     }
 

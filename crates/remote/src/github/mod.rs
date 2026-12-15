@@ -35,7 +35,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
 
-use crate::error::RemoteError;
+use crate::error::{GitHubAnswer, RemoteError};
 use crate::github::app::{CommitIdentities, CommitIdentity};
 use crate::provider::{
     ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
@@ -143,13 +143,13 @@ impl GitHubProvider {
                     if weight > TREE_BATCH_BYTES {
                         let sha = self.create_blob(origin, content.as_bytes()).await?;
                         if &sha != blob_sha {
-                            return Err(RemoteError::Api {
-                                status: 0,
-                                message: format!(
+                            return Err(RemoteError::api(
+                                0,
+                                format!(
                                     "GitHub stored {} as blob {sha}, not as {blob_sha}",
                                     write.path
                                 ),
-                            });
+                            ));
                         }
                         crate::progress::sent(1);
                         (Some(Some(sha)), None, 0)
@@ -189,10 +189,7 @@ impl GitHubProvider {
             crate::progress::sent(carried);
         }
         // `tree_batches` always yields at least one batch, so a tree came back.
-        base_tree.ok_or_else(|| RemoteError::Api {
-            status: 0,
-            message: "no tree was written".to_string(),
-        })
+        base_tree.ok_or_else(|| RemoteError::api(0, "no tree was written".to_string()))
     }
 }
 
@@ -316,8 +313,8 @@ impl GitHubProvider {
     }
 
     /// Sends a request, mapping a transport-level failure (no response at
-    /// all: DNS failure, connection refused, a timeout) to
-    /// [`RemoteError::Offline`].
+    /// all: DNS failure, connection refused, a TLS failure, a timeout) to
+    /// [`RemoteError::Offline`] with its cause.
     ///
     /// A 403 or 429 that asks for a short wait (see [`short_limit_wait`]) is
     /// waited out and the same request is sent again, at most
@@ -330,13 +327,11 @@ impl GitHubProvider {
         let mut builder = builder;
         loop {
             let again = builder.try_clone();
-            let request = builder.build().map_err(|_| RemoteError::Offline)?;
+            let request = builder
+                .build()
+                .map_err(|e| unreachable(&e, &self.api_url))?;
             let target = request.url().clone();
-            let response = self
-                .client
-                .execute(request)
-                .await
-                .map_err(|_| RemoteError::Offline)?;
+            let response = execute(&self.client, request, &self.api_url).await?;
             if waits < RATE_LIMIT_WAITS
                 && let Some(next) = again
                 && let Some(wait) = short_limit_wait(&response)
@@ -555,9 +550,11 @@ impl Provider for GitHubProvider {
             .bytes()
             .await
             .map(|b| Some(b.to_vec()))
-            .map_err(|e| RemoteError::Api {
-                status,
-                message: format!("could not read the file response body: {e}"),
+            .map_err(|e| {
+                RemoteError::api(
+                    status,
+                    format!("could not read the file response body: {e}"),
+                )
             })
     }
 
@@ -567,14 +564,12 @@ impl Provider for GitHubProvider {
         let response = self.send(self.request(Method::GET, &path)).await?;
         let response = self.check(response, Some(&origin.repo)).await?;
         let status = response.status().as_u16();
-        response
-            .bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| RemoteError::Api {
+        response.bytes().await.map(|b| b.to_vec()).map_err(|e| {
+            RemoteError::api(
                 status,
-                message: format!("could not read the tarball response body: {e}"),
-            })
+                format!("could not read the tarball response body: {e}"),
+            )
+        })
     }
 
     async fn create_blob(
@@ -1017,28 +1012,67 @@ pub(crate) async fn check_response(
     authenticated: bool,
     api_url: &str,
 ) -> Result<Response, RemoteError> {
+    check_answer(response, repo, authenticated, api_url, Expect::Found).await
+}
+
+/// What a caller expects of a request it checks with [`check_answer`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Expect {
+    /// Every error answer is logged at WARN.
+    Found,
+    /// A 404 is an answer the caller handles, so it is logged at DEBUG.
+    /// Every other error answer is still logged at WARN.
+    MaybeGone,
+}
+
+/// [`check_response`], with the caller saying whether a 404 is an expected
+/// answer. Every error answer is logged once, as `GitHub answered an error`
+/// with GitHub's status, message and request id, and the error carries the
+/// same facts.
+pub(crate) async fn check_answer(
+    response: Response,
+    repo: Option<&str>,
+    authenticated: bool,
+    api_url: &str,
+    expect: Expect,
+) -> Result<Response, RemoteError> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
 
+    // Every header is read while the response is whole: the body is
+    // consumed exactly once, and every mapping below needs GitHub's
+    // message.
+    let facts = AnswerFacts::read(&response);
+    let retry_after = header(&response, "retry-after");
+    let reset_at = header(&response, "x-ratelimit-reset");
+    let sso_header = header(&response, "x-github-sso");
+    let message = error_message(response).await;
+    if expect == Expect::MaybeGone && status == StatusCode::NOT_FOUND {
+        facts.log_quietly(&message);
+    } else {
+        facts.log(&message);
+    }
+    let answer = facts.answer(message.clone());
+
     if status == StatusCode::UNAUTHORIZED {
         return Err(if authenticated {
-            RemoteError::AuthExpired
+            RemoteError::AuthExpired {
+                answer: Some(answer),
+            }
         } else {
             RemoteError::NotConnected
         });
     }
 
-    if status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS {
-        let remaining = header(&response, "x-ratelimit-remaining");
-        let retry_after = header(&response, "retry-after");
-        if remaining.as_deref() == Some("0") || retry_after.is_some() {
-            let reset_at = header(&response, "x-ratelimit-reset");
-            return Err(RemoteError::RateLimited {
-                reset: parse_reset(reset_at.as_deref(), retry_after.as_deref()),
-            });
-        }
+    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
+        && (facts.ratelimit_remaining.as_deref() == Some("0") || retry_after.is_some())
+    {
+        return Err(RemoteError::RateLimited {
+            reset: parse_reset(reset_at.as_deref(), retry_after.as_deref()),
+            answer: Some(answer),
+        });
     }
 
     if status == StatusCode::NOT_FOUND
@@ -1046,15 +1080,9 @@ pub(crate) async fn check_response(
     {
         return Err(RemoteError::RepoNotFound {
             repo: repo.to_string(),
+            answer: Some(answer),
         });
     }
-
-    // The body is consumed exactly once, so it is read into a string
-    // before anything decides what the answer means: the organization
-    // policy check below needs GitHub's message, and so does the plain
-    // `Api` mapping it falls through to.
-    let sso_header = header(&response, "x-github-sso");
-    let message = error_message(response).await;
 
     if status == StatusCode::FORBIDDEN
         && let Some(policy) =
@@ -1063,24 +1091,185 @@ pub(crate) async fn check_response(
         return Err(policy);
     }
 
-    tracing::debug!(
-        status = status.as_u16(),
-        message = %message,
-        "GitHub answered with an error this client has no specific mapping for"
-    );
     Err(RemoteError::Api {
-        status: status.as_u16(),
-        message,
+        status: answer.status,
+        message: answer.message,
+        request_id: answer.request_id,
     })
+}
+
+/// The method a request was sent with, kept on its response so the log
+/// line of an error answer can name it.
+#[derive(Clone)]
+struct SentMethod(Method);
+
+/// What the headers of an error answer say, read before its body is.
+pub(crate) struct AnswerFacts {
+    method: String,
+    /// The URL path, never the query string.
+    path: String,
+    status: u16,
+    request_id: Option<String>,
+    ratelimit_remaining: Option<String>,
+    ratelimit_resource: Option<String>,
+}
+
+impl AnswerFacts {
+    /// Reads the facts of `response`.
+    pub(crate) fn read(response: &Response) -> Self {
+        AnswerFacts {
+            method: response
+                .extensions()
+                .get::<SentMethod>()
+                .map_or_else(|| "-".to_string(), |sent| sent.0.to_string()),
+            path: response.url().path().to_string(),
+            status: response.status().as_u16(),
+            request_id: header(response, "x-github-request-id"),
+            ratelimit_remaining: header(response, "x-ratelimit-remaining"),
+            ratelimit_resource: header(response, "x-ratelimit-resource"),
+        }
+    }
+
+    /// The one WARN line of an error answer. GitHub's message goes in
+    /// `github_message`: `message` is the field a log line's own text is
+    /// kept in, and a second one would replace it in the JSON log.
+    pub(crate) fn log(&self, message: &str) {
+        tracing::warn!(
+            method = %self.method,
+            path = %self.path,
+            status = self.status,
+            github_message = %message,
+            github_request_id = self.request_id.as_deref().unwrap_or("-"),
+            ratelimit_remaining = self.ratelimit_remaining.as_deref().unwrap_or("-"),
+            ratelimit_resource = self.ratelimit_resource.as_deref().unwrap_or("-"),
+            "GitHub answered an error"
+        );
+    }
+
+    /// The same line at DEBUG, for an answer the caller expects.
+    fn log_quietly(&self, message: &str) {
+        tracing::debug!(
+            method = %self.method,
+            path = %self.path,
+            status = self.status,
+            github_message = %message,
+            github_request_id = self.request_id.as_deref().unwrap_or("-"),
+            "GitHub answered an expected error"
+        );
+    }
+
+    /// The answer an error carries.
+    pub(crate) fn answer(&self, message: String) -> GitHubAnswer {
+        GitHubAnswer {
+            status: self.status,
+            message,
+            request_id: self.request_id.clone(),
+        }
+    }
+}
+
+/// Sends `request` on `client` and keeps its method on the response. A
+/// failure with no answer at all is [`RemoteError::Offline`] with its
+/// cause (see [`unreachable`]); a redirect that was refused (more than one
+/// hop) did get an answer, so it is a [`RemoteError::Api`] instead.
+pub(crate) async fn execute(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    api_url: &str,
+) -> Result<Response, RemoteError> {
+    let method = request.method().clone();
+    let mut response = client.execute(request).await.map_err(|e| {
+        if e.is_redirect() {
+            // A refused redirect did get an answer, so it is no transport
+            // failure.
+            RemoteError::api(301, "GitHub redirected the request more than once")
+        } else {
+            unreachable(&e, api_url)
+        }
+    })?;
+    response.extensions_mut().insert(SentMethod(method));
+    Ok(response)
+}
+
+/// Builds and sends `builder` the way [`execute`] does. `fallback_url`
+/// names the host when the request could not even be built.
+pub(crate) async fn send_request(
+    builder: reqwest::RequestBuilder,
+    fallback_url: &str,
+) -> Result<Response, RemoteError> {
+    let (client, request) = builder.build_split();
+    let request = request.map_err(|e| unreachable(&e, fallback_url))?;
+    execute(&client, request, fallback_url).await
+}
+
+/// The [`RemoteError::Offline`] of a request that got no answer, logged once
+/// at WARN as `GitHub unreachable`. The host comes from the request, else
+/// from `fallback_url`. The cause is the error's source chain: the error's
+/// own text names the whole URL, query string included, so it is never
+/// used.
+pub(crate) fn unreachable(error: &reqwest::Error, fallback_url: &str) -> RemoteError {
+    let host = error
+        .url()
+        .and_then(host_of)
+        .or_else(|| {
+            reqwest::Url::parse(fallback_url)
+                .ok()
+                .as_ref()
+                .and_then(host_of)
+        })
+        .unwrap_or_else(|| "GitHub".to_string());
+    let cause = transport_cause(error);
+    tracing::warn!(host = %host, cause = %cause, "GitHub unreachable");
+    RemoteError::offline(host, cause)
+}
+
+/// The host of `url`, with its port when it has one.
+fn host_of(url: &reqwest::Url) -> Option<String> {
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
+/// The source chain of a transport error, joined with `: `, with a line
+/// repeated by the next one left out. A chain with nothing in it is named
+/// by the error's kind.
+fn transport_cause(error: &reqwest::Error) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut source = std::error::Error::source(error);
+    while let Some(err) = source {
+        let text = err.to_string();
+        if !text.is_empty() && !parts.iter().any(|part| part.contains(&text)) {
+            parts.push(text);
+        }
+        source = err.source();
+    }
+    if !parts.is_empty() {
+        return parts.join(": ");
+    }
+    if error.is_timeout() {
+        "the request timed out".to_string()
+    } else if error.is_connect() {
+        "the connection failed".to_string()
+    } else if error.is_builder() {
+        "the request could not be built".to_string()
+    } else if error.is_body() {
+        "the request body could not be sent".to_string()
+    } else {
+        "the request failed".to_string()
+    }
 }
 
 /// Splits `repo` (`owner/name`) into its two halves. `OriginSpec.repo` is
 /// always built this way upstream; this only guards against a malformed
 /// value reaching the client rather than validating user input.
 fn split_repo(repo: &str) -> Result<(&str, &str), RemoteError> {
-    repo.split_once('/').ok_or_else(|| RemoteError::Api {
-        status: 0,
-        message: format!("'{repo}' is not an owner/name GitHub repository"),
+    repo.split_once('/').ok_or_else(|| {
+        RemoteError::api(
+            0,
+            format!("'{repo}' is not an owner/name GitHub repository"),
+        )
     })
 }
 
@@ -1256,10 +1445,10 @@ fn update_branch_refusal(message: &str, branch: &str, connected: &str) -> Remote
         };
     }
     if branch != connected {
-        return RemoteError::Api {
-            status: StatusCode::UNPROCESSABLE_ENTITY.as_u16(),
-            message: message.to_string(),
-        };
+        return RemoteError::api(
+            StatusCode::UNPROCESSABLE_ENTITY.as_u16(),
+            message.to_string(),
+        );
     }
     RemoteError::BranchProtected {
         branch: branch.to_string(),
@@ -1342,19 +1531,21 @@ async fn error_message(response: Response) -> String {
 /// answer this client did not expect) to [`RemoteError::Api`].
 async fn parse_json<T: DeserializeOwned>(response: Response) -> Result<T, RemoteError> {
     let status = response.status().as_u16();
-    response.json::<T>().await.map_err(|e| RemoteError::Api {
-        status,
-        message: format!("could not parse the response body: {e}"),
-    })
+    response
+        .json::<T>()
+        .await
+        .map_err(|e| RemoteError::api(status, format!("could not parse the response body: {e}")))
 }
 
 /// Decodes a base64 blob body as GitHub sends it: wrapped with embedded
 /// newlines every so many characters.
 fn decode_base64(content: &str) -> Result<Vec<u8>, RemoteError> {
     let stripped: String = content.chars().filter(|c| !c.is_whitespace()).collect();
-    BASE64.decode(stripped).map_err(|e| RemoteError::Api {
-        status: 0,
-        message: format!("GitHub returned content that does not decode as base64: {e}"),
+    BASE64.decode(stripped).map_err(|e| {
+        RemoteError::api(
+            0,
+            format!("GitHub returned content that does not decode as base64: {e}"),
+        )
     })
 }
 
@@ -1671,7 +1862,9 @@ mod tests {
             "crystalline/share-eng-1",
             "main",
         ) {
-            RemoteError::Api { status, message } => {
+            RemoteError::Api {
+                status, message, ..
+            } => {
                 assert_eq!(status, 422);
                 assert!(message.contains("Repository rule violations"), "{message}");
             }

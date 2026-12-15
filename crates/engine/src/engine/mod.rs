@@ -2143,8 +2143,12 @@ fn is_personal_token_missing(e: &EngineError) -> bool {
 /// machine-wide connect. Every other error passes through: an offline machine
 /// or a rate limit is the same event whoever was acting.
 ///
-/// The collaborator rewrite is deliberately keyed to `Api { status: 403 }`
-/// alone. An organization-policy refusal ([`RemoteError::SsoAuthorizationRequired`],
+/// The collaborator rewrite is keyed to an `Api { status: 403 }` whose
+/// message is a permission refusal ([`is_permission_refusal`]). Any other
+/// 403 (an archived repository, a ruleset, a secondary rate limit) says
+/// what GitHub said, with the repository ([`refused_write`]): adding a
+/// collaborator would not clear it. An organization-policy refusal
+/// ([`RemoteError::SsoAuthorizationRequired`],
 /// [`RemoteError::OauthAppRestricted`]) is also a 403 upstream, but the
 /// provider has already turned it into the accurate instruction, and adding
 /// a collaborator would not clear either of them.
@@ -2153,10 +2157,15 @@ fn enrich_write_error(e: RemoteError, login: Option<&str>, repo: &str) -> Remote
         return e;
     };
     match e {
+        RemoteError::Api {
+            status: 403,
+            message,
+            ..
+        } if !is_permission_refusal(&message) => refused_write(repo, &message),
         RemoteError::Api { status: 403, .. } => RemoteError::Refused(format!(
             "your GitHub account @{login} needs write access to {repo} - ask a maintainer to add you as a collaborator."
         )),
-        RemoteError::AuthExpired => RemoteError::Refused(format!(
+        RemoteError::AuthExpired { .. } => RemoteError::Refused(format!(
             "the GitHub connection for @{login} has expired or was revoked - reconnect your GitHub identity in your profile, or from the command line if you share from there."
         )),
         other => other,
@@ -2165,17 +2174,46 @@ fn enrich_write_error(e: RemoteError, login: Option<&str>, repo: &str) -> Remote
 
 /// [`enrich_write_error`] for a share, plus the one failure a share on the
 /// instance credential reads badly raw: GitHub refusing the blob or the
-/// commit with a plain 403 means the account cannot write the repository at
-/// all, so neither a direct commit nor a proposal can be made. The two
+/// commit with a permission 403 ([`is_permission_refusal`]) means the
+/// account cannot write the repository at all, so neither a direct commit
+/// nor a proposal can be made. Any other 403 says what GitHub said
+/// ([`refused_write`]). The two
 /// organization-policy refusals are their own variants by now and pass
 /// unchanged, and personal mode keeps the words `enrich_write_error` gives it.
 fn share_write_error(e: RemoteError, login: Option<&str>, repo: &str) -> RemoteError {
     match (e, login) {
-        (RemoteError::Api { status: 403, .. }, None) => {
-            RemoteError::Refused(crystalline_remote::error::no_write_access_guidance(repo))
+        (
+            RemoteError::Api {
+                status: 403,
+                message,
+                ..
+            },
+            None,
+        ) => {
+            if is_permission_refusal(&message) {
+                RemoteError::Refused(crystalline_remote::error::no_write_access_guidance(repo))
+            } else {
+                refused_write(repo, &message)
+            }
         }
         (e, login) => enrich_write_error(e, login, repo),
     }
+}
+
+/// Whether GitHub's message for a 403 says the account may not write:
+/// "Resource not accessible", "Must have push access" or
+/// "Permission to ... denied", in any case.
+fn is_permission_refusal(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("resource not accessible")
+        || message.contains("must have push access")
+        || (message.contains("permission to") && message.contains("denied"))
+}
+
+/// A write GitHub refused for a reason other than a missing permission,
+/// with GitHub's own message.
+fn refused_write(repo: &str, message: &str) -> RemoteError {
+    RemoteError::Refused(format!("GitHub refused the write to {repo}: {message}"))
 }
 
 /// The engine's observable activity: what is running now and what finished
@@ -5175,7 +5213,7 @@ impl Engine {
                         }
                     }
                 }
-                Err(EngineError::Remote(RemoteError::RateLimited { reset })) => {
+                Err(EngineError::Remote(RemoteError::RateLimited { reset, .. })) => {
                     // GitHub limits the token, not the repository: every
                     // domain waits, the origin poller's pulls included.
                     let until = reset.unwrap_or_else(|| wall_now + time::hours(1));
@@ -11702,7 +11740,7 @@ fn name_taken_by_other(name: &str, canonical: &Path, cfg: &GlobalConfig) -> bool
 /// Never a fall back to `main`.
 fn default_branch_refusal(repo: &str, e: RemoteError) -> EngineError {
     match e {
-        RemoteError::AuthExpired
+        RemoteError::AuthExpired { .. }
         | RemoteError::NotConnected
         | RemoteError::SsoAuthorizationRequired { .. }
         | RemoteError::OauthAppRestricted { .. }
@@ -15876,10 +15914,10 @@ mod share_actor_tests {
     #[test]
     fn a_personal_403_teaches_the_collaborator_requirement() {
         let err = enrich_write_error(
-            RemoteError::Api {
-                status: 403,
-                message: "Resource not accessible by personal access token".to_string(),
-            },
+            RemoteError::api(
+                403,
+                "Resource not accessible by personal access token".to_string(),
+            ),
             Some("alice"),
             "team/knowledge",
         );
@@ -15889,15 +15927,63 @@ mod share_actor_tests {
         );
     }
 
+    /// A 403 that is no permission refusal (an archived repository, a
+    /// ruleset, a secondary rate limit) gets GitHub's own message with the
+    /// repository, never the collaborator advice: adding a collaborator
+    /// would not clear it.
+    #[test]
+    fn an_archived_repo_403_is_not_collaborator_advice() {
+        let archived = || RemoteError::api(403, "Repository was archived so is read-only.");
+        let expected =
+            "GitHub refused the write to acme/kb: Repository was archived so is read-only.";
+        for login in [Some("alice"), None] {
+            assert_eq!(
+                share_write_error(archived(), login, "acme/kb").to_string(),
+                expected,
+                "{login:?}"
+            );
+        }
+        assert_eq!(
+            enrich_write_error(archived(), Some("alice"), "acme/kb").to_string(),
+            expected
+        );
+        let ruleset = RemoteError::api(403, "Repository rule violations found");
+        let text = share_write_error(ruleset, None, "acme/kb").to_string();
+        assert!(!text.contains("write access"), "{text}");
+        assert!(text.contains("Repository rule violations found"), "{text}");
+    }
+
+    /// GitHub's three permission refusals still teach the collaborator
+    /// requirement, whatever their case.
+    #[test]
+    fn a_permission_403_still_is() {
+        for message in [
+            "Resource not accessible by integration",
+            "Must have push access to repository",
+            "Permission to acme/kb.git denied to alice.",
+            "resource NOT accessible by personal access token",
+        ] {
+            assert!(
+                share_write_error(RemoteError::api(403, message), Some("alice"), "acme/kb")
+                    .to_string()
+                    .contains("@alice needs write access to acme/kb"),
+                "{message}"
+            );
+            assert_eq!(
+                share_write_error(RemoteError::api(403, message), None, "acme/kb").to_string(),
+                crystalline_remote::error::no_write_access_guidance("acme/kb"),
+                "{message}"
+            );
+        }
+    }
+
     /// A share on the instance credential that GitHub refuses with a plain
     /// 403 says the account cannot write the repository; personal mode keeps
     /// its own words, and the organization-policy refusals pass unchanged.
     #[test]
     fn a_share_403_on_the_instance_credential_says_the_account_cannot_write() {
-        let forbidden = || RemoteError::Api {
-            status: 403,
-            message: "Resource not accessible by integration".to_string(),
-        };
+        let forbidden =
+            || RemoteError::api(403, "Resource not accessible by integration".to_string());
         assert_eq!(
             share_write_error(forbidden(), None, "acme/kb").to_string(),
             "Your GitHub account cannot write to acme/kb, so neither a direct commit nor a proposal can be made. Ask the repository's admins for write access."
@@ -15949,7 +16035,7 @@ mod share_actor_tests {
     /// whose own connection lapsed.
     #[test]
     fn an_expired_personal_token_names_the_reconnect_flow() {
-        let err = enrich_write_error(RemoteError::AuthExpired, Some("alice"), "team/knowledge");
+        let err = enrich_write_error(RemoteError::auth_expired(), Some("alice"), "team/knowledge");
         assert!(
             err.to_string().contains("reconnect your GitHub identity"),
             "{err}"
@@ -16116,17 +16202,21 @@ mod share_actor_tests {
     #[test]
     fn instance_failures_and_other_errors_pass_through_untouched() {
         let untouched = enrich_write_error(
-            RemoteError::Api {
-                status: 403,
-                message: "nope".to_string(),
-            },
+            RemoteError::api(403, "nope".to_string()),
             None,
             "team/knowledge",
         );
         assert!(untouched.to_string().contains("403"), "{untouched}");
 
-        let offline = enrich_write_error(RemoteError::Offline, Some("alice"), "team/knowledge");
-        assert_eq!(offline.to_string(), RemoteError::Offline.to_string());
+        let offline = enrich_write_error(
+            RemoteError::offline("api.github.com", "connection refused"),
+            Some("alice"),
+            "team/knowledge",
+        );
+        assert_eq!(
+            offline.to_string(),
+            RemoteError::offline("api.github.com", "connection refused").to_string()
+        );
     }
 }
 

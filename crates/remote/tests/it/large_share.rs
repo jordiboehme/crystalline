@@ -642,7 +642,10 @@ async fn a_limit_reset_beyond_two_minutes_fails_at_once_with_the_time() {
     let started = std::time::Instant::now();
     let error = provider.create_blob(&spec(), b"hello").await.unwrap_err();
     match error {
-        RemoteError::RateLimited { reset: Some(at) } => assert_eq!(at.unix_seconds(), reset),
+        RemoteError::RateLimited {
+            reset: Some(at),
+            answer: Some(_),
+        } => assert_eq!(at.unix_seconds(), reset),
         other => panic!("expected the limit with its time, got {other:?}"),
     }
     assert_eq!(fake.seen.lock().unwrap().requests, 1);

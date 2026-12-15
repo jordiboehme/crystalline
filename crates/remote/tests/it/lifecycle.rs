@@ -5874,6 +5874,7 @@ fn assert_api(err: &crystalline_remote::RemoteError, status: u16, needle: &str) 
         crystalline_remote::RemoteError::Api {
             status: got,
             message,
+            ..
         } => {
             assert_eq!(*got, status, "{err:?}");
             assert!(

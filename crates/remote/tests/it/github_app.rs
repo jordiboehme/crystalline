@@ -896,7 +896,7 @@ async fn rate_limit_on_the_permission_lookup_is_rate_limited() {
         serve_with(mock_with(&[("acme/kb", 11)]), permission_routes()).await;
     let err = app.repo_role("acme/kb", "limited").await.unwrap_err();
     match err {
-        RemoteError::RateLimited { reset } => {
+        RemoteError::RateLimited { reset, .. } => {
             assert_eq!(reset, Some(Stamp::from_unix(1793188800, 0).unwrap()));
         }
         other => panic!("expected RateLimited, got {other:?}"),

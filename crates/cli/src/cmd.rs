@@ -5156,7 +5156,7 @@ fn first_sentence(text: &str) -> &str {
 /// landed. Every other error passes through unchanged; a declined sign-in,
 /// offline and the rest already carry their own actionable message.
 fn device_flow_error(auth_base: &str, e: crystalline_remote::RemoteError) -> anyhow::Error {
-    if matches!(e, crystalline_remote::RemoteError::AuthExpired) {
+    if matches!(e, crystalline_remote::RemoteError::AuthExpired { .. }) {
         // "Next time:" frames the repeated Authorize sentence as advice for
         // the retry rather than an instruction to act on a code that no
         // longer exists - the sentence itself is reused verbatim from
@@ -5943,7 +5943,7 @@ mod device_flow_error_tests {
     fn auth_expired_repeats_the_authorize_sentence_and_the_applications_url() {
         let err = device_flow_error(
             "https://github.com",
-            crystalline_remote::RemoteError::AuthExpired,
+            crystalline_remote::RemoteError::auth_expired(),
         )
         .to_string();
         assert!(err.contains("expired"), "{err}");
@@ -5960,7 +5960,7 @@ mod device_flow_error_tests {
     fn auth_expired_derives_the_applications_url_from_a_ghes_auth_base() {
         let err = device_flow_error(
             "https://github.example.com",
-            crystalline_remote::RemoteError::AuthExpired,
+            crystalline_remote::RemoteError::auth_expired(),
         )
         .to_string();
         assert!(
@@ -5975,10 +5975,14 @@ mod device_flow_error_tests {
     fn every_other_error_passes_through_unchanged() {
         let err = device_flow_error(
             "https://github.com",
-            crystalline_remote::RemoteError::Offline,
+            crystalline_remote::RemoteError::offline("api.github.com", "connection refused"),
         )
         .to_string();
-        assert_eq!(err, crystalline_remote::RemoteError::Offline.to_string());
+        assert_eq!(
+            err,
+            crystalline_remote::RemoteError::offline("api.github.com", "connection refused")
+                .to_string()
+        );
     }
 }
 

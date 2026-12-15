@@ -545,10 +545,10 @@ impl Inner {
     fn refuse_forbidden_tree_write(&mut self) -> Result<(), RemoteError> {
         if self.forbid_writes {
             self.calls.push("create_tree:forbidden".to_string());
-            return Err(RemoteError::Api {
-                status: 403,
-                message: "Resource not accessible by personal access token".to_string(),
-            });
+            return Err(RemoteError::api(
+                403,
+                "Resource not accessible by personal access token".to_string(),
+            ));
         }
         Ok(())
     }
@@ -574,23 +574,20 @@ impl Inner {
                     self.sent_files.push(write.path.clone());
                 }
                 TreeContent::Blob { blob_sha } => {
-                    let content =
-                        self.blobs
-                            .get(blob_sha)
-                            .cloned()
-                            .ok_or_else(|| RemoteError::Api {
-                                status: 404,
-                                message: format!("no blob {blob_sha}"),
-                            })?;
+                    let content = self
+                        .blobs
+                        .get(blob_sha)
+                        .cloned()
+                        .ok_or_else(|| RemoteError::api(404, format!("no blob {blob_sha}")))?;
                     files.insert(write.path.clone(), content);
                     self.sent_files.push(write.path.clone());
                 }
                 TreeContent::Delete => {
                     if files.remove(&write.path).is_none() && refuse_missing_deletes {
-                        return Err(RemoteError::Api {
-                            status: 422,
-                            message: format!("cannot delete {}: not in the tree", write.path),
-                        });
+                        return Err(RemoteError::api(
+                            422,
+                            format!("cannot delete {}: not in the tree", write.path),
+                        ));
                     }
                 }
             }
@@ -1119,17 +1116,21 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.branch_head_calls += 1;
         if inner.offline_branches.contains(&origin.branch) {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         if inner.auth_expired_branches.contains(&origin.branch) {
-            return Err(RemoteError::AuthExpired);
+            return Err(RemoteError::auth_expired());
         }
         if let Some(reset) = inner.rate_limited_branches.get(&origin.branch) {
-            return Err(RemoteError::RateLimited { reset: *reset });
+            return Err(RemoteError::RateLimited {
+                reset: *reset,
+                answer: None,
+            });
         }
         let commit = inner.branches.get(&origin.branch).cloned().ok_or_else(|| {
             RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             }
         })?;
         let current = inner.etags.get(&origin.branch).cloned();
@@ -1170,6 +1171,7 @@ impl Provider for MockProvider {
             .get(base)
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?
             .files;
         let head_files = &inner
@@ -1177,6 +1179,7 @@ impl Provider for MockProvider {
             .get(head)
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?
             .files;
 
@@ -1225,7 +1228,7 @@ impl Provider for MockProvider {
             .read_file_calls
             .push((reference.to_string(), path.to_string()));
         if inner.read_file_fails {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         let commit = inner
             .branches
@@ -1242,10 +1245,7 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.blob_reads.push(sha.to_string());
         if inner.failing_blobs.contains(sha) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("blob {sha} failed"),
-            });
+            return Err(RemoteError::api(500, format!("blob {sha} failed")));
         }
         if let Some(bytes) = inner.replaced_blobs.get(sha) {
             return Ok(bytes.clone());
@@ -1254,10 +1254,7 @@ impl Provider for MockProvider {
             .blobs
             .get(sha)
             .cloned()
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no blob {sha}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no blob {sha}")))
     }
 
     async fn tarball(&self, origin: &OriginSpec, commit: &str) -> Result<Vec<u8>, RemoteError> {
@@ -1282,6 +1279,7 @@ impl Provider for MockProvider {
             .get(commit)
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?;
         let top = format!("{}-{}", origin.repo.replace('/', "-"), commit);
         let mut builder = tar::Builder::new(Vec::new());
@@ -1311,10 +1309,10 @@ impl Provider for MockProvider {
         // here, so a refused write still leaves a trace of the attempt.
         inner.calls.push(format!("create_blob:{sha}"));
         if inner.forbid_writes {
-            return Err(RemoteError::Api {
-                status: 403,
-                message: "Resource not accessible by personal access token".to_string(),
-            });
+            return Err(RemoteError::api(
+                403,
+                "Resource not accessible by personal access token".to_string(),
+            ));
         }
         inner.blobs.insert(sha.clone(), content.to_vec());
         Ok(sha)
@@ -1335,6 +1333,7 @@ impl Provider for MockProvider {
             None => inner.trees.get(parent_commit).cloned().ok_or_else(|| {
                 RemoteError::RepoNotFound {
                     repo: origin.repo.clone(),
+                    answer: None,
                 }
             })?,
         };
@@ -1391,6 +1390,7 @@ impl Provider for MockProvider {
             .cloned()
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?;
         inner.commit_counter += 1;
         let id = format!("commit{}", inner.commit_counter);
@@ -1414,7 +1414,7 @@ impl Provider for MockProvider {
     ) -> Result<(), RemoteError> {
         let mut inner = self.inner.lock().unwrap();
         if inner.offline_writes {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         inner.etag_counter += 1;
         let etag = format!("etag{}", inner.etag_counter);
@@ -1440,7 +1440,10 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push(format!("branch_ref:{name}"));
         if let Some(reset) = inner.branch_ref_rate_limited {
-            return Err(RemoteError::RateLimited { reset: Some(reset) });
+            return Err(RemoteError::RateLimited {
+                reset: Some(reset),
+                answer: None,
+            });
         }
         Ok(inner.branches.get(name).cloned())
     }
@@ -1454,7 +1457,7 @@ impl Provider for MockProvider {
     ) -> Result<(), RemoteError> {
         let mut inner = self.inner.lock().unwrap();
         if inner.offline_writes {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         // Extends the old `update_branch:{name}:{commit}` with the force flag
         // rather than rewording it, so `starts_with` assertions keep matching.
@@ -1517,10 +1520,10 @@ impl Provider for MockProvider {
         // injected failure still leaves a trace of the attempt.
         inner.calls.push(format!("close_proposal:{number}"));
         if inner.close_failures.contains(&number) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("injected close failure for {number}"),
-            });
+            return Err(RemoteError::api(
+                500,
+                format!("injected close failure for {number}"),
+            ));
         }
         inner
             .proposal_states
@@ -1536,10 +1539,10 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push(format!("proposal_feedback:{number}"));
         if inner.feedback_failures.contains(&number) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("injected feedback failure for {number}"),
-            });
+            return Err(RemoteError::api(
+                500,
+                format!("injected feedback failure for {number}"),
+            ));
         }
         Ok(inner.feedback.get(&number).cloned().unwrap_or_default())
     }
@@ -1551,7 +1554,7 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push("list_open_proposals".to_string());
         if inner.open_list_fails {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         let mut out = Vec::new();
         for (number, state) in &inner.proposal_states {
@@ -1611,10 +1614,7 @@ impl Provider for MockProvider {
             .proposal_states
             .get(&number)
             .copied()
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no proposal {number}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no proposal {number}")))
     }
 
     async fn current_user(&self) -> Result<String, RemoteError> {
@@ -1624,7 +1624,7 @@ impl Provider for MockProvider {
     async fn default_branch(&self, _repo: &str) -> Result<String, RemoteError> {
         let inner = self.inner.lock().unwrap();
         if inner.default_branch_fails {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         Ok(inner
             .default_branch
@@ -1698,10 +1698,7 @@ impl Provider for MockProvider {
             return Err(RemoteError::StacksUnsupported);
         }
         let Some(members) = inner.stacks.get_mut(&stack) else {
-            return Err(RemoteError::Api {
-                status: 404,
-                message: format!("no stack {stack}"),
-            });
+            return Err(RemoteError::api(404, format!("no stack {stack}")));
         };
         members.extend_from_slice(numbers);
         let members = members.clone();
@@ -1718,10 +1715,7 @@ impl Provider for MockProvider {
             .stacks
             .remove(&stack)
             .map(|_| ())
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no stack {stack}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no stack {stack}")))
     }
 }
 
@@ -2072,10 +2066,7 @@ impl StubConnectAuth {
                 expires_in_secs: 900,
             })])),
             run_gate: gate.clone(),
-            run_result: Mutex::new(Some(Err(RemoteError::Api {
-                status: 403,
-                message: reason.to_string(),
-            }))),
+            run_result: Mutex::new(Some(Err(RemoteError::api(403, reason.to_string())))),
             validate_result: Mutex::new(None),
             accept_any: None,
             run_abandoned: Arc::new(std::sync::atomic::AtomicBool::new(false)),

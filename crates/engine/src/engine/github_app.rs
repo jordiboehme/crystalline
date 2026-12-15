@@ -759,7 +759,7 @@ macro_rules! on_installation_token {
         let repo: &str = $repo;
         let $provider = router.provider(Some(router.app.token_for_repo(repo).await?));
         match $call.await {
-            Err(RemoteError::AuthExpired) => {
+            Err(RemoteError::AuthExpired { .. }) => {
                 router.forget_token(repo).await;
                 let $provider = router.provider(Some(router.app.token_for_repo(repo).await?));
                 $call.await
