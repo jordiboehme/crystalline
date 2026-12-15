@@ -80,9 +80,12 @@ pub enum PoolWait {
 
 impl PoolWait {
     /// The case of a pool of at most `max` connections that holds `size`,
-    /// `idle` of them free, when its wait ran out.
-    pub fn of(size: u32, idle: u32, max: u32) -> PoolWait {
-        if size >= max && idle == 0 {
+    /// `idle` of them free, when its wait ran out. Only a pool with room
+    /// for another connection spent its wait connecting; a full pool means
+    /// the database answered, even when a connection came back just as the
+    /// wait ran out, so `idle` does not decide.
+    pub fn of(size: u32, _idle: u32, max: u32) -> PoolWait {
+        if size >= max {
             PoolWait::Busy
         } else {
             PoolWait::Unreachable
@@ -474,11 +477,13 @@ mod db_tests {
     /// A pool whose wait ran out is busy only when every connection was
     /// open and none was free; otherwise the time went into connecting.
     #[test]
-    fn a_pool_timeout_is_busy_only_when_every_connection_is_in_use() {
+    fn a_pool_timeout_is_unreachable_only_when_the_pool_had_room() {
         assert_eq!(PoolWait::of(4, 0, 4), PoolWait::Busy);
         assert_eq!(PoolWait::of(0, 0, 4), PoolWait::Unreachable);
         assert_eq!(PoolWait::of(3, 0, 4), PoolWait::Unreachable);
-        assert_eq!(PoolWait::of(4, 1, 4), PoolWait::Unreachable);
+        // Every connection is open: the database answered, and one came
+        // back just as the wait ran out. That is busy, not down.
+        assert_eq!(PoolWait::of(4, 1, 4), PoolWait::Busy);
         assert_eq!(
             IndexError::pool_timeout(4, 0, 4, 5).to_string(),
             "The database is busy: no connection was free within 5 s (pool size 4). \
