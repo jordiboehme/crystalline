@@ -519,7 +519,7 @@ async fn a_page_that_is_not_owner_private_still_refuses_a_connected_source() {
     assert_ne!(after, before);
     assert_eq!(
         after,
-        "'crystalline://corp/guides/onboarding': 'corp' comes from a connected server, and only a page in a domain only you read may cite it. this instance has accounts, and 'eng' is shared with all of them; once it is private, the other accounts lose the domain and the instance admins keep it. Make it private with: crystalline domain visibility eng private --owner boss.",
+        "'crystalline://corp/guides/onboarding': 'corp' comes from a connected server, and only a page in a domain only you read may cite it. this instance has accounts, and 'eng' is shared with all of them; once it is private, the other accounts lose the domain and the instance admins keep it. Make it private with: crystalline domain visibility eng private --owner boss",
     );
     let boss = ReflectionCaller::person(user("boss", true), "boss");
     assert!(

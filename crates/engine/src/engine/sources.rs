@@ -163,11 +163,17 @@ fn no_answer_why(failure: &crystalline_remote::RemoteFailure) -> String {
         F::Slow { after, .. } => {
             format!("it took the call and gave no answer within {}", secs(after))
         }
-        F::SignInAgain { url } => format!("it needs a new sign-in: crystalline connect {url}"),
+        F::SignInAgain { url } => format!(
+            "it needs a new sign-in: crystalline connect {}",
+            without_userinfo(url)
+        ),
         F::Expired { .. } => "its access needs renewing".to_string(),
         F::Credential(_) => "its saved sign-in could not be used here".to_string(),
         F::Refused(text) if text.ends_with(crystalline_remote::NOT_REMOTE) => {
-            "it runs an older Crystalline; update it to 0.39.0".to_string()
+            format!(
+                "it runs an older Crystalline; update it to {}",
+                super::personal::REMOTE_REPORTS_SINCE
+            )
         }
         F::Refused(text) if text == crystalline_remote::RUN_LIMIT_NOT_APPLIED => {
             "it runs an older Crystalline that cannot keep to this run's limit".to_string()
@@ -175,6 +181,20 @@ fn no_answer_why(failure: &crystalline_remote::RemoteFailure) -> String {
         F::Starting { .. } => "this process was still starting; the next call asks it".to_string(),
         F::Status { status, .. } => format!("it answered with HTTP status {status}"),
         _ => "it answered with an error".to_string(),
+    }
+}
+
+/// A server's address without a user or password in it, for a note an
+/// agent reads. An address that does not parse is shown as it is: it
+/// carried nothing a parser could find.
+fn without_userinfo(address: &str) -> String {
+    match url::Url::parse(address) {
+        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.to_string().trim_end_matches('/').to_string()
+        }
+        _ => address.to_string(),
     }
 }
 
@@ -844,8 +864,15 @@ impl Engine {
                         && crate::read_limit::admits_mounts()
                         && let Some(why) = self.not_owner_private(own).await?
                     {
+                        // The shared case ends on commands to copy: no "."
+                        // after them, or the last one names `<account>.`.
+                        let end = if matches!(why, super::personal::NotOwnerPrivate::Shared) {
+                            ""
+                        } else {
+                            "."
+                        };
                         return Err(EngineError::Invalid(format!(
-                            "'{name}': '{spelled}' comes from a connected server, and only a page in a domain only you read may cite it. {}.",
+                            "'{name}': '{spelled}' comes from a connected server, and only a page in a domain only you read may cite it. {}{end}",
                             why.sentence(own, &self.owner_accounts(scope).await)
                         )));
                     }
@@ -1054,5 +1081,33 @@ impl Engine {
             remounted,
             why,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sign-in note names the server to connect again, never a user or
+    /// a password its address may carry.
+    #[test]
+    fn a_sign_in_note_names_the_server_without_userinfo() {
+        let note = no_answer_why(&crystalline_remote::RemoteFailure::SignInAgain {
+            url: "https://ada:s3cret@kb.example.com/crystalline".to_string(),
+        });
+        assert!(!note.contains("ada"), "{note}");
+        assert!(!note.contains("s3cret"), "{note}");
+        assert!(note.contains("crystalline connect https://kb.example.com/crystalline"), "{note}");
+    }
+
+    /// The version an older server must update to is the one constant the
+    /// other notes use too.
+    #[test]
+    fn the_older_server_note_names_the_version_constant() {
+        let note = no_answer_why(&crystalline_remote::RemoteFailure::Refused(format!(
+            "list_domains {}",
+            crystalline_remote::NOT_REMOTE
+        )));
+        assert!(note.ends_with(super::super::personal::REMOTE_REPORTS_SINCE), "{note}");
     }
 }

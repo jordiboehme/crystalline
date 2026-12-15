@@ -138,17 +138,23 @@ pub(crate) fn cut_answer_refusal(source: &str) -> String {
     format!("{source} could not report all cited engrams; the page was not written - try again")
 }
 
+/// The release a connected server needs to report its engrams and keep
+/// to a run's read limit: the one that added both.
+pub(crate) const REMOTE_REPORTS_SINCE: &str = "0.39.0";
+
 /// The note for a server that refused `engram_facts` as off its allow-list:
 /// it is older than 0.39.0.
 fn older_server_note(source: &str) -> String {
-    format!("{source} runs an older Crystalline and cannot report its engrams; update it to 0.39.0")
+    format!(
+        "{source} runs an older Crystalline and cannot report its engrams; update it to {REMOTE_REPORTS_SINCE}"
+    )
 }
 
 /// What a run is told of the mounted domain `local` from `source`, a
 /// server too old to apply the run's read limit (before 0.39.0).
 pub fn older_server_run_sentence(local: &str, source: &str) -> String {
     format!(
-        "'{local}' comes from {source}, which runs an older Crystalline; this run may not reach it until it runs 0.39.0"
+        "'{local}' comes from {source}, which runs an older Crystalline; this run may not reach it until it runs {REMOTE_REPORTS_SINCE}"
     )
 }
 
