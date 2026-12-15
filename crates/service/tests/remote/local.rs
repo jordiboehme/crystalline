@@ -37,18 +37,24 @@ impl LocalMachine {
     /// [`LocalMachine::start`] with GitHub enabled and `forge` as the
     /// origin provider, when one is given.
     pub async fn start_with(with_platform: bool, forge: Option<Arc<MockProvider>>) -> LocalMachine {
-        LocalMachine::start_full(with_platform, forge, false, None).await
+        LocalMachine::start_full(with_platform, forge, false, None, &[]).await
+    }
+
+    /// [`LocalMachine::start`] with local domains `extra` beside `notes`,
+    /// with no origin: a server's domain of the same name gets a suffix.
+    pub async fn start_with_locals(extra: &[&str]) -> LocalMachine {
+        LocalMachine::start_full(false, None, false, None, extra).await
     }
 
     /// [`LocalMachine::start`] serving read-only (`serve --read-only`).
     pub async fn start_read_only(with_platform: bool) -> LocalMachine {
-        LocalMachine::start_full(with_platform, None, true, None).await
+        LocalMachine::start_full(with_platform, None, true, None, &[]).await
     }
 
     /// [`LocalMachine::start`] with `remote.deadline_ms` set, so a call over
     /// all domains waits `deadline_ms` for each server.
     pub async fn start_with_deadline(deadline_ms: u64) -> LocalMachine {
-        LocalMachine::start_full(false, None, false, Some(deadline_ms)).await
+        LocalMachine::start_full(false, None, false, Some(deadline_ms), &[]).await
     }
 
     async fn start_full(
@@ -56,6 +62,7 @@ impl LocalMachine {
         forge: Option<Arc<MockProvider>>,
         read_only: bool,
         deadline_ms: Option<u64>,
+        extra: &[&str],
     ) -> LocalMachine {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
@@ -89,6 +96,9 @@ impl LocalMachine {
             cfg.domains.insert(name.to_string(), entry);
         };
         add("notes", None);
+        for name in extra {
+            add(name, None);
+        }
         if with_platform {
             add(
                 "platform",

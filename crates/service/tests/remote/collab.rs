@@ -147,6 +147,61 @@ async fn share_changes_on_a_mounted_domain_proposes_on_the_server() {
     );
 }
 
+/// Final review (Task 13 deferred): under a name clash the server's
+/// `common` is `common-acme` here, and a share and a status on it answer
+/// with this machine's name, never the server's.
+#[tokio::test]
+async fn share_and_status_on_a_suffixed_mount_answer_with_the_local_name() {
+    let server = RemoteServer::start(Options::TOKENS.with_forge()).await;
+    let machine = LocalMachine::start_with_locals(&["common"]).await;
+    machine.connect(&server, "acme", "keeper").await;
+    machine.mount();
+    let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+    call(
+        client.peer(),
+        "write_engram",
+        json!({
+            "domain": "common-acme",
+            "title": "Added Note",
+            "content": "- [fact] written on a connected machine",
+        }),
+    )
+    .await
+    .unwrap();
+
+    let status = call(
+        client.peer(),
+        "origin_status",
+        json!({ "domain": "common-acme", "detail": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["domains"][0]["domain"], "common-acme", "{status}");
+    assert!(status.to_string().contains("added-note.md"), "{status}");
+
+    let shared = call(
+        client.peer(),
+        "share_changes",
+        json!({ "domain": "common-acme", "title": "Share from a clashing machine" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(shared["outcome"], "proposed", "{shared}");
+    let request = &tool_requests(&server, "share_changes")[0];
+    assert_eq!(
+        request["args"]["domain"], "common",
+        "the server's name: {request}"
+    );
+    // The answers name this machine's domain, never the server's bare name.
+    for answer in [&status, &shared] {
+        let text = answer.to_string();
+        assert!(
+            !text.contains("\"common\"") && !text.contains("'common'"),
+            "{text}"
+        );
+    }
+}
+
 /// A client that cannot put a question to its person is not asked on a
 /// direct session either: the discard goes ahead, on the server.
 #[tokio::test]
