@@ -3947,9 +3947,9 @@ fn prune_proposed_copies_after(state_dir: &Path) {
     }
 }
 
-/// How a share sends `bytes`: UTF-8 text inline in the tree write, with
-/// the blob sha it will get worked out here ([`git_blob_sha`]), so text
-/// costs no blob call; anything else as a blob upload. The sha is the one
+/// How a share sends `bytes`: UTF-8 text with no NUL inline in the tree
+/// write, with the blob sha it will get worked out here ([`git_blob_sha`]),
+/// so text costs no blob call; anything else as a blob upload. The sha is the one
 /// GitHub gives the file either way, so a share records it before the tree
 /// is written.
 pub(crate) async fn tree_content(
@@ -3957,12 +3957,14 @@ pub(crate) async fn tree_content(
     spec: &OriginSpec,
     bytes: &[u8],
 ) -> Result<TreeContent, RemoteError> {
+    // A NUL is valid UTF-8, but nothing promises GitHub keeps it unchanged
+    // in a JSON tree body, so such a file goes as a blob like any binary.
     match std::str::from_utf8(bytes) {
-        Ok(text) => Ok(TreeContent::Text {
+        Ok(text) if !text.contains('\0') => Ok(TreeContent::Text {
             content: text.to_string(),
             blob_sha: git_blob_sha(bytes),
         }),
-        Err(_) => Ok(TreeContent::Blob {
+        _ => Ok(TreeContent::Blob {
             blob_sha: provider.create_blob(spec, bytes).await?,
         }),
     }

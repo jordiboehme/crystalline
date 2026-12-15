@@ -1907,6 +1907,37 @@ async fn a_binary_or_non_utf8_file_still_goes_as_a_blob() {
 }
 
 #[tokio::test]
+async fn a_text_with_a_nul_goes_as_a_blob() {
+    let mock = MockProvider::new();
+    let (sub, _) = direct_domain(&mock).await;
+    let nul: &[u8] = b"valid UTF-8\0with a NUL\n";
+    assert!(std::str::from_utf8(nul).is_ok());
+    write(&sub.domain_root.join("notes/nul.md"), nul);
+
+    let report = committed(share_direct(&mock, &sub, direct()).await);
+
+    let blobs: Vec<String> = mock
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("create_blob:"))
+        .collect();
+    assert_eq!(blobs, vec![format!("create_blob:{}", git_blob_sha(nul))]);
+    let st = load_state(&sub.state_dir);
+    let recorded = st.direct_shares[0]
+        .files
+        .iter()
+        .find(|f| f.path == "notes/nul.md")
+        .and_then(|f| f.blob_sha.clone());
+    assert_eq!(
+        recorded,
+        Some(git_blob_sha(nul)),
+        "the sha GitHub gave the blob"
+    );
+    let tree = mock.commit_tree(&report.sha).unwrap();
+    assert_eq!(tree.get("knowledge/notes/nul.md"), Some(&nul.to_vec()));
+}
+
+#[tokio::test]
 async fn the_recorded_blob_sha_of_an_inline_file_is_the_one_github_computes() {
     let mock = MockProvider::new();
     let (sub, _) = direct_domain(&mock).await;

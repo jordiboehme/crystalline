@@ -336,7 +336,14 @@ async fn a_share_of_3000_text_files_makes_no_blob_calls_and_few_tree_calls() {
     }
     for i in 0..1600 {
         let path = format!("notes/new-{i:04}.md");
-        let content = format!("# New {i}\n\nGr\u{fc}\u{df}e and a tab\there.\n").into_bytes();
+        // Plain text, Windows line ends and a byte order mark: all three
+        // must reach GitHub byte for byte.
+        let content = match i % 3 {
+            0 => format!("# New {i}\n\nGr\u{fc}\u{df}e and a tab\there.\n"),
+            1 => format!("# New {i}\r\n\r\nWindows line ends.\r\n"),
+            _ => format!("\u{feff}# New {i}\n\nA byte order mark.\n"),
+        }
+        .into_bytes();
         write(&domain.root.join(&path), &content);
         expected.insert(path, content);
     }
@@ -388,6 +395,21 @@ async fn a_share_of_3000_text_files_makes_no_blob_calls_and_few_tree_calls() {
         assert!(!tree.contains_key(path), "{path} was deleted");
     }
     assert_eq!(mock.branch_commit("main").unwrap(), report.sha);
+    let crlf = &expected["notes/new-0001.md"];
+    assert!(crlf.windows(2).any(|w| w == b"\r\n"));
+    assert_eq!(tree.get("notes/new-0001.md"), Some(crlf));
+    let bom = &expected["notes/new-0002.md"];
+    assert!(bom.starts_with(b"\xef\xbb\xbf"));
+    assert_eq!(tree.get("notes/new-0002.md"), Some(bom));
+
+    // The sha the fake gave each text, worked out from what it received,
+    // is the one the share sent.
+    for call in &seen.tree_calls {
+        for (path, sha) in mock.tree_writes(&call.answer).unwrap() {
+            let want = expected.get(&path).map(|bytes| git_blob_sha(bytes));
+            assert_eq!(sha, want, "{path}");
+        }
+    }
 
     // What the share recorded is what the commit carries, blob shas
     // included.
