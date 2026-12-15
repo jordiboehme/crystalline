@@ -525,7 +525,7 @@ async fn a_page_that_is_not_owner_private_still_refuses_a_connected_source() {
     assert!(
         refusal(boss)
             .await
-            .ends_with("crystalline domain visibility eng private --owner boss."),
+            .ends_with("crystalline domain visibility eng private --owner boss"),
         "an admin is named as the owner"
     );
     assert!(!page_written(&fx));
