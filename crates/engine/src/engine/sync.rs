@@ -1616,8 +1616,9 @@ impl Engine {
 
     /// How long background embedding stays paused, and the kind of failure
     /// that paused it; `None` when a pass may start (the breaker is closed, or
-    /// its pause is over and the next pass probes). Search queries never look
-    /// at this.
+    /// its pause is over and the next pass probes). A search reads it too:
+    /// while it is paused a query is not embedded and the search answers as
+    /// text (`crate::query_embed::embed_query`).
     pub fn embed_paused(&self) -> Option<(Duration, EmbedErrorKind)> {
         self.embed_pace
             .lock()

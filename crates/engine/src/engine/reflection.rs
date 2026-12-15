@@ -3673,15 +3673,21 @@ impl Engine {
         if mode != SearchMode::Text
             && let Some(provider) = &provider
         {
-            match provider.embed_queries(&[query.to_string()]).await {
+            let paused = self.embed_paused().is_some();
+            match crate::query_embed::embed_query(
+                provider.as_ref(),
+                query,
+                paused,
+                "reflection search",
+            )
+            .await
+            {
                 // No vector hits when the query cannot be embedded: the page
                 // ranking falls back to its text score.
-                Err(e) => {
-                    crate::query_embed::log_failure(&e, "reflection search");
+                None => {
                     mode = SearchMode::Text;
                 }
-                Ok(qvecs) => {
-                    let qvec = qvecs.into_iter().next().unwrap_or_default();
+                Some(qvec) => {
                     let store = self.store.lock().await;
                     match store
                         .reflection_vector_hits(access.domain_id, &qvec, &self.model_id)

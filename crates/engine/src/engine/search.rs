@@ -137,15 +137,16 @@ impl Engine {
             && let Some(provider) = &provider
         {
             let q = text.clone().unwrap_or_default();
-            match provider.embed_queries(&[q]).await {
-                Ok(vecs) => {
-                    query.query_embedding = vecs.into_iter().next();
+            let paused = self.embed_paused().is_some();
+            match crate::query_embed::embed_query(provider.as_ref(), &q, paused, "search").await {
+                Some(vector) => {
+                    query.query_embedding = Some(vector);
                     query.active_model = Some(self.model_id.clone());
                 }
-                // The provider is down or throttled past its retries: answer
-                // as a text search and say so, instead of failing the call.
-                Err(e) => {
-                    crate::query_embed::log_failure(&e, "search");
+                // The provider is paused, down, throttled past its retries or
+                // too slow: answer as a text search and say so, instead of
+                // failing or hanging the call.
+                None => {
                     notice = Some(crate::query_embed::NOTICE.to_string());
                     effective = SearchMode::Text;
                     query.mode = SearchMode::Text;

@@ -1,7 +1,9 @@
 //! The background embedding pass holds back while its provider is down and
 //! after it: a failed batch pauses the pass instead of sending the rest of the
 //! backlog, a write during the pause starts no pass, the pause ends on a timer
-//! and a capped rate spreads the catch-up. Search queries are never held.
+//! and a capped rate spreads the catch-up. Search queries never wait for the
+//! cap; while the pass is paused, or when a query takes longer than its
+//! limit, a search answers as text.
 //!
 //! Time is tokio's paused clock, so a ten minute pause takes no real time.
 
@@ -33,6 +35,8 @@ struct Scripted {
     answer: std::sync::Mutex<Answer>,
     calls: std::sync::Mutex<Vec<tokio::time::Instant>>,
     queries: AtomicUsize,
+    /// When set, a query embedding never answers.
+    hang_queries: std::sync::atomic::AtomicBool,
     batch: usize,
 }
 
@@ -42,6 +46,7 @@ impl Scripted {
             answer: std::sync::Mutex::new(answer),
             calls: std::sync::Mutex::new(Vec::new()),
             queries: AtomicUsize::new(0),
+            hang_queries: std::sync::atomic::AtomicBool::new(false),
             batch,
         })
     }
@@ -80,6 +85,9 @@ impl EmbeddingProvider for Scripted {
 
     async fn embed_queries(&self, texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
         self.queries.fetch_add(1, Ordering::SeqCst);
+        if self.hang_queries.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         Ok(texts.iter().map(|t| TopicEmbedder::embed_one(t)).collect())
     }
 
@@ -450,16 +458,48 @@ async fn bedrock_without_the_key_is_capped_at_thirty() {
     assert_eq!(started.elapsed(), Duration::from_secs(70));
 }
 
+fn hybrid(query: &str) -> SearchParams {
+    SearchParams {
+        query: Some(query.to_string()),
+        domains: vec!["notes".to_string()],
+        search_type: Some("hybrid".to_string()),
+        ..SearchParams::default()
+    }
+}
+
 #[tokio::test(start_paused = true)]
-async fn a_query_embedding_is_not_held_by_the_cap_or_the_breaker() {
+async fn a_query_embedding_is_not_held_by_the_cap() {
     let engine = engine_with("openai-compatible", Some(1)).await;
     write_notes(&engine, 2).await;
     let provider = Scripted::new(Answer::Vectors, 1);
     engine.set_provider(provider.clone());
-    // One call a minute: the two notes take the token and wait for the next.
+    // One call a minute: the two notes spend the cap.
     assert_eq!(engine.embed_pending().await.unwrap(), 2);
-    // A third note's batch waits for its token and then fails: the cap is
-    // spent and the breaker is open.
+    assert!(engine.embed_paused().is_none());
+
+    let started = tokio::time::Instant::now();
+    let found = engine
+        .search_engrams(&hybrid("retry queue"), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(
+        started.elapsed(),
+        Duration::ZERO,
+        "the query waited for nothing"
+    );
+    assert_eq!(provider.queries.load(Ordering::SeqCst), 1);
+    assert_eq!(found["mode"], "hybrid", "{found}");
+}
+
+/// While the pass is paused the provider is known to be down: a search
+/// does not ask it and answers as text at once, with the notice.
+#[tokio::test(start_paused = true)]
+async fn a_search_during_a_pause_answers_as_text_without_asking_the_provider() {
+    let engine = engine_with("openai-compatible", None).await;
+    write_notes(&engine, 2).await;
+    let provider = Scripted::new(Answer::Vectors, 1);
+    engine.set_provider(provider.clone());
+    assert_eq!(engine.embed_pending().await.unwrap(), 2);
     engine
         .write_engram(&write_params("Extra", "one more retry note"))
         .await
@@ -470,24 +510,38 @@ async fn a_query_embedding_is_not_held_by_the_cap_or_the_breaker() {
 
     let started = tokio::time::Instant::now();
     let found = engine
-        .search_engrams(
-            &SearchParams {
-                query: Some("retry queue".to_string()),
-                domains: vec!["notes".to_string()],
-                search_type: Some("hybrid".to_string()),
-                ..SearchParams::default()
-            },
-            &Scope::Unrestricted,
-        )
+        .search_engrams(&hybrid("retry queue"), &Scope::Unrestricted)
         .await
         .unwrap();
+    assert_eq!(started.elapsed(), Duration::ZERO);
+    assert_eq!(provider.queries.load(Ordering::SeqCst), 0, "not asked");
+    assert_eq!(found["mode"], "text", "{found}");
     assert_eq!(
-        started.elapsed(),
-        Duration::ZERO,
-        "the query waited for nothing"
+        found["notice"],
+        "Semantic search is not available right now, so this is a text search.",
+        "{found}"
     );
-    assert_eq!(provider.queries.load(Ordering::SeqCst), 1);
-    assert_eq!(found["mode"], "hybrid", "{found}");
+}
+
+/// A query embedding that does not answer is cut after ten seconds, and
+/// the search answers as text, so no search hangs while the provider does.
+#[tokio::test(start_paused = true)]
+async fn a_query_embedding_that_hangs_falls_back_to_text_after_ten_seconds() {
+    let engine = engine_with("openai-compatible", None).await;
+    write_notes(&engine, 2).await;
+    let provider = Scripted::new(Answer::Vectors, 1);
+    engine.set_provider(provider.clone());
+    assert_eq!(engine.embed_pending().await.unwrap(), 2);
+    provider.hang_queries.store(true, Ordering::SeqCst);
+
+    let started = tokio::time::Instant::now();
+    let found = engine
+        .search_engrams(&hybrid("retry queue"), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert_eq!(started.elapsed(), Duration::from_secs(10));
+    assert_eq!(found["mode"], "text", "{found}");
+    assert!(found["notice"].is_string(), "{found}");
 }
 
 #[tokio::test(start_paused = true)]

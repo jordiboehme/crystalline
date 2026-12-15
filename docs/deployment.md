@@ -546,7 +546,7 @@ To choose a value, read the quota of the model in AWS Service Quotas (requests p
 
 ### When Bedrock is down
 
-Background embedding pauses. The first pause is 30 seconds. It doubles after each failed try, up to 10 minutes. When access is refused, the pause is 10 minutes at once. Writes do not restart it during the pause. Search answers in text mode while a query cannot be embedded.
+Background embedding pauses. The first pause is 30 seconds. It doubles after each failed try, up to 10 minutes. When access is refused, the pause is 10 minutes at once. Writes do not restart it during the pause. Search answers in text mode while embedding is paused, without asking Bedrock. It also answers in text mode when a query cannot be embedded, or when Bedrock takes more than 10 seconds to embed it.
 
 The daemon logs these lines:
 

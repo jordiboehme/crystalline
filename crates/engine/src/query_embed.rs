@@ -4,13 +4,57 @@
 //! answers in text mode instead of failing, and the failure is logged here.
 //! A busy provider fails every search, so the warning is rate limited: one
 //! `warn` a minute that counts the lines it skipped, `debug` in between.
+//!
+//! A query embedding has [`QUERY_EMBED_TIMEOUT`] to answer, and while
+//! background embedding is paused (the provider failed a moment ago) a
+//! search does not ask the provider at all ([`embed_query`]). So no search
+//! waits out the provider's own retries during an outage.
 
 use std::error::Error as _;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use crystalline_index::IndexError;
+use crystalline_index::{EmbeddingProvider, IndexError};
+
+/// How long a search waits for its query embedding before it answers as
+/// text. One provider call with a short retry fits; an outage does not.
+pub(crate) const QUERY_EMBED_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The embedding of one search query, or `None` when the search answers as
+/// text: background embedding is paused (`paused`), the provider failed or
+/// it did not answer within [`QUERY_EMBED_TIMEOUT`]. A failure is logged
+/// through [`log_failure`]; a pause only at `debug`, since the pause has
+/// its own lines.
+pub(crate) async fn embed_query(
+    provider: &dyn EmbeddingProvider,
+    query: &str,
+    paused: bool,
+    what: &str,
+) -> Option<Vec<f32>> {
+    if paused {
+        tracing::debug!("{what}: embedding is paused, so the query is not embedded");
+        return None;
+    }
+    let embedded = tokio::time::timeout(
+        QUERY_EMBED_TIMEOUT,
+        provider.embed_queries(&[query.to_string()]),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(IndexError::RemoteUnavailable(format!(
+            "the query embedding did not answer within {} seconds",
+            QUERY_EMBED_TIMEOUT.as_secs()
+        )))
+    });
+    match embedded {
+        Ok(vectors) => Some(vectors.into_iter().next().unwrap_or_default()),
+        Err(e) => {
+            log_failure(&e, what);
+            None
+        }
+    }
+}
 
 /// The shortest time between two warnings.
 const WARN_EVERY: Duration = Duration::from_secs(60);
