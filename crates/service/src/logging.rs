@@ -198,9 +198,7 @@ where
 /// that has them at the top level of the line, so one filter finds every
 /// line of a request or a share job, also one written inside a library's
 /// span. A key the event has itself wins and is not repeated.
-struct Lifting(
-    tracing_subscriber::fmt::format::Format<tracing_subscriber::fmt::format::Json>,
-);
+struct Lifting(tracing_subscriber::fmt::format::Format<tracing_subscriber::fmt::format::Json>);
 
 impl<S, N> tracing_subscriber::fmt::FormatEvent<S, N> for Lifting
 where
@@ -244,7 +242,10 @@ where
 }
 
 /// The JSON subscriber the daemon installs, with `filter` and `writer`.
-pub(crate) fn json_subscriber<W>(writer: W, filter: EnvFilter) -> impl tracing::Subscriber + Send + Sync
+pub(crate) fn json_subscriber<W>(
+    writer: W,
+    filter: EnvFilter,
+) -> impl tracing::Subscriber + Send + Sync
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {

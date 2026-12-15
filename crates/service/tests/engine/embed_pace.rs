@@ -517,8 +517,7 @@ async fn a_search_during_a_pause_answers_as_text_without_asking_the_provider() {
     assert_eq!(provider.queries.load(Ordering::SeqCst), 0, "not asked");
     assert_eq!(found["mode"], "text", "{found}");
     assert_eq!(
-        found["notice"],
-        "Semantic search is not available right now, so this is a text search.",
+        found["notice"], "Semantic search is not available right now, so this is a text search.",
         "{found}"
     );
 }

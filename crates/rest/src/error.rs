@@ -1099,7 +1099,11 @@ mod tests {
             let api = ApiError::from(EngineError::Remote(e));
             assert_eq!(api.status, StatusCode::INTERNAL_SERVER_ERROR);
             assert!(!api.detail.contains("/var/lib"), "{}", api.detail);
-            assert!(api.detail.contains("Report this request id"), "{}", api.detail);
+            assert!(
+                api.detail.contains("Report this request id"),
+                "{}",
+                api.detail
+            );
             assert!(
                 api.cause.as_deref().is_some_and(|c| c.contains("/var/lib")),
                 "{:?}",

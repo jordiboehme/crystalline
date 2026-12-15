@@ -2406,9 +2406,7 @@ mod tests {
     fn the_paused_note_names_a_refusal_apart_from_an_outage() {
         use crystalline_index::EmbedErrorKind;
         assert!(paused_note(EmbedErrorKind::Refused).ends_with("the provider refuses access"));
-        assert!(
-            paused_note(EmbedErrorKind::Unavailable).ends_with("the provider is unavailable")
-        );
+        assert!(paused_note(EmbedErrorKind::Unavailable).ends_with("the provider is unavailable"));
     }
 
     fn stamp(sha: &str) -> FileStamp {

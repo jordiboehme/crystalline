@@ -1097,7 +1097,10 @@ mod tests {
         });
         assert!(!note.contains("ada"), "{note}");
         assert!(!note.contains("s3cret"), "{note}");
-        assert!(note.contains("crystalline connect https://kb.example.com/crystalline"), "{note}");
+        assert!(
+            note.contains("crystalline connect https://kb.example.com/crystalline"),
+            "{note}"
+        );
     }
 
     /// The version an older server must update to is the one constant the
@@ -1108,6 +1111,9 @@ mod tests {
             "list_domains {}",
             crystalline_remote::NOT_REMOTE
         )));
-        assert!(note.ends_with(super::super::personal::REMOTE_REPORTS_SINCE), "{note}");
+        assert!(
+            note.ends_with(super::super::personal::REMOTE_REPORTS_SINCE),
+            "{note}"
+        );
     }
 }

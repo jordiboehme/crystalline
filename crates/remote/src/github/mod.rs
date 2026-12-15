@@ -1706,15 +1706,12 @@ async fn error_message(response: Response) -> String {
 /// answer this client did not expect) to [`RemoteError::Api`].
 async fn parse_json<T: DeserializeOwned>(response: Response) -> Result<T, RemoteError> {
     let status = response.status().as_u16();
-    response
-        .json::<T>()
-        .await
-        .map_err(|e| {
-            RemoteError::api(
-                status,
-                format!("could not parse the response body: {}", error_text(e)),
-            )
-        })
+    response.json::<T>().await.map_err(|e| {
+        RemoteError::api(
+            status,
+            format!("could not parse the response body: {}", error_text(e)),
+        )
+    })
 }
 
 /// A body read that broke off: status 0, this client's word for an answer
@@ -1722,10 +1719,7 @@ async fn parse_json<T: DeserializeOwned>(response: Response) -> Result<T, Remote
 fn body_cut(what: &str, error: reqwest::Error) -> RemoteError {
     RemoteError::api(
         0,
-        format!(
-            "could not read {what} response body: {}",
-            error_text(error)
-        ),
+        format!("could not read {what} response body: {}", error_text(error)),
     )
 }
 

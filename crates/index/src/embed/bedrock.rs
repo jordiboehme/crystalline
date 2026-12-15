@@ -56,7 +56,8 @@ const NO_CREDENTIALS: &str = "No AWS credentials for Bedrock: give the pod an IA
 /// The error when the credentials could be had at start but not for a
 /// call: the role was taken away, or the Pod Identity agent or IMDS stopped
 /// answering.
-const CREDENTIALS_GONE: &str = "Bedrock could not get AWS credentials: give the pod an IAM role or check EKS Pod Identity.";
+const CREDENTIALS_GONE: &str =
+    "Bedrock could not get AWS credentials: give the pod an IAM role or check EKS Pod Identity.";
 
 /// The causes of failed calls already logged, per kind of failure.
 static CALL_CAUSES: std::sync::LazyLock<crystalline_core::log_limit::OncePer> =
@@ -363,8 +364,7 @@ fn call_error(err: SdkError<InvokeModelError, HttpResponse>, model: &str) -> Ind
 fn is_credentials_failure(err: &(dyn std::error::Error + 'static)) -> bool {
     let mut source = Some(err);
     while let Some(e) = source {
-        if e
-            .downcast_ref::<aws_credential_types::provider::error::CredentialsError>()
+        if e.downcast_ref::<aws_credential_types::provider::error::CredentialsError>()
             .is_some()
         {
             return true;
@@ -1177,5 +1177,4 @@ mod tests {
             "{logged}"
         );
     }
-
 }

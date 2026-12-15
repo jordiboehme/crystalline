@@ -418,7 +418,10 @@ async fn a_share_job_carries_the_request_id_that_started_it() {
         .unwrap_or_else(|| panic!("{line}"));
     assert!(fields.contains("request_id=\"ingress-4711\""), "{line}");
     let job_id = eng.share_job("brand").expect("the job is kept").id;
-    assert!(fields.contains(&format!("job={job_id}")) || fields.contains(&format!("job=\"{job_id}\"")), "{line}");
+    assert!(
+        fields.contains(&format!("job={job_id}")) || fields.contains(&format!("job=\"{job_id}\"")),
+        "{line}"
+    );
     // And the job itself, so the status read hands it to the person too.
     let job = eng.share_job("brand").expect("the job is kept");
     assert_eq!(job.request_id.as_deref(), Some("ingress-4711"));
@@ -499,7 +502,10 @@ async fn a_waiting_share_stops_neither_another_domains_pull_nor_its_status() {
     .await
     .expect("the status does not wait for the share")
     .unwrap();
-    assert!(status.to_string().contains("\"share_running\":true"), "{status}");
+    assert!(
+        status.to_string().contains("\"share_running\":true"),
+        "{status}"
+    );
 
     gate.send(true).unwrap();
     wait_for(&eng, "brand", "its end", finished).await;

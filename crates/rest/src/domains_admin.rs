@@ -4273,7 +4273,11 @@ mod tests {
             assert_eq!(api.cause.as_deref(), Some(cause));
         }
         let shared = not_made_private("kb", cause.to_string(), false);
-        assert!(shared.detail.contains("REGISTERED AND SHARED"), "{}", shared.detail);
+        assert!(
+            shared.detail.contains("REGISTERED AND SHARED"),
+            "{}",
+            shared.detail
+        );
     }
 
     /// A person on a governed domain is pointed at what the write gate says,

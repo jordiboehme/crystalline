@@ -29,8 +29,8 @@ use std::sync::{Arc, LazyLock};
 
 use axum::extract::Request;
 use axum::middleware::Next;
-use axum::response::Response;
 use axum::response::IntoResponse as _;
+use axum::response::Response;
 use crystalline_core::log_limit::OncePer;
 use crystalline_engine::request_id::{self, RequestFacts};
 use futures::FutureExt as _;
@@ -73,8 +73,8 @@ pub async fn tag(mut request: Request, next: Next) -> Response {
     );
     let facts = RequestFacts::new(id, &method, span.clone());
     request.extensions_mut().insert(facts.clone());
-    let served_request = request_id::within(Some(facts.clone()), next.run(request))
-        .instrument(span.clone());
+    let served_request =
+        request_id::within(Some(facts.clone()), next.run(request)).instrument(span.clone());
     let mut response = match AssertUnwindSafe(served_request).catch_unwind().await {
         Ok(response) => response,
         // Built inside the request's scope, so the sentence names the same
@@ -212,10 +212,12 @@ mod tests {
             )
             .route(
                 "/busy",
-                get(|Extension(facts): Extension<Arc<RequestFacts>>| async move {
-                    facts.set_route("/busy-for-the-503-test");
-                    crate::ApiError::service_unavailable("The server is busy.").into_response()
-                }),
+                get(
+                    |Extension(facts): Extension<Arc<RequestFacts>>| async move {
+                        facts.set_route("/busy-for-the-503-test");
+                        crate::ApiError::service_unavailable("The server is busy.").into_response()
+                    },
+                ),
             )
             .layer(axum::middleware::from_fn(tag))
     }
@@ -291,7 +293,9 @@ mod tests {
         );
         let warned: Vec<&String> = lines
             .iter()
-            .filter(|line| line.trim_start().starts_with("WARN") && line.contains("request refused"))
+            .filter(|line| {
+                line.trim_start().starts_with("WARN") && line.contains("request refused")
+            })
             .collect();
         assert_eq!(warned.len(), 1, "{lines:#?}");
         assert!(warned[0].contains("status=503"), "{}", warned[0]);
