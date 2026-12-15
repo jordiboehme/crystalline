@@ -220,9 +220,10 @@ fn cause_chain(error: &EngineError) -> String {
 /// Every variant is named, so a new one has to be put on one side.
 pub(crate) fn is_fault(error: &EngineError) -> bool {
     match error {
-        EngineError::Io { .. } | EngineError::Internal(_) | EngineError::ConfigMaybeStored(_) => {
-            true
-        }
+        EngineError::Io { .. }
+        | EngineError::Internal(_)
+        | EngineError::Busy(_)
+        | EngineError::ConfigMaybeStored(_) => true,
         EngineError::Remote(remote) => remote_is_fault(remote),
         EngineError::UnknownDomain { .. }
         | EngineError::NotFound(_)

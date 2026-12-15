@@ -866,6 +866,9 @@ impl From<EngineError> for ApiError {
             EngineError::Io { .. } | EngineError::Internal(_) => {
                 ApiError::hidden(crystalline_engine::request_id::error_chain(&e))
             }
+            // The database had no free connection in time: nothing was done,
+            // and the sentence says to try again.
+            EngineError::Busy(_) => ApiError::service_unavailable(detail),
             // A change that may not be stored keeps its own sentence: the
             // person must know whether it was stored and whether to try
             // again. It still names the request, and its cause goes to the
@@ -1020,6 +1023,23 @@ mod tests {
         assert_eq!(err.detail, GITHUB_ID_TAKEN);
         let plain: ApiError = EngineError::Conflict("something else".to_string()).into();
         assert_eq!(plain.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    /// A busy database is a 503 whose sentence reaches the person: nothing
+    /// was done, and trying again is safe.
+    #[test]
+    fn a_busy_database_is_a_503_with_its_sentence() {
+        let error = ApiError::from(EngineError::Busy(
+            "The database is busy: no connection was free within 5 s (pool size 4). \
+             Try again; if it repeats, report it."
+                .into(),
+        ));
+        assert_eq!(error.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            error.detail.contains("The database is busy"),
+            "{}",
+            error.detail
+        );
     }
 
     #[test]

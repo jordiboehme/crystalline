@@ -436,6 +436,11 @@ pub enum EngineError {
     /// An error from the storage or parse layer.
     #[error("{0}")]
     Internal(String),
+    /// The database had no free connection in time. The request did nothing,
+    /// so the caller may try again; the message says so in plain words and
+    /// reaches the person (REST answers it with 503).
+    #[error("{0}")]
+    Busy(String),
     /// A configuration document save whose commit went out and whose outcome
     /// is unknown: the document may or may not be stored. The caller reads the
     /// document again instead of assuming either outcome.
@@ -625,6 +630,9 @@ impl From<crystalline_index::IndexError> for EngineError {
             // expected_replacements ergonomics: re-read and retry.
             crystalline_index::IndexError::StaleEdit { expected, found } => {
                 EngineError::Conflict(stale_edit_message(&expected, &found))
+            }
+            busy @ crystalline_index::IndexError::Busy { .. } => {
+                EngineError::Busy(busy.to_string())
             }
             other => EngineError::Internal(other.to_string()),
         }

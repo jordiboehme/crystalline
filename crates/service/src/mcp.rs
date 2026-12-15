@@ -9965,6 +9965,9 @@ fn to_error(e: EngineError) -> ErrorData {
         | EngineError::Refused(_) => ErrorData::invalid_params(e.to_string(), None),
         EngineError::Remote(remote) => remote_to_error(remote),
         EngineError::Io { .. } | EngineError::Internal(_) => internal_tool_error(&e, None),
+        // A busy database says so in plain words: nothing was done and the
+        // caller may try again. The pool's own WARN is the operator's line.
+        EngineError::Busy(_) => ErrorData::internal_error(e.to_string(), None),
         // A change that may not be stored keeps its own sentence, as on REST.
         EngineError::ConfigMaybeStored(ref text) => internal_tool_error(&e, Some(text)),
     }

@@ -208,7 +208,10 @@ impl Engine {
                             if only.is_some() {
                                 return Err(EngineError::Conflict(reason));
                             }
-                            tracing::info!("sync skipped: {reason}");
+                            // Every sync tick passes over every domain another
+                            // instance hosts: DEBUG, or one line per domain
+                            // per tick fills the log.
+                            tracing::debug!("sync skipped: {reason}");
                             skipped.push(json!({
                                 "domain": name,
                                 "hosted_by": host.instance_id,
@@ -608,7 +611,7 @@ impl Engine {
                         return Err(EngineError::Conflict(host_refusal(name, &host)));
                     }
                     HostClaim::HeldByOther(host) => {
-                        tracing::info!(
+                        tracing::debug!(
                             "targeted sync skipped: domain '{name}' is hosted by {}",
                             host.label
                         );
