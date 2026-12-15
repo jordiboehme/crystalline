@@ -39,13 +39,39 @@ pub fn console_warning(line: &str) {
 /// Logs a panic as an error event instead of the default hook's plain
 /// stderr text, in both formats, so a panic reaches the same log as every
 /// other line. The panic itself still unwinds or aborts as before.
+///
+/// A panic is never lost: when the event would go nowhere (a filter turns
+/// off target `crystalline` at ERROR, or the panic happened inside the
+/// subscriber or its writer, where tracing drops the event), the hook that
+/// was installed before runs instead, which by default prints to stderr.
 fn install_panic_hook() {
-    std::panic::set_hook(Box::new(log_panic));
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(panic_hook(previous));
+}
+
+/// The hook [`install_panic_hook`] installs, in front of `previous`.
+type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+fn panic_hook(previous: PanicHook) -> PanicHook {
+    Box::new(move |info| {
+        if !log_panic(info) {
+            previous(info);
+        }
+    })
 }
 
 /// One ERROR `panic` line: the thread, where it panicked, what it said, and
-/// a backtrace when `RUST_BACKTRACE` asks for one.
-fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
+/// a backtrace when `RUST_BACKTRACE` asks for one. `false` when the line
+/// would go nowhere, so the caller can say it another way.
+fn log_panic(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    // Inside the subscriber (a panic in it or its writer) tracing hands
+    // the event to a dispatcher that drops it.
+    let live = tracing::dispatcher::get_default(|dispatch| {
+        !dispatch.is::<tracing::subscriber::NoSubscriber>()
+    });
+    if !live || !tracing::enabled!(target: "crystalline", tracing::Level::ERROR) {
+        return false;
+    }
     let payload = crystalline_engine::request_id::panic_payload(info.payload());
     let location = info
         .location()
@@ -65,6 +91,7 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
         backtrace,
         "panic"
     );
+    true
 }
 
 /// Installs the global subscriber with the format from the environment.
@@ -352,7 +379,9 @@ mod tests {
             .with_writer(buf.clone())
             .finish();
         let previous = std::panic::take_hook();
-        std::panic::set_hook(Box::new(super::log_panic));
+        std::panic::set_hook(Box::new(|info| {
+            assert!(super::log_panic(info), "the line goes to the log");
+        }));
         let caught = tracing::subscriber::with_default(subscriber, || {
             std::panic::catch_unwind(|| panic!("the index is gone"))
         });
@@ -367,6 +396,31 @@ mod tests {
         assert!(
             line["location"].as_str().unwrap().contains("logging.rs"),
             "{line}"
+        );
+    }
+
+    /// A filter that turns everything off must not swallow a panic: the
+    /// hook installed before (the default one prints to stderr) runs.
+    #[test]
+    fn a_panic_under_a_filter_that_disables_everything_still_reaches_stderr() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Buf::default())
+            .with_env_filter(EnvFilter::new("off"))
+            .finish();
+        let fell_back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = fell_back.clone();
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(super::panic_hook(Box::new(move |_| {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        })));
+        let caught = tracing::subscriber::with_default(subscriber, || {
+            std::panic::catch_unwind(|| panic!("nobody is listening"))
+        });
+        std::panic::set_hook(previous);
+        assert!(caught.is_err());
+        assert!(
+            fell_back.load(std::sync::atomic::Ordering::SeqCst),
+            "the previous hook ran"
         );
     }
 

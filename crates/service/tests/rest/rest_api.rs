@@ -4264,6 +4264,34 @@ async fn the_user_listing_searches_filters_sorts_and_pages() {
     }
 }
 
+/// A name the store keeps for itself is the admin's to change, not the
+/// server's failure: 422 with the store's own sentence, never the hidden 500.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reserved_account_name_is_a_422_with_the_stores_sentence() {
+    let (fixture, token, csrf) = serve_as_admin(AuthOptions::default()).await;
+    let refused = as_session(
+        fixture.addr,
+        reqwest::Method::POST,
+        "/api/v1/users",
+        &token,
+        &csrf,
+    )
+    .json(&serde_json::json!({
+        "name": "owner",
+        "display": "Owner",
+        "role": "editor",
+        "password": "hunter2-hunter2",
+    }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(refused.status(), 422);
+    let body: serde_json::Value = refused.json().await.unwrap();
+    let detail = body["detail"].as_str().unwrap();
+    assert!(detail.contains("pick another name"), "{detail}");
+    assert!(body.get("request_id").is_none(), "{body}");
+}
+
 /// The admin round trip: create an account, see it in the listing, edit it,
 /// and remove it again. The response carries the account as stored - the name
 /// folded, no password material - and the listing is the `{"users": [...]}`

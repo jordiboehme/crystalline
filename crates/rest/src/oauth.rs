@@ -2742,7 +2742,7 @@ pub async fn decide(
                 .auth
                 .account_born(&account.name)
                 .await
-                .map_err(|e| ApiError::hidden(format!("{e:#}")))?;
+                .map_err(ApiError::store_failure)?;
             let code = random_hex_32();
             oauth.codes.lock().unwrap_or_else(|e| e.into_inner()).issue(
                 sha256_hex(&code),

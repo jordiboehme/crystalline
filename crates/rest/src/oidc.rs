@@ -2155,7 +2155,7 @@ async fn resolve_oidc_identity(
             // a 500.
             match StoreRefusal::kind_of(&err) {
                 Some(RefusalKind::CapReached) => Err(super::users_api::account_cap_refusal(&err)),
-                _ => Err(ApiError::hidden(format!("{err:#}"))),
+                _ => Err(ApiError::store_failure(err)),
             }
         }
     }
@@ -2345,7 +2345,7 @@ async fn link_the_started_account(
                 "this account already holds an identity at that provider - unlink it from your \
                  profile first, then link this one",
             )),
-            _ => Err(ApiError::hidden(format!("{err:#}"))),
+            _ => Err(ApiError::store_failure(err)),
         },
     }
 }

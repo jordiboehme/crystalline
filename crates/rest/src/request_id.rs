@@ -11,6 +11,10 @@
 //! a 4xx, and a 5xx of a probe or the app shell, logs at DEBUG. The body of a 5xx
 //! problem detail carries the id as `request_id`, so a person can report it.
 //!
+//! A handler that panics outside a detached write drops its connection:
+//! the panic hook's ERROR `panic` line, written inside the request span,
+//! carries the id, and no `request failed` line follows.
+//!
 //! The layer is applied twice: around the whole HTTP surface (the JSON API,
 //! the MCP transport and the app shell) and around the JSON API's own router,
 //! for a router built without the daemon. The second one finds the request
@@ -46,7 +50,10 @@ pub async fn tag(mut request: Request, next: Next) -> Response {
         .filter(|value| request_id::accepted(value))
         .map_or_else(request_id::mint, str::to_string);
     let method = request.method().as_str().to_string();
-    let span = tracing::info_span!(
+    // At ERROR, so the span is on whenever an error line is: under
+    // `RUST_LOG=warn` an INFO span would be off and the lines inside the
+    // request would lose their id.
+    let span = tracing::error_span!(
         "request",
         request_id = %id,
         method = %method,

@@ -146,7 +146,7 @@ fn store_error(e: anyhow::Error) -> ApiError {
             | RefusalKind::InvalidDisplayName
             | RefusalKind::InvalidTokenExpiry,
         ) => ApiError::unprocessable(words()),
-        _ => ApiError::hidden(format!("{e:#}")),
+        _ => ApiError::store_failure(e),
     }
 }
 

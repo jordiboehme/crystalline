@@ -64,7 +64,7 @@ pub struct IdentityLinksResponse {
 fn store_error(e: anyhow::Error) -> ApiError {
     match StoreRefusal::kind_of(&e) {
         Some(RefusalKind::LastCredential) => ApiError::conflict(format!("{e:#}")),
-        _ => ApiError::hidden(format!("{e:#}")),
+        _ => ApiError::store_failure(e),
     }
 }
 

@@ -154,7 +154,7 @@ fn store_error(e: anyhow::Error) -> ApiError {
             )
         }
         Some(RefusalKind::InvalidInvite) => ApiError::unprocessable(words()),
-        _ => ApiError::hidden(format!("{e:#}")),
+        _ => ApiError::store_failure(e),
     }
 }
 

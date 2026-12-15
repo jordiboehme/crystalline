@@ -180,6 +180,24 @@ impl ApiError {
         error
     }
 
+    /// A store error as the caller is told it. A refusal the store worded
+    /// for a person (a [`crate::auth_store::StoreRefusal`] anywhere in the
+    /// chain: a reserved name, an empty membership, a used invite) keeps its
+    /// own sentence as a 422; anything else is a failure on the server's
+    /// side and is [`ApiError::hidden`].
+    ///
+    /// The fallback of every store mapping, so a refusal kind no branch
+    /// above it names still reaches the person as words they can act on.
+    pub fn store_failure(e: anyhow::Error) -> ApiError {
+        match e
+            .chain()
+            .find_map(|cause| cause.downcast_ref::<crate::auth_store::StoreRefusal>())
+        {
+            Some(refusal) => ApiError::unprocessable(refusal.to_string()),
+            None => ApiError::hidden(format!("{e:#}")),
+        }
+    }
+
     /// A 428 for a write that arrived without its `If-Match`. The detail names
     /// the header and where its token comes from (the detail read's ETag).
     pub fn precondition_required(detail: impl Into<String>) -> ApiError {
@@ -856,12 +874,13 @@ impl From<EngineError> for ApiError {
 
 impl From<anyhow::Error> for ApiError {
     /// Classify an engine error that has already been erased into `anyhow`,
-    /// so a handler can use `?` on either error type. An error that is not an
-    /// `EngineError` has no caller-fault claim to make and stays a 500.
+    /// so a handler can use `?` on either error type. Any other error is a
+    /// store refusal with its own sentence or a hidden 500
+    /// ([`ApiError::store_failure`]).
     fn from(e: anyhow::Error) -> ApiError {
         match e.downcast::<EngineError>() {
             Ok(engine) => engine.into(),
-            Err(other) => ApiError::hidden(format!("{other:#}")),
+            Err(other) => ApiError::store_failure(other),
         }
     }
 }

@@ -8191,6 +8191,12 @@ impl ServerHandler for McpServer {
         // there is one, so both surfaces search the same).
         let facts = request_facts(&context);
         let logged = Arc::new(ToolCall::of(&request, &context, facts.as_deref()));
+        // Over HTTP the call runs in its request's span, so every line it
+        // writes carries the request id; rmcp's own worker span is not that
+        // request's. Over stdio there is no request span to join.
+        let span = facts
+            .as_ref()
+            .map_or_else(tracing::Span::current, |facts| facts.span().clone());
         // On a task of its own, so the call finishes when its caller goes
         // away: a handler future dropped halfway (a client that times out or
         // disconnects) would cut a write off between its steps. Every tool
@@ -8209,7 +8215,7 @@ impl ServerHandler for McpServer {
                     ),
                 ),
             ),
-            tracing::Span::current(),
+            span,
         ));
         let response = call.await.unwrap_or_else(|e| Err(tool_stopped(e, &logged)));
         let response = reader_response(response, &scope, may_change_instance);

@@ -3679,7 +3679,7 @@ pub async fn set_visibility(
             .auth
             .set_domain_visibility(&domain, true, caller.name())
             .await
-            .map_err(|e| ApiError::hidden(format!("setting the domain's visibility: {e:#}")))?;
+            .map_err(|e| ApiError::store_failure(e.context("setting the domain's visibility")))?;
         crate::readers_changed(&state);
         return Ok(StatusCode::NO_CONTENT);
     }
@@ -3710,7 +3710,7 @@ pub async fn set_visibility(
         .auth
         .set_domain_visibility(&domain, false, caller.name.as_str())
         .await
-        .map_err(|e| ApiError::hidden(format!("setting the domain's visibility: {e:#}")))?;
+        .map_err(|e| ApiError::store_failure(e.context("setting the domain's visibility")))?;
     crate::readers_changed(&state);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -3775,13 +3775,13 @@ async fn set_governed_visibility(
             .access
             .set_governed_private(domain, crate::scope::OWNER_IDENTITY_NAME)
             .await
-            .map_err(|e| ApiError::hidden(format!("setting the domain's visibility: {e:#}")))?;
+            .map_err(|e| ApiError::store_failure(e.context("setting the domain's visibility")))?;
     } else {
         state
             .access
             .take_back_governed_private(domain)
             .await
-            .map_err(|e| ApiError::hidden(format!("setting the domain's visibility: {e:#}")))?;
+            .map_err(|e| ApiError::store_failure(e.context("setting the domain's visibility")))?;
     }
     crate::readers_changed(state);
     Ok(StatusCode::NO_CONTENT)

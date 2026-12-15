@@ -351,7 +351,7 @@ pub async fn mint(
         .auth
         .mint_overlay_grant(&domain, &body.path, &user.name, body.expires_at)
         .await
-        .map_err(|e| ApiError::hidden(format!("{e:#}")))?;
+        .map_err(ApiError::store_failure)?;
     Ok(Json(MintedLinkResponse {
         id: minted.id,
         token: minted.token,
@@ -413,7 +413,7 @@ pub async fn list(
         .auth
         .overlay_grants_of(&user.name, &domain, &query.path)
         .await
-        .map_err(|e| ApiError::hidden(format!("{e:#}")))?;
+        .map_err(ApiError::store_failure)?;
     let displays = super::display_names::lookup(
         &state.auth,
         grants.iter().filter_map(|g| g.grantee.as_deref()),
@@ -502,7 +502,7 @@ pub async fn revoke(
         .auth
         .revoke_overlay_grant(&user.name, id, user.role == Role::Admin)
         .await
-        .map_err(|e| ApiError::hidden(format!("{e:#}")))?;
+        .map_err(ApiError::store_failure)?;
     let Some(ended) = removed else {
         return Err(ApiError::not_found(
             "you minted no draft share-link with that id",
@@ -757,7 +757,7 @@ async fn open_link(
         .auth
         .overlay_grant_domain(token)
         .await
-        .map_err(|e| ApiError::hidden(format!("{e:#}")))?
+        .map_err(ApiError::store_failure)?
         .ok_or_else(dead_link)?;
     require_domain_read(state, identity, &named)
         .await
@@ -766,7 +766,7 @@ async fn open_link(
         .auth
         .redeem_overlay_grant(token, &user.name)
         .await
-        .map_err(|e| ApiError::hidden(format!("{e:#}")))?
+        .map_err(ApiError::store_failure)?
         .ok_or_else(dead_link)?;
     let draft = state
         .engine

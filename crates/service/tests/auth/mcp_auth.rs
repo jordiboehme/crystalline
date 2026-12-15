@@ -3506,6 +3506,60 @@ async fn a_scoped_read_refuses_when_the_resolver_cannot_answer() {
     );
 }
 
+/// A tool call over HTTP runs inside its request's span, so every line it
+/// writes is found by the request id the response carries, not only the
+/// failure line that names it as a field.
+#[tokio::test]
+async fn a_tool_call_over_http_logs_inside_its_request_span() {
+    let written = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || SpanSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let ctx = mcp_ctx_with(true, Some(Fault::WriteList), false).await;
+    let token = ctx.token_for("out").await;
+    let session = McpTestSession::open(&ctx.addr, Some(&token)).await;
+    let answer = session
+        .call_tool(
+            "write_engram",
+            serde_json::json!({
+                "domain": "open",
+                "title": "Fresh Note",
+                "content": "- [fact] a fresh fact #shared",
+            }),
+        )
+        .await;
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.contains("tool failed"))
+        .unwrap_or_else(|| panic!("no failure line:\n{text}\n{answer}"));
+    let id = answer
+        .lines()
+        .find_map(|line| line.strip_prefix("x-request-id: "))
+        .unwrap_or_else(|| panic!("no request id:\n{answer}"))
+        .trim();
+    assert!(
+        line.contains(&format!("request{{request_id={id}")),
+        "the line sits in the request span: {line}"
+    );
+}
+
+/// A writer into a shared buffer, for a scoped `fmt` subscriber.
+struct SpanSink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SpanSink {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// B-1 item 7, the write half: a read is served without its read_only mark
 /// when the write list is unreadable, but a write is not. The MCP write gate
 /// asks the store and refuses on the same error, and no file is written.
