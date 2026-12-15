@@ -535,6 +535,11 @@ fn print_status(answer: &Value) {
         if let Some(line) = next_stale_line(d) {
             println!("  {line}");
         }
+        for note in d["notes"].as_array().into_iter().flatten() {
+            if let Some(note) = note.as_str() {
+                println!("  {note}");
+            }
+        }
         if let Some(line) = delivery_line(&d["delivery"]) {
             println!("  {line}");
         }

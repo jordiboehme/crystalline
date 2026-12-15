@@ -1078,6 +1078,93 @@ async fn an_offline_server_refuses_a_connected_source_new_to_the_section() {
     assert_eq!(stored.len(), 1, "unchanged: {stored:?}");
 }
 
+/// [`cited_page`] with the page settled, so nothing local is due.
+async fn settled_cited_page() -> (Fx, Team) {
+    let (fx, team) = cited_page().await;
+    fx.engine
+        .write_reflection(
+            &WriteReflectionParams {
+                domain: "eng".into(),
+                path: "overview.md".into(),
+                action: Some("settle".into()),
+                ..Default::default()
+            },
+            &ReflectionCaller::owner(),
+        )
+        .await
+        .unwrap();
+    (fx, team)
+}
+
+/// The reflect loop's status of `eng` through the control socket, as
+/// `crystalline reflect run` and `reflect status` ask it.
+async fn socket_status(fx: &Fx) -> Value {
+    let answer = crystalline_service::control::answer_for_test(
+        fx.engine.clone(),
+        &json!({ "v": 1, "cmd": "automation_status", "loop": "reflect", "domains": ["eng"] }),
+    )
+    .await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer["data"]["domains"][0].clone()
+}
+
+/// Final review, Important 2: a scheduled run on a personal domain becomes
+/// due from a change in a connected domain its pages cite, because the due
+/// check of `reflect run` and `reflect status` asks the server. A check
+/// that is not the machine's own run (the hooks, the JSON API) asks none.
+#[tokio::test]
+async fn a_scheduled_run_is_due_from_a_change_in_a_covered_connected_domain() {
+    let (fx, team) = settled_cited_page().await;
+    let calls = team.calls();
+    let before = socket_status(&fx).await;
+    assert_eq!(before["due"], false, "{before}");
+    assert_eq!(team.calls(), calls + 1, "the status asked the server");
+
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    let after = socket_status(&fx).await;
+    assert_eq!(after["due"], true, "{after}");
+    assert_eq!(after["counts"]["updates"], 1, "{after}");
+    assert!(after.get("notes").is_none(), "{after}");
+
+    // Not through the machine's own door: no server is asked.
+    let calls = team.calls();
+    let quiet = fx
+        .engine
+        .automation_status(
+            crystalline_core::automation::Loop::Reflect,
+            &["eng".to_string()],
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(quiet["domains"][0]["due"], false, "{quiet}");
+    assert_eq!(team.calls(), calls, "no server call");
+}
+
+/// Final review, Important 2: an offline server makes nothing due and costs
+/// the status no more than the deadline, with one note.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offline_server_makes_no_run_due_within_the_deadline() {
+    let (fx, team) = settled_cited_page().await;
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    team.down.store(true, Ordering::SeqCst);
+    let started = Instant::now();
+    let status = socket_status(&fx).await;
+    assert!(
+        started.elapsed() < DEADLINE + Duration::from_secs(1),
+        "waited {:?}",
+        started.elapsed()
+    );
+    assert_eq!(status["due"], false, "{status}");
+    assert_eq!(
+        status["notes"],
+        json!([
+            "team cannot be reached right now; its sources show as unavailable until it answers."
+        ]),
+        "{status}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_offline_server_leaves_its_sources_unavailable_with_a_note() {
     let (fx, team) = cited_page().await;

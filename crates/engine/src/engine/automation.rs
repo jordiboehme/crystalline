@@ -107,11 +107,36 @@ struct Work {
     items: Vec<(DueKey, String)>,
     /// Judgment findings (evolve), never due.
     judgment: u64,
+    /// One sentence per connected server the reflect due check asked and
+    /// that did not answer ([`asking_mounts`]): its changes made nothing due.
+    notes: Vec<String>,
+}
+
+tokio::task_local! {
+    static ASKS_MOUNTS: ();
+}
+
+/// Run `work` with the reflect loop's due check asking the connected
+/// servers, within `remote.deadline_ms`, about the connected domains an
+/// owner-private domain's pages cite or its pact covers, so a change there
+/// makes a run due. Only the machine's own doors run inside it: the control
+/// socket (`crystalline reflect run` and `reflect status`) and the daemon's
+/// trigger. The hooks, the session start, the JSON API and a call a
+/// connected machine forwards never ask a server for it.
+pub async fn asking_mounts<F: std::future::Future>(work: F) -> F::Output {
+    ASKS_MOUNTS.scope((), work).await
+}
+
+/// Whether the current call runs [`asking_mounts`].
+fn asks_mounts() -> bool {
+    ASKS_MOUNTS.try_with(|_| ()).is_ok()
 }
 
 /// [`Work`] less the items the newest run left for a person.
 struct Due {
     items: Vec<(DueKey, String)>,
+    /// [`Work::notes`].
+    notes: Vec<String>,
     left: usize,
     judgment: u64,
     /// The items the newest run left that are still due at the same
@@ -1592,10 +1617,13 @@ impl Engine {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match lp {
             Loop::Reflect => {
-                let items = self.reflect_due_items(domain, &loop_caller(scope)).await?;
+                let (items, notes) = self
+                    .reflect_due_items(domain, &loop_caller(scope), asks_mounts())
+                    .await?;
                 Ok(Work {
                     items: items.into_iter().map(|due| (due.key, due.page)).collect(),
                     judgment: 0,
+                    notes,
                 })
             }
             Loop::Evolve => {
@@ -1645,7 +1673,11 @@ impl Engine {
                         )
                     })
                     .collect();
-                Ok(Work { items, judgment })
+                Ok(Work {
+                    items,
+                    judgment,
+                    notes: Vec::new(),
+                })
             }
         }
     }
@@ -1668,6 +1700,7 @@ impl Engine {
             still_left: still_left.into_iter().map(|(key, _)| key).collect(),
             items,
             judgment: work.judgment,
+            notes: work.notes,
         })
     }
 
@@ -1766,7 +1799,7 @@ impl Engine {
         } else {
             Value::Null
         };
-        Ok(json!({
+        let mut entry = json!({
             "domain": domain,
             "loop": lp,
             "due": is_due,
@@ -1786,7 +1819,12 @@ impl Engine {
             "delivery": delivery,
             "next_stale_at": next_stale.as_ref().map(|(_, at)| at.as_str()),
             "next_stale_in_secs": next_stale.as_ref().map(|(secs, _)| *secs),
-        }))
+        });
+        // A connected server the due check asked and that did not answer.
+        if let Some(due) = due.as_ref().filter(|d| !d.notes.is_empty()) {
+            entry["notes"] = json!(due.notes);
+        }
+        Ok(entry)
     }
 
     /// The unshared files of `domain` with their checksums now, the way a

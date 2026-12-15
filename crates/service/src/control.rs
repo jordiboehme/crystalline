@@ -903,13 +903,16 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
         ),
         // The runner's verbs for the reflect and evolve loops, as the machine
         // owner: no account, so a share falls back to the changed files.
+        // The reflect loop's due check asks the connected servers here, so
+        // a change in a connected domain a personal domain covers makes a
+        // run due; the lease and the run record ask the same way.
         automation if crate::automation_ctl::AUTOMATION_COMMANDS.contains(&automation) => (
-            crate::automation_ctl::answer(
+            crate::engine::asking_mounts(crate::automation_ctl::answer(
                 &shared.engine,
                 automation,
                 req,
                 &crate::scope::Scope::Unrestricted,
-            )
+            ))
             .await,
             false,
         ),

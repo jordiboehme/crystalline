@@ -2097,27 +2097,50 @@ impl Engine {
     /// a person has open in a live editor. A page whose freshness ran out
     /// (`stale`) is due work too. The caller curates the Reflection; the
     /// gate refuses anyone else.
+    ///
+    /// With `ask_mounts` the build asks the connected servers, within
+    /// `remote.deadline_ms`, about the connected domains the pages cite and
+    /// the pact covers, so a change there is due work; beside the items come
+    /// one sentence per server that did not answer. A source of such a
+    /// server is never due for being unavailable. Without it no server is
+    /// asked.
     pub(super) async fn reflect_due_items(
         &self,
         domain: &str,
         caller: &ReflectionCaller,
-    ) -> Result<Vec<ReflectDue>> {
+        ask_mounts: bool,
+    ) -> Result<(Vec<ReflectDue>, Vec<String>)> {
         let access = self
             .require_reflection(domain, caller, ReflectionRight::Curate)
             .await?;
         let threads = self.all_threads(&access).await?;
-        let items = self
-            .detect_reflection(
+        let mounts = if ask_mounts {
+            Mounts::asked(caller)
+        } else {
+            Mounts::unasked(caller)
+        };
+        let (mut items, notes) = self
+            .detect_reflection_noted(
                 domain,
                 &access,
                 Detail::Count,
                 &threads,
                 &caller.scope,
                 true,
-                // A run's status and trigger never wait on a server.
-                Mounts::unasked(caller),
+                mounts,
             )
             .await?;
+        // A connected server that did not answer makes nothing due.
+        if mounts == Mounts::Asked {
+            items.retain(|item| {
+                item.what != "source_unavailable"
+                    || item
+                        .extra
+                        .get("source_domain")
+                        .and_then(Value::as_str)
+                        .is_none_or(|name| self.mounted_key(name).is_none())
+            });
+        }
         let rooms = self.collab_rooms();
         let mut out = Vec::new();
         for item in items {
@@ -2159,7 +2182,7 @@ impl Engine {
         }
         out.sort_by(|a, b| (&a.key.kind, &a.key.key).cmp(&(&b.key.kind, &b.key.key)));
         out.dedup_by(|a, b| a.key == b.key);
-        Ok(out)
+        Ok((out, notes))
     }
 
     /// Open items per domain the caller curates here, for the nudges (R9):

@@ -80,6 +80,12 @@ pub(super) async fn run_due(
             } else if let Some(reason) = d["reason"].as_str() {
                 println!("{name}: {reason}");
             }
+            // A connected server that did not answer made nothing due.
+            for note in d["notes"].as_array().into_iter().flatten() {
+                if let Some(note) = note.as_str() {
+                    println!("{name}: {note}");
+                }
+            }
         }
         println!("Nothing is due.");
         return Ok(EXIT_NOTHING);
