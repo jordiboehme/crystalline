@@ -378,6 +378,15 @@ impl Engine {
             .map(JobSlot::job)
     }
 
+    /// Whether a share job of `domain` runs now.
+    pub(crate) fn share_running_of(&self, domain: &str) -> bool {
+        self.share_jobs
+            .lock()
+            .unwrap()
+            .get(domain)
+            .is_some_and(|slot| slot.end.is_none())
+    }
+
     /// Whether a share job runs now, of any domain. The idle exit waits
     /// while one does.
     pub fn share_running(&self) -> bool {

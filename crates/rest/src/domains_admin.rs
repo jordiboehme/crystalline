@@ -1027,7 +1027,11 @@ fn single_domain(
                            the team reviewed that no draft accounts for - work \
                            written past review mode, which a client surfaces \
                            because sharing carries it along. All three are \
-                           absent on a domain that takes changes directly.",
+                           absent on a domain that takes changes directly.\n\n\
+                           `share_running` is true while a share of the domain \
+                           runs: the status is then read from local state at \
+                           once, without asking the forge. It is absent \
+                           otherwise.",
             body = Object,
             example = json!({
                 "domain": "eng",

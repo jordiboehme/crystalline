@@ -425,6 +425,86 @@ async fn a_share_job_carries_the_request_id_that_started_it() {
     assert_eq!(job.view()["request_id"], "ingress-4711");
 }
 
+/// A share that waits (here at its commit, in production on a GitHub
+/// limit) holds its domain's origin lock. The poll tick skips that domain
+/// instead of waiting on it, so another domain is still pulled, and an
+/// origin status of the shared domain answers from local state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_share_stops_neither_another_domains_pull_nor_its_status() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, _origins) = direct_team(&tmp, mock.clone()).await;
+    let token_dir = tmp.path().join("token");
+    let eng = Arc::new(eng.with_token_store_dir(token_dir.clone()));
+    crystalline_remote::TokenStore::File {
+        path: token_dir.join("github-token.json"),
+    }
+    .save(&crystalline_remote::StoredToken {
+        access_token: "test-token".to_string(),
+        host: "github.com".to_string(),
+        user: "mock-user".to_string(),
+        created_at: crystalline_core::time::now(),
+        refresh_token: None,
+        expires_at: None,
+        refresh_expires_at: None,
+    })
+    .unwrap();
+    // A second domain, polled after "brand" in name order.
+    let zeta = tmp.path().join("zeta-knowledge");
+    eng.origin_add(
+        "acme/zeta-knowledge",
+        Some("zeta"),
+        None,
+        None,
+        Some(zeta.to_str().unwrap()),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let gate = mock.block_commit();
+    eng.start_share("brand", ShareRequest::default(), ShareActor::Owner)
+        .await
+        .unwrap();
+    wait_for(&eng, "brand", "its commit", at_the_commit).await;
+
+    let probes_before = mock.branch_head_calls();
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        eng.origin_poll_tick(std::time::Instant::now(), crystalline_core::time::now()),
+    )
+    .await
+    .expect("the tick does not wait for the share");
+    assert!(
+        mock.branch_head_calls() > probes_before,
+        "the other domain was pulled"
+    );
+    let report = eng.status_report().await.unwrap();
+    let domains = report["origins"]["domains"].as_array().unwrap();
+    let zeta_row = domains
+        .iter()
+        .find(|d| d["domain"] == "zeta")
+        .unwrap_or_else(|| panic!("{report}"));
+    assert!(!zeta_row["last_result"].is_null(), "{zeta_row}");
+
+    let status = tokio::time::timeout(
+        Duration::from_secs(10),
+        eng.origin_status(
+            Some("brand"),
+            false,
+            false,
+            &crystalline_service::scope::Scope::Unrestricted,
+        ),
+    )
+    .await
+    .expect("the status does not wait for the share")
+    .unwrap();
+    assert!(status.to_string().contains("\"share_running\":true"), "{status}");
+
+    gate.send(true).unwrap();
+    wait_for(&eng, "brand", "its end", finished).await;
+}
+
 /// A writer into a shared buffer, for a scoped `fmt` subscriber.
 struct SharedSink(Arc<std::sync::Mutex<Vec<u8>>>);
 

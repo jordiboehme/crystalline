@@ -1273,6 +1273,12 @@ impl Engine {
     pub(super) async fn origin_update_one(&self, name: &str, entry: &DomainEntry) -> Result<Value> {
         let lock = self.origin_lock(name);
         let _guard = lock.lock().await;
+        self.origin_update_held(name, entry).await
+    }
+
+    /// [`Engine::origin_update_one`] for a caller that already holds the
+    /// domain's origin lock.
+    async fn origin_update_held(&self, name: &str, entry: &DomainEntry) -> Result<Value> {
         // A pull writes the domain's files: only its host pulls, before any
         // file lands. A lock nobody holds, or whose holder went silent, is
         // claimed as a sync claims it.
@@ -1867,17 +1873,30 @@ impl Engine {
         viewer: Option<Option<&str>>,
     ) -> Result<Value> {
         let lock = self.origin_lock(name);
-        let _guard = lock.lock().await;
+        // A running share holds the lock for as long as it waits on GitHub,
+        // which can be minutes: the status then answers from local state at
+        // once, without a probe, and says a share runs.
+        let (_guard, share_running) = match lock.try_lock() {
+            Ok(guard) => (Some(guard), false),
+            Err(_) if self.share_running_of(name) => (None, true),
+            Err(_) => (Some(lock.lock().await), false),
+        };
         let (spec, root, state_dir) = self.origin_spec_for(name, entry)?;
         // The mode in effect, as share changes use it: the count and the
         // detail below agree with the change list while a switch is pending.
         let reflection = self.reflection_mode(name).await?;
         // A probe is best-effort: no connection, or a provider that fails to
         // build, must never turn a status call into a hard failure.
-        let probe = self.resolve_origin_provider().ok();
+        let probe = if share_running {
+            None
+        } else {
+            self.resolve_origin_provider().ok()
+        };
         let stacks = self.config.read().unwrap().github_stacks();
-        let settle_owed_link =
-            stacks && self.share_identity_loaded().mode == ShareIdentityMode::Instance;
+        // Settling an owed link is a forge write: never beside a share.
+        let settle_owed_link = !share_running
+            && stacks
+            && self.share_identity_loaded().mode == ShareIdentityMode::Instance;
         let change_detail = || {
             let mut block = detail
                 .then(|| origin::local_change_detail(&root, &state_dir, reflection))
@@ -1919,6 +1938,10 @@ impl Engine {
                 // Read off the folder like the change detail is, so every
                 // status surface says which kind of domain it is looking at.
                 object.insert("sharing".to_string(), json!(sharing.as_str()));
+                // Only while a share runs: this status is from local state.
+                if share_running {
+                    object.insert("share_running".to_string(), json!(true));
+                }
                 // Only with an App configured, so a status without one reads
                 // exactly as it always has.
                 if let Some(app) = &app {
@@ -2133,11 +2156,24 @@ impl Engine {
             if clean_before.is_none() {
                 clean_before = Some(self.rename_questions_already_clean().await);
             }
+            // A domain whose origin lock is held (a share that waits out a
+            // GitHub limit can hold it for minutes) is skipped, not waited
+            // for: one serial tick must not stop every other domain's pull.
+            // It is due again on the next heartbeat.
+            let lock = self.origin_lock(&name);
+            let Ok(_held) = lock.try_lock() else {
+                tracing::debug!(
+                    domain = %name,
+                    "origin poll: a share or another origin operation is running; skipped until the next heartbeat"
+                );
+                self.origin_poller.schedule(&name, now, wall_now);
+                continue;
+            };
             let _pass = crate::timing::Pass::of("origin poll", &name);
             // This poll writes its own WARN while a domain fails, with
             // GitHub's answer in it, so each answer is logged at DEBUG.
             let pulled = crystalline_remote::github::answers_logged_quietly(
-                self.origin_update_one(&name, &entry),
+                self.origin_update_held(&name, &entry),
             )
             .await;
             match pulled {
