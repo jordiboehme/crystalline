@@ -25,11 +25,8 @@ overrides:
   # 0.5.0 (under @hey-api/openapi-ts, build time only) pins cross-spawn 7.0.6.
   # The fixes are in 7.1.0 and 7.1.1, in the same major, so keep it at the fixed release.
   "cross-spawn@<7.1.1": ^7.1.2
-# @codemirror/view 6.44.2 drops the measured height of a line that holds a
-# widget when the editor's first measure refreshes its height estimates, so a
-# picture already loaded by the read view is counted at one text line's
-# height and a click below it lands at the end of the document. The patch
-# lets the measured height win again, as 6.43.15 did. See "Known upstream
-# workarounds" in AGENTS.md for when it goes.
-patchedDependencies:
-  "@codemirror/view@6.44.2": patches/@codemirror__view@6.44.2.patch
+minimumReleaseAgeExclude:
+  - "@tanstack/react-virtual@3.15.0"
+  - "@tanstack/virtual-core@3.21.0"
+  - prettier@3.10.3
+  - vite@8.4.3
