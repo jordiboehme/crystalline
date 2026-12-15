@@ -1548,7 +1548,7 @@
         "operationId": "list_domains",
         "responses": {
           "200": {
-            "description": "The engine's own domain listing, unchanged.\n\nA domain that reviews changes before they land carries `review: \"overlay\"` and, for a caller with an account, `my_drafts`: how many draft changes of theirs are waiting to be shared. Both are absent on a domain that takes changes directly, and `my_drafts` is absent rather than zero when there is no account to count for - a client reads presence, since null and 0 are different facts.\n\nEvery domain also carries `canonical_name` (the name its content carries), `aliases` (its former local names, still accepted as input), `name_origin` (`explicit` or `derived`, `null` for a legacy entry nothing has inferred yet), `shadowed` (whether another domain's local name already holds this one's canonical name - a bool, never naming the other domain), `renaming` (whether a rename has this domain paused right now; always present, so every row keeps the same columns) and `rename_pending` (`{from, to, seen_at}` when a sync saw this domain's MANIFEST `domain_name` change and nobody has finished the rename or kept the links yet, `null` otherwise).\n\nEvery domain carries `may_share`: whether this session may drive the domain's share surfaces (its sync status, the preview, the share, a withdrawal and a conflict), answered by the gate those routes use. On a domain GitHub governs it follows the GitHub role, so it can be true for an instance viewer. A row's `read_only`, sent only when true, says this session cannot write into the domain; on a domain GitHub governs it follows the GitHub role too.\n\nFor an instance admin, `mounted` lists the domains this machine offers from connected servers (`crystalline connect`): each one's local `name`, its `source`, the server's `source_url`, its `remote_name` there and the `web_url` of its page on that server (`null` unless the address is http or https). They are not served here.",
+            "description": "The engine's own domain listing, unchanged.\n\nA domain that reviews changes before they land carries `review: \"overlay\"` and, for a caller with an account, `my_drafts`: how many draft changes of theirs are waiting to be shared. Both are absent on a domain that takes changes directly, and `my_drafts` is absent rather than zero when there is no account to count for - a client reads presence, since null and 0 are different facts.\n\nEvery domain also carries `canonical_name` (the name its content carries), `aliases` (its former local names, still accepted as input), `name_origin` (`explicit` or `derived`, `null` for a legacy entry nothing has inferred yet), `shadowed` (whether another domain's local name already holds this one's canonical name - a bool, never naming the other domain), `renaming` (whether a rename has this domain paused right now; always present, so every row keeps the same columns) and `rename_pending` (`{from, to, seen_at}` when a sync saw this domain's MANIFEST `domain_name` change and nobody has finished the rename or kept the links yet, `null` otherwise).\n\nEvery domain carries `may_share`: whether this session may drive the domain's share surfaces (its sync status, the preview, the share, a withdrawal and a conflict), answered by the gate those routes use. On a domain GitHub governs it follows the GitHub role, so it can be true for an instance viewer. A row's `read_only`, sent only when true, says this session cannot write into the domain; on a domain GitHub governs it follows the GitHub role too.\n\nFor an instance admin, `mounted` lists the domains this machine offers from connected servers (`crystalline connect`): each one's local `name`, its `source`, the server's `source_url`, its `remote_name` there and the `web_url` of its page on that server (`null` unless the address is http or https), built from the page address the server's last answer gave when one is kept, else from `source_url`. The listing reads only what this machine keeps and never asks a server. They are not served here.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8043,7 +8043,7 @@
         ],
         "responses": {
           "200": {
-            "description": "ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the account's display name, present when it has one other than its login. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.",
+            "description": "ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. A source a connected server serves (seen only by an instance admin, on a page nobody else may read) carries `web_url`, its page on that server, when the server has given its page address; a client opens it there, since this instance holds no copy. `notes` holds one sentence per connected server that could not be asked (its sources then show as `unavailable`); absent when there is none. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the account's display name, present when it has one other than its login. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8058,6 +8058,9 @@
                     ]
                   },
                   "markdown": "# Deploying\n...",
+                  "notes": [
+                    "team cannot be reached right now; its sources show as unavailable until it answers."
+                  ],
                   "page": {
                     "chain": [
                       {
@@ -19125,6 +19128,16 @@
           "markdown": {
             "type": "string",
             "description": "The text answered (see the response description)."
+          },
+          "notes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "One sentence per connected server the page cites that could not be\nasked; absent when there is none."
           },
           "page": {
             "oneOf": [

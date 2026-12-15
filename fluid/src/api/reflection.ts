@@ -14,6 +14,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { versionedUrl } from "./assetVersions";
 import { API_BASE, api, encodePermalink, encodeSegment } from "./client";
+import { isWebLink } from "./domains";
 import {
   type AssetHome,
   type AttachmentRow,
@@ -47,6 +48,12 @@ export interface SourceView {
    * instance routes it by; null for the page's own.
    */
   domain: string | null;
+  /**
+   * The source's page on the connected server that serves it, opened there
+   * because this instance holds no copy; null for a source held here, and
+   * for an address that is not plain http or https.
+   */
+  webUrl: string | null;
 }
 
 export type TreeNode =
@@ -128,6 +135,11 @@ export interface ReflectionDoc {
    * for `PACT.md` and a pact file, which are no pages.
    */
   page: PageView | null;
+  /**
+   * One sentence per connected server the page cites that could not be
+   * asked; empty when every one answered.
+   */
+  notes: string[];
 }
 
 export interface QueueItem {
@@ -265,7 +277,14 @@ function readSource(value: unknown): SourceView | null {
         ? state
         : "current",
     domain: asString(record?.domain),
+    webUrl: readWebUrl(record?.web_url),
   };
+}
+
+/** A server-provided page address, kept only when it is plain http or https. */
+function readWebUrl(value: unknown): string | null {
+  const url = asString(value);
+  return url !== null && isWebLink(url) ? url : null;
 }
 
 function readSources(value: unknown): SourceView[] | null {
@@ -423,6 +442,7 @@ export function readDoc(payload: unknown): ReflectionDoc {
     threads: readThreads(record?.threads),
     livePresent: asStrings(asObject(record?.live)?.present),
     page: readPageView(record?.page),
+    notes: asStrings(record?.notes),
   };
 }
 

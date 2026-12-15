@@ -1,0 +1,71 @@
+/**
+ * One source row: a source a connected server serves links out to its page
+ * there, whatever its state, because this instance holds no copy to open.
+ */
+
+import { cleanup, render, screen } from "@testing-library/react";
+import { MemoryRouter } from "react-router";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { SourceView } from "../api/reflection";
+import { SourceRow } from "./SourceRow";
+
+afterEach(cleanup);
+
+function row(source: SourceView) {
+  render(
+    <MemoryRouter>
+      <ul>
+        <SourceRow pageDomain="eng" source={source} className="" />
+      </ul>
+    </MemoryRouter>,
+  );
+}
+
+const CONNECTED: SourceView = {
+  permalink: "guides/onboarding",
+  title: "Onboarding",
+  state: "current",
+  domain: "corp",
+  webUrl: "https://team.example/d/handbook/e/guides/onboarding",
+};
+
+describe("a source row", () => {
+  it("links a connected source to its page on the server, in a new tab", () => {
+    row(CONNECTED);
+    const link = screen.getByRole("link", { name: /^Onboarding/ });
+    expect(link).toHaveAttribute(
+      "href",
+      "https://team.example/d/handbook/e/guides/onboarding",
+    );
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noopener noreferrer");
+    expect(link).toHaveAccessibleName(
+      "Onboarding in domain corp (opens the server in a new tab)",
+    );
+  });
+
+  it("still links a connected source its server cannot be asked about", () => {
+    row({ ...CONNECTED, state: "unavailable" });
+    const link = screen.getByRole("link", { name: /^Onboarding/ });
+    expect(link).toHaveAttribute(
+      "href",
+      "https://team.example/d/handbook/e/guides/onboarding",
+    );
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(screen.getByText("not checked here")).toBeVisible();
+  });
+
+  it("links a local source into its own domain here", () => {
+    row({
+      permalink: "runbooks/deploy",
+      title: "Deploy runbook",
+      state: "current",
+      domain: null,
+      webUrl: null,
+    });
+    const link = screen.getByRole("link", { name: "Deploy runbook" });
+    expect(link).toHaveAttribute("href", "/d/eng/e/runbooks/deploy");
+    expect(link).not.toHaveAttribute("target");
+  });
+});

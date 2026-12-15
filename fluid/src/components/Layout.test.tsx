@@ -452,6 +452,55 @@ describe("the layout", () => {
     expect(within(eng).getByText("eng")).toHaveClass("truncate");
   });
 
+  it("lists the domains from connected servers after the local ones, each opening its server", async () => {
+    serveSignedIn({
+      "/domains": () => ({
+        behavior: [],
+        domains: [{ name: "eng", kind: "file", engrams: 4, when_to_use: [] }],
+        mounted: [
+          {
+            name: "corp",
+            source: "team",
+            source_url: "https://team.example",
+            remote_name: "handbook",
+            web_url: "https://team.example/d/handbook",
+          },
+        ],
+      }),
+    });
+
+    renderApp("/");
+
+    const domains = await screen.findByRole("navigation", { name: "Domains" });
+    const corp = await within(domains).findByRole("link", {
+      name: "corp on team (opens the server in a new tab)",
+    });
+    expect(corp).toHaveAttribute("href", "https://team.example/d/handbook");
+    expect(corp).toHaveAttribute("target", "_blank");
+    const links = within(domains).getAllByRole("link");
+    const eng = within(domains).getByRole("link", { name: /^eng/ });
+    expect(links.indexOf(eng)).toBeLessThan(links.indexOf(corp));
+  });
+
+  it("lists no connected domains for a listing that carries none", async () => {
+    // A non-admin's listing: the server leaves `mounted` out.
+    serveSignedIn({
+      "/domains": () => ({
+        behavior: [],
+        domains: [{ name: "eng", kind: "file", engrams: 4, when_to_use: [] }],
+      }),
+    });
+
+    renderApp("/");
+
+    const domains = await screen.findByRole("navigation", { name: "Domains" });
+    await within(domains).findByRole("link", { name: /^eng/ });
+    expect(
+      within(domains).queryByRole("link", { name: /opens the server/ }),
+    ).toBeNull();
+    expect(within(domains).queryByText("From connected servers")).toBeNull();
+  });
+
   it("says what went wrong instead of emptying the sidebar", async () => {
     serveSignedIn({
       "/domains": () => {

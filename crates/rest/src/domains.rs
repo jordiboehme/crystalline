@@ -84,8 +84,11 @@ use crystalline_core::{manifest_template, policy_registry, starter_stanzas};
                            local `name`, its `source`, the server's \
                            `source_url`, its `remote_name` there and the \
                            `web_url` of its page on that server (`null` \
-                           unless the address is http or https). They are \
-                           not served here.",
+                           unless the address is http or https), built from \
+                           the page address the server's last answer gave \
+                           when one is kept, else from `source_url`. The \
+                           listing reads only what this machine keeps and \
+                           never asks a server. They are not served here.",
             body = Object,
             example = json!({
                 "behavior": [

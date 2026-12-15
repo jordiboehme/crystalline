@@ -2,10 +2,14 @@
  * One source of a Reflection section, as the page's source list and the
  * review screen draw it: the engram's title linked into its own domain, a
  * quiet domain marker when that is not the page's domain, and the state chip.
- * A source whose domain cannot be checked here is not linked: there is no
- * engram here to open.
+ * A source a connected server serves links out to its page on that server,
+ * in a tab of its own, whatever its state: this instance holds no copy, and
+ * the server may well answer the browser when it did not answer this one.
+ * Any other source whose domain cannot be checked here is not linked: there
+ * is no engram here to open.
  */
 
+import { ExternalLink } from "lucide-react";
 import type { ReactElement } from "react";
 import { Link } from "react-router";
 
@@ -44,7 +48,23 @@ export function SourceRow({
   );
   return (
     <li className={className}>
-      {source.state === "unavailable" ? (
+      {source.webUrl !== null ? (
+        <a
+          href={source.webUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={`${LINK} inline-flex items-center gap-1`}
+        >
+          {name}{" "}
+          <span className="sr-only">(opens the server in a new tab)</span>
+          <ExternalLink
+            aria-hidden="true"
+            size={13}
+            strokeWidth={1.75}
+            className="shrink-0"
+          />
+        </a>
+      ) : source.state === "unavailable" ? (
         <span>{name}</span>
       ) : (
         <Link to={engramRoute(domain, source.permalink)} className={LINK}>

@@ -236,12 +236,12 @@ async fn a_name_a_connected_server_holds_is_never_owner_private() {
 // ---------------------------------------------------------------------------
 
 /// The remote domain the fake server `team` serves, mounted here as `corp`.
-const REMOTE: &str = "handbook";
+pub(crate) const REMOTE: &str = "handbook";
 /// The engram the fake server holds, and its checksum there.
-const HELD: &str = "guides/onboarding";
+pub(crate) const HELD: &str = "guides/onboarding";
 const HELD_SUM: &str = "5e1f0c";
 /// What `remote.deadline_ms` is set to in these tests.
-const DEADLINE: Duration = Duration::from_millis(400);
+pub(crate) const DEADLINE: Duration = Duration::from_millis(400);
 
 /// `eng` with Reflection on and a short `remote.deadline_ms`; owner-private
 /// while no accounts store is installed.
@@ -314,7 +314,7 @@ fn silent_app() -> axum::Router {
 
 /// Connect the server at `url` to `fx` as `team`, its [`REMOTE`] mounted
 /// as `corp`, with a pasted token on file, and load the source set.
-fn connect_team_at(fx: &Fx, url: &str) {
+pub(crate) fn connect_team_at(fx: &Fx, url: &str) {
     register_team(fx, url);
     mount(fx);
 }
@@ -387,7 +387,7 @@ fn register_team_mounting(fx: &Fx, url: &str, mounts: &[(&str, &str)]) {
 }
 
 /// Serve `app` on a loopback port; its address.
-async fn serve(app: axum::Router) -> String {
+pub(crate) async fn serve(app: axum::Router) -> String {
     crystalline_remote::warm_http_client().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -398,13 +398,13 @@ async fn serve(app: axum::Router) -> String {
 }
 
 /// Serve `app` on a loopback port and connect it as `team`.
-async fn connect_team(fx: &Fx, app: axum::Router) {
+pub(crate) async fn connect_team(fx: &Fx, app: axum::Router) {
     let url = serve(app).await;
     connect_team_at(fx, &url);
 }
 
 /// A write of `overview.md` whose one section cites `sources`.
-fn citing(sources: &[&str]) -> WriteReflectionParams {
+pub(crate) fn citing(sources: &[&str]) -> WriteReflectionParams {
     WriteReflectionParams {
         domain: "eng".into(),
         path: "overview.md".into(),
@@ -742,10 +742,10 @@ type Held = BTreeMap<String, (String, String, i64)>;
 /// What the fake server `team` holds: per permalink its checksum, status
 /// and change time; whether it stays silent; how many facts calls it took.
 #[derive(Clone, Default)]
-struct Team {
-    calls: Arc<AtomicUsize>,
+pub(crate) struct Team {
+    pub(crate) calls: Arc<AtomicUsize>,
     held: Arc<std::sync::Mutex<Held>>,
-    down: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) down: Arc<std::sync::atomic::AtomicBool>,
     /// Whether it answers `truncated`, as a server past its cap does.
     cut: Arc<std::sync::atomic::AtomicBool>,
     /// Per facts call: the domain asked for and the run limit it carried.
@@ -758,7 +758,7 @@ type Asked = (String, Option<Value>);
 
 impl Team {
     /// [`HELD`] with [`HELD_SUM`], current, changed long ago.
-    fn new() -> Team {
+    pub(crate) fn new() -> Team {
         let team = Team::default();
         team.set(HELD, HELD_SUM, "current", 1_700_000_000);
         team
@@ -771,12 +771,12 @@ impl Team {
         );
     }
 
-    fn calls(&self) -> usize {
+    pub(crate) fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
 
     /// The ctl endpoint answering `engram_facts` from what it holds.
-    fn app(&self) -> axum::Router {
+    pub(crate) fn app(&self) -> axum::Router {
         let team = self.clone();
         axum::Router::new().route(
             "/api/v1/ctl",

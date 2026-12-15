@@ -21,6 +21,7 @@ describe("the words for sources from other domains", () => {
       title: permalink,
       state: "current" as const,
       domain,
+      webUrl: null,
     });
     expect(
       distinctSources([

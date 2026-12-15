@@ -393,6 +393,9 @@ pub struct ReflectionDoc {
     /// What the page says about itself beside its text; absent for
     /// `PACT.md` and a page pact.
     page: Option<super::reflection_pages::ReflectionPageView>,
+    /// One sentence per connected server the page cites that could not be
+    /// asked; absent when there is none.
+    notes: Option<Vec<String>>,
 }
 
 /// `GET /domains/{domain}/reflections/{*path}`
@@ -425,7 +428,15 @@ pub struct ReflectionDoc {
                            (a `draft`, `proposed`, `idea`, `poc` or `open` \
                            engram is tentative); a source of \
                            another domain than the page's carries `domain`, \
-                           the local name it is reached by here. \
+                           the local name it is reached by here. A source \
+                           a connected server serves (seen only by an \
+                           instance admin, on a page nobody else may read) \
+                           carries `web_url`, its page on that server, when \
+                           the server has given its page address; a client \
+                           opens it there, since this instance holds no copy. \
+                           `notes` holds one sentence per connected server \
+                           that could not be asked (its sources then show as \
+                           `unavailable`); absent when there is none. \
                            `sections[].hidden_sources` counts the sources in a \
                            domain the caller may not open, which are never \
                            named; absent when there are none. `threads` holds \
@@ -461,7 +472,9 @@ pub struct ReflectionDoc {
                     "chain": [ { "path": "guides.md", "title": "Guides" } ],
                     "pacts": ["PACT.md", "guides.pact.md"],
                     "pact": { "path": "guides/deploying.pact.md", "exists": false },
-                    "findings": [] } }),
+                    "findings": [] },
+                "notes": ["team cannot be reached right now; its sources \
+                    show as unavailable until it answers."] }),
         ),
         (
             status = 404,

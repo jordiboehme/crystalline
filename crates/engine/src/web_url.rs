@@ -145,6 +145,19 @@ pub fn public_source_address(raw: &str, remote: &str) -> (String, Option<String>
     (base, Some(page))
 }
 
+/// The domain page of `remote` on a connected server, from the page address
+/// template its facts answer gave (`<base>/d/{domain}/e/{permalink}`, as
+/// [`url_template`] makes it). `None` for a template of any other shape, or
+/// one whose base is not a plain http or https address: the caller then
+/// falls back to the server address it holds.
+pub fn domain_page_from_template(template: &str, remote: &str) -> Option<String> {
+    let base = template.strip_suffix("/d/{domain}/e/{permalink}")?;
+    if base.contains('{') {
+        return None;
+    }
+    public_source_address(base, remote).1
+}
+
 /// The one shape a list result carries instead of a URL per row, for an agent
 /// to fill in from a hit's own `domain` and `permalink`.
 pub fn url_template(base: &str) -> String {
