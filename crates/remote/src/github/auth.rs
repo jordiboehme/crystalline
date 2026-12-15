@@ -670,7 +670,10 @@ async fn parse_auth_json<T: serde::de::DeserializeOwned>(
     response.json::<T>().await.map_err(|e| {
         RemoteError::api(
             status.as_u16(),
-            format!("could not parse the response body: {e}"),
+            format!(
+                "could not parse the response body: {}",
+                super::error_text(e)
+            ),
         )
     })
 }

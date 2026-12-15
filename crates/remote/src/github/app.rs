@@ -1436,6 +1436,9 @@ struct ConversionResponse {
     pem: String,
 }
 
+/// The conversion route as the log names it, without the code.
+const CONVERSION_PATH: &str = "/app-manifests/{code}/conversions";
+
 /// Exchanges the code GitHub sent back after creating an App from a
 /// manifest for that App's credentials: `POST
 /// /app-manifests/{code}/conversions` on `api_url` (the effective
@@ -1487,6 +1490,12 @@ pub async fn convert_manifest(
             ),
         ));
     }
+    // The code is a one-time credential: the log line of an error answer
+    // names the route's template, never the path that holds the code.
+    let mut response = response;
+    response
+        .extensions_mut()
+        .insert(super::SentPath(CONVERSION_PATH.to_string()));
     let response = check_response(response, None, false, api_url).await?;
     let app: ConversionResponse = parse_json(response).await?;
     Ok(AppCredentials {

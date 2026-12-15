@@ -370,22 +370,30 @@ impl From<sqlx::Error> for IndexError {
 }
 
 impl From<reqwest::Error> for IndexError {
-    /// reqwest's own text for a failed send is only "error sending request
-    /// for url (...)": the refused connection, the DNS or TLS failure is
-    /// further down the chain, so the chain is written out.
     fn from(e: reqwest::Error) -> Self {
-        let mut text = e.to_string();
-        let mut source = std::error::Error::source(&e);
-        while let Some(cause) = source {
-            let cause_text = cause.to_string();
-            if !text.contains(&cause_text) {
-                text.push_str(": ");
-                text.push_str(&cause_text);
-            }
-            source = cause.source();
-        }
-        IndexError::Remote(text)
+        IndexError::Remote(reqwest_text(e))
     }
+}
+
+/// The text of a reqwest error, with its cause chain and without its URL.
+///
+/// reqwest's own text for a failed send is only "error sending request":
+/// the refused connection, the DNS or TLS failure is further down the
+/// chain, so the chain is written out. The URL is left out: an endpoint
+/// may carry a key in its query string.
+pub(crate) fn reqwest_text(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
 }
 
 #[cfg(all(test, feature = "postgres"))]
@@ -508,16 +516,16 @@ mod remote_tests {
             .send()
             .await
             .unwrap_err();
-        let top = err.to_string();
         let e = IndexError::from(err);
         let IndexError::Remote(text) = &e else {
             panic!("not a remote error: {e:?}");
         };
-        assert!(text.starts_with(&top), "{text}");
+        assert!(text.starts_with("error sending request"), "{text}");
         assert!(
-            text.len() > top.len() && text.to_lowercase().contains("connect"),
+            text.to_lowercase().contains("connect"),
             "the chain is kept: {text}"
         );
+        assert!(!text.contains("/v1/embeddings"), "no URL: {text}");
     }
 }
 

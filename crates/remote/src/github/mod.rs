@@ -579,17 +579,11 @@ impl Provider for GitHubProvider {
             return Ok(None);
         }
         let response = self.check(response, Some(&origin.repo)).await?;
-        let status = response.status().as_u16();
         response
             .bytes()
             .await
             .map(|b| Some(b.to_vec()))
-            .map_err(|e| {
-                RemoteError::api(
-                    status,
-                    format!("could not read the file response body: {e}"),
-                )
-            })
+            .map_err(|e| body_cut("the file", e))
     }
 
     async fn tarball(&self, origin: &OriginSpec, commit: &str) -> Result<Vec<u8>, RemoteError> {
@@ -597,13 +591,11 @@ impl Provider for GitHubProvider {
         let path = format!("/repos/{owner}/{name}/tarball/{commit}");
         let response = self.send(self.request(Method::GET, &path)).await?;
         let response = self.check(response, Some(&origin.repo)).await?;
-        let status = response.status().as_u16();
-        response.bytes().await.map(|b| b.to_vec()).map_err(|e| {
-            RemoteError::api(
-                status,
-                format!("could not read the tarball response body: {e}"),
-            )
-        })
+        response
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| body_cut("the tarball", e))
     }
 
     async fn create_blob(
@@ -1717,7 +1709,42 @@ async fn parse_json<T: DeserializeOwned>(response: Response) -> Result<T, Remote
     response
         .json::<T>()
         .await
-        .map_err(|e| RemoteError::api(status, format!("could not parse the response body: {e}")))
+        .map_err(|e| {
+            RemoteError::api(
+                status,
+                format!("could not parse the response body: {}", error_text(e)),
+            )
+        })
+}
+
+/// A body read that broke off: status 0, this client's word for an answer
+/// it could not use, so it counts as a fault and not as a refusal.
+fn body_cut(what: &str, error: reqwest::Error) -> RemoteError {
+    RemoteError::api(
+        0,
+        format!(
+            "could not read {what} response body: {}",
+            error_text(error)
+        ),
+    )
+}
+
+/// The text of a reqwest error without its URL, with its source chain.
+/// reqwest's own text names the final URL after redirects, query string
+/// included, and a download GitHub redirects to carries a token there.
+pub(crate) fn error_text(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !cause_text.is_empty() && !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
 }
 
 /// Decodes a base64 blob body as GitHub sends it: wrapped with embedded

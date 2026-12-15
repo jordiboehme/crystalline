@@ -1974,3 +1974,69 @@ async fn another_422_on_a_branch_delete_still_warns_and_fails() {
     assert_eq!(warns.len(), 1, "{text}");
     assert!(warns[0].contains("status=422"), "{text}");
 }
+
+/// A server that answers the tarball and the file reads with a redirect to
+/// a download URL holding a token, as GitHub does for a private repository,
+/// and then cuts the download: it promises more bytes than it sends.
+async fn spawn_cut_download() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let answer = if head.starts_with("GET /download") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: 100000\r\n\r\npartial"
+                        .to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/download?token=secret-download-token\r\nContent-Length: 0\r\n\r\n"
+                    )
+                };
+                let _ = socket.write_all(answer.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// A cut download is a fault (status 0), and neither the error nor a log
+/// line names the redirect's URL with its temporary token.
+#[tokio::test]
+async fn a_cut_download_names_no_token() {
+    let base = spawn_cut_download().await;
+    let provider = GitHubProvider::new(Some(base), None);
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let tarball = provider.tarball(&origin(), "deadbeef").await.unwrap_err();
+    let file = provider
+        .read_file(&origin(), "main", "a.md")
+        .await
+        .unwrap_err();
+    for err in [&tarball, &file] {
+        assert!(
+            matches!(err, RemoteError::Api { status: 0, .. }),
+            "a cut body read is a fault: {err:?}"
+        );
+        assert!(!err.to_string().contains("token"), "{err}");
+        assert!(!format!("{err:?}").contains("token"), "{err:?}");
+        assert!(err.to_string().contains("body"), "{err}");
+    }
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains("secret-download-token"), "{text}");
+}

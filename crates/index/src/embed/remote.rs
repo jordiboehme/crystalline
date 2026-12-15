@@ -122,7 +122,7 @@ impl RemoteProvider {
                 // be restarting or briefly unreachable.
                 let outcome = if e.is_timeout() || e.is_connect() {
                     AttemptOutcome::Transient {
-                        err: IndexError::RemoteUnavailable(e.to_string()),
+                        err: IndexError::RemoteUnavailable(crate::error::reqwest_text(e)),
                         retry_after: None,
                     }
                 } else {
@@ -437,6 +437,11 @@ mod tests {
             .await
             .expect_err("nobody listens");
         assert_eq!(err.embed_kind(), crate::embed::EmbedErrorKind::Unavailable);
+        // The text names the refused connection from the cause chain, and
+        // not the URL: an endpoint may carry a key in its query string.
+        let text = err.to_string();
+        assert!(text.to_lowercase().contains("refused"), "{text}");
+        assert!(!text.contains("/embeddings"), "{text}");
     }
 
     // A persistent 503 exhausts the retry budget: four requests total (the
