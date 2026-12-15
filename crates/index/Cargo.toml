@@ -35,7 +35,7 @@ postgres = ["dep:sqlx", "dep:pgvector", "dep:url"]
 # The Amazon Bedrock embedding provider (`provider: bedrock`): the AWS SDK's
 # config loader and the Bedrock runtime client. Without it a `bedrock`
 # provider is refused at start.
-bedrock-embeddings = ["dep:aws-config", "dep:aws-sdk-bedrockruntime"]
+bedrock-embeddings = ["dep:aws-config", "dep:aws-sdk-bedrockruntime", "dep:aws-credential-types"]
 
 [dependencies]
 crystalline-core = { workspace = true }
@@ -60,6 +60,7 @@ url = { workspace = true, optional = true }
 # The Bedrock provider, gated by `bedrock-embeddings`.
 aws-config = { workspace = true, optional = true }
 aws-sdk-bedrockruntime = { workspace = true, optional = true }
+aws-credential-types = { workspace = true, optional = true }
 
 # Local embedding stack, gated by `local-embeddings`. CPU everywhere except on
 # Apple Silicon Macs, where the target table below adds candle's `metal`

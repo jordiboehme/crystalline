@@ -53,6 +53,15 @@ const MAX_INPUT_TOKENS: usize = 8192;
 /// The error when the chain finds no credentials.
 const NO_CREDENTIALS: &str = "No AWS credentials for Bedrock: give the pod an IAM role (EKS Pod Identity or IRSA) or set AWS credentials in the environment.";
 
+/// The error when the credentials could be had at start but not for a
+/// call: the role was taken away, or the Pod Identity agent or IMDS stopped
+/// answering.
+const CREDENTIALS_GONE: &str = "Bedrock could not get AWS credentials: give the pod an IAM role or check EKS Pod Identity.";
+
+/// The causes of failed calls already logged, per kind of failure.
+static CALL_CAUSES: std::sync::LazyLock<crystalline_core::log_limit::OncePer> =
+    std::sync::LazyLock::new(crystalline_core::log_limit::OncePer::default);
+
 /// The error when neither the config nor the chain names a Region.
 const NO_REGION: &str = "No AWS Region for Bedrock: set embeddings.region or AWS_REGION.";
 
@@ -269,6 +278,37 @@ fn busy(kind: &str) -> IndexError {
 /// signed is [`IndexError::RemoteRefused`]; a request Bedrock found wrong
 /// (this batch's text) is [`IndexError::Remote`].
 fn call_error(err: SdkError<InvokeModelError, HttpResponse>, model: &str) -> IndexError {
+    // A failure before an answer came (credentials, DNS, TLS, a refused
+    // connection, a timeout) gets a short sentence; its cause goes to the
+    // log, at most once per kind every ten minutes.
+    if !matches!(err, SdkError::ServiceError(_)) {
+        let credentials = is_credentials_failure(&err);
+        let kind = match &err {
+            _ if credentials => "credentials",
+            SdkError::TimeoutError(_) => "timeout",
+            SdkError::DispatchFailure(_) => "connection",
+            SdkError::ResponseError(_) => "response",
+            _ => "request",
+        };
+        match CALL_CAUSES.decide_now(kind) {
+            Some(suppressed) => tracing::warn!(
+                kind,
+                suppressed,
+                cause = %cause_chain(&err),
+                "the Bedrock call failed"
+            ),
+            None => tracing::debug!(
+                kind,
+                cause = %cause_chain(&err),
+                "the Bedrock call failed"
+            ),
+        }
+        // Every later call fails the same way until an operator acts, so
+        // it is a refusal: the pass takes the long pause.
+        if credentials {
+            return IndexError::RemoteRefused(CREDENTIALS_GONE.into());
+        }
+    }
     match err {
         SdkError::ServiceError(context) => {
             let status = context.raw().status().as_u16();
@@ -311,16 +351,27 @@ fn call_error(err: SdkError<InvokeModelError, HttpResponse>, model: &str) -> Ind
             }
         }
         SdkError::ResponseError(_) => busy("unreadable response"),
-        other => {
-            tracing::warn!(
-                cause = %cause_chain(&other),
-                "the Bedrock request could not be built or sent"
-            );
-            // Mostly credentials that could not be resolved or signed with,
-            // which every later batch hits too.
-            IndexError::RemoteRefused("The Bedrock request could not be built.".into())
-        }
+        // A request that could not be built or signed, which every later
+        // batch hits too. Its cause is logged above.
+        _ => IndexError::RemoteRefused("The Bedrock request could not be built.".into()),
     }
+}
+
+/// Whether `err` or anything in its source chain is the SDK's credentials
+/// error: the identity is resolved while the request is signed, so such a
+/// failure comes back as a dispatch failure, never as a construction one.
+fn is_credentials_failure(err: &(dyn std::error::Error + 'static)) -> bool {
+    let mut source = Some(err);
+    while let Some(e) = source {
+        if e
+            .downcast_ref::<aws_credential_types::provider::error::CredentialsError>()
+            .is_some()
+        {
+            return true;
+        }
+        source = e.source();
+    }
+    false
 }
 
 /// An error's Display and its source chain on one line, for the log beside a
@@ -1028,4 +1079,103 @@ mod tests {
         );
         assert_eq!(seen.security_token, "t");
     }
+
+    /// Collects what a test's subscriber writes.
+    #[derive(Clone, Default)]
+    struct Sink(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Credentials that are there at start and gone afterwards, as when the
+    /// Pod Identity agent stops answering or a role is taken away.
+    #[derive(Debug)]
+    struct GoneAfterStart(AtomicUsize);
+
+    impl ProvideCredentials for GoneAfterStart {
+        fn provide_credentials<'a>(
+            &'a self,
+        ) -> aws_credential_types::provider::future::ProvideCredentials<'a>
+        where
+            Self: 'a,
+        {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            aws_credential_types::provider::future::ProvideCredentials::ready(if n == 0 {
+                Ok(Credentials::new("AKIDTEST", "secret", None, None, "test"))
+            } else {
+                Err(
+                    aws_credential_types::provider::error::CredentialsError::provider_error(
+                        "the pod identity agent did not answer",
+                    ),
+                )
+            })
+        }
+    }
+
+    /// A call whose credentials cannot be had is refused, not busy, so the
+    /// pass takes the long pause; the sentence says credentials, and the
+    /// cause is in the log and not in the sentence.
+    #[tokio::test]
+    async fn a_credentials_failure_at_call_time_is_refused_and_its_cause_logged() {
+        let (base, fake) = fake_bedrock(answer).await;
+        let loader = loader(&[("AWS_EC2_METADATA_DISABLED", "true")], &[])
+            .credentials_provider(GoneAfterStart(AtomicUsize::new(0)));
+        let provider = BedrockProvider::build(&cfg(&base, None), loader, tuning("gone-creds"))
+            .await
+            .unwrap();
+
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let err = provider.embed(&texts(1)).await.unwrap_err();
+        assert_eq!(fake.calls(), 0, "nothing was sent");
+        assert_eq!(err.embed_kind(), EmbedErrorKind::Refused, "{err}");
+        let text = err.to_string();
+        assert!(text.contains("credentials"), "{text}");
+        assert!(!text.contains("pod identity agent"), "{text}");
+        let logged = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logged.contains("WARN") && logged.contains("the pod identity agent did not answer"),
+            "{logged}"
+        );
+    }
+
+    /// A connection that fails names its cause in the log, never in the
+    /// sentence.
+    #[tokio::test]
+    async fn a_refused_connection_logs_its_cause() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", closed.local_addr().unwrap());
+        drop(closed);
+        let provider = provider(&base, None, "refused-conn").await;
+
+        let sink = Sink::default();
+        let writer = sink.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let err = provider.embed(&texts(1)).await.unwrap_err();
+        assert_eq!(err.embed_kind(), EmbedErrorKind::Unavailable, "{err}");
+        let logged = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logged.contains("WARN") && logged.to_lowercase().contains("refused"),
+            "{logged}"
+        );
+    }
+
 }

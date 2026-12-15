@@ -551,6 +551,7 @@ Background embedding pauses. The first pause is 30 seconds. It doubles after eac
 The daemon logs these lines:
 
 - WARN `embedding paused`, with provider, model, kind, pending, retry_in and error
+- WARN `the Bedrock call failed`, with kind (`credentials`, `connection`, `timeout`, `response` or `request`), cause and suppressed, at most once per kind every 10 minutes. The cause is the real reason, for example a DNS, TLS or credentials error. When the credentials cannot be had, embedding takes the 10 minute pause, as when access is refused
 - WARN `embedding still paused`, at most once an hour
 - INFO `embedding resumed`
 - INFO `embedding caught up`, after a large backlog

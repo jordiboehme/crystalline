@@ -1892,6 +1892,7 @@ version = "0.39.0"
 dependencies = [
  "async-trait",
  "aws-config",
+ "aws-credential-types",
  "aws-sdk-bedrockruntime",
  "aws-types",
  "axum",
