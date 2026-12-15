@@ -721,7 +721,17 @@ mod pg {
         crate::daemon::start_step("record published");
 
         let http = match http_addr {
-            Some(addr) => bind_early_http(addr, crate::settings::base_path(cfg), shutdown).await,
+            // A foreground serve (one with a farewell) stops when this bind
+            // fails; its line says so.
+            Some(addr) => {
+                bind_early_http(
+                    addr,
+                    crate::settings::base_path(cfg),
+                    shutdown,
+                    farewell.is_some(),
+                )
+                .await
+            }
             None => None,
         };
 
@@ -996,6 +1006,7 @@ mod pg {
         addr: &str,
         base: BasePath,
         shutdown: &watch::Sender<bool>,
+        stops: bool,
     ) -> Option<HttpSlot> {
         let listener = match tokio::net::TcpListener::bind(addr).await {
             Ok(listener) => listener,
@@ -1004,7 +1015,7 @@ mod pg {
                     addr = %addr,
                     error = %err,
                     "{}",
-                    crate::daemon::http_bind_failure(addr, &err)
+                    crate::daemon::http_bind_failure(addr, &err, stops)
                 );
                 return None;
             }

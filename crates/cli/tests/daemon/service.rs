@@ -4246,16 +4246,23 @@ fn line_with(rx: &std::sync::mpsc::Receiver<String>, needle: &str) -> Option<Str
 /// opt-outs, the flag one first: a daemon that took its address from
 /// `--http` beats every `service.http` spelling, so a line that named only
 /// the config key would be advice that does nothing.
-fn assert_bind_failure_line(line: &str, addr: &str) {
+fn assert_bind_failure_line(line: &str, addr: &str, foreground: bool) {
     assert!(line.contains("ERROR"), "a bind failure is an error: {line}");
     assert!(
         line.contains(addr),
         "the line names the address that failed: {line}"
     );
-    assert!(
-        line.contains("MCP over the socket is unaffected"),
-        "the line says what still works: {line}"
-    );
+    if foreground {
+        assert!(
+            line.contains("this serve stops") && !line.contains("unaffected"),
+            "a foreground serve says it stops: {line}"
+        );
+    } else {
+        assert!(
+            line.contains("MCP over the socket is unaffected"),
+            "the line says what still works: {line}"
+        );
+    }
     assert!(
         line.contains("serve --http off"),
         "the line names the opt-out that applies to a flag-configured bind: {line}"
@@ -4295,7 +4302,7 @@ fn an_occupied_http_address_stops_a_foreground_serve_with_status_1() {
     let rx = stderr_lines(&mut child);
     let line = line_with(&rx, "HTTP endpoint failed on")
         .expect("the daemon reports the HTTP bind it could not take");
-    assert_bind_failure_line(&line, &addr);
+    assert_bind_failure_line(&line, &addr, true);
     // A process nobody can reach never says it is ready.
     let rest: Vec<String> = rx.iter().collect();
     assert!(
@@ -4346,7 +4353,7 @@ fn an_occupied_http_address_leaves_a_background_daemon_on_its_socket() {
     let rx = stderr_lines(&mut child);
     let line = line_with(&rx, "HTTP endpoint failed on")
         .expect("the daemon reports the HTTP bind it could not take");
-    assert_bind_failure_line(&line, &addr);
+    assert_bind_failure_line(&line, &addr, false);
 
     // The daemon itself is healthy: its socket answers as if nothing happened.
     env.wait_ready();

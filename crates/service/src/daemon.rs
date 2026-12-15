@@ -1315,7 +1315,7 @@ pub async fn run_serve(
                         addr = %addr,
                         error = %err,
                         "{}",
-                        http_bind_failure(&addr, &err)
+                        http_bind_failure(&addr, &err, http_is_the_way_in)
                     );
                     if http_is_the_way_in {
                         sh.fail(HTTP_DID_NOT_COME_UP);
@@ -1715,12 +1715,19 @@ const HTTP_DID_NOT_COME_UP: &str = "the HTTP endpoint did not come up";
 const HTTP_FAILED: &str = "failed";
 
 /// The line for an HTTP address that could not be bound: the address, why,
-/// what still works and the two ways to turn the endpoint off, the flag one
-/// first (a `--http` address beats both `service.http` spellings). The
-/// browser smoke script greps for its opening words.
-pub(crate) fn http_bind_failure(addr: &str, err: &std::io::Error) -> String {
+/// what happens next and the two ways to turn the endpoint off, the flag one
+/// first (a `--http` address beats both `service.http` spellings). A
+/// foreground serve (`stops`) has no other way in and ends; a `--daemon`
+/// run keeps its socket. The browser smoke script greps for its opening
+/// words.
+pub(crate) fn http_bind_failure(addr: &str, err: &std::io::Error, stops: bool) -> String {
+    let next = if stops {
+        "this serve stops, because HTTP is its only way in"
+    } else {
+        "MCP over the socket is unaffected"
+    };
     format!(
-        "HTTP endpoint failed on {addr} ({err}); MCP over the socket is unaffected - free the port, bind another address, or turn the endpoint off (serve --http off, or service.http=false when no flag is given)"
+        "HTTP endpoint failed on {addr} ({err}); {next} - free the port, bind another address, or turn the endpoint off (serve --http off, or service.http=false when no flag is given)"
     )
 }
 
