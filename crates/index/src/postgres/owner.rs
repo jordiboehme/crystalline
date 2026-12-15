@@ -428,7 +428,7 @@ async fn table_exists(conn: &mut PgConnection, table: &str) -> Result<bool> {
 /// The microseconds since the epoch as a time.
 fn from_micros(us: i64) -> Result<Stamp> {
     Stamp::from_unix_micros(us)
-        .ok_or_else(|| IndexError::Db(format!("a stored time is out of range: {us}")))
+        .ok_or_else(|| IndexError::db(format!("a stored time is out of range: {us}")))
 }
 
 /// The owner row from `table`, when the table exists and has it.
@@ -562,7 +562,7 @@ async fn read_config(
 ) -> Result<Option<ConfigDoc>> {
     if !table_exists(conn, table).await? {
         if required {
-            return Err(IndexError::Db(format!(
+            return Err(IndexError::db(format!(
                 "the configuration table {table} does not exist: the active instance migrates \
                  the database before it reads its configuration"
             )));
@@ -615,8 +615,27 @@ fn commit_outcome(answer: Option<std::result::Result<(), sqlx::Error>>) -> Resul
     match answer {
         Some(Ok(())) => Ok(()),
         Some(Err(e)) if matches!(e, sqlx::Error::Database(_)) && !is_broken(&e) => Err(e.into()),
-        Some(Err(e)) => Err(maybe_stored(&e.to_string())),
+        Some(Err(e)) => {
+            // The driver's text (an address, a server message) goes to the
+            // log; the caller reads only what to do next.
+            tracing::warn!(
+                sqlstate = ?sqlstate_of(&e),
+                error = %e,
+                "a configuration save got no clear answer to its commit"
+            );
+            Err(maybe_stored(
+                "the connection broke before the commit answered",
+            ))
+        }
         None => Err(maybe_stored("the commit did not answer in time")),
+    }
+}
+
+/// The SQLSTATE of a Postgres error, when the server sent one.
+fn sqlstate_of(e: &sqlx::Error) -> Option<String> {
+    match e {
+        sqlx::Error::Database(db) => db.code().map(|code| code.into_owned()),
+        _ => None,
     }
 }
 
@@ -818,7 +837,7 @@ impl SecretTable {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|e| IndexError::Db(e.to_string()))?;
+                .map_err(|e| IndexError::db(e.to_string()))?;
             runtime.block_on(async move {
                 let work = async {
                     let mut conn = connect_one(&target, PgRole::Cli, &options).await?;
@@ -845,7 +864,7 @@ impl SecretTable {
                 };
                 match tokio::time::timeout(VAULT_TIMEOUT, work).await {
                     Ok(answer) => answer,
-                    Err(_) => Err(IndexError::Db(format!(
+                    Err(_) => Err(IndexError::db(format!(
                         "the sealed secrets did not answer within {}s",
                         VAULT_TIMEOUT.as_secs()
                     ))),
@@ -854,7 +873,7 @@ impl SecretTable {
         });
         worker
             .join()
-            .map_err(|_| IndexError::Db("the sealed-secret call stopped".to_string()))?
+            .map_err(|_| IndexError::db("the sealed-secret call stopped"))?
     }
 
     /// The sealed secret `name`, `None` when there is no such row.
@@ -999,7 +1018,7 @@ fn deadline_after(timeout: Duration) -> Instant {
 
 /// The error of a side-channel request that ran out of time.
 fn side_timed_out() -> IndexError {
-    IndexError::Db("the database did not answer the side channel in time".to_string())
+    IndexError::db("the database did not answer the side channel in time")
 }
 
 /// The active owner's way to the configuration document and the sealed
@@ -1388,7 +1407,7 @@ impl PgOwner {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
-            .map_err(|e| IndexError::Db(format!("could not start the owner thread: {e}")))?;
+            .map_err(|e| IndexError::db(format!("could not start the owner thread: {e}")))?;
         let side = Side {
             target: target.clone(),
             instance_id: me.instance_id.clone(),
@@ -1423,7 +1442,7 @@ impl PgOwner {
                     worker.run(inbox).await;
                 })
             })
-            .map_err(|e| IndexError::Db(format!("could not start the owner thread: {e}")))?;
+            .map_err(|e| IndexError::db(format!("could not start the owner thread: {e}")))?;
         Ok(PgOwner {
             requests,
             side: SideChannel {
@@ -1585,7 +1604,7 @@ impl PgOwner {
 
 /// The error of a request the owner thread could not take or answer.
 fn thread_gone() -> IndexError {
-    IndexError::Db("the database owner thread has stopped".to_string())
+    IndexError::db("the database owner thread has stopped")
 }
 
 /// The wait before the next standby poll: the poll period, doubled for each
@@ -1930,6 +1949,27 @@ mod tests {
 
     use crate::postgres::{PostgresStore, ScratchSchema};
 
+    /// A commit with no clear answer tells the caller the save may be stored
+    /// and to read again, and keeps the driver's text out of that sentence:
+    /// it goes to the log only.
+    #[test]
+    fn a_commit_with_no_clear_answer_keeps_the_driver_text_out_of_the_sentence() {
+        let broken = sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "connection reset by peer at 10.1.2.3:5432",
+        ));
+        let Err(IndexError::MaybeStored(text)) = commit_outcome(Some(Err(broken))) else {
+            panic!("not a maybe-stored answer");
+        };
+        assert!(text.starts_with("the save may have been stored"), "{text}");
+        assert!(
+            text.ends_with("read the configuration again to see whether it was"),
+            "{text}"
+        );
+        assert!(!text.contains("10.1.2.3"), "{text}");
+        assert!(!text.contains("connection reset"), "{text}");
+    }
+
     /// A refused takeover termination names the database and the remedy;
     /// any other error is passed on unchanged.
     #[test]
@@ -1943,7 +1983,7 @@ mod tests {
         assert!(
             matches!(
                 terminate_error(sqlx::Error::RowNotFound, "x"),
-                IndexError::Db(_)
+                IndexError::Db { .. }
             ),
             "another error stays a database error"
         );

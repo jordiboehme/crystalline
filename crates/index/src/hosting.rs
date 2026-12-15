@@ -378,8 +378,8 @@ mod seam {
             .as_ref()
             .is_some_and(|ids| ids.contains(instance_id))
         {
-            return Err(crate::error::IndexError::Db(
-                "injected: the mark write failed".to_string(),
+            return Err(crate::error::IndexError::db(
+                "injected: the mark write failed",
             ));
         }
         Ok(())

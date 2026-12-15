@@ -13879,7 +13879,7 @@ impl ReindexHooks for DaemonReindexHooks<'_> {
             .engine
             .claim_file_host(store, name, root, false)
             .await
-            .map_err(|e| IndexError::Db(e.to_string()))?;
+            .map_err(|e| IndexError::db(e.to_string()))?;
         match claim {
             HostClaim::Acquired { .. } => Ok(true),
             HostClaim::HeldByOther(host) => {

@@ -451,7 +451,9 @@ impl PostgresStore {
         };
         let connect = session::connect_options(&target, PgRole::Pool, opts)?;
         let pool = with_session_setup(
-            PgPoolOptions::new().max_connections(4),
+            PgPoolOptions::new()
+                .max_connections(crate::error::WRITE_POOL_SIZE)
+                .acquire_timeout(crate::error::POOL_ACQUIRE_TIMEOUT),
             schema.clone(),
             PgRole::Pool,
             opts.fence,
@@ -503,7 +505,9 @@ impl PostgresStore {
     ) -> Result<ReadPool<PostgresStore>> {
         let connect = session::connect_options(target, PgRole::Read, opts)?;
         let pool = with_session_setup(
-            PgPoolOptions::new().max_connections(count as u32),
+            PgPoolOptions::new()
+                .max_connections(count as u32)
+                .acquire_timeout(crate::error::POOL_ACQUIRE_TIMEOUT),
             self.schema.clone(),
             PgRole::Read,
             opts.fence,
@@ -527,7 +531,7 @@ impl PostgresStore {
             })
             .collect();
         ReadPool::new(slots)
-            .map_err(|e| IndexError::Db(format!("could not start the read connections: {e}")))
+            .map_err(|e| IndexError::db(format!("could not start the read connections: {e}")))
     }
 
     /// Drop every cached embedding coverage snapshot so the next read of any
@@ -700,9 +704,16 @@ impl PostgresStore {
             Ok(Conn::Pinned(guard))
         } else {
             drop(guard);
-            Ok(Conn::Owned(
-                self.pool.acquire().await.map_err(IndexError::from)?,
-            ))
+            let conn = self.pool.acquire().await.map_err(|e| match e {
+                // The pool this store holds, whichever it is (the writer's
+                // or the readers'), so the sentence names its size.
+                sqlx::Error::PoolTimedOut => IndexError::pool_busy(
+                    self.pool.options().get_max_connections(),
+                    self.pool.options().get_acquire_timeout().as_secs(),
+                ),
+                other => IndexError::from(other),
+            })?;
+            Ok(Conn::Owned(conn))
         }
     }
 
@@ -5941,7 +5952,7 @@ impl Store for PostgresStore {
         let mut guard = self.tx.lock().await;
         settle_abandoned(&self.abandoned, &mut guard).await;
         if guard.is_some() {
-            return Err(IndexError::Db("a transaction is already open".into()));
+            return Err(IndexError::db("a transaction is already open"));
         }
         let mut c = self.pool.acquire().await.map_err(IndexError::from)?;
         sqlx::query("BEGIN")

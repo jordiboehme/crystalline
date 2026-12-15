@@ -266,8 +266,9 @@ where
     match build(fetch().await?).await {
         Ok(loaded) => Ok(loaded),
         Err(first) => {
-            eprintln!(
-                "crystalline: contradiction model failed to load ({first}); re-downloading once..."
+            tracing::warn!(
+                error = %first,
+                "the contradiction model failed to load; downloading it again once"
             );
             heal();
             build(fetch().await?).await

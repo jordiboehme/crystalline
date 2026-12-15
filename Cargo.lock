@@ -1537,6 +1537,7 @@ dependencies = [
  "tokenizers",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "turso",
  "url",
  "uuid",

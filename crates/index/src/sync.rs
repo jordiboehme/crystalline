@@ -2201,7 +2201,7 @@ pub async fn reindex_domains(
     let store = store.lock().await;
     resolve_forward_refs(&*store, &mut applied)
         .await
-        .map_err(|e| IndexError::Db(format!("resolving forward references failed: {e}")))?;
+        .map_err(|e| IndexError::db(format!("resolving forward references failed: {e}")))?;
     // Any reindex, full or incremental, is a snapshot-preparation verb: a
     // downstream pipeline may ship index.db as a single file (sidecars
     // deleted), so whatever this run just wrote must not sit stranded in the

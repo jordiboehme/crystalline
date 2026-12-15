@@ -782,7 +782,7 @@ impl crystalline_index::ReindexHooks for DirectReindexHooks<'_> {
         let claim = host
             .claim(store, domain, false)
             .await
-            .map_err(|e| crystalline_index::IndexError::Db(e.to_string()))?;
+            .map_err(|e| crystalline_index::IndexError::db(e.to_string()))?;
         match claim {
             DirectClaim::Taken(lease) => {
                 self.claimed.lock().unwrap().push((domain, lease));

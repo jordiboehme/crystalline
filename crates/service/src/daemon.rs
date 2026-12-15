@@ -5268,9 +5268,8 @@ mod tests {
 
     fn locked() -> crystalline_index::IndexError {
         // The shape turso actually raises, catch-all variant and all.
-        crystalline_index::IndexError::Db(
-            "Locking error: Failed locking file 'index.db'. File is locked by another process"
-                .to_string(),
+        crystalline_index::IndexError::db(
+            "Locking error: Failed locking file 'index.db'. File is locked by another process",
         )
     }
 
