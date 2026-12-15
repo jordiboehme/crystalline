@@ -94,6 +94,48 @@ fn log_panic(info: &std::panic::PanicHookInfo<'_>) -> bool {
     true
 }
 
+/// Drops one rmcp line: the ERROR `fail to response message` whose error is
+/// `channel closed`. rmcp writes it when a client went away before its
+/// answer was sent (a closed tab, a cancelled call, a client that timed
+/// out), which is normal and says nothing an operator can act on. The same
+/// message with any other cause, and every other rmcp line, still pass.
+pub(crate) struct RmcpClosedChannel;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RmcpClosedChannel {
+    fn event_enabled(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        !is_closed_channel_answer(event)
+    }
+}
+
+/// Whether `event` is rmcp's answer to a client that left.
+fn is_closed_channel_answer(event: &tracing::Event<'_>) -> bool {
+    #[derive(Default)]
+    struct Seen {
+        message: bool,
+        closed: bool,
+    }
+    impl tracing::field::Visit for Seen {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            let text = format!("{value:?}");
+            match field.name() {
+                "message" => self.message = text == "fail to response message",
+                "error" => self.closed = text.to_ascii_lowercase().contains("channel closed"),
+                _ => {}
+            }
+        }
+    }
+    if event.metadata().target() != "rmcp::service" {
+        return false;
+    }
+    let mut seen = Seen::default();
+    event.record(&mut seen);
+    seen.message && seen.closed
+}
+
 /// Installs the global subscriber with the format from the environment.
 /// `ansi` is `Some(false)` for a log file. The first subscriber installed
 /// stays, as with a plain `try_init`.
@@ -101,6 +143,8 @@ pub fn init_subscriber<W>(writer: W, ansi: Option<bool>, filter: EnvFilter)
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
     let (format, warning) = parse_log_format(std::env::var(LOG_FORMAT_VAR).ok().as_deref());
     let installed = match format {
         LogFormat::Json => tracing_subscriber::fmt()
@@ -108,6 +152,8 @@ where
             .flatten_event(true)
             .with_writer(writer)
             .with_env_filter(filter)
+            .finish()
+            .with(RmcpClosedChannel)
             .try_init()
             .is_ok(),
         LogFormat::Text => {
@@ -115,8 +161,13 @@ where
                 .with_writer(writer)
                 .with_env_filter(filter);
             match ansi {
-                Some(on) => builder.with_ansi(on).try_init().is_ok(),
-                None => builder.try_init().is_ok(),
+                Some(on) => builder
+                    .with_ansi(on)
+                    .finish()
+                    .with(RmcpClosedChannel)
+                    .try_init()
+                    .is_ok(),
+                None => builder.finish().with(RmcpClosedChannel).try_init().is_ok(),
             }
         }
     };
@@ -366,6 +417,46 @@ mod tests {
         assert_eq!(line["level"], "INFO");
         assert_eq!(line["message"], "hello world");
         assert!(line["target"].is_string());
+    }
+
+    /// rmcp's ERROR for an answer it could not send because the client had
+    /// already gone (`fail to response message` with `channel closed`) is
+    /// dropped; the same message with another cause, and every other rmcp
+    /// line, still pass.
+    #[test]
+    fn an_answer_to_a_client_that_left_is_dropped_and_other_rmcp_lines_pass() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let buf = Buf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish()
+            .with(super::RmcpClosedChannel);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!(
+                target: "rmcp::service",
+                error = %"Channel closed: Some(3)",
+                "fail to response message"
+            );
+            tracing::error!(
+                target: "rmcp::service",
+                error = %"broken pipe",
+                "fail to response message"
+            );
+            tracing::warn!(target: "rmcp::service", "another rmcp line");
+            tracing::error!(
+                target: "crystalline_service::mcp",
+                error = %"channel closed",
+                "fail to response message"
+            );
+        });
+        let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert!(!text.contains("Channel closed: Some(3)"), "{text}");
+        assert!(text.contains("broken pipe"), "{text}");
+        assert!(text.contains("another rmcp line"), "{text}");
+        assert!(text.contains("crystalline_service::mcp"), "{text}");
     }
 
     /// A panic is one ERROR `panic` line with its thread, its location and

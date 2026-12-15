@@ -1709,11 +1709,13 @@ async fn an_unreachable_userinfo_endpoint_does_not_block_the_sign_in() {
         ctx.user("sso-user").await.is_some(),
         "an account was provisioned under the fallback name"
     );
+    // The WARN says why (the error) and where (the issuer), as fields.
     assert!(
-        logs.lines()
-            .iter()
-            .any(|line| line.starts_with("WARN") && line.contains("userinfo")),
-        "an operator can see that userinfo was unreachable: {:?}",
+        logs.lines().iter().any(|line| line.starts_with("WARN")
+            && line.contains("userinfo")
+            && line.contains(" error=")
+            && line.contains(&format!("issuer=\"{}", idp.issuer().trim_end_matches('/')))),
+        "an operator can see that userinfo was unreachable and why: {:?}",
         logs.lines()
     );
 }

@@ -909,13 +909,38 @@ An immutable image with no `config.yaml` to mount or edit configures purely thro
 | `CRYSTALLINE_CHANNEL` | install channel marker | `desktop` when the launcher of the Claude Desktop extension that `crystalline install claude-desktop` builds starts the installed binary, `mcpb` from the Claude Desktop only bundle; it changes what the degraded status server tells the user to update, and with `desktop` it also lets the bridge check the launcher version (`CRYSTALLINE_LAUNCHER_VERSION`). Not meant to be set by hand |
 | `CRYSTALLINE_BINARY` | n/a (set by the extension) | the crystalline the extension runs first, written by `crystalline install claude-desktop`; the launcher drops it before it starts `crystalline mcp`. Not meant to be set by hand |
 | `CRYSTALLINE_LAUNCHER_VERSION` | Claude Desktop launcher version | set by the Claude Desktop extension's launcher to its own version; the bridge uses it to tell the agent when the extension is too old. Not meant to be set by hand |
-| `RUST_LOG` | n/a (not a Crystalline setting) | the log filter, in the tracing `EnvFilter` syntax: a level (`debug`) or per-crate directives (`crystalline_engine=debug,warn`); the daemon's own crates are `crystalline_service`, `crystalline_engine`, `crystalline_rest` and `crystalline_identity`. Unset means `info` for `serve`, with the model download crates (`xet`) at `warn`, and `warn` for `crystalline mcp` and every other command. Logs always go to stderr, never to stdout, and a lifecycle hook (`crystalline hook ...`) logs only when this is set. How long the periodic jobs (the reflect count, embed and evolve ticks, and the origin poll of each domain), each GitHub access lookup (repository, outcome) and each `automation_status` and `automation_overview` call took is logged under the target `crystalline_engine::timing`: at `info` when it took 1 second or more, at `debug` always, so `RUST_LOG=info,xet=warn,crystalline_engine::timing=debug` shows every pass |
+| `RUST_LOG` | n/a (not a Crystalline setting) | the log filter, in the tracing `EnvFilter` syntax: a level (`debug`) or per-crate directives (`crystalline_engine=debug,warn`); the daemon's own crates are `crystalline_service`, `crystalline_engine`, `crystalline_rest` and `crystalline_identity`. Unset means `info` for `serve`, with the model download crates (`xet`) at `warn`, and `warn` for `crystalline mcp` and every other command. Logs always go to stderr, never to stdout, and a lifecycle hook (`crystalline hook ...`) logs only when this is set. How long the periodic jobs (the reflect count, embed and evolve ticks, and the origin poll of each domain), each GitHub access lookup (repository, outcome) and each `automation_status` and `automation_overview` call took is logged under the target `crystalline_engine::timing`: at `info` when it took 10 seconds or more, at `debug` always, so `RUST_LOG=info,xet=warn,crystalline_engine::timing=debug` shows every pass |
 
 These eleven variables have a file form: `CRYSTALLINE_AUTH_OIDC_CLIENT_SECRET_FILE`, `CRYSTALLINE_AUTOMATION_WEBHOOK_SECRET_FILE`, `CRYSTALLINE_GITHUB_TOKEN_FILE`, `CRYSTALLINE_GITHUB_APP_CLIENT_SECRET_FILE`, `CRYSTALLINE_GITHUB_APP_PRIVATE_KEY_FILE`, `CRYSTALLINE_GITHUB_APP_WEBHOOK_SECRET_FILE`, `CRYSTALLINE_REMOTE_TOKEN_FILE`, `CRYSTALLINE_SETUP_TOKEN_FILE`, `CRYSTALLINE_ADMIN_NAME_FILE`, `CRYSTALLINE_ADMIN_PASSWORD_FILE` and `CRYSTALLINE_SECRET_KEY_FILE`. `CRYSTALLINE_DATABASE_URL` has none, so a database password still sits in that variable or in `config.yaml`. Point a file form at a Docker secret (`/run/secrets/<name>`) so the value never shows up in `docker inspect`. The rules are the same for all of them: an empty value counts as unset, the file loses one trailing line break and nothing else, and the start stops with a message naming the variable when both forms are set, the file cannot be read or the file holds nothing after that line break. The secret key is the one exception: a key never holds a space, so its file loses all surrounding whitespace.
 
 `<NAME>` in a domain variable is lowercased with underscores turned into hyphens for the domain name itself (`CRYSTALLINE_DOMAIN_TEAM_KNOWLEDGE` becomes the domain `team-knowledge`). The three suffixes are read before the name is, so a `<NAME>` ending in `_ORIGIN`, `_REVIEW` or `_READERS` names no domain: `CRYSTALLINE_DOMAIN_CODE_REVIEW` is review mode for a domain called `code`, never a domain called `code-review`, and a domain that wants one of those words at the end of its name is registered in `config.yaml` instead. A suffix variable naming a domain no `CRYSTALLINE_DOMAIN_<NAME>` defines refuses at startup naming both variables, so a node never comes up believing it attached an origin or turned review on somewhere it did not. Precedence, highest first: a command-line flag, then an environment variable, then `config.yaml`, then the built-in default; an environment value is never written back to the config file.
 
 Review mode adds nothing else to this surface: no new transport, no new `serve` flag and no separate image variant. It is exactly the `CRYSTALLINE_DOMAIN_<NAME>_REVIEW` row above (or the equivalent `review: overlay` key in `config.yaml`) plus the `crystalline domain review` CLI verb and its REST counterpart, both already gated by the same roles as every other domain-admin action. See [Review mode](teams.md#review-mode) for what it does to reads, writes and sharing.
+
+### Logs
+
+The daemon writes its log to stderr, as text or as JSON (`CRYSTALLINE_LOG_FORMAT=json`). A `--daemon` run started by a client writes to `daemon.log` in the state folder.
+
+At the default level (`info`) the log shows:
+
+- one `ready` line after the start, with `version`, `pid`, `backend`, `embedding` (provider and model), `auth` (the sign-in modes in effect), `github` (`app`, `token` or `off`), `read_only`, `http`, `domains` and `elapsed`
+- one `schema migrated` line when a start changed the database schema, with `backend`, `from`, `to` and `elapsed`
+- warnings and errors, and the lines that say a background job failed or recovered
+- a job pass that took 10 seconds or more
+
+Routine work is at `debug`: a sync that passes over a domain another instance hosts, an allowed ctl call of an agent and a job pass under 10 seconds.
+
+Refusals that come with every request are written once per key every 10 minutes, with `suppressed`, the number of lines left out since. This holds for a `Host` that is not allowed (per host), a co-editing `Origin` that does not match its `Host` (per host and origin), an MCP credential that was refused (per peer, with `reason` and `kind`, never the token) and a paused sign-in (per account, at `info`). An event stream cap that refuses is written again after 5 minutes, with `refusals_since`.
+
+An HTTP address that cannot be bound is an error. A foreground `serve`, as in a container, then stops with exit status 1, because HTTP is the only way in. A `--daemon` run keeps its socket. On Postgres a request that finds no free database connection within 5 seconds gets a short answer that says to try again, and the log has one warning about it at most every 30 seconds.
+
+Some `RUST_LOG` examples:
+
+- `RUST_LOG=info,xet=warn` is the default.
+- `RUST_LOG=warn` shows only warnings and errors.
+- `RUST_LOG=info,xet=warn,crystalline_engine::timing=debug` adds every job pass with its time.
+- `RUST_LOG=info,xet=warn,crystalline_engine=debug` adds the routine lines of the engine.
+- `RUST_LOG=info,xet=warn,rmcp=debug` adds the MCP library's own lines. Its error for an answer to a client that already left (`fail to response message` with `channel closed`) is never written: it is normal and nothing can be done about it.
 
 ## Private domains
 

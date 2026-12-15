@@ -289,3 +289,59 @@ async fn a_zero_ceiling_never_refuses_however_long_the_run() {
         );
     }
 }
+
+/// The lines a scoped subscriber wrote.
+#[derive(Clone, Default)]
+struct Written(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Written {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// **A lockout is explainable from the log.** The failure that reaches the
+/// ceiling writes one INFO line that says sign-ins for the account are
+/// paused and for how long; the refusals after it write nothing more. A
+/// name that is no account is never written, because people type their
+/// password into the name field.
+#[tokio::test]
+async fn reaching_the_ceiling_says_once_that_sign_ins_are_paused() {
+    let written = Written::default();
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || sink.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let ctx = LoginCtx::start_with_throttle(1, 1).await;
+    ctx.create_account("ada", "correct horse").await;
+    for name in ["ada", "hunter2-typed-in-the-name"] {
+        assert_eq!(ctx.login(name, "wrong").await.status(), 401);
+        assert_eq!(ctx.login(name, "wrong").await.status(), 401);
+        assert_eq!(ctx.login(name, "wrong").await.status(), 429);
+        assert_eq!(ctx.login(name, "wrong").await.status(), 429);
+    }
+    let text = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
+    let paused: Vec<&str> = text
+        .lines()
+        .filter(|l| l.contains("sign-ins are paused"))
+        .collect();
+    assert_eq!(paused.len(), 2, "{text}");
+    assert!(paused.iter().all(|l| l.contains("INFO")), "{text}");
+    assert!(paused[0].contains("account=ada"), "{text}");
+    assert!(paused[0].contains("retry_after="), "{text}");
+    assert!(
+        paused[1].contains("account=an unknown or password-less account"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("hunter2"),
+        "a typed name is never logged: {text}"
+    );
+}

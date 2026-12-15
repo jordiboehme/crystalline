@@ -4210,17 +4210,70 @@ fn http_smoke_initialize_list_and_search() {
     let _ = child.wait();
 }
 
-/// An unrelated process holding the HTTP address is not fatal: the daemon says
-/// which address failed, why, and what still works, then keeps serving MCP and
-/// ctl over its socket. With the endpoint on by default this is the way most
-/// people will ever meet a port conflict, so the line has to be actionable.
+/// Read `child`'s stderr on a thread, so a line that never arrives fails the
+/// deadline of the test instead of blocking it.
+fn stderr_lines(child: &mut std::process::Child) -> std::sync::mpsc::Receiver<String> {
+    let stderr = BufReader::new(child.stderr.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stderr.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// The first line of `rx` that contains `needle`, within 30 seconds.
+fn line_with(rx: &std::sync::mpsc::Receiver<String>, needle: &str) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(line) if line.contains(needle) => return Some(line),
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    None
+}
+
+/// The bind-failure line names the address, what still works and both
+/// opt-outs, the flag one first: a daemon that took its address from
+/// `--http` beats every `service.http` spelling, so a line that named only
+/// the config key would be advice that does nothing.
+fn assert_bind_failure_line(line: &str, addr: &str) {
+    assert!(line.contains("ERROR"), "a bind failure is an error: {line}");
+    assert!(
+        line.contains(addr),
+        "the line names the address that failed: {line}"
+    );
+    assert!(
+        line.contains("MCP over the socket is unaffected"),
+        "the line says what still works: {line}"
+    );
+    assert!(
+        line.contains("serve --http off"),
+        "the line names the opt-out that applies to a flag-configured bind: {line}"
+    );
+    assert!(
+        line.contains("service.http=false"),
+        "the line names the config opt-out too: {line}"
+    );
+}
+
+/// A foreground `serve` (the container entrypoint) whose HTTP address is
+/// taken stops with exit status 1 after an ERROR line: in a container HTTP
+/// is the only way in, and a running process nobody can reach only shows as
+/// failed probes.
 ///
 /// The squatted address is an ephemeral port this test binds itself, never the
 /// real `127.0.0.1:7411` default: a test must not fight the developer's own
 /// daemon for the one real port. The `--http` flag also proves it wins over the
 /// `CRYSTALLINE_SERVICE_HTTP=false` this env applies.
 #[test]
-fn an_occupied_http_address_is_not_fatal_and_says_so() {
+fn an_occupied_http_address_stops_a_foreground_serve_with_status_1() {
     let env = Env::new("busy");
     env.setup_domain("eng");
 
@@ -4236,59 +4289,64 @@ fn an_occupied_http_address_is_not_fatal_and_says_so() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-
-    // The warning rides the daemon's stderr. Reading it on a thread keeps a line
-    // that never arrives from blocking this test forever: the deadline below
-    // fails it instead.
-    let stderr = BufReader::new(child.stderr.take().unwrap());
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in stderr.lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                return;
-            }
-        }
-    });
+    let rx = stderr_lines(&mut child);
+    let line = line_with(&rx, "HTTP endpoint failed on")
+        .expect("the daemon reports the HTTP bind it could not take");
+    assert_bind_failure_line(&line, &addr);
 
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut warning = None;
-    while Instant::now() < deadline {
-        match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(line) if line.contains("HTTP endpoint failed on") => {
-                warning = Some(line);
-                break;
-            }
-            Ok(_) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
         }
-    }
-    let warning = warning.expect("the daemon reports the HTTP bind it could not take");
-    assert!(
-        warning.contains(&addr),
-        "the line names the address that failed: {warning}"
-    );
-    assert!(
-        warning.contains("MCP over the socket is unaffected"),
-        "the line says what still works: {warning}"
-    );
-    // Both opt-out spellings, and the flag one first: this daemon took its
-    // address from `--http`, which beats every `service.http` spelling, so a
-    // line that named only the config key would be advice that does nothing
-    // for the very case this test drives.
-    assert!(
-        warning.contains("serve --http off"),
-        "the line names the opt-out that applies to a flag-configured bind: {warning}"
-    );
-    assert!(
-        warning.contains("service.http=false"),
-        "the line names the config opt-out too: {warning}"
-    );
+        if Instant::now() > deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let Some(status) = status else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("a foreground serve with no HTTP endpoint kept running");
+    };
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    drop(squatter);
+}
+
+/// A `--daemon` serve keeps running when its HTTP address is taken: it says
+/// which address failed, why and what still works at ERROR, then keeps
+/// serving MCP and ctl over its socket.
+#[test]
+fn an_occupied_http_address_leaves_a_background_daemon_on_its_socket() {
+    let env = Env::new("busyd");
+    env.setup_domain("eng");
+
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = squatter.local_addr().unwrap().to_string();
+
+    let mut serve = Command::new(bin());
+    env.apply(&mut serve);
+    let mut child = serve
+        .args(["serve", "--daemon", "--http", &addr, "--config"])
+        .arg(env.config_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let rx = stderr_lines(&mut child);
+    let line = line_with(&rx, "HTTP endpoint failed on")
+        .expect("the daemon reports the HTTP bind it could not take");
+    assert_bind_failure_line(&line, &addr);
 
     // The daemon itself is healthy: its socket answers as if nothing happened.
     env.wait_ready();
     let (ok, out) = env.run(&["ctl", "status", "--json"]);
     assert!(ok, "ctl status still answers over the socket: {out}");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the daemon is still running"
+    );
 
     let _ = env.run(&["ctl", "shutdown"]);
     let _ = child.kill();
@@ -4411,7 +4469,7 @@ fn a_foreground_serve_writes_its_startup_lines_as_json_when_logs_are_json() {
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut lines = Vec::new();
-    let wanted = ["serving on", "Copyright", "HTTP endpoint on"];
+    let wanted = ["serving on", "Copyright", "HTTP endpoint on", "\"ready\""];
     while Instant::now() < deadline
         && !wanted
             .iter()

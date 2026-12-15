@@ -989,8 +989,9 @@ mod pg {
     }
 
     /// Bind the HTTP endpoint before the store opens and serve the standby
-    /// router from a slot. A failed bind warns, as the normal start does, and
-    /// the instance carries on without HTTP.
+    /// router from a slot. A failed bind is an ERROR, as in the normal start;
+    /// a `--daemon` instance carries on without HTTP and a foreground one
+    /// stops with status 1 once the start reaches the HTTP step.
     async fn bind_early_http(
         addr: &str,
         base: BasePath,
@@ -999,8 +1000,11 @@ mod pg {
         let listener = match tokio::net::TcpListener::bind(addr).await {
             Ok(listener) => listener,
             Err(err) => {
-                tracing::warn!(
-                    "HTTP endpoint failed on {addr} ({err}); MCP over the socket is unaffected - free the port, bind another address, or turn the endpoint off (serve --http off, or service.http=false when no flag is given)"
+                tracing::error!(
+                    addr = %addr,
+                    error = %err,
+                    "{}",
+                    crate::daemon::http_bind_failure(addr, &err)
                 );
                 return None;
             }

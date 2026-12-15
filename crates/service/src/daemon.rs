@@ -182,6 +182,9 @@ pub struct Shared {
     /// Why the daemon is stopping, recorded by whoever asked first, for the
     /// shutdown's first log line.
     shutdown_reason: std::sync::OnceLock<&'static str>,
+    /// The status the process exits with: 0, or 1 once [`Shared::fail`]
+    /// asked for the stop.
+    exit_code: std::sync::atomic::AtomicI32,
     /// The install method detected at start and the last update check,
     /// which the ctl `update_facts` answer reads.
     pub(crate) update: Arc<crate::update::UpdateState>,
@@ -206,6 +209,7 @@ impl Shared {
             sessions_tx,
             idle_exit: None,
             shutdown_reason: std::sync::OnceLock::new(),
+            exit_code: std::sync::atomic::AtomicI32::new(0),
             update: Arc::new(crate::update::UpdateState::detect(
                 std::path::Path::new(""),
                 &|_| None,
@@ -272,6 +276,20 @@ impl Shared {
     pub fn trigger_shutdown(&self, reason: &'static str) {
         let _ = self.shutdown_reason.set(reason);
         let _ = self.shutdown_tx.send(true);
+    }
+
+    /// Stop the daemon because it cannot do its job, so it exits with
+    /// status 1 after the normal shutdown: a foreground serve whose HTTP
+    /// endpoint did not come up (in a container HTTP is the only way in).
+    pub(crate) fn fail(&self, reason: &'static str) {
+        self.exit_code
+            .store(1, std::sync::atomic::Ordering::Relaxed);
+        self.trigger_shutdown(reason);
+    }
+
+    /// The status the process exits with.
+    fn exit_code(&self) -> i32 {
+        self.exit_code.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Why the daemon is stopping: the reason the first
@@ -809,6 +827,7 @@ pub async fn run_serve(
         sessions_tx,
         idle_exit: exit_when_idle.then_some(IDLE_EXIT_GRACE),
         shutdown_reason: std::sync::OnceLock::new(),
+        exit_code: std::sync::atomic::AtomicI32::new(0),
         update: update.clone(),
     });
     // The extension's bounded life: started now, so a stub that dies before
@@ -1188,9 +1207,17 @@ pub async fn run_serve(
     // failed), and the full router goes into its slot.
     let early_http = pg_start.as_ref().map(crate::standby::PgStart::http_slot);
     let base = crate::settings::base_path(&loaded.effective);
+    // A foreground serve (the container entrypoint) whose HTTP endpoint does
+    // not come up stops with status 1: there HTTP is the only way in. A
+    // `--daemon` run keeps its socket.
+    let http_is_the_way_in = !daemon_flag;
+    if http_addr.is_some() && matches!(early_http, Some(None)) && http_is_the_way_in {
+        shared.fail(HTTP_DID_NOT_COME_UP);
+    }
     if let Some(addr) = http_addr.clone()
         && !matches!(early_http, Some(None))
     {
+        let sh = shared.clone();
         let e = engine.clone();
         let sessions = http_sessions.clone();
         let rx = shared.watch();
@@ -1226,9 +1253,14 @@ pub async fn run_serve(
             {
                 Ok(router) => router,
                 Err(err) => {
-                    tracing::warn!(
+                    tracing::error!(
+                        addr = %addr,
+                        error = %format!("{err:#}"),
                         "HTTP endpoint for {addr} could not be built ({err:#}); this is the configuration it was built from rather than the address, and MCP over the socket is unaffected"
                     );
+                    if http_is_the_way_in {
+                        sh.fail(HTTP_DID_NOT_COME_UP);
+                    }
                     // The early endpoint keeps answering the probes, and
                     // nothing there says standby any more.
                     if let Some(Some(slot)) = &early_http {
@@ -1249,14 +1281,22 @@ pub async fn run_serve(
             let listener = match tokio::net::TcpListener::bind(&addr).await {
                 Ok(listener) => listener,
                 Err(err) => {
-                    tracing::warn!(
-                        "HTTP endpoint failed on {addr} ({err}); MCP over the socket is unaffected - free the port, bind another address, or turn the endpoint off (serve --http off, or service.http=false when no flag is given)"
+                    tracing::error!(
+                        addr = %addr,
+                        error = %err,
+                        "{}",
+                        http_bind_failure(&addr, &err)
                     );
+                    if http_is_the_way_in {
+                        sh.fail(HTTP_DID_NOT_COME_UP);
+                    }
                     return;
                 }
             };
             if let Err(err) = run_http(listener, router, rx).await {
-                tracing::warn!(
+                tracing::error!(
+                    addr = %addr,
+                    error = %err,
                     "HTTP endpoint on {addr} stopped ({err}); MCP over the socket is unaffected and a daemon restart brings it back"
                 );
             }
@@ -1277,6 +1317,15 @@ pub async fn run_serve(
         ),
     };
     let accept = tokio::spawn(accept_loop(listener, shared.clone()));
+    log_ready(&ready_facts(
+        &engine.config(),
+        engine.auth_mcp(),
+        engine.github_app_configured(),
+        read_only,
+        http_addr.as_deref(),
+        shared.pid,
+        shared.started.elapsed(),
+    ));
 
     let reason = tokio::select! {
         signal = &mut stop => signal,
@@ -1328,7 +1377,10 @@ pub async fn run_serve(
     // server rotated is saved, and then the database is released.
     settle_sign_ins_then_release(&departure, database.as_ref()).await;
 
-    departure.finish((!daemon_flag).then_some("crystalline stopped"))
+    departure.finish_with(
+        (!daemon_flag).then_some("crystalline stopped"),
+        shared.exit_code(),
+    )
 }
 
 /// The last two steps of a stop. A sign-in refresh a source call started is
@@ -1606,6 +1658,11 @@ impl Departure {
     /// Remove the record, the socket and the lock file, print `farewell` to
     /// stderr when there is one, and exit with status 0.
     pub(crate) fn finish(self, farewell: Option<&str>) -> ! {
+        self.finish_with(farewell, 0)
+    }
+
+    /// [`Departure::finish`] with the exit status `code`.
+    pub(crate) fn finish_with(self, farewell: Option<&str>, code: i32) -> ! {
         self.step("removing the record, the socket and the lock file");
         let mut slot = self
             .ownership
@@ -1618,8 +1675,117 @@ impl Departure {
         // A window procedure holding WM_ENDSESSION may now let Windows end
         // the session: nothing of the index is in use any more.
         crate::session_end::notify_stopped();
-        exit_with(0);
+        exit_with(code);
     }
+}
+
+/// The shutdown reason of a foreground serve whose HTTP endpoint did not
+/// come up.
+const HTTP_DID_NOT_COME_UP: &str = "the HTTP endpoint did not come up";
+
+/// The line for an HTTP address that could not be bound: the address, why,
+/// what still works and the two ways to turn the endpoint off, the flag one
+/// first (a `--http` address beats both `service.http` spellings). The
+/// browser smoke script greps for its opening words.
+pub(crate) fn http_bind_failure(addr: &str, err: &std::io::Error) -> String {
+    format!(
+        "HTTP endpoint failed on {addr} ({err}); MCP over the socket is unaffected - free the port, bind another address, or turn the endpoint off (serve --http off, or service.http=false when no flag is given)"
+    )
+}
+
+/// What the one `ready` line after a start says about this instance, read
+/// from the effective values rather than the raw configuration.
+#[derive(Debug, Clone, PartialEq)]
+struct ReadyFacts {
+    pid: u32,
+    /// `turso` or `postgres`.
+    backend: &'static str,
+    /// The embedding provider and model, as `provider:model`.
+    embedding: String,
+    /// The sign-in modes in effect (`mcp`, `oauth`, `oidc`), comma
+    /// separated, or `none`.
+    auth: String,
+    /// `app`, `token` or `off`.
+    github: &'static str,
+    read_only: bool,
+    /// The HTTP address, or `off`.
+    http: String,
+    domains: usize,
+    elapsed: Duration,
+}
+
+/// The facts of the `ready` line. `auth_mcp` is the engine's effective
+/// value (what the MCP door enforces), and `github_app` whether a GitHub App
+/// is configured.
+fn ready_facts(
+    config: &GlobalConfig,
+    auth_mcp: bool,
+    github_app: bool,
+    read_only: bool,
+    http: Option<&str>,
+    pid: u32,
+    elapsed: Duration,
+) -> ReadyFacts {
+    let backend = match config.database().backend {
+        crystalline_core::config::DatabaseBackend::Turso => "turso",
+        crystalline_core::config::DatabaseBackend::Postgres => "postgres",
+    };
+    let provider = config
+        .embeddings
+        .as_ref()
+        .map(|e| e.provider.trim())
+        .filter(|p| !p.is_empty())
+        .unwrap_or("local");
+    let model = crystalline_index::embed::configured_model_id(config.embeddings.as_ref());
+    let modes: Vec<&str> = [
+        (auth_mcp, "mcp"),
+        (config.auth_oauth(), "oauth"),
+        (config.auth_oidc().is_some(), "oidc"),
+    ]
+    .into_iter()
+    .filter_map(|(on, mode)| on.then_some(mode))
+    .collect();
+    let github = if !config.github_enabled() {
+        "off"
+    } else if github_app {
+        "app"
+    } else {
+        "token"
+    };
+    ReadyFacts {
+        pid,
+        backend,
+        embedding: format!("{provider}:{model}"),
+        auth: if modes.is_empty() {
+            "none".to_string()
+        } else {
+            modes.join(",")
+        },
+        github,
+        read_only,
+        http: http.unwrap_or("off").to_string(),
+        domains: config.domains.len(),
+        elapsed,
+    }
+}
+
+/// The one INFO `ready` line after a start, on the foreground and the
+/// `--daemon` path alike.
+fn log_ready(facts: &ReadyFacts) {
+    tracing::info!(
+        target: "crystalline_service::daemon",
+        version = env!("CARGO_PKG_VERSION"),
+        pid = facts.pid,
+        backend = facts.backend,
+        embedding = facts.embedding.as_str(),
+        auth = facts.auth.as_str(),
+        github = facts.github,
+        read_only = facts.read_only,
+        http = facts.http.as_str(),
+        domains = facts.domains,
+        elapsed = ?facts.elapsed,
+        "ready"
+    );
 }
 
 /// Exit status of a process that lost its fence on durable state (Postgres
@@ -4865,6 +5031,97 @@ mod tests {
             "xet structures info",
         ] {
             assert!(!text.contains(quiet), "{quiet} passed the filter: {text}");
+        }
+    }
+
+    /// The one `ready` line names what an operator asks first: the version,
+    /// the backend, the embedding provider and model, the sign-in modes in
+    /// effect, the GitHub mode, read-only, the HTTP address and the domain
+    /// count, all as fields.
+    #[test]
+    fn the_ready_line_names_the_effective_setup() {
+        #[derive(Clone, Default)]
+        struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Captured {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let quiet = GlobalConfig::default();
+        let facts = ready_facts(
+            &quiet,
+            false,
+            false,
+            false,
+            None,
+            42,
+            Duration::from_millis(1500),
+        );
+        assert_eq!(facts.backend, "turso");
+        assert_eq!(
+            facts.embedding,
+            format!("local:{}", crystalline_index::embed::DEFAULT_MODEL_ID)
+        );
+        assert_eq!(facts.auth, "none");
+        assert_eq!(facts.github, "off");
+        assert_eq!(facts.http, "off");
+        assert_eq!(facts.domains, 0);
+
+        let mut shared: GlobalConfig = serde_yaml_ng::from_str(
+            "embeddings:\n  provider: openai-compatible\n  model: text-embed-3\n  endpoint: http://e.test\n\
+             github:\n  enabled: true\n\
+             auth:\n  oauth: true\n  oidc:\n    issuer: https://idp.test\n",
+        )
+        .unwrap();
+        shared.domains.insert(
+            "eng".to_string(),
+            serde_yaml_ng::from_str("path: /tmp/eng").unwrap(),
+        );
+        let facts = ready_facts(
+            &shared,
+            true,
+            true,
+            true,
+            Some("0.0.0.0:7411"),
+            42,
+            Duration::from_millis(1500),
+        );
+        assert_eq!(facts.embedding, "openai-compatible:text-embed-3");
+        assert_eq!(facts.auth, "mcp,oauth,oidc");
+        assert_eq!(facts.github, "app");
+        assert_eq!(facts.http, "0.0.0.0:7411");
+        assert_eq!(facts.domains, 1);
+        assert!(facts.read_only);
+        let token = ready_facts(&shared, true, false, false, None, 42, Duration::ZERO);
+        assert_eq!(token.github, "token");
+
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || log_ready(&facts));
+        let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains(" INFO "), "{text}");
+        assert!(text.contains(" ready "), "{text}");
+        for field in [
+            format!("version=\"{}\"", env!("CARGO_PKG_VERSION")),
+            "pid=42".to_string(),
+            "backend=\"turso\"".to_string(),
+            "embedding=\"openai-compatible:text-embed-3\"".to_string(),
+            "auth=\"mcp,oauth,oidc\"".to_string(),
+            "github=\"app\"".to_string(),
+            "read_only=true".to_string(),
+            "http=\"0.0.0.0:7411\"".to_string(),
+            "domains=1".to_string(),
+            "elapsed=1.5s".to_string(),
+        ] {
+            assert!(text.contains(&field), "{field} missing: {text}");
         }
     }
 
