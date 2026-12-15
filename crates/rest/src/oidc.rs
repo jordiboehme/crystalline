@@ -893,11 +893,11 @@ impl OidcClient {
                 return Err(refused_token("userinfo subject mismatch", issuer));
             }
             Err(err) => {
-                tracing::debug!("userinfo against the identity provider failed: {err}");
                 tracing::warn!(
-                    "single sign-on at issuer {} could not complete its claims from userinfo, so \
-                     the presentation claims stay absent (userinfo unavailable)",
-                    issuer.as_str()
+                    issuer = issuer.as_str(),
+                    error = %crystalline_engine::request_id::error_chain(&err),
+                    "single sign-on could not complete its claims from userinfo, so the \
+                     presentation claims stay absent (userinfo unavailable)"
                 );
                 return Ok(());
             }

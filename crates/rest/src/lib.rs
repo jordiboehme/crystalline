@@ -66,6 +66,8 @@ use crystalline_engine::pending;
 mod reflection_pages;
 mod reflections;
 pub mod request_id;
+#[cfg(test)]
+mod test_logs;
 mod users_api;
 pub use users_api::live_agent_drafts;
 

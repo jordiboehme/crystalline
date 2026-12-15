@@ -1537,6 +1537,21 @@ pub async fn login(
                 failures = throttle.failures(&key),
                 "a sign-in failed"
             );
+            // The failure that reaches the ceiling pauses the name: say so
+            // once, here, where it is known whether the name is an account.
+            // The refusals after it are answered at the door without a line.
+            if let Verdict::Refuse(retry_after) = throttle.check(&key, Instant::now())
+                && let Some(suppressed) = throttle.pause_line(&key)
+            {
+                tracing::info!(
+                    account = %who,
+                    peer = ?peer.0,
+                    failures = throttle.failures(&key),
+                    retry_after,
+                    suppressed,
+                    "sign-ins are paused after too many failures"
+                );
+            }
             // One message for every way this can fail, so the response says
             // only that the pair was wrong, never which half.
             Err(ApiError::unauthorized("the name or password is wrong"))
