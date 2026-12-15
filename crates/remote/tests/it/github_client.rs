@@ -1883,3 +1883,44 @@ async fn an_already_gone_answer_writes_no_warn_line() {
     let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
     assert!(!text.contains("WARN"), "{text}");
 }
+
+/// A 422 from a branch delete that does not say the ref is gone is a real
+/// refusal: it fails and writes its WARN line.
+#[tokio::test]
+async fn another_422_on_a_branch_delete_still_warns_and_fails() {
+    let app = Router::new().route(
+        "/repos/acme/brand-knowledge/git/refs/heads/crystalline-share-1",
+        delete(|| async {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({ "message": "Cannot delete a protected branch" })),
+            )
+        }),
+    );
+    let base = spawn(app).await;
+    let provider = GitHubProvider::new(Some(base), Some("tok".to_string()));
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let err = provider
+        .delete_branch(&origin(), "crystalline-share-1")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, RemoteError::Api { status: 422, .. }),
+        "{err:?}"
+    );
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    let warns: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("GitHub answered an error"))
+        .collect();
+    assert_eq!(warns.len(), 1, "{text}");
+    assert!(warns[0].contains("status=422"), "{text}");
+}

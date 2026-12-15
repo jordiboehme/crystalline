@@ -1018,10 +1018,19 @@ fn is_reference_gone(message: &str) -> bool {
 /// Whether `response` is a secondary limit that names no wait in its
 /// headers: a 403 or 429 whose message names the limit. The body has to
 /// be read to tell, so the response is handed back rebuilt with the same
-/// status, headers, extensions and body.
+/// status, headers, extensions and body (at most
+/// [`SECONDARY_LIMIT_BODY_MAX`] bytes of it). An answer whose headers name
+/// a wait is left whole: that wait decides.
 async fn secondary_limit(response: Response) -> (Response, bool) {
     let status = response.status();
     if status != StatusCode::FORBIDDEN && status != StatusCode::TOO_MANY_REQUESTS {
+        return (response, false);
+    }
+    // A wait the headers name wins: it and the wait rule decide, and a long
+    // one fails at once with GitHub's own reset.
+    if header(&response, "retry-after").is_some()
+        || header(&response, "x-ratelimit-remaining").as_deref() == Some("0")
+    {
         return (response, false);
     }
     let version = response.version();
@@ -1030,7 +1039,7 @@ async fn secondary_limit(response: Response) -> (Response, bool) {
     if extensions.get::<SentPath>().is_none() {
         extensions.insert(SentPath(response.url().path().to_string()));
     }
-    let body = response.bytes().await.unwrap_or_default();
+    let body = read_capped(response, SECONDARY_LIMIT_BODY_MAX).await;
     let secondary = is_secondary_limit(&String::from_utf8_lossy(&body));
     let mut rebuilt = http::Response::new(body);
     *rebuilt.status_mut() = status;
@@ -1038,6 +1047,26 @@ async fn secondary_limit(response: Response) -> (Response, bool) {
     *rebuilt.headers_mut() = headers;
     *rebuilt.extensions_mut() = extensions;
     (Response::from(rebuilt), secondary)
+}
+
+/// The most bytes of an error body [`secondary_limit`] reads. GitHub's
+/// error bodies are far smaller; the rest of a larger one is dropped.
+const SECONDARY_LIMIT_BODY_MAX: usize = 64 * 1024;
+
+/// Reads `response`'s body up to `max` bytes. A read that fails keeps what
+/// came before it.
+async fn read_capped(mut response: Response, max: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    while body.len() < max {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let room = max - body.len();
+                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    body
 }
 
 /// The wait a rate-limit answer asks for, when it is a limit and the wait is

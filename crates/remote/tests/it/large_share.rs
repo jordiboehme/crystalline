@@ -727,3 +727,34 @@ async fn a_secondary_limit_after_the_waits_is_a_rate_limit() {
     assert!(error.is_temporary(), "{error:?}");
     assert_eq!(fake.seen.lock().unwrap().requests, 6);
 }
+
+/// A wait the headers name wins over a secondary-limit body: a long
+/// `retry-after` fails at once with GitHub's own reset, as before.
+#[tokio::test]
+async fn a_named_long_wait_wins_over_a_secondary_limit_body() {
+    let mock = Arc::new(MockProvider::new());
+    let (fake, provider) = serve(mock).await;
+    {
+        let mut seen = fake.seen.lock().unwrap();
+        seen.limit_message = Some(SECONDARY);
+        seen.limits = vec![(
+            StatusCode::FORBIDDEN,
+            vec![("retry-after", "300".to_string())],
+        )];
+    }
+    let before = crystalline_core::time::now().unix_seconds();
+    let started = std::time::Instant::now();
+    let error = provider.create_blob(&spec(), b"hello").await.unwrap_err();
+    match &error {
+        RemoteError::RateLimited {
+            reset: Some(reset),
+            answer: Some(_),
+        } => {
+            let ahead = reset.unix_seconds() - before;
+            assert!((298..=302).contains(&ahead), "{ahead}");
+        }
+        other => panic!("expected a rate limit, got {other:?}"),
+    }
+    assert_eq!(fake.seen.lock().unwrap().requests, 1);
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
