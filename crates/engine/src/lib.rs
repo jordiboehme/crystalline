@@ -11,6 +11,7 @@ pub mod draft_merge;
 pub mod draft_start;
 mod embed_pace;
 pub mod engine;
+pub mod failure_watch;
 pub mod harness_cli;
 pub mod hidden_pick;
 #[doc(hidden)]
@@ -33,6 +34,7 @@ mod query_embed;
 pub mod read_limit;
 pub mod registration;
 mod rename;
+pub mod request_id;
 #[cfg(any(test, feature = "testing"))]
 pub use rename::RenameHold;
 /// A path spelled the one way both sides of a comparison spell it: canonical

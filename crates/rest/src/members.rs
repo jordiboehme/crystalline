@@ -314,7 +314,7 @@ fn store_error(e: anyhow::Error) -> ApiError {
             | RefusalKind::InviteCreatorLapsed
             | RefusalKind::InviteNeedsNewAccount,
         )
-        | None => ApiError::internal(format!("{e:#}")),
+        | None => ApiError::hidden(format!("{e:#}")),
     }
 }
 
@@ -373,9 +373,7 @@ pub(crate) async fn refuse_below(
         .await
         // Never a fallback: a change that cannot learn what its caller may do
         // refuses rather than proceeding on an assumption.
-        .map_err(|e| {
-            ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
-        })?;
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
     if right < min {
         crate::refuse_off_write_list(state, identity, domain, Some(min)).await?;
         return Err(ApiError::forbidden(format!(
@@ -401,7 +399,7 @@ async fn require_private(
         .auth
         .domain_visibility(domain)
         .await
-        .map_err(|e| ApiError::internal(format!("reading this domain's visibility: {e:#}")))?;
+        .map_err(|e| ApiError::hidden(format!("reading this domain's visibility: {e:#}")))?;
     acl.ok_or_else(|| {
         ApiError::conflict(format!(
             "this domain is shared, so it has no {what}: make it private first"
@@ -458,7 +456,7 @@ pub async fn list(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let answer = members_of(&state, &identity, &domain).await?;
     let mut value = serde_json::to_value(answer)
-        .map_err(|e| ApiError::internal(format!("writing the member list: {e}")))?;
+        .map_err(|e| ApiError::hidden(format!("writing the member list: {e}")))?;
     super::display_names::enrich_fields(
         &state.auth,
         &mut value,
@@ -485,7 +483,7 @@ async fn members_of(
         .auth
         .domain_visibility(domain)
         .await
-        .map_err(|e| ApiError::internal(format!("reading this domain's visibility: {e:#}")))?;
+        .map_err(|e| ApiError::hidden(format!("reading this domain's visibility: {e:#}")))?;
     let visibility = if acl.is_some() { "private" } else { "shared" };
     let governed = state.engine.github_governs(domain);
     // The caller's right, read once: what of the governed half it is shown
@@ -494,9 +492,7 @@ async fn members_of(
         .access
         .right(&identity.scope(), domain)
         .await
-        .map_err(|e| {
-            ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
-        })?;
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
     let reflection_collaborators =
         reflection_collaborators_for(state, identity, domain, right).await?;
     let can_invite = crate::invites_api::can_invite(state, identity, domain).await;
@@ -515,7 +511,7 @@ async fn members_of(
         let overridden =
             if right >= DomainRight::Manage {
                 state.auth.domain_members(domain).await.map_err(|e| {
-                    ApiError::internal(format!("listing this domain's members: {e:#}"))
+                    ApiError::hidden(format!("listing this domain's members: {e:#}"))
                 })?
             } else {
                 Vec::new()
@@ -572,7 +568,7 @@ async fn members_of(
         .auth
         .domain_members(domain)
         .await
-        .map_err(|e| ApiError::internal(format!("listing this domain's members: {e:#}")))?;
+        .map_err(|e| ApiError::hidden(format!("listing this domain's members: {e:#}")))?;
     Ok(MembersResponse {
         // The store writes `""` for a domain whose owner's account was
         // removed, which is the one value no live account can hold. It reaches
@@ -609,7 +605,7 @@ async fn reflection_collaborators_for(
         return Ok(None);
     }
     let grants = state.auth.reflection_grants(domain).await.map_err(|e| {
-        ApiError::internal(format!(
+        ApiError::hidden(format!(
             "listing this domain's Reflection collaborators: {e:#}"
         ))
     })?;
@@ -1050,12 +1046,12 @@ pub async fn list_reflection_collaborators(
     refuse_below(&state, &identity, &domain, DomainRight::Manage, "manager").await?;
     require_kept_as_files(&state, &domain)?;
     let collaborators = state.auth.reflection_grants(&domain).await.map_err(|e| {
-        ApiError::internal(format!(
+        ApiError::hidden(format!(
             "listing this domain's Reflection collaborators: {e:#}"
         ))
     })?;
     let mut answer = serde_json::to_value(ReflectionCollaboratorsResponse { collaborators })
-        .map_err(|e| ApiError::internal(format!("writing the collaborators: {e}")))?;
+        .map_err(|e| ApiError::hidden(format!("writing the collaborators: {e}")))?;
     super::display_names::enrich_fields(&state.auth, &mut answer, &["account"]).await;
     Ok(Json(answer))
 }

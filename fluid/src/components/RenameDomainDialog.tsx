@@ -67,11 +67,11 @@ import type { ReactElement } from "react";
 import { useId, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type { RenameReport } from "../api/admin";
 import { renameDomain } from "../api/admin";
 import { followRename, landOnRenamed } from "./followRename";
 import { BUTTON, FIELD } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 export interface RenameDomainDialogProps {
   domain: string;
@@ -88,7 +88,7 @@ export function RenameDomainDialog({
   const localOnlyField = useId();
   const [name, setName] = useState("");
   const [localOnly, setLocalOnly] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
 
   const rename = useMutation({
     mutationFn: () => renameDomain(domain, name.trim(), localOnly),
@@ -104,7 +104,7 @@ export function RenameDomainDialog({
       // whose detail names `--local` / "This machine only" as the way out).
       // Neither ticks the checkbox for the reader: the sentence says the
       // way out, and taking it is a second, deliberate press.
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -140,12 +140,10 @@ export function RenameDomainDialog({
             }}
           >
             {problem && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={problem}
                 className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {problem}
-              </p>
+              />
             )}
 
             <div className="flex flex-col gap-1 text-sm">

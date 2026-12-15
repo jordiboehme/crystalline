@@ -38,6 +38,8 @@ use crystalline_remote::state::{
     read_conflict_files,
 };
 
+use crystalline_remote::git_blob_sha;
+
 use crate::mock::{MockProvider, sha256_hex};
 
 /// The origin every scenario tracks: one repository, the whole repository as
@@ -1551,16 +1553,9 @@ async fn scenario_15_propose_happy_path_creates_pr_and_records_proposal() {
     assert_eq!(report.deleted, vec!["notes/gone.md".to_string()]);
     assert!(report.skipped_large.is_empty());
 
-    // Two blobs uploaded, for the edited and the added file's content.
-    let calls = mock.calls();
-    assert!(
-        calls.contains(&format!("create_blob:{}", sha256_hex(b"after\n"))),
-        "{calls:?}"
-    );
-    assert!(
-        calls.contains(&format!("create_blob:{}", sha256_hex(b"brand new\n"))),
-        "{calls:?}"
-    );
+    // No blob uploaded: the edited and the added file's text went inline
+    // in the one tree write, under the blob sha git gives that text.
+    assert_text_went_inline(&mock, &[b"after\n", b"brand new\n"]);
 
     // The PR request targets the tracked branch and carries the created
     // branch name.
@@ -1606,14 +1601,14 @@ async fn scenario_15_propose_happy_path_creates_pr_and_records_proposal() {
                 sha256: Some(sha256_hex(b"brand new\n")),
                 // The mock provider hands back the content's own sha256 as
                 // its blob sha, so the two match here by construction.
-                blob_sha: Some(sha256_hex(b"brand new\n")),
+                blob_sha: Some(git_blob_sha(b"brand new\n")),
                 size: Some(b"brand new\n".len() as u64),
             },
             ProposedFile {
                 path: "notes/edit.md".to_string(),
                 change: ProposedChange::Modified,
                 sha256: Some(sha256_hex(b"after\n")),
-                blob_sha: Some(sha256_hex(b"after\n")),
+                blob_sha: Some(git_blob_sha(b"after\n")),
                 size: Some(b"after\n".len() as u64),
             },
             ProposedFile {
@@ -1846,6 +1841,129 @@ fn committed(outcome: ProposeOutcome) -> CommitReport {
     }
 }
 
+/// No blob was uploaded, and each of `texts` went inline in a tree write
+/// under the blob sha git gives it.
+fn assert_text_went_inline(mock: &MockProvider, texts: &[&[u8]]) {
+    let calls = mock.calls();
+    assert!(
+        !calls.iter().any(|c| c.starts_with("create_blob:")),
+        "{calls:?}"
+    );
+    let sent: Vec<(String, Option<String>)> = calls
+        .iter()
+        .filter_map(|c| c.strip_prefix("create_tree:"))
+        .flat_map(|tree| mock.tree_writes(tree).unwrap())
+        .collect();
+    for text in texts {
+        let sha = git_blob_sha(text);
+        assert!(
+            sent.iter().any(|(_, s)| s.as_deref() == Some(sha.as_str())),
+            "{} not in {sent:?}",
+            String::from_utf8_lossy(text)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_binary_or_non_utf8_file_still_goes_as_a_blob() {
+    let mock = MockProvider::new();
+    let (sub, _) = direct_domain(&mock).await;
+    let png: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    let latin1: &[u8] = b"Gr\xfc\xdfe\n";
+    write(&sub.domain_root.join("notes/picture.png"), png);
+    write(&sub.domain_root.join("notes/latin1.md"), latin1);
+
+    let report = committed(share_direct(&mock, &sub, direct()).await);
+
+    let blobs: Vec<String> = mock
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("create_blob:"))
+        .collect();
+    assert_eq!(
+        blobs,
+        vec![
+            format!("create_blob:{}", git_blob_sha(latin1)),
+            format!("create_blob:{}", git_blob_sha(png)),
+        ],
+        "one blob call for each file that is not text, and none for the text"
+    );
+    let st = load_state(&sub.state_dir);
+    let recorded = |path: &str| {
+        st.direct_shares[0]
+            .files
+            .iter()
+            .find(|f| f.path == path)
+            .and_then(|f| f.blob_sha.clone())
+    };
+    assert_eq!(recorded("notes/picture.png"), Some(git_blob_sha(png)));
+    assert_eq!(recorded("notes/latin1.md"), Some(git_blob_sha(latin1)));
+    let tree = mock.commit_tree(&report.sha).unwrap();
+    assert_eq!(tree.get("knowledge/notes/picture.png"), Some(&png.to_vec()));
+    assert_eq!(
+        tree.get("knowledge/notes/latin1.md"),
+        Some(&latin1.to_vec())
+    );
+}
+
+#[tokio::test]
+async fn a_text_with_a_nul_goes_as_a_blob() {
+    let mock = MockProvider::new();
+    let (sub, _) = direct_domain(&mock).await;
+    let nul: &[u8] = b"valid UTF-8\0with a NUL\n";
+    assert!(std::str::from_utf8(nul).is_ok());
+    write(&sub.domain_root.join("notes/nul.md"), nul);
+
+    let report = committed(share_direct(&mock, &sub, direct()).await);
+
+    let blobs: Vec<String> = mock
+        .calls()
+        .into_iter()
+        .filter(|c| c.starts_with("create_blob:"))
+        .collect();
+    assert_eq!(blobs, vec![format!("create_blob:{}", git_blob_sha(nul))]);
+    let st = load_state(&sub.state_dir);
+    let recorded = st.direct_shares[0]
+        .files
+        .iter()
+        .find(|f| f.path == "notes/nul.md")
+        .and_then(|f| f.blob_sha.clone());
+    assert_eq!(
+        recorded,
+        Some(git_blob_sha(nul)),
+        "the sha GitHub gave the blob"
+    );
+    let tree = mock.commit_tree(&report.sha).unwrap();
+    assert_eq!(tree.get("knowledge/notes/nul.md"), Some(&nul.to_vec()));
+}
+
+#[tokio::test]
+async fn the_recorded_blob_sha_of_an_inline_file_is_the_one_github_computes() {
+    let mock = MockProvider::new();
+    let (sub, _) = direct_domain(&mock).await;
+
+    committed(share_direct(&mock, &sub, direct()).await);
+
+    // The forge works the sha of inline text out from the text it got; the
+    // share recorded its own before the tree was written. They agree.
+    let tree = mock
+        .calls()
+        .iter()
+        .find_map(|c| c.strip_prefix("create_tree:").map(str::to_string))
+        .expect("one tree write");
+    let forge: BTreeMap<String, Option<String>> =
+        mock.tree_writes(&tree).unwrap().into_iter().collect();
+    let st = load_state(&sub.state_dir);
+    let files = &st.direct_shares[0].files;
+    assert_eq!(files.len(), 3);
+    for file in files {
+        let path = format!("knowledge/{}", file.path);
+        assert_eq!(forge.get(&path), Some(&file.blob_sha), "{path}");
+    }
+    let added = files.iter().find(|f| f.path == "notes/added.md").unwrap();
+    assert_eq!(added.blob_sha, Some(git_blob_sha(b"brand new\n")));
+}
+
 #[tokio::test]
 async fn a_direct_share_commits_onto_the_branch_and_opens_no_proposal() {
     let mock = MockProvider::new();
@@ -1866,17 +1984,10 @@ async fn a_direct_share_commits_onto_the_branch_and_opens_no_proposal() {
         report.summary
     );
 
-    // Blobs, one tree on the base, one commit with one parent, the branch
-    // moved without force - and no branch of its own, no proposal.
+    // Text inline in one tree on the base, one commit with one parent, the
+    // branch moved without force - and no branch of its own, no proposal.
     let calls = mock.calls();
-    assert!(
-        calls.contains(&format!("create_blob:{}", sha256_hex(b"after\n"))),
-        "{calls:?}"
-    );
-    assert!(
-        calls.contains(&format!("create_blob:{}", sha256_hex(b"brand new\n"))),
-        "{calls:?}"
-    );
+    assert_text_went_inline(&mock, &[b"after\n", b"brand new\n"]);
     assert!(
         calls
             .iter()
@@ -5763,6 +5874,7 @@ fn assert_api(err: &crystalline_remote::RemoteError, status: u16, needle: &str) 
         crystalline_remote::RemoteError::Api {
             status: got,
             message,
+            ..
         } => {
             assert_eq!(*got, status, "{err:?}");
             assert!(
@@ -6278,7 +6390,7 @@ async fn a_failed_stack_link_degrades_and_heals_on_the_next_share() {
     );
     let first_write = delta
         .iter()
-        .position(|c| c.starts_with("create_blob"))
+        .position(|c| c.starts_with("create_blob") || c.starts_with("create_tree"))
         .unwrap_or_else(|| panic!("no share write in {delta:?}"));
     assert!(
         retry_at < first_write,
@@ -7183,14 +7295,20 @@ async fn amending_a_legacy_layer_re_uploads_what_its_record_lost() {
     assert_eq!(report.number, first.number);
 
     // The file the record could no longer name a blob for was re-read from
-    // the working tree and uploaded again. This is the kept-entry branch,
-    // not the fresh-change one: notes/a.md still matches the stamp its own
-    // layer records, so this share detects nothing there and the blob can
-    // only have come from the re-read.
+    // the working tree and sent again, inline. This is the kept-entry
+    // branch, not the fresh-change one: notes/a.md still matches the stamp
+    // its own layer records, so this share detects nothing there and the
+    // text can only have come from the re-read.
     let delta = mock.calls().split_off(before);
+    let tree = delta
+        .iter()
+        .find_map(|c| c.strip_prefix("create_tree:"))
+        .unwrap_or_else(|| panic!("no tree write in {delta:?}"));
+    let sent = mock.tree_writes(tree).unwrap();
     assert!(
-        delta.contains(&format!("create_blob:{}", sha256_hex(b"alpha v2\n"))),
-        "{delta:?}"
+        sent.iter().any(|(path, sha)| path.ends_with("notes/a.md")
+            && sha.as_deref() == Some(git_blob_sha(b"alpha v2\n").as_str())),
+        "{sent:?}"
     );
 
     // And the amend is an ordinary stacked one: one parent, no merge commit,
@@ -7215,8 +7333,8 @@ async fn amending_a_legacy_layer_re_uploads_what_its_record_lost() {
         .expect("the layer still carries its own file");
     assert_eq!(
         kept.blob_sha.as_deref(),
-        Some(sha256_hex(b"alpha v2\n").as_str()),
-        "the record adopted the blob the re-read uploaded: {kept:?}"
+        Some(git_blob_sha(b"alpha v2\n").as_str()),
+        "the record adopted the blob sha of the text the re-read sent: {kept:?}"
     );
     assert_eq!(
         kept.size,
@@ -9977,7 +10095,7 @@ async fn a_generated_index_is_detected_and_shared_like_any_other_file() {
         .find(|f| f.path == "notes/index.md")
         .expect("the nested listing is a recorded file");
     assert_eq!(recorded.change, ProposedChange::Added);
-    assert_eq!(recorded.blob_sha, Some(sha256_hex(b"# Contents\n")));
+    assert_eq!(recorded.blob_sha, Some(git_blob_sha(b"# Contents\n")));
     assert_eq!(recorded.size, Some(b"# Contents\n".len() as u64));
 }
 
@@ -10669,7 +10787,7 @@ async fn a_generated_index_replays_with_its_layer_like_any_other_file() {
         .find(|f| f.path == "notes/index.md")
         .expect("the listing is still a recorded file on the replayed layer");
     assert_eq!(entry.change, ProposedChange::Added);
-    assert_eq!(entry.blob_sha, Some(sha256_hex(b"# Contents\n")));
+    assert_eq!(entry.blob_sha, Some(git_blob_sha(b"# Contents\n")));
     assert_eq!(entry.size, Some(b"# Contents\n".len() as u64));
 
     // And the rebuilt commit really carries it, beside the engram it lists.
@@ -13567,8 +13685,8 @@ async fn an_amend_with_nothing_new_after_a_push_that_never_landed_clears_the_pen
 // proposal does not carry, and the local copy sits under another name.
 
 /// Every added or modified file of every saved record names the bytes the
-/// share sent: its digest is the blob's (the mock names a blob by the
-/// digest of its bytes) and a local copy is kept under it.
+/// share sent: a local copy is kept under its digest, and its blob sha is
+/// the one git gives those bytes.
 fn assert_records_name_what_was_sent(sub: &Subscribed) {
     let state = load_state(&sub.state_dir);
     let mut seen = 0;
@@ -13577,11 +13695,12 @@ fn assert_records_name_what_was_sent(sub: &Subscribed) {
             continue;
         }
         seen += 1;
-        assert_eq!(file.sha256, file.blob_sha, "{}", file.path);
         let sha = file.sha256.as_deref().unwrap();
         let copy = crystalline_remote::state::read_proposed_copy(&sub.state_dir, sha)
             .unwrap()
             .unwrap_or_else(|| panic!("no copy of {} under {sha}", file.path));
+        assert_eq!(sha256_hex(&copy), sha, "{}", file.path);
+        assert_eq!(file.blob_sha, Some(git_blob_sha(&copy)), "{}", file.path);
         assert_eq!(copy.len() as u64, file.size.unwrap(), "{}", file.path);
     }
     assert!(seen > 0, "nothing was recorded");
@@ -13600,7 +13719,10 @@ async fn a_share_records_the_digest_of_the_bytes_it_sent() {
         None,
     );
     let (sub, _) = subscribe_at(&mock, &c1).await;
-    write(&sub.domain_root.join("notes/a.md"), b"alpha v2\n");
+    // Not UTF-8, so a goes up as a blob: the upload is the moment the
+    // write to b lands, after its detection and before it is read. Text
+    // travels inline in the tree write, which comes after every read.
+    write(&sub.domain_root.join("notes/a.md"), b"alpha v2 \xff\n");
     write(&sub.domain_root.join("notes/b.md"), b"beta v2\n");
     let later = sub.domain_root.join("notes/b.md");
     mock.before_next_create_blob(move || write(&later, b"beta written during the share\n"));
@@ -13625,7 +13747,8 @@ async fn an_amend_records_the_digest_of_the_bytes_it_sent() {
     let mock = MockProvider::new();
     mock.enable_stacks();
     let (sub, first) = stacked_bottom_layer(&mock).await;
-    write(&sub.domain_root.join("notes/a.md"), b"alpha v3\n");
+    // Not UTF-8, so a goes up as a blob, the moment the write to b lands.
+    write(&sub.domain_root.join("notes/a.md"), b"alpha v3 \xff\n");
     write(&sub.domain_root.join("notes/b.md"), b"beta\n");
     let later = sub.domain_root.join("notes/b.md");
     mock.before_next_create_blob(move || write(&later, b"beta written during the amend\n"));
@@ -13899,7 +14022,7 @@ async fn a_failed_fetch_names_fetch_failed() {
     mock.enable_stacks();
     let (sub, _first) = stacked_bottom_layer(&mock).await;
     forget_proposed_copies(&sub.state_dir);
-    mock.fail_blob(&sha256_hex(b"alpha v2\n"));
+    mock.fail_blob(&git_blob_sha(b"alpha v2\n"));
     write(&sub.domain_root.join("notes/a.md"), b"alpha v3\n");
 
     let report = discard_as_a_caller_would(&mock, &sub, &["notes/a.md"]).await;
@@ -13916,7 +14039,7 @@ async fn a_blob_that_does_not_hash_names_digest_mismatch() {
     mock.enable_stacks();
     let (sub, _first) = stacked_bottom_layer(&mock).await;
     forget_proposed_copies(&sub.state_dir);
-    mock.replace_blob(&sha256_hex(b"alpha v2\n"), b"something else\n");
+    mock.replace_blob(&git_blob_sha(b"alpha v2\n"), b"something else\n");
     write(&sub.domain_root.join("notes/a.md"), b"alpha v3\n");
 
     let report = discard_as_a_caller_would(&mock, &sub, &["notes/a.md"]).await;

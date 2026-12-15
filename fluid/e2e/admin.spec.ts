@@ -128,4 +128,38 @@ test.describe("the Administration area at drawer width", () => {
       (url) => url.pathname === `${BASE_PATH}/admin/invites`,
     );
   });
+  test("a failed read's details line wraps inside the narrow screen", async ({
+    page,
+  }) => {
+    // A proxy answers the list with a 502 and an id far longer than the
+    // screen is wide: the line must wrap, not push the page sideways.
+    const id = "edge-".padEnd(64, "0123456789abcdef");
+    await page.route("**/api/v1/invites", (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            status: 502,
+            contentType: "text/html",
+            headers: { "x-request-id": id },
+            body: "<html>Bad Gateway</html>",
+          })
+        : route.fallback(),
+    );
+    await signIn(page);
+    await page.goto("admin/invites");
+
+    const line = page.getByText(/^HTTP 502 - GET \/invites - /);
+    await expect(line).toBeVisible();
+    await expect(line).toContainText(`request ${id}`);
+    await expect(
+      page.getByRole("button", { name: "Copy details" }),
+    ).toBeVisible();
+    const fits = await line.evaluate(
+      (node) => node.getBoundingClientRect().right <= window.innerWidth,
+    );
+    expect(fits).toBe(true);
+    const sideways = await page.evaluate(
+      () => document.documentElement.scrollWidth > window.innerWidth,
+    );
+    expect(sideways).toBe(false);
+  });
 });

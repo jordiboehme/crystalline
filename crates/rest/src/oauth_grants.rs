@@ -71,7 +71,7 @@ const GRANT_NOT_FOUND: &str = "no such connected client: it may already have bee
 /// to fail is a database error, so this maps everything to 500 rather than
 /// inventing a classification with nothing to classify.
 fn store_error(e: anyhow::Error) -> ApiError {
-    ApiError::internal(format!("{e:#}"))
+    ApiError::store_failure(e)
 }
 
 /// `GET /me/oauth-grants` - the caller's own OAuth grants, newest first,

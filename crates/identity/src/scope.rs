@@ -1417,6 +1417,20 @@ impl DomainAccess {
             .is_some_and(|user| !user.disabled))
     }
 
+    /// The names of every enabled instance admin, sorted.
+    pub async fn admin_accounts(&self) -> Result<Vec<String>> {
+        let mut admins: Vec<String> = self
+            .auth
+            .list_users()
+            .await?
+            .into_iter()
+            .filter(|user| !user.disabled && user.role == Role::Admin)
+            .map(|user| user.name)
+            .collect();
+        admins.sort();
+        Ok(admins)
+    }
+
     /// The names of every account that is not disabled, in the store's own
     /// spelling.
     pub async fn enabled_accounts(&self) -> Result<HashSet<String>> {

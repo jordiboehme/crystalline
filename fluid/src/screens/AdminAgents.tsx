@@ -46,6 +46,14 @@ import { Labelled, NoticeLine, PageHeader, ShownOnce } from "./AdminParts";
 const NEEDS_AUTH_MCP =
   "Agents work only with auth.mcp on, and it is off on this instance.";
 
+/**
+ * What the page says instead on an instance that only listens on this
+ * machine (loopback or no HTTP at all): there `auth.mcp` is off on purpose,
+ * and agents are for a shared server.
+ */
+const LOCAL_ONLY =
+  "Agents are for a shared server. This instance only listens on this machine.";
+
 /** A live token that ends within this many days is marked. */
 const WARN_DAYS = 14;
 
@@ -78,17 +86,22 @@ export default function AdminAgents() {
   // Unknown until the list answers, and held back until then, so a fast
   // press cannot meet the server's refusal the page was about to show.
   const authMcp = agents.data?.auth_mcp ?? false;
+  // With `auth.mcp` off, why: an instance that only serves this machine is
+  // no fault, one that listens on the network had it turned off.
+  const offReason = agents.data?.listens_on_network
+    ? NEEDS_AUTH_MCP
+    : LOCAL_ONLY;
   const createReason = capabilities.readOnly
     ? READ_ONLY_REASON
     : authMcp || agents.data === undefined
       ? undefined
-      : NEEDS_AUTH_MCP;
+      : offReason;
 
   const refresh = () =>
     refreshAfterWrite(queryClient, { queryKey: AGENTS_KEY });
 
   function problem(error: Error) {
-    setNotice({ kind: "problem", text: problemDetail(error) });
+    setNotice({ kind: "problem", text: problemDetail(error), error });
   }
 
   const rows = agents.data?.agents ?? [];
@@ -103,24 +116,52 @@ export default function AdminAgents() {
         Each agent has its own tokens.
       </PageHeader>
 
-      {agents.data !== undefined && !agents.data.auth_mcp && (
-        <div
-          role="note"
-          aria-label="auth.mcp is off"
-          className="flex flex-col gap-1 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
-        >
-          <p>{NEEDS_AUTH_MCP} Until it is on, no agent token opens anything.</p>
-          <p>
-            Turn it on with{" "}
-            <code className="font-mono">
-              crystalline config set auth.mcp true
-            </code>
-            . After a change, restart the server.
-          </p>
-        </div>
+      {agents.data !== undefined && (
+        <p className={HINT}>
+          MCP sign-in: auth.mcp {agents.data.auth_mcp_source}
+        </p>
       )}
 
-      {notice && <NoticeLine kind={notice.kind} text={notice.text} />}
+      {agents.data !== undefined &&
+        !agents.data.auth_mcp &&
+        !agents.data.listens_on_network && (
+          <div
+            role="note"
+            aria-label="This instance is not shared"
+            className="rounded border border-slate-300 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+          >
+            <p>{LOCAL_ONLY}</p>
+          </div>
+        )}
+
+      {agents.data !== undefined &&
+        !agents.data.auth_mcp &&
+        agents.data.listens_on_network && (
+          <div
+            role="note"
+            aria-label="auth.mcp is off"
+            className="flex flex-col gap-1 rounded border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
+          >
+            <p>
+              {NEEDS_AUTH_MCP} Until it is on, no agent token opens anything.
+            </p>
+            <p>
+              Turn it on with{" "}
+              <code className="font-mono">
+                crystalline config set auth.mcp true
+              </code>
+              . After a change, restart the server.
+            </p>
+          </div>
+        )}
+
+      {notice && (
+        <NoticeLine
+          kind={notice.kind}
+          text={notice.text}
+          error={notice.error}
+        />
+      )}
 
       {revealed && (
         <ShownOnce
@@ -163,7 +204,11 @@ export default function AdminAgents() {
           Agents on this instance
         </h2>
         {agents.error && (
-          <NoticeLine kind="problem" text={problemDetail(agents.error)} />
+          <NoticeLine
+            kind="problem"
+            text={problemDetail(agents.error)}
+            error={agents.error}
+          />
         )}
         {agents.isPending ? (
           <p className="text-sm text-muted">Loading...</p>

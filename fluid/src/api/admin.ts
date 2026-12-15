@@ -15,7 +15,13 @@
  * listing. Everything a screen sees is camelCase; the snake_case stops here.
  */
 
-import { API_BASE, api, encodePermalink, encodeSegment } from "./client";
+import {
+  API_BASE,
+  ApiProblem,
+  api,
+  encodePermalink,
+  encodeSegment,
+} from "./client";
 import {
   asArray,
   asNumber,
@@ -1627,6 +1633,98 @@ export async function shareDomain(
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+/**
+ * One share of one domain as the server follows it: a job that runs, ends with
+ * the share's answer, or fails with a sentence.
+ *
+ * `POST .../sync/share` answers 202 with this view when the share outlives the
+ * wait, and `GET` on the same path reads it again. Read here rather than
+ * typed off the wire, because a body that is neither a job nor an outcome
+ * must not pass for either.
+ */
+export type ShareJob = {
+  /** The job's id. */
+  id: string;
+  /** The id of the request that started it, when the server names it. */
+  requestId: string | null;
+} & (
+  | {
+      state: "running";
+      step: string;
+      filesTotal: number;
+      filesSent: number;
+    }
+  | { state: "done"; result: unknown }
+  | {
+      state: "failed";
+      message: string;
+      step: string;
+      filesSent: number;
+      /** Null from a server that does not send it. */
+      filesTotal: number | null;
+    }
+);
+
+/**
+ * Read a body as a share job, or null when it is not one. A share's own
+ * outcome has no `state` and no job `id`, which is what tells the two apart.
+ */
+export function readShareJob(body: unknown): ShareJob | null {
+  const record = asObject(body);
+  const id = record === null ? null : asString(record.id);
+  if (record === null || id === null) {
+    return null;
+  }
+  const requestId = asString(record.request_id);
+  switch (record.state) {
+    case "running":
+      return {
+        id,
+        requestId,
+        state: "running",
+        step: asString(record.step) ?? "",
+        filesTotal: asNumber(record.files_total) ?? 0,
+        filesSent: asNumber(record.files_sent) ?? 0,
+      };
+    case "done":
+      return { id, requestId, state: "done", result: record.result };
+    case "failed":
+      return {
+        id,
+        requestId,
+        state: "failed",
+        message: asString(record.message) ?? "The share failed.",
+        step: asString(record.step) ?? "",
+        filesSent: asNumber(record.files_sent) ?? 0,
+        filesTotal: asNumber(record.files_total),
+      };
+    default:
+      return null;
+  }
+}
+
+/** The cache key of one domain's share job. */
+export function shareJobKey(domain: string): readonly unknown[] {
+  return ["share-job", domain];
+}
+
+/**
+ * The last share of this domain since the server started, or null when none
+ * ran (the server answers 404) or the answer is not a job.
+ */
+export async function fetchShareJob(domain: string): Promise<ShareJob | null> {
+  try {
+    return readShareJob(
+      await api<unknown>(`/domains/${encodeSegment(domain)}/sync/share`),
+    );
+  } catch (error) {
+    if (error instanceof ApiProblem && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /**

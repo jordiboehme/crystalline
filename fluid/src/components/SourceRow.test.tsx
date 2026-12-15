@@ -56,6 +56,19 @@ describe("a source row", () => {
     expect(screen.getByText("not checked here")).toBeVisible();
   });
 
+  it("says why an unavailable source cannot be checked", () => {
+    row({
+      ...CONNECTED,
+      state: "unavailable",
+      note: "corp comes from team, which did not answer (connection refused)",
+    });
+    expect(
+      screen.getByText(
+        "corp comes from team, which did not answer (connection refused).",
+      ),
+    ).toBeVisible();
+  });
+
   it("links a local source into its own domain here", () => {
     row({
       permalink: "runbooks/deploy",

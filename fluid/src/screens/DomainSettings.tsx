@@ -21,7 +21,6 @@ import {
   fetchSyncStatus,
   syncStatusKey,
 } from "../api/admin";
-import { problemDetail } from "../api/client";
 import { fetchManifest, manifestKey, treeQuery } from "../api/domain";
 import { isNoKeptRight, keptQuery } from "../api/kept";
 import type { ManifestSections } from "../api/domain";
@@ -54,6 +53,7 @@ import { useDomainWritable } from "../domainWritable";
 import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
 import { engramsRoute, manifestEditRoute } from "../paths";
 import { MissingOrReflection } from "./DomainMissing";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 export default function DomainSettings() {
   const { domain = "" } = useParams();
@@ -301,12 +301,10 @@ function Settings({
           */}
           {manifest.error !== null && !isMissing(manifest.error) && (
             <div className="py-8 first:pt-0 last:pb-0">
-              <p
-                role="alert"
+              <ProblemNotice
+                error={manifest.error}
                 className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {problemDetail(manifest.error)}
-              </p>
+              />
             </div>
           )}
           {sections !== null && (
@@ -328,12 +326,7 @@ function Settings({
                   <h2 id="domain-kept" className="text-section">
                     Kept texts
                   </h2>
-                  <p
-                    role="alert"
-                    className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-                  >
-                    {kept.error !== null && problemDetail(kept.error)}
-                  </p>
+                  {kept.error !== null && <ProblemNotice error={kept.error} />}
                 </section>
               )}
             </div>

@@ -14,6 +14,9 @@
 #
 # service.public_url puts the site name on the Host allow-list and tells the
 # daemon its pages are on https, so it sends Strict-Transport-Security itself.
+# It also tells the daemon that other machines reach it, so an unset auth.mcp
+# is on: every agent signs in. Set auth.mcp false only when nobody outside may
+# reach this site.
 
 {
 	# ECDSA P-256 certificate keys. This is Caddy's default, written out so a

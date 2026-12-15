@@ -589,10 +589,20 @@ async fn a_rest_write_refuses_when_the_write_list_is_unreadable() {
         )
         .await;
     assert_eq!(refused.status(), 500);
-    let detail = refused.text().await.unwrap();
+    // A store that cannot be read is the server's failure: the caller reads
+    // the request id to report, and the store's text goes to the log only.
+    let id = refused.headers()["x-request-id"]
+        .to_str()
+        .unwrap()
+        .to_string();
+    let body: serde_json::Value = refused.json().await.unwrap();
+    assert_eq!(body["request_id"], id.as_str());
     assert!(
-        detail.contains("this domain's membership is unreadable"),
-        "{detail}"
+        body["detail"]
+            .as_str()
+            .unwrap()
+            .contains("Report this request id to your administrator"),
+        "{body}"
     );
     assert_eq!(listing(), before, "and nothing is written");
 }

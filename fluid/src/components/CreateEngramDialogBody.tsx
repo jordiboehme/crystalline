@@ -17,7 +17,6 @@ import type { ReactElement } from "react";
 import { useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { domainTreeKey, treeQuery } from "../api/domain";
 import { engramDetailKey } from "../api/engram";
 import { fetchVocabulary, fullVocabularyKey } from "../api/vocabulary";
@@ -32,6 +31,7 @@ import type { CreateEngramDialogProps } from "./CreateEngramDialog";
 import { BUTTON, Field } from "./primitives";
 import { SuggestInput, suggestionsAreOpen } from "./SuggestInput";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
@@ -56,7 +56,7 @@ export default function CreateEngramDialogBody({
   const [engramType, setEngramType] = useState("");
   const [status, setStatus] = useState("");
   const [tags, setTags] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
 
   // Everything this domain is written in, in one read: the tags the tag field
   // suggests and the `type` and `status` words the two suggesting inputs put
@@ -110,7 +110,7 @@ export default function CreateEngramDialogBody({
       void navigate(editRoute(created.domain, created.permalink));
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -162,12 +162,10 @@ export default function CreateEngramDialogBody({
             }}
           >
             {problem && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={problem}
                 className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {problem}
-              </p>
+              />
             )}
             <Field id={titleField} label="Title">
               <input

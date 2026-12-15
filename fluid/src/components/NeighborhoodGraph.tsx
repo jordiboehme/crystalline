@@ -39,6 +39,7 @@ import { engramRoute } from "../paths";
 import { ENGRAM_PREFETCH } from "../prefetch";
 import { lazyPart } from "./lazyPart";
 import { BUTTON } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 const GraphCanvas = lazyPart(() => import("./GraphCanvas"));
 
@@ -95,20 +96,15 @@ export function NeighborhoodGraph({
   }
   if (graph.error) {
     return (
-      <p
-        role="alert"
-        className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      >
-        {/*
-          The framing says what the reader lost; the server's own detail says
-          why, verbatim, the way every other error surface in this app shows
-          it. On the full view this message is the whole screen, so a house
-          sentence on its own would leave a reader with nothing to act on and
-          nothing to report.
-        */}
-        The neighborhood could not be read, so there is nothing to draw:{" "}
-        {problemDetail(graph.error)}
-      </p>
+      // The framing says what the reader lost; the server's own detail says
+      // why, verbatim, the way every other error surface in this app shows
+      // it. On the full view this message is the whole screen, so a house
+      // sentence on its own would leave a reader with nothing to act on and
+      // nothing to report.
+      <ProblemNotice
+        error={graph.error}
+        message={`The neighborhood could not be read, so there is nothing to draw: ${problemDetail(graph.error)}`}
+      />
     );
   }
 

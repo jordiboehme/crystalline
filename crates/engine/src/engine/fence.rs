@@ -572,7 +572,7 @@ impl Engine {
             return Err(super::file_no_host_refusal(&name));
         };
         if self.hosted.write().unwrap().remove(&name).is_some() {
-            tracing::warn!("lost the host lock for domain '{name}'; another instance took over");
+            super::log_lost_host_lock(&name, &host.label, &self.own_label());
             self.announce_host_moved(&name);
         }
         Err(super::file_host_refusal(&name, &host.label))

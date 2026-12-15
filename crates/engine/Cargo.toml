@@ -64,3 +64,5 @@ yrs = { workspace = true }
 crystalline-remote = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+# Captures the log lines of a test with a scoped subscriber.
+tracing-subscriber = { workspace = true }

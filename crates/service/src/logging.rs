@@ -37,26 +37,103 @@ pub fn console_warning(line: &str) {
 }
 
 /// Logs a panic as an error event instead of the default hook's plain
-/// stderr text. The panic itself still unwinds or aborts as before.
-fn install_json_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
-        let message = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_owned())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "panic".to_owned());
-        match info.location() {
-            Some(at) => tracing::error!(
-                target: "crystalline",
-                "panic at {}:{}:{}: {message}",
-                at.file(),
-                at.line(),
-                at.column()
-            ),
-            None => tracing::error!(target: "crystalline", "panic: {message}"),
+/// stderr text, in both formats, so a panic reaches the same log as every
+/// other line. The panic itself still unwinds or aborts as before.
+///
+/// A panic is never lost: when the event would go nowhere (a filter turns
+/// off target `crystalline` at ERROR, or the panic happened inside the
+/// subscriber or its writer, where tracing drops the event), the hook that
+/// was installed before runs instead, which by default prints to stderr.
+fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(panic_hook(previous));
+}
+
+/// The hook [`install_panic_hook`] installs, in front of `previous`.
+type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+fn panic_hook(previous: PanicHook) -> PanicHook {
+    Box::new(move |info| {
+        if !log_panic(info) {
+            previous(info);
         }
-    }));
+    })
+}
+
+/// One ERROR `panic` line: the thread, where it panicked, what it said, and
+/// a backtrace when `RUST_BACKTRACE` asks for one. `false` when the line
+/// would go nowhere, so the caller can say it another way.
+fn log_panic(info: &std::panic::PanicHookInfo<'_>) -> bool {
+    // Inside the subscriber (a panic in it or its writer) tracing hands
+    // the event to a dispatcher that drops it.
+    let live = tracing::dispatcher::get_default(|dispatch| {
+        !dispatch.is::<tracing::subscriber::NoSubscriber>()
+    });
+    if !live || !tracing::enabled!(target: "crystalline", tracing::Level::ERROR) {
+        return false;
+    }
+    let payload = crystalline_engine::request_id::panic_payload(info.payload());
+    let location = info
+        .location()
+        .map(|at| format!("{}:{}:{}", at.file(), at.line(), at.column()));
+    let thread = std::thread::current()
+        .name()
+        .unwrap_or("unnamed")
+        .to_string();
+    let backtrace = std::backtrace::Backtrace::capture();
+    let backtrace = (backtrace.status() == std::backtrace::BacktraceStatus::Captured)
+        .then(|| backtrace.to_string());
+    tracing::error!(
+        target: "crystalline",
+        thread,
+        location,
+        payload,
+        backtrace,
+        "panic"
+    );
+    true
+}
+
+/// Drops one rmcp line: the ERROR `fail to response message` whose error is
+/// `channel closed`. rmcp writes it when a client went away before its
+/// answer was sent (a closed tab, a cancelled call, a client that timed
+/// out), which is normal and says nothing an operator can act on. The same
+/// message with any other cause, and every other rmcp line, still pass.
+pub(crate) struct RmcpClosedChannel;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for RmcpClosedChannel {
+    fn event_enabled(
+        &self,
+        event: &tracing::Event<'_>,
+        _ctx: tracing_subscriber::layer::Context<'_, S>,
+    ) -> bool {
+        !is_closed_channel_answer(event)
+    }
+}
+
+/// Whether `event` is rmcp's answer to a client that left.
+fn is_closed_channel_answer(event: &tracing::Event<'_>) -> bool {
+    #[derive(Default)]
+    struct Seen {
+        message: bool,
+        closed: bool,
+    }
+    impl tracing::field::Visit for Seen {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            let text = format!("{value:?}");
+            match field.name() {
+                "message" => self.message = text == "fail to response message",
+                "error" => self.closed = text.to_ascii_lowercase().contains("channel closed"),
+                _ => {}
+            }
+        }
+    }
+    if event.metadata().target() != "rmcp::service" {
+        return false;
+    }
+    let mut seen = Seen::default();
+    event.record(&mut seen);
+    seen.message && seen.closed
 }
 
 /// Installs the global subscriber with the format from the environment.
@@ -66,6 +143,8 @@ pub fn init_subscriber<W>(writer: W, ansi: Option<bool>, filter: EnvFilter)
 where
     W: for<'w> MakeWriter<'w> + Send + Sync + 'static,
 {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    use tracing_subscriber::util::SubscriberInitExt as _;
     let (format, warning) = parse_log_format(std::env::var(LOG_FORMAT_VAR).ok().as_deref());
     let installed = match format {
         LogFormat::Json => tracing_subscriber::fmt()
@@ -73,6 +152,8 @@ where
             .flatten_event(true)
             .with_writer(writer)
             .with_env_filter(filter)
+            .finish()
+            .with(RmcpClosedChannel)
             .try_init()
             .is_ok(),
         LogFormat::Text => {
@@ -80,14 +161,21 @@ where
                 .with_writer(writer)
                 .with_env_filter(filter);
             match ansi {
-                Some(on) => builder.with_ansi(on).try_init().is_ok(),
-                None => builder.try_init().is_ok(),
+                Some(on) => builder
+                    .with_ansi(on)
+                    .finish()
+                    .with(RmcpClosedChannel)
+                    .try_init()
+                    .is_ok(),
+                None => builder.finish().with(RmcpClosedChannel).try_init().is_ok(),
             }
         }
     };
     if installed && format == LogFormat::Json {
         JSON_LOGS.store(true, Ordering::Relaxed);
-        install_json_panic_hook();
+    }
+    if installed {
+        install_panic_hook();
     }
     if installed && let Some(warning) = warning {
         tracing::warn!("{warning}");
@@ -329,6 +417,102 @@ mod tests {
         assert_eq!(line["level"], "INFO");
         assert_eq!(line["message"], "hello world");
         assert!(line["target"].is_string());
+    }
+
+    /// rmcp's ERROR for an answer it could not send because the client had
+    /// already gone (`fail to response message` with `channel closed`) is
+    /// dropped; the same message with another cause, and every other rmcp
+    /// line, still pass.
+    #[test]
+    fn an_answer_to_a_client_that_left_is_dropped_and_other_rmcp_lines_pass() {
+        use tracing_subscriber::layer::SubscriberExt as _;
+        let buf = Buf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(buf.clone())
+            .finish()
+            .with(super::RmcpClosedChannel);
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::error!(
+                target: "rmcp::service",
+                error = %"Channel closed: Some(3)",
+                "fail to response message"
+            );
+            tracing::error!(
+                target: "rmcp::service",
+                error = %"broken pipe",
+                "fail to response message"
+            );
+            tracing::warn!(target: "rmcp::service", "another rmcp line");
+            tracing::error!(
+                target: "crystalline_service::mcp",
+                error = %"channel closed",
+                "fail to response message"
+            );
+        });
+        let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        assert!(!text.contains("Channel closed: Some(3)"), "{text}");
+        assert!(text.contains("broken pipe"), "{text}");
+        assert!(text.contains("another rmcp line"), "{text}");
+        assert!(text.contains("crystalline_service::mcp"), "{text}");
+    }
+
+    /// A panic is one ERROR `panic` line with its thread, its location and
+    /// what it said, in the JSON format as in text.
+    #[test]
+    fn a_panic_is_logged_with_thread_location_and_payload() {
+        let buf = Buf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_writer(buf.clone())
+            .finish();
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|info| {
+            assert!(super::log_panic(info), "the line goes to the log");
+        }));
+        let caught = tracing::subscriber::with_default(subscriber, || {
+            std::panic::catch_unwind(|| panic!("the index is gone"))
+        });
+        std::panic::set_hook(previous);
+        assert!(caught.is_err());
+        let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let line: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(line["level"], "ERROR");
+        assert_eq!(line["message"], "panic");
+        assert_eq!(line["payload"], "the index is gone");
+        assert!(line["thread"].is_string(), "{line}");
+        assert!(
+            line["location"].as_str().unwrap().contains("logging.rs"),
+            "{line}"
+        );
+    }
+
+    /// A filter that turns everything off must not swallow a panic: the
+    /// hook installed before (the default one prints to stderr) runs.
+    #[test]
+    fn a_panic_under_a_filter_that_disables_everything_still_reaches_stderr() {
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(Buf::default())
+            .with_env_filter(EnvFilter::new("off"))
+            .finish();
+        let fell_back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = fell_back.clone();
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(super::panic_hook(Box::new(move |_| {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        })));
+        let caught = tracing::subscriber::with_default(subscriber, || {
+            std::panic::catch_unwind(|| panic!("nobody is listening"))
+        });
+        std::panic::set_hook(previous);
+        assert!(caught.is_err());
+        assert!(
+            fell_back.load(std::sync::atomic::Ordering::SeqCst),
+            "the previous hook ran"
+        );
     }
 
     fn cpus(available: usize, physical: usize) -> Cpus {

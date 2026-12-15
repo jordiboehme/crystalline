@@ -36,7 +36,7 @@ import {
 } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem } from "../api/client";
 import type { AssetResolver } from "../api/files";
 import { changedVersions } from "../api/assetVersions";
 import type {
@@ -132,6 +132,7 @@ import {
 } from "../reflectionText";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** What a tick on a page that moved underneath says. */
 const PAGE_CHANGED = "The page changed. Try again.";
@@ -220,9 +221,11 @@ export default function ReflectionPage(): ReactElement {
   }
   if (status.error) {
     return (
-      <p className="text-sm text-red-800 dark:text-red-200">
-        {problemDetail(status.error)}
-      </p>
+      <ProblemNotice
+        error={status.error}
+        alert={false}
+        className="text-sm text-red-800 dark:text-red-200"
+      />
     );
   }
   if (status.data.state !== "on") {
@@ -454,7 +457,7 @@ function PageBody({
    */
   const { capabilities } = useAuth();
   const { domainLocked, lockKnown } = useDomainWritable(domain);
-  const [tickProblem, setTickProblem] = useState<string | null>(null);
+  const [tickProblem, setTickProblem] = useState<Error | string | null>(null);
   const tick = useMutation({
     mutationFn: ({
       markdown,
@@ -478,7 +481,7 @@ function PageBody({
         error instanceof ApiProblem &&
         error.status === 409 &&
         error.detail.startsWith("stale edit");
-      setTickProblem(stale ? PAGE_CHANGED : problemDetail(error));
+      setTickProblem(stale ? PAGE_CHANGED : error);
       void queryClient.invalidateQueries({
         queryKey: reflectionDocKey(domain, path),
       });
@@ -623,9 +626,10 @@ function PageBody({
         {missing ? (
           <p className="text-sm">{`No page at ${path} in ${domain}.`}</p>
         ) : (
-          <p role="alert" className="text-sm text-red-800 dark:text-red-200">
-            {problemDetail(doc.error)}
-          </p>
+          <ProblemNotice
+            error={doc.error}
+            className="text-sm text-red-800 dark:text-red-200"
+          />
         )}
         <Link to={reflectionRoute(domain)} className={`text-sm ${LINK}`}>
           {`See the Reflection of ${domain}`}
@@ -835,28 +839,22 @@ function PageBody({
             </div>
           )}
           {remove.error && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={remove.error}
               className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problemDetail(remove.error)}
-            </p>
+            />
           )}
           {retire.error && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={retire.error}
               className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problemDetail(retire.error)}
-            </p>
+            />
           )}
           {markStale.error && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={markStale.error}
               className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problemDetail(markStale.error)}
-            </p>
+            />
           )}
           {markStale.isSuccess && (
             <p role="status" className="text-sm text-ink-3">
@@ -903,12 +901,10 @@ function PageBody({
           />
         )}
         {tickProblem !== null && (
-          <p
-            role="alert"
+          <ProblemNotice
+            error={tickProblem}
             className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 print:hidden dark:bg-red-950 dark:text-red-200"
-          >
-            {tickProblem}
-          </p>
+          />
         )}
         <article
           ref={articleRef}

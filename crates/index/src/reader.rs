@@ -356,11 +356,11 @@ impl Drop for SlotBack {
 }
 
 fn panicked() -> IndexError {
-    IndexError::Db("a read failed with a panic".to_string())
+    IndexError::db("a read failed with a panic")
 }
 
 fn closed() -> IndexError {
-    IndexError::Db("the read connections are closed".to_string())
+    IndexError::db("the read connections are closed")
 }
 
 impl<S: ReaderBackend> ReadPool<S> {
@@ -421,9 +421,7 @@ impl<S: ReaderBackend> ReadPool<S> {
     /// A threaded pool hands none out: its connections stay on their threads.
     pub(crate) async fn lease(&self) -> Result<Lease<S, tokio::sync::OwnedSemaphorePermit>> {
         let Slots::InTask(slots) = &self.slots else {
-            return Err(IndexError::Db(
-                "a threaded read pool lends no connection".to_string(),
-            ));
+            return Err(IndexError::db("a threaded read pool lends no connection"));
         };
         let permit = self
             .permits
@@ -985,7 +983,7 @@ mod tests {
             if self.panics && n == 0 {
                 panic!("a read that panics");
             }
-            IndexError::Db(if n < self.fail { "refused" } else { "answered" }.to_string())
+            IndexError::db(if n < self.fail { "refused" } else { "answered" }.to_string())
         }
     }
 

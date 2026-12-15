@@ -28,7 +28,6 @@ import type { ReactElement } from "react";
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type { HeldJoin } from "../api/draftLinks";
 import {
   JOIN_CHANGED_EVENT,
@@ -40,6 +39,7 @@ import {
 } from "../api/draftLinks";
 import type { AcceptedDraft } from "../api/model";
 import { personLabel } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /**
  * Whether a held join is a join to THIS draft.
@@ -67,7 +67,7 @@ export default function GrantedDraft(): ReactElement {
   const [draft, setDraft] = useState<AcceptedDraft | null>(null);
   const [buffer, setBuffer] = useState("");
   const [checksum, setChecksum] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // The draft this window is inside, if any - which need not be THIS one. A
   // window joined to one draft and then sent a link to another must not draw
@@ -102,7 +102,7 @@ export default function GrantedDraft(): ReactElement {
     mutationFn: () => acceptDraftLink(token),
     onSuccess: settle,
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -133,7 +133,7 @@ export default function GrantedDraft(): ReactElement {
       }
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -156,7 +156,7 @@ export default function GrantedDraft(): ReactElement {
     },
     onError: (error: Error) => {
       setNotice(null);
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -167,9 +167,10 @@ export default function GrantedDraft(): ReactElement {
       <section className="flex flex-col gap-2">
         <h1 className="text-lg font-semibold">A shared draft</h1>
         {problem ? (
-          <p role="alert" className="text-sm text-red-700 dark:text-red-300">
-            {problem}
-          </p>
+          <ProblemNotice
+            error={problem}
+            className="text-sm text-red-700 dark:text-red-300"
+          />
         ) : (
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Opening the draft
@@ -225,12 +226,10 @@ export default function GrantedDraft(): ReactElement {
         </p>
       )}
       {problem && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={problem}
           className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problem}
-        </p>
+        />
       )}
       {notice && !problem && (
         <p className="text-sm text-slate-500 dark:text-slate-400">{notice}</p>

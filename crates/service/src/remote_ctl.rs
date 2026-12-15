@@ -28,7 +28,6 @@
 
 use std::sync::Arc;
 
-use axum::body::Body;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
@@ -197,7 +196,10 @@ pub fn route(state: CtlState) -> axum::Router {
 
 /// The body is read only once the origin and the bearer passed, so a caller
 /// with no token cannot make the server buffer a request body at all.
-async fn handle(State(state): State<CtlState>, headers: HeaderMap, body: Body) -> Response {
+async fn handle(State(state): State<CtlState>, request: axum::extract::Request) -> Response {
+    let peer = crate::mcp_gate::peer_of(&request);
+    let (parts, body) = request.into_parts();
+    let headers: HeaderMap = parts.headers;
     if let Err(refused) = state.origin_rule.origin(&headers) {
         return refused.into_response();
     }
@@ -206,7 +208,7 @@ async fn handle(State(state): State<CtlState>, headers: HeaderMap, body: Body) -
     if !state.engine.auth_mcp() && crate::mcp_gate::presents_agent_token(&headers) {
         return crate::mcp_gate::agents_need_auth_mcp();
     }
-    let caller = match resolve_bearer(&state.auth, state.oauth.as_ref(), &headers).await {
+    let caller = match resolve_bearer(&state.auth, state.oauth.as_ref(), &headers, peer).await {
         Bearer::Account(identity) => Ok(identity),
         Bearer::Agent { scope, .. } => Err(scope),
         Bearer::Refused(response) | Bearer::Unavailable(response) => return response,
@@ -235,7 +237,8 @@ async fn handle(State(state): State<CtlState>, headers: HeaderMap, body: Body) -
 /// nothing else, so `tool` and `file` are refused with a sentence that says
 /// where tool calls go. The engine decides each verb under the agent's scope
 /// (its loops, its leases, the lease rules of an agent). Every request is
-/// logged at INFO with the agent, the verb and the domain it names.
+/// logged with the agent, the verb and the domain it names: at DEBUG, since a
+/// runner makes these calls all the time, and at WARN when it is refused.
 pub(crate) async fn dispatch_agent(engine: &Arc<Engine>, request: &Value, scope: &Scope) -> Value {
     let cmd = request.get("cmd").and_then(Value::as_str).unwrap_or("");
     let agent = match scope {
@@ -246,13 +249,23 @@ pub(crate) async fn dispatch_agent(engine: &Arc<Engine>, request: &Value, scope:
     let allowed = crate::automation_ctl::AUTOMATION_COMMANDS.contains(&cmd);
     // Debug-formatted: the values come from the client, and a newline in
     // them must not start a log line of its own.
-    tracing::info!(
-        agent = ?agent,
-        command = ?cmd,
-        domain = ?typed,
-        refused = !allowed,
-        "agent ctl call"
-    );
+    if allowed {
+        tracing::debug!(
+            agent = ?agent,
+            command = ?cmd,
+            domain = ?typed,
+            refused = false,
+            "agent ctl call"
+        );
+    } else {
+        tracing::warn!(
+            agent = ?agent,
+            command = ?cmd,
+            domain = ?typed,
+            refused = true,
+            "agent ctl call"
+        );
+    }
     if !allowed {
         return envelope_err(format!(
             "'{cmd}' is refused for an agent token. {}",

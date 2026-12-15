@@ -372,6 +372,14 @@ pub struct ServiceDoctor {
     /// ([`crystalline_service::shaping::config_mismatches`]). Warnings only.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_mismatch: Vec<crystalline_service::shaping::ConfigMismatch>,
+    /// The effective `auth.mcp` and why, as `status` says it:
+    /// `on (default, listens on 0.0.0.0:7411)`,
+    /// `on (default, public URL kb.example.com)`, `on (set)`,
+    /// `off (default, loopback)`, `off (default, no HTTP endpoint)` or
+    /// `off (set)`. The running daemon's own
+    /// answer, else the one the configured address gives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_mcp: Option<String>,
 }
 
 impl ServiceDoctor {
@@ -2620,7 +2628,7 @@ pub async fn run(
     // database as well as the service lock, so opening the store first would
     // fail with a locking error before `--fix` ever got the chance to dislodge
     // the process causing it - the one state where doctor matters most.
-    let service = check_service(fix, client.as_ref()).await?;
+    let mut service = check_service(fix, client.as_ref()).await?;
 
     // The merge comes next, for the reason the collection below gives: the
     // import opens the real index itself (or asks the daemon), so doctor must
@@ -2815,6 +2823,10 @@ pub async fn run(
     } else {
         None
     };
+    // Whether MCP over HTTP needs sign-in: the running daemon's answer, or
+    // the one the configured address gives.
+    let auth_mcp = crate::cmd::auth_mcp_of(daemon_status.as_ref(), cfg);
+    service.auth_mcp = Some(auth_mcp.display());
     // Who may use a domain connected through the App is learned by the
     // daemon; it says since when GitHub has not answered.
     if let Some(app) = github.as_mut().and_then(|g| g.app.as_mut()) {
@@ -2894,7 +2906,7 @@ pub async fn run(
         need_auth_mcp: agents_need_auth_mcp,
         tokens,
         not_checked: agents_not_checked,
-    } = check_agents(cfg, matches!(index, IndexAccess::Daemon)).await;
+    } = check_agents(cfg, matches!(index, IndexAccess::Daemon), auth_mcp.on).await;
     let AgentTokenFindings {
         ending: agent_tokens_ending,
         without_token: agents_without_token,
@@ -3099,7 +3111,9 @@ struct AgentTokenFindings {
 /// On Postgres they are read only while an active instance (`daemon`) holds
 /// the database: by the CLI rule a report never opens it, because the open
 /// would claim the database and migrate it.
-async fn check_agents(cfg: &GlobalConfig, daemon: bool) -> AgentsCheck {
+///
+/// `auth_mcp` is the effective value ([`crate::cmd::auth_mcp_of`]).
+async fn check_agents(cfg: &GlobalConfig, daemon: bool, auth_mcp: bool) -> AgentsCheck {
     if cfg.database().backend == DatabaseBackend::Postgres && !daemon {
         return AgentsCheck {
             not_checked: Some(AGENTS_NOT_CHECKED_ON_POSTGRES.to_string()),
@@ -3122,7 +3136,7 @@ async fn check_agents(cfg: &GlobalConfig, daemon: bool) -> AgentsCheck {
         }
     };
     AgentsCheck {
-        need_auth_mcp: if cfg.auth_mcp() {
+        need_auth_mcp: if auth_mcp {
             Vec::new()
         } else {
             agents.iter().map(|agent| agent.name.clone()).collect()
@@ -4566,6 +4580,7 @@ async fn check_service(
         holder_unknown,
         runs_in,
         config_mismatch,
+        auth_mcp: None,
     };
 
     if fix {
@@ -6738,6 +6753,9 @@ pub fn render_human(report: &DoctorReport) -> String {
     }
     for mismatch in &s.config_mismatch {
         let _ = writeln!(out, "  [warning] {}", mismatch.line());
+    }
+    if let Some(mcp) = &s.auth_mcp {
+        let _ = writeln!(out, "  auth.mcp: {mcp}");
     }
     if let Ok(log_path) = config::daemon_log_path() {
         let _ = writeln!(out, "  daemon log: {}", log_path.display());

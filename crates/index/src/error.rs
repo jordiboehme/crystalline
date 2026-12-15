@@ -17,7 +17,93 @@ impl IndexError {
     pub fn is_locked_by_another_process(&self) -> bool {
         self.to_string().contains("Locking error")
     }
+
+    /// A database error with `message` and nothing else.
+    pub fn db(message: impl Into<String>) -> IndexError {
+        IndexError::Db {
+            message: message.into(),
+            sqlstate: None,
+            source: None,
+        }
+    }
+
+    /// The Postgres SQLSTATE of a database error, when the server sent one.
+    pub fn sqlstate(&self) -> Option<&str> {
+        match self {
+            IndexError::Db { sqlstate, .. } => sqlstate.as_deref(),
+            IndexError::InDomain { source, .. } => source.sqlstate(),
+            _ => None,
+        }
+    }
+
+    /// The error of a pool of at most `max` connections whose wait of
+    /// `waited_secs` ran out while it held `size` connections, `idle` of
+    /// them free. `PoolWait::of` tells a busy pool from one whose time
+    /// went into connecting. Logged as a WARN at most every 30 seconds, so
+    /// the cause is seen without a line per waiting request.
+    pub fn pool_timeout(size: u32, idle: u32, max: u32, waited_secs: u64) -> IndexError {
+        static TIMEOUTS: std::sync::LazyLock<crystalline_core::log_limit::OncePer> =
+            std::sync::LazyLock::new(|| {
+                crystalline_core::log_limit::OncePer::new(std::time::Duration::from_secs(30))
+            });
+        let wait = PoolWait::of(size, idle, max);
+        if let Some(suppressed) = TIMEOUTS.decide_now(wait.as_str()) {
+            tracing::warn!(
+                kind = wait.as_str(),
+                size,
+                idle,
+                pool_size = max,
+                waited_secs,
+                suppressed,
+                "the database pool had no connection ready in time"
+            );
+        }
+        match wait {
+            PoolWait::Busy => IndexError::Busy {
+                waited_secs,
+                pool_size: max,
+            },
+            PoolWait::Unreachable => IndexError::Unreachable { waited_secs },
+        }
+    }
 }
+
+/// Why a Postgres pool had no connection ready within its wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PoolWait {
+    /// Every connection was open and in use: the database is busy.
+    Busy,
+    /// The pool had room for a connection, so the wait went into
+    /// connecting: the database did not answer.
+    Unreachable,
+}
+
+impl PoolWait {
+    /// The case of a pool of at most `max` connections that holds `size`,
+    /// `idle` of them free, when its wait ran out.
+    pub fn of(size: u32, idle: u32, max: u32) -> PoolWait {
+        if size >= max && idle == 0 {
+            PoolWait::Busy
+        } else {
+            PoolWait::Unreachable
+        }
+    }
+
+    /// The `kind` field of the log line.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PoolWait::Busy => "busy",
+            PoolWait::Unreachable => "unreachable",
+        }
+    }
+}
+
+/// How long a request waits for a connection of a Postgres pool. It also
+/// bounds the pool's first connect at start, which waited 30 s before.
+pub const POOL_ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How many connections the Postgres writer's pool holds.
+pub const WRITE_POOL_SIZE: u32 = 4;
 
 /// The result type used across `crystalline-index`.
 pub type Result<T> = std::result::Result<T, IndexError>;
@@ -25,9 +111,43 @@ pub type Result<T> = std::result::Result<T, IndexError>;
 /// An error from the store, the sync engine or the search planner.
 #[derive(Debug, thiserror::Error)]
 pub enum IndexError {
-    /// A database error surfaced by the backend.
-    #[error("database error: {0}")]
-    Db(String),
+    /// A database error surfaced by the backend. Built with
+    /// [`IndexError::db`] from a message; from a Postgres error it also keeps
+    /// the SQLSTATE and the driver's error as its source.
+    #[error("database error: {message}")]
+    Db {
+        /// What went wrong, as the backend said it.
+        message: String,
+        /// The Postgres SQLSTATE (`40001`, `53300`, `57P01`, ...), when the
+        /// server sent one.
+        sqlstate: Option<String>,
+        /// The driver's own error, when there is one.
+        #[source]
+        source: Option<Box<dyn std::error::Error + Send + Sync + 'static>>,
+    },
+    /// No connection of the database pool was free within its wait. The
+    /// request did nothing; trying again is safe.
+    #[error(
+        "The database is busy: no connection was free within {waited_secs} s (pool size {pool_size}). \
+         Try again; if it repeats, report it."
+    )]
+    Busy {
+        /// How long the request waited for a connection, in seconds.
+        waited_secs: u64,
+        /// How many connections the pool holds.
+        pool_size: u32,
+    },
+    /// A Postgres pool had room for a connection but none was ready within
+    /// its wait: the time went into connecting, so the database is down,
+    /// unreachable or refusing connections. The request did nothing.
+    #[error(
+        "The database did not answer within {waited_secs} s, so it may be down or unreachable. \
+         Try again; if it repeats, report it."
+    )]
+    Unreachable {
+        /// How long the request waited for a connection, in seconds.
+        waited_secs: u64,
+    },
     /// A schema migration failed.
     #[error("migration error: {0}")]
     Migration(String),
@@ -196,9 +316,9 @@ impl From<turso::Error> for IndexError {
     fn from(e: turso::Error) -> Self {
         match e {
             turso::Error::Constraint(m) => IndexError::Constraint(m),
-            turso::Error::Corrupt(m) => IndexError::Db(format!("corrupt: {m}")),
-            turso::Error::NotAdb(m) => IndexError::Db(format!("not a database: {m}")),
-            other => IndexError::Db(other.to_string()),
+            turso::Error::Corrupt(m) => IndexError::db(format!("corrupt: {m}")),
+            turso::Error::NotAdb(m) => IndexError::db(format!("not a database: {m}")),
+            other => IndexError::db(other.to_string()),
         }
     }
 }
@@ -227,15 +347,44 @@ impl From<sqlx::Error> for IndexError {
         if let sqlx::Error::Protocol(text) = &e
             && text.starts_with(crate::postgres::session::FENCED_PREFIX)
         {
-            return IndexError::Db(text.clone());
+            return IndexError::db(text.clone());
         }
-        IndexError::Db(e.to_string())
+        // A pool whose wait ran out, mapped without the pool in hand: no
+        // connection came, which is all that is known. The stores map it
+        // with their pool's state (`PostgresStore::acquire_failed`).
+        if matches!(e, sqlx::Error::PoolTimedOut) {
+            return IndexError::Unreachable {
+                waited_secs: POOL_ACQUIRE_TIMEOUT.as_secs(),
+            };
+        }
+        let sqlstate = match &e {
+            sqlx::Error::Database(db) => db.code().map(|code| code.into_owned()),
+            _ => None,
+        };
+        IndexError::Db {
+            message: e.to_string(),
+            sqlstate,
+            source: Some(Box::new(e)),
+        }
     }
 }
 
 impl From<reqwest::Error> for IndexError {
+    /// reqwest's own text for a failed send is only "error sending request
+    /// for url (...)": the refused connection, the DNS or TLS failure is
+    /// further down the chain, so the chain is written out.
     fn from(e: reqwest::Error) -> Self {
-        IndexError::Remote(e.to_string())
+        let mut text = e.to_string();
+        let mut source = std::error::Error::source(&e);
+        while let Some(cause) = source {
+            let cause_text = cause.to_string();
+            if !text.contains(&cause_text) {
+                text.push_str(": ");
+                text.push_str(&cause_text);
+            }
+            source = cause.source();
+        }
+        IndexError::Remote(text)
     }
 }
 
@@ -256,6 +405,119 @@ mod fence_tests {
         );
         let other = IndexError::from(sqlx::Error::Protocol("bad frame".to_string()));
         assert!(other.to_string().contains("bad frame"), "{other}");
+    }
+}
+
+#[cfg(all(test, feature = "postgres"))]
+mod db_tests {
+    use super::*;
+    use std::borrow::Cow;
+    use std::error::Error as _;
+
+    /// A database error with a SQLSTATE, as Postgres sends one.
+    #[derive(Debug)]
+    struct Refused;
+
+    impl std::fmt::Display for Refused {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("could not serialize access due to concurrent update")
+        }
+    }
+
+    impl std::error::Error for Refused {}
+
+    impl sqlx::error::DatabaseError for Refused {
+        fn message(&self) -> &str {
+            "could not serialize access due to concurrent update"
+        }
+        fn code(&self) -> Option<Cow<'_, str>> {
+            Some(Cow::Borrowed("40001"))
+        }
+        fn as_error(&self) -> &(dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn as_error_mut(&mut self) -> &mut (dyn std::error::Error + Send + Sync + 'static) {
+            self
+        }
+        fn into_error(self: Box<Self>) -> Box<dyn std::error::Error + Send + Sync + 'static> {
+            self
+        }
+        fn kind(&self) -> sqlx::error::ErrorKind {
+            sqlx::error::ErrorKind::Other
+        }
+    }
+
+    /// A database error keeps its SQLSTATE as a field and the driver's
+    /// error as its source, and reads as before.
+    #[test]
+    fn a_database_error_keeps_its_sqlstate_and_its_source() {
+        let e = IndexError::from(sqlx::Error::Database(Box::new(Refused)));
+        let IndexError::Db { sqlstate, .. } = &e else {
+            panic!("not a database error: {e:?}");
+        };
+        assert_eq!(sqlstate.as_deref(), Some("40001"));
+        assert!(e.to_string().starts_with("database error: "), "{e}");
+        assert!(e.to_string().contains("could not serialize access"), "{e}");
+        assert!(e.source().is_some(), "the driver's error is the source");
+        assert_eq!(e.sqlstate(), Some("40001"));
+        assert_eq!(IndexError::db("plain").sqlstate(), None);
+    }
+
+    /// A pool whose wait ran out is busy only when every connection was
+    /// open and none was free; otherwise the time went into connecting.
+    #[test]
+    fn a_pool_timeout_is_busy_only_when_every_connection_is_in_use() {
+        assert_eq!(PoolWait::of(4, 0, 4), PoolWait::Busy);
+        assert_eq!(PoolWait::of(0, 0, 4), PoolWait::Unreachable);
+        assert_eq!(PoolWait::of(3, 0, 4), PoolWait::Unreachable);
+        assert_eq!(PoolWait::of(4, 1, 4), PoolWait::Unreachable);
+        assert_eq!(
+            IndexError::pool_timeout(4, 0, 4, 5).to_string(),
+            "The database is busy: no connection was free within 5 s (pool size 4). \
+             Try again; if it repeats, report it."
+        );
+        assert_eq!(
+            IndexError::pool_timeout(0, 0, 4, 5).to_string(),
+            "The database did not answer within 5 s, so it may be down or unreachable. \
+             Try again; if it repeats, report it."
+        );
+        // Without the pool in hand nothing says it was busy.
+        let e = IndexError::from(sqlx::Error::PoolTimedOut);
+        assert!(
+            matches!(e, IndexError::Unreachable { waited_secs: 5 }),
+            "{e:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+
+    /// An HTTP failure keeps the cause its own text leaves out: reqwest says
+    /// only "error sending request for url", and the refused connection or the
+    /// TLS failure is further down the chain.
+    #[tokio::test]
+    async fn a_remote_error_names_the_cause_from_its_chain() {
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = closed.local_addr().unwrap();
+        drop(closed);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let err = client
+            .get(format!("http://{addr}/v1/embeddings"))
+            .send()
+            .await
+            .unwrap_err();
+        let top = err.to_string();
+        let e = IndexError::from(err);
+        let IndexError::Remote(text) = &e else {
+            panic!("not a remote error: {e:?}");
+        };
+        assert!(text.starts_with(&top), "{text}");
+        assert!(
+            text.len() > top.len() && text.to_lowercase().contains("connect"),
+            "the chain is kept: {text}"
+        );
     }
 }
 

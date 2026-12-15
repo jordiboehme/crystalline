@@ -2057,8 +2057,10 @@ impl Engine {
     /// the reported reset (defaulting an hour out when GitHub reports none)
     /// and ends the tick immediately, since GitHub rate limits are
     /// per-token, not per-repository. Any other per-domain failure (offline,
-    /// a revoked token, a corrupt state directory) is recorded quietly and
-    /// never stops the tick from moving on to the next due domain. A tick
+    /// a revoked token, a corrupt state directory) never stops the tick
+    /// from moving on to the next due domain; it is logged at WARN when the
+    /// domain starts failing, once an hour while it keeps failing and at
+    /// INFO when it pulls again ([`crate::failure_watch::FailureWatch`]). A tick
     /// whose pulls landed anything ends with [`Engine::adopt_domain_names`],
     /// since a pulled MANIFEST may declare a new name.
     pub async fn origin_poll_tick(&self, now: Instant, wall_now: Stamp) {
@@ -2091,6 +2093,9 @@ impl Engine {
         let Ok(targets) = self.origin_targets(None, &self.shadowed_domains()) else {
             return;
         };
+        // A domain that is no longer polled here leaves no failure behind.
+        self.origin_poll_failures
+            .retain(|key| targets.iter().any(|(name, _)| name == key));
         let github_poll_secs = self
             .config
             .read()
@@ -2122,14 +2127,22 @@ impl Engine {
             // pull: skipped quietly, never claimed from a live host.
             if !self.writes_domain_here(&name, false).await {
                 tracing::debug!("origin poll: '{name}' is hosted by another instance; skipped");
+                self.origin_poll_failures.forget(&name);
                 continue;
             }
             if clean_before.is_none() {
                 clean_before = Some(self.rename_questions_already_clean().await);
             }
             let _pass = crate::timing::Pass::of("origin poll", &name);
-            match self.origin_update_one(&name, &entry).await {
+            // This poll writes its own WARN while a domain fails, with
+            // GitHub's answer in it, so each answer is logged at DEBUG.
+            let pulled = crystalline_remote::github::answers_logged_quietly(
+                self.origin_update_one(&name, &entry),
+            )
+            .await;
+            match pulled {
                 Ok(v) => {
+                    self.origin_poll_failures.succeeded(&name);
                     let up_to_date = v["up_to_date"].as_bool().unwrap_or(false);
                     moved |= !up_to_date;
                     let applied = v["applied"].as_array().map(Vec::len).unwrap_or(0);
@@ -2186,7 +2199,7 @@ impl Engine {
                     };
                     self.origin_poller.record_result(&name, outcome);
                 }
-                Err(EngineError::Remote(RemoteError::RateLimited { reset })) => {
+                Err(EngineError::Remote(RemoteError::RateLimited { reset, .. })) => {
                     let until = reset.unwrap_or_else(|| wall_now + time::hours(1));
                     tracing::warn!(
                         "origin poll: GitHub is rate limiting this machine; pausing every domain until {}",
@@ -2196,7 +2209,11 @@ impl Engine {
                     break;
                 }
                 Err(e) => {
-                    tracing::debug!("origin poll: '{name}' failed: {e}");
+                    self.origin_poll_failures.failed(
+                        &name,
+                        &crate::failure_watch::job_error(&e),
+                        now,
+                    );
                     self.origin_poller
                         .record_result(&name, poller::DomainPollOutcome::Error(e.to_string()));
                 }
@@ -2659,6 +2676,7 @@ impl Engine {
         )
         .await
         .inspect_err(|e| self.drop_github_credential_on_auth(e))
+        .inspect(|_| crystalline_remote::progress::enter(ShareStep::Recording))
         {
             Ok(outcome) => {
                 let mut receipt = origin::propose_outcome_json(&outcome);
@@ -4206,7 +4224,7 @@ impl Engine {
                         )
                         .await;
                         if fetched.auth_expired {
-                            self.drop_github_credential_on_auth(&RemoteError::AuthExpired);
+                            self.drop_github_credential_on_auth(&RemoteError::auth_expired());
                         }
                         unrestorable = fetched.unrestorable;
                     }
@@ -6711,7 +6729,7 @@ impl Engine {
     /// call looks the repository up again (and says so when the App is gone).
     /// Only an App already loaded is touched: this never loads one.
     fn drop_github_credential_on_auth(&self, e: &RemoteError) {
-        if matches!(e, RemoteError::AuthExpired) {
+        if matches!(e, RemoteError::AuthExpired { .. }) {
             self.github_tokens.lock().unwrap().clear();
             if let Some(router) = self.github_app.read().unwrap().ready() {
                 router.app().evict_all();

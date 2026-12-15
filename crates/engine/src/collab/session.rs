@@ -1600,6 +1600,11 @@ struct SessionState {
     /// The detail of the standing save failure, so a refusal that changes its
     /// reason re-broadcasts instead of leaving the room reading a stale one.
     failure_detail: Option<String>,
+    /// Whether this room's saves failed through a fault of the server (the
+    /// disk, the store), which the engine's co-editing save watch logs per
+    /// domain. Only such a room's next good save ends the domain's run, so a
+    /// room that saves fine beside one that fails does not end it.
+    save_fault: bool,
     /// The external change the room has to decide about; saving is suspended
     /// while it stands.
     pending: Option<PendingConflict>,
@@ -1751,6 +1756,7 @@ impl CollabSession {
                 // from its first tick still checks one window later.
                 last_probe: Some(Instant::now()),
                 failure_detail: None,
+                save_fault: false,
                 pending: None,
                 closed: false,
                 save_state: SaveStateTag::Ok,
@@ -2615,7 +2621,7 @@ impl CollabSession {
                     let view = match self.view() {
                         Ok(view) => view,
                         Err(err) => {
-                            self.fail_save(state, err.to_string());
+                            self.fail_save_with(state, &err, now);
                             return None;
                         }
                     };
@@ -2628,7 +2634,7 @@ impl CollabSession {
                             return None;
                         }
                         Err(err) => {
-                            self.fail_save(state, err.to_string());
+                            self.fail_save_with(state, &err, now);
                             return None;
                         }
                     };
@@ -2705,7 +2711,7 @@ impl CollabSession {
                 normalized
             }
             Err(err) => {
-                self.fail_save(state, err.to_string());
+                self.fail_save_with(state, &err, now);
                 return SaveOutcome::Done(None);
             }
         };
@@ -2741,6 +2747,7 @@ impl CollabSession {
                 state.oldest_unsaved = None;
                 state.save_state = SaveStateTag::Ok;
                 state.failure_detail = None;
+                self.save_fault_over(state);
                 let _ = self.tx.send(Frame {
                     from: None,
                     to: None,
@@ -2764,7 +2771,7 @@ impl CollabSession {
                 // Every other refusal is save-blocked. The session stays open
                 // and editable, and every later flush retries: dirty and
                 // oldest_unsaved stand.
-                self.fail_save(state, err.to_string());
+                self.fail_save_with(state, &err, now);
                 SaveOutcome::Done(None)
             }
         }
@@ -2827,6 +2834,31 @@ impl CollabSession {
             }
         }
         None
+    }
+
+    /// [`CollabSession::fail_save`] for an engine error: a fault of the
+    /// server (the disk, the store) is also counted by the engine's co-editing
+    /// save watch, which logs WARN when the domain's saves start failing,
+    /// once an hour while they do and INFO when they land again. A refusal
+    /// the room can act on stays at debug.
+    fn fail_save_with(&self, state: &mut SessionState, err: &EngineError, now: Instant) {
+        if crate::engine::share_job::is_fault(err) {
+            state.save_fault = true;
+            self.engine.coedit_save_failures.failed(
+                &self.domain,
+                &crate::failure_watch::job_error(err),
+                now,
+            );
+        }
+        self.fail_save(state, err.to_string());
+    }
+
+    /// A save of this room landed: when its saves failed through a fault,
+    /// the domain's run of failures ends.
+    fn save_fault_over(&self, state: &mut SessionState) {
+        if std::mem::take(&mut state.save_fault) {
+            self.engine.coedit_save_failures.succeeded(&self.domain);
+        }
     }
 
     /// Record and announce a save refusal that is nobody's conflict.

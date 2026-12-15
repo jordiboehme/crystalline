@@ -30,7 +30,8 @@ import { ApiProblem, api, setCsrfToken } from "../api/client";
 import type { LoginResponse, MeResponse, SetupBody } from "../api/model";
 import { AccountDisabled } from "../components/AccountDisabled";
 import { NoAccountYet } from "../components/NoAccountYet";
-import { ServerDown } from "../components/ServerDown";
+import { ServerAnswered, ServerDown } from "../components/ServerDown";
+import { isServerDown } from "../api/problemReport";
 import { AuthContext } from "./AuthContext";
 import type { AuthValue, Capabilities } from "./AuthContext";
 import { LOGIN_MUTATION_KEY, ME_QUERY_KEY, SETUP_MUTATION_KEY } from "./keys";
@@ -216,14 +217,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (problem instanceof ApiProblem && problem.status === 409) {
       return <NoAccountYet detail={problem.detail} />;
     }
-    return (
-      <ServerDown
-        detail={
-          problem instanceof ApiProblem ? problem.detail : problem.message
-        }
-        onRetry={() => void me.refetch()}
-      />
-    );
+    // Only no answer, or a proxy that could not reach the server, means the
+    // server is down. Any other status is an answer from Crystalline, shown
+    // as the problem it is.
+    const Screen = isServerDown(problem) ? ServerDown : ServerAnswered;
+    return <Screen error={problem} onRetry={() => void me.refetch()} />;
   }
 
   return <AuthContext value={value}>{children}</AuthContext>;

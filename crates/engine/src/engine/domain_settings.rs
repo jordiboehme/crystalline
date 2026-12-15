@@ -908,7 +908,7 @@ impl Engine {
             view["owner_private"] = json!(why.is_none());
             if let Some(why) = why {
                 view["owner_private_why"] =
-                    json!(why.sentence(domain, super::personal::owner_account(scope)));
+                    json!(why.sentence(domain, &self.owner_accounts(scope).await));
             }
         }
         Ok(view)

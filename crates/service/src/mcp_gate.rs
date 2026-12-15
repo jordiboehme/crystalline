@@ -90,6 +90,9 @@ use crate::rest::{
 };
 use crate::scope::Scope;
 
+/// The route an MCP request over HTTP is logged under.
+pub const MCP_ROUTE: &str = "mcp";
+
 /// The account a request authenticated as, inserted into the request
 /// extensions the transport hands on. rmcp copies the remaining
 /// [`http::request::Parts`] into every tool call's `ctx.extensions`, so a tool
@@ -469,6 +472,7 @@ pub(crate) async fn resolve_bearer(
     auth: &AuthStore,
     oauth: Option<&OriginRule>,
     headers: &axum::http::HeaderMap,
+    peer: Option<std::net::SocketAddr>,
 ) -> Bearer {
     let origin = oauth.and_then(|rule| rule.origin(headers).ok());
     let challenge = || match oauth {
@@ -476,7 +480,18 @@ pub(crate) async fn resolve_bearer(
         None => Challenge::TokenOnly,
     };
     let Some(presented) = presented_token(headers, oauth.is_some()) else {
+        let (reason, kind) = if headers.contains_key(axum::http::header::AUTHORIZATION) {
+            (RefusalReason::Unknown, "other")
+        } else {
+            (RefusalReason::NoToken, "none")
+        };
+        log_refusal(peer, reason, kind);
         return Bearer::Refused(refusal(challenge()));
+    };
+    let kind = match &presented {
+        Presented::Mcp(_) => "mcp",
+        Presented::Oauth(_) => "oauth",
+        Presented::Agent(_) => "agent",
     };
     // One lookup, whichever door the credential came through, and it is also
     // what stamps `last_used` so a token list or a connected-client list in
@@ -487,7 +502,10 @@ pub(crate) async fn resolve_bearer(
                 scope: agent.scope(),
                 name: agent.name,
             },
-            Ok(None) => Bearer::Refused(refusal(challenge())),
+            Ok(None) => {
+                log_refusal(peer, RefusalReason::Unknown, kind);
+                Bearer::Refused(refusal(challenge()))
+            }
             Err(error) => {
                 tracing::error!(
                     error = %format!("{error:#}"),
@@ -512,7 +530,15 @@ pub(crate) async fn resolve_bearer(
             admin: matches!(user.role, Role::Admin),
             name: user.name,
         }),
-        Ok(None) => Bearer::Refused(refusal(challenge())),
+        Ok(None) => {
+            let reason = if matches!(presented, Presented::Oauth(_)) && origin.is_none() {
+                RefusalReason::NoAudience
+            } else {
+                RefusalReason::Unknown
+            };
+            log_refusal(peer, reason, kind);
+            Bearer::Refused(refusal(challenge()))
+        }
         Err(error) => {
             // Never the token itself, at any level: the store holds only its
             // hash, and this is the one place a live one is in hand. Both doors
@@ -525,6 +551,74 @@ pub(crate) async fn resolve_bearer(
             Bearer::Unavailable(store_unavailable())
         }
     }
+}
+
+/// Why a bearer credential was refused, for the log line. Never the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefusalReason {
+    /// No `Authorization` header: what every OAuth client sends first.
+    NoToken,
+    /// A credential that resolves to nobody: unknown, expired, revoked, or
+    /// not one of ours in shape. The store's lookups match live tokens only,
+    /// so an expired one cannot be told from an unknown one here.
+    Unknown,
+    /// An OAuth token on a request whose Host names no origin to check its
+    /// audience against.
+    NoAudience,
+}
+
+impl RefusalReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            RefusalReason::NoToken => "no_token",
+            RefusalReason::Unknown => "unknown",
+            RefusalReason::NoAudience => "no_audience",
+        }
+    }
+}
+
+/// One line per peer and reason per ten minutes for a refused bearer, with the reason
+/// and the kind of credential (`mcp`, `oauth`, `agent`, `other` or `none`),
+/// never the token. "My agent cannot connect" is the question this answers.
+/// A request with no token is INFO: an OAuth client sends one first to learn
+/// where to sign in. Every other refusal is WARN.
+fn log_refusal(peer: Option<std::net::SocketAddr>, reason: RefusalReason, kind: &'static str) {
+    static REFUSALS: std::sync::LazyLock<crystalline_core::log_limit::OncePer> =
+        std::sync::LazyLock::new(crystalline_core::log_limit::OncePer::default);
+    let peer = peer.map_or_else(|| "-".to_string(), |addr| addr.to_string());
+    // Per peer and reason: an OAuth client opens with no token, and the
+    // refusal of the token it sends next must not be silenced by that.
+    let reason = reason.as_str();
+    let ip = peer.rsplit_once(':').map_or(peer.as_str(), |(ip, _)| ip);
+    let Some(suppressed) = REFUSALS.decide_now(&format!("{ip}\n{reason}")) else {
+        return;
+    };
+    if reason == RefusalReason::NoToken.as_str() {
+        tracing::info!(
+            reason,
+            kind,
+            peer = %peer,
+            suppressed,
+            "refused an MCP request without a credential"
+        );
+    } else {
+        tracing::warn!(
+            reason,
+            kind,
+            peer = %peer,
+            suppressed,
+            "refused an MCP credential"
+        );
+    }
+}
+
+/// The address a request came from, when the router was served with
+/// connection info.
+pub(crate) fn peer_of(request: &Request) -> Option<std::net::SocketAddr> {
+    request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map(|info| info.0)
 }
 
 impl<S> tower_service::Service<Request> for McpGate<S>
@@ -550,6 +644,15 @@ where
         // particular inner service is a trap for the next one mounted here.
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
+        // A request the HTTP surface tagged is logged under the transport's
+        // name: its path is whatever the client points at.
+        let facts = request
+            .extensions()
+            .get::<Arc<crystalline_engine::request_id::RequestFacts>>()
+            .cloned();
+        if let Some(facts) = &facts {
+            facts.set_route(MCP_ROUTE);
+        }
         let Some(auth) = self.auth.clone() else {
             // The gate is off: the legacy open tier, untouched. An agent token
             // is told why it opens nothing, from its prefix alone: no store is
@@ -563,7 +666,9 @@ where
         let oauth = self.oauth.clone();
         Box::pin(async move {
             let (identity, agent) =
-                match resolve_bearer(&auth, oauth.as_ref(), request.headers()).await {
+                match resolve_bearer(&auth, oauth.as_ref(), request.headers(), peer_of(&request))
+                    .await
+                {
                     Bearer::Account(identity) => (identity, None),
                     // An agent passes the door under its key; what it may call
                     // is decided per call by the MCP server (only during a run).
@@ -590,6 +695,9 @@ where
             }
             let terminating = request.method() == axum::http::Method::DELETE;
             let name = identity.name.clone();
+            if let Some(facts) = &facts {
+                facts.set_account(&name);
+            }
             request.extensions_mut().insert(identity);
             if let Some(agent) = agent {
                 request.extensions_mut().insert(agent);
@@ -760,7 +868,7 @@ mod tests {
             token_expires_at: issued.expires_at.clone(),
         };
         let headers = request_with(Some(&format!("Bearer {}", issued.token)));
-        match resolve_bearer(&store, None, headers.headers()).await {
+        match resolve_bearer(&store, None, headers.headers(), None).await {
             Bearer::Agent { name, scope } => {
                 assert_eq!(name, "nightly");
                 assert_eq!(scope, expected);
@@ -902,6 +1010,78 @@ mod tests {
             *self.0.lock().unwrap() = Some(request.extensions().clone());
             Box::pin(async { Ok(axum::http::StatusCode::OK.into_response()) })
         }
+    }
+
+    /// The lines a scoped subscriber wrote.
+    #[derive(Clone, Default)]
+    struct Written(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Written {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A refused bearer is logged once per peer per ten minutes with the
+    /// reason and the kind of credential, and never the token itself. A
+    /// request with no token is what every OAuth client sends first, so it
+    /// is an INFO line; a token that resolves to nobody is a WARN.
+    #[tokio::test]
+    async fn a_refused_bearer_is_named_once_per_peer_with_its_reason() {
+        let written = Written::default();
+        let sink = written.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let (_tmp, store, _admin, _editor) = store_with_two_agents().await;
+        let mut gate = McpGate::new(
+            CapturingService(Arc::new(std::sync::Mutex::new(None))),
+            Some(store.clone()),
+            Arc::new(SessionOwners::default()),
+        );
+        let unknown = format!("{MCP_TOKEN_PREFIX}{}", "f".repeat(64));
+        let from = |authorization: Option<&str>, last: u8| {
+            let mut request = request_with(authorization);
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                std::net::SocketAddr::from(([192, 0, 2, last], 50000)),
+            ));
+            request
+        };
+        let bearer = format!("Bearer {unknown}");
+        for request in [
+            from(None, 41),
+            from(Some(&bearer), 41),
+            from(Some(&bearer), 42),
+            from(Some(&bearer), 42),
+        ] {
+            let answer = tower_service::Service::call(&mut gate, request)
+                .await
+                .unwrap();
+            assert_eq!(answer.status(), axum::http::StatusCode::UNAUTHORIZED);
+        }
+        let text = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        // .41: the first request without a token, then the token it sent
+        // next, which must not be silenced by the first line. .42: one
+        // line for two refusals of the same kind.
+        assert_eq!(lines.len(), 3, "{text}");
+        assert!(lines[0].contains("INFO"), "{text}");
+        assert!(lines[0].contains("reason=\"no_token\""), "{text}");
+        assert!(lines[0].contains("peer=192.0.2.41"), "{text}");
+        assert!(lines[1].contains("WARN"), "{text}");
+        assert!(lines[1].contains("reason=\"unknown\""), "{text}");
+        assert!(lines[1].contains("kind=\"mcp\""), "{text}");
+        assert!(lines[1].contains("peer=192.0.2.41"), "{text}");
+        assert!(lines[2].contains("WARN"), "{text}");
+        assert!(lines[2].contains("peer=192.0.2.42"), "{text}");
+        assert!(!text.contains(&unknown), "never the token: {text}");
     }
 
     /// A store holding one admin and one editor, each with a live token.

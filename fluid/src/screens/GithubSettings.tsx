@@ -47,6 +47,7 @@ import {
 } from "../components/primitives";
 import NotFound from "./NotFound";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** How often the status is asked again while a device flow is running. */
 const POLL_MS = 3000;
@@ -55,6 +56,9 @@ const POLL_MS = 3000;
 interface Notice {
   kind: "problem" | "done";
   text: string;
+  /** The failure behind a problem, so it can be reported; absent for a
+   *  sentence the screen wrote itself. */
+  error?: Error | undefined;
 }
 
 /** The screen's one primary: the way in most people will take. */
@@ -163,7 +167,7 @@ function GithubPanel() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -190,7 +194,7 @@ function GithubPanel() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -209,7 +213,7 @@ function GithubPanel() {
       void invalidate();
     },
     onError: (error: Error) => {
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 
@@ -272,26 +276,27 @@ function GithubPanel() {
         </p>
       </header>
 
-      {notice && (
-        <p
-          role={notice.kind === "problem" ? "alert" : "status"}
-          className={
-            notice.kind === "problem"
-              ? ALERT
-              : "rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-          }
-        >
-          {notice.text}
-        </p>
-      )}
+      {notice &&
+        (notice.kind === "problem" ? (
+          <ProblemNotice
+            error={notice.error ?? notice.text}
+            message={notice.text}
+            className={ALERT}
+          />
+        ) : (
+          <p
+            role="status"
+            className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
+          >
+            {notice.text}
+          </p>
+        ))}
 
       {status.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={status.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(status.error)}
-        </p>
+        />
       )}
 
       <section aria-labelledby="github-connection" className={CARD}>
@@ -311,9 +316,7 @@ function GithubPanel() {
           shown as it was said rather than restated.
         */}
         {failure !== null && (
-          <p role="alert" className={ALERT}>
-            {failure}
-          </p>
+          <ProblemNotice error={failure} className={ALERT} />
         )}
 
         {/*
@@ -781,7 +784,7 @@ function AppSection({
   const { capabilities } = useAuth();
   const orgField = useId();
   const [org, setOrg] = useState("");
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const [params, setParams] = useSearchParams();
   const [landing] = useState<Notice | null>(() => appLanding(params));
   useEffect(() => {
@@ -802,7 +805,7 @@ function AppSection({
       postGithubAppManifest(form);
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -831,12 +834,10 @@ function AppSection({
       )}
 
       {problem !== null && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={problem}
           className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-        >
-          {problem}
-        </p>
+        />
       )}
 
       {loading ? (
@@ -867,12 +868,10 @@ function AppSection({
             ),
           )}
           {app.error !== null && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={app.error}
               className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-            >
-              {app.error}
-            </p>
+            />
           )}
           {app.installUrl !== null && (
             <a

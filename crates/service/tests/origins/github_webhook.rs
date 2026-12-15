@@ -339,8 +339,13 @@ async fn without_an_app_the_route_is_404_and_logs_nothing() {
         let resp = req.body(body.clone()).send().await.unwrap();
         assert_eq!(resp.status(), 404);
     }
+    // The request's own DEBUG line names its route, which says webhook; the
+    // handler itself writes nothing.
     assert!(
-        !logs.any_contains("webhook"),
+        !logs
+            .lines()
+            .iter()
+            .any(|line| line.contains("webhook") && !line.contains("request refused")),
         "no log line: {:?}",
         logs.lines()
     );

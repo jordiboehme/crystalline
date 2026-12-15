@@ -26,6 +26,9 @@ import { useValidationGate } from "./useValidationGate";
 export interface Notice {
   kind: "problem" | "done";
   text: string;
+  /** The failure behind a problem, so it can be reported; absent for a
+   *  sentence the screen wrote itself. */
+  error?: Error | undefined;
 }
 
 /** What a landed save tells the session about itself. */
@@ -383,7 +386,7 @@ export function useEditorSession(options: EditorSessionOptions): EditorSession {
         setConflict(stale);
         return;
       }
-      setNotice({ kind: "problem", text: problemDetail(error) });
+      setNotice({ kind: "problem", text: problemDetail(error), error });
     },
   });
 

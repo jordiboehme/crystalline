@@ -55,7 +55,7 @@ use crate::error::RemoteError;
 use crate::merge::{FileMerge, merge_file};
 use crate::provider::{
     ChangeKind, CompareResult, HeadProbe, OpenProposalRef, OriginSpec, ProposalRequest,
-    ProposalState, Provider, TreeWrite, UpstreamChange,
+    ProposalState, Provider, TreeContent, TreeWrite, UpstreamChange, git_blob_sha,
 };
 use crate::state::{
     self, BaseStamp, BranchKept, Conflict, DirectRefusal, DirectShare, KeptKind, OriginState,
@@ -443,11 +443,10 @@ async fn subscribe_inner(
     let (head, etag) = match provider.branch_head(spec, None).await? {
         HeadProbe::Changed { head, etag } => (head, etag),
         HeadProbe::Unchanged => {
-            return Err(RemoteError::Api {
-                status: 0,
-                message: "the origin reported no branch head for an unconditional probe"
-                    .to_string(),
-            });
+            return Err(RemoteError::api(
+                0,
+                "the origin reported no branch head for an unconditional probe".to_string(),
+            ));
         }
     };
 
@@ -2229,6 +2228,7 @@ fn stack_no_longer_matches(e: &RemoteError) -> bool {
         RemoteError::Api {
             status: 422,
             message,
+            ..
         } => message.to_lowercase().contains("form a stack"),
         _ => false,
     }
@@ -2812,6 +2812,7 @@ async fn propose_inner(
     let tree_sha = provider
         .create_tree(spec, &state.base_commit, &collected.writes)
         .await?;
+    crate::progress::committing();
     let commit_sha = provider
         .create_commit(
             spec,
@@ -3646,6 +3647,7 @@ async fn commit_direct(
         let tree_sha = provider
             .create_tree(spec, &state.base_commit, &collected.writes)
             .await?;
+        crate::progress::committing();
         let commit_sha = provider
             .create_commit(
                 spec,
@@ -3947,9 +3949,33 @@ fn prune_proposed_copies_after(state_dir: &Path) {
     }
 }
 
-/// Uploads a blob for every added or modified local file and collects
-/// everything both share paths - opening a new proposal and updating the open
-/// one - build their commit and their proposal body from.
+/// How a share sends `bytes`: UTF-8 text with no NUL inline in the tree
+/// write, with the blob sha it will get worked out here ([`git_blob_sha`]),
+/// so text costs no blob call; anything else as a blob upload. The sha is the one
+/// GitHub gives the file either way, so a share records it before the tree
+/// is written.
+pub(crate) async fn tree_content(
+    provider: &dyn Provider,
+    spec: &OriginSpec,
+    bytes: &[u8],
+) -> Result<TreeContent, RemoteError> {
+    // A NUL is valid UTF-8, but nothing promises GitHub keeps it unchanged
+    // in a JSON tree body, so such a file goes as a blob like any binary.
+    match std::str::from_utf8(bytes) {
+        Ok(text) if !text.contains('\0') => Ok(TreeContent::Text {
+            content: text.to_string(),
+            blob_sha: git_blob_sha(bytes),
+        }),
+        _ => Ok(TreeContent::Blob {
+            blob_sha: provider.create_blob(spec, bytes).await?,
+        }),
+    }
+}
+
+/// Sends every added or modified local file ([`tree_content`]: text inline,
+/// anything else as a blob upload) and collects everything both share
+/// paths, opening a new proposal and updating the open one, build their
+/// commit and their proposal body from.
 async fn collect_changes(
     provider: &dyn Provider,
     spec: &OriginSpec,
@@ -3958,6 +3984,13 @@ async fn collect_changes(
     local: &crate::changes::LocalChanges,
     description: Option<&str>,
 ) -> Result<CollectedChanges, RemoteError> {
+    crate::progress::uploading(
+        local
+            .changes
+            .iter()
+            .filter(|change| !matches!(change, LocalChange::Deleted { .. }))
+            .count(),
+    );
     let mut out = CollectedChanges {
         writes: Vec::new(),
         files: Vec::new(),
@@ -3978,10 +4011,14 @@ async fn collect_changes(
                 let sha256 = state::sha256_hex(&bytes);
                 keep_proposed_copy(state_dir, path, &bytes);
                 let size = bytes.len() as u64;
-                let blob_sha = provider.create_blob(spec, &bytes).await?;
+                let write = tree_content(provider, spec, &bytes).await?;
+                if matches!(write, TreeContent::Blob { .. }) {
+                    crate::progress::sent(1);
+                }
+                let blob_sha = write.blob_sha().map(str::to_string);
                 out.writes.push(TreeWrite {
                     path: to_repo_relative(path, spec.subpath.as_deref()),
-                    blob_sha: Some(blob_sha.clone()),
+                    write,
                 });
                 out.entries.added.push((path.clone(), bytes));
                 out.added.push(path.clone());
@@ -3989,7 +4026,7 @@ async fn collect_changes(
                     path: path.clone(),
                     change: ProposedChange::Added,
                     sha256: Some(sha256),
-                    blob_sha: Some(blob_sha),
+                    blob_sha,
                     size: Some(size),
                 });
             }
@@ -4000,10 +4037,14 @@ async fn collect_changes(
                 let sha256 = state::sha256_hex(&bytes);
                 keep_proposed_copy(state_dir, path, &bytes);
                 let size = bytes.len() as u64;
-                let blob_sha = provider.create_blob(spec, &bytes).await?;
+                let write = tree_content(provider, spec, &bytes).await?;
+                if matches!(write, TreeContent::Blob { .. }) {
+                    crate::progress::sent(1);
+                }
+                let blob_sha = write.blob_sha().map(str::to_string);
                 out.writes.push(TreeWrite {
                     path: to_repo_relative(path, spec.subpath.as_deref()),
-                    blob_sha: Some(blob_sha.clone()),
+                    write,
                 });
                 out.entries.updated.push((path.clone(), bytes));
                 out.updated.push(path.clone());
@@ -4011,14 +4052,14 @@ async fn collect_changes(
                     path: path.clone(),
                     change: ProposedChange::Modified,
                     sha256: Some(sha256),
-                    blob_sha: Some(blob_sha),
+                    blob_sha,
                     size: Some(size),
                 });
             }
             LocalChange::Deleted { path } => {
                 out.writes.push(TreeWrite {
                     path: to_repo_relative(path, spec.subpath.as_deref()),
-                    blob_sha: None,
+                    write: TreeContent::Delete,
                 });
                 // Only worth reading back the retired file's last known
                 // content (for its engram title in the generated body) when
@@ -4116,6 +4157,7 @@ async fn update_open_proposal(
     let tree_sha = provider
         .create_tree(spec, &state.base_commit, &collected.writes)
         .await?;
+    crate::progress::committing();
     let commit_sha = provider
         .create_commit(spec, &effective_title, &tree_sha, &parents)
         .await?;
@@ -4237,6 +4279,7 @@ async fn stack_new_layer(
     let tree_sha = provider
         .create_tree(spec, &top_head, &collected.writes)
         .await?;
+    crate::progress::committing();
     let commit_sha = provider
         .create_commit(
             spec,
@@ -4742,6 +4785,7 @@ async fn amend_layer(
     let tree_sha = provider
         .create_tree(spec, &below_head, &collected.writes)
         .await?;
+    crate::progress::committing();
     let commit_sha = provider
         .create_commit(
             spec,
@@ -4804,7 +4848,8 @@ async fn amend_layer(
 
 /// Collects what an amended layer proposes: its recorded files with `fresh`
 /// merged in, every entry recomputed against `below` (the tip beneath the
-/// layer), and a blob uploaded for each path this share touched.
+/// layer), and the content of each path this share touched sent again
+/// (text inline, anything else as a blob upload).
 ///
 /// A recorded entry is kept verbatim - its blob sha is what rebuilds the
 /// tree - unless this share speaks for the same path or the entry stopped
@@ -4884,17 +4929,23 @@ async fn collect_amend_changes(
         }
         merged.insert(kept.path.clone(), kept);
     }
+    // What this share sends for the paths it reads, rebuilt or fresh. Text
+    // goes inline, so GitHub has no blob for it yet and the tree must carry
+    // the text itself; a kept entry this share does not touch names the
+    // blob GitHub already holds.
+    let mut sent: BTreeMap<String, TreeContent> = BTreeMap::new();
     for (path, bytes) in rebuild {
         keep_proposed_copy(state_dir, &path, &bytes);
-        let blob_sha = provider.create_blob(spec, &bytes).await?;
+        let write = tree_content(provider, spec, &bytes).await?;
         // Every rebuilt path was inserted into `merged` by the pass above, in
         // the same iteration that queued it here, and nothing removes from
         // `merged` in between: a miss would mean the two passes disagree.
         let entry = merged
             .get_mut(&path)
             .expect("a rebuilt path is one the pre-pass kept");
-        entry.blob_sha = Some(blob_sha);
+        entry.blob_sha = write.blob_sha().map(str::to_string);
         entry.size = Some(bytes.len() as u64);
+        sent.insert(path, write);
     }
 
     for change in &fresh.changes {
@@ -4911,10 +4962,13 @@ async fn collect_amend_changes(
                 if beneath.map(|stamp| stamp.sha256.as_str()) == Some(sha256.as_str()) {
                     // The tip below already carries exactly this content.
                     merged.remove(path);
+                    sent.remove(path);
                     continue;
                 }
                 keep_proposed_copy(state_dir, path, &bytes);
-                let blob_sha = provider.create_blob(spec, &bytes).await?;
+                let write = tree_content(provider, spec, &bytes).await?;
+                let blob_sha = write.blob_sha().map(str::to_string);
+                sent.insert(path.clone(), write);
                 merged.insert(
                     path.clone(),
                     ProposedFile {
@@ -4924,7 +4978,7 @@ async fn collect_amend_changes(
                             None => ProposedChange::Added,
                         },
                         sha256: Some(sha256),
-                        blob_sha: Some(blob_sha),
+                        blob_sha,
                         size: Some(bytes.len() as u64),
                     },
                 );
@@ -4961,13 +5015,18 @@ async fn collect_amend_changes(
     for (path, file) in merged {
         match file.change {
             ProposedChange::Added | ProposedChange::Modified => {
-                let blob_sha = file
-                    .blob_sha
-                    .clone()
-                    .ok_or_else(|| unreplayable_layer(layer.number))?;
+                let write = match sent.remove(&path) {
+                    Some(write) => write,
+                    None => TreeContent::Blob {
+                        blob_sha: file
+                            .blob_sha
+                            .clone()
+                            .ok_or_else(|| unreplayable_layer(layer.number))?,
+                    },
+                };
                 out.writes.push(TreeWrite {
                     path: to_repo_relative(&path, sub),
-                    blob_sha: Some(blob_sha),
+                    write,
                 });
                 // Content is only worth reading back for the generated body's
                 // engram titles, and a kept entry's file may not be on disk at
@@ -4990,7 +5049,7 @@ async fn collect_amend_changes(
             ProposedChange::Deleted => {
                 out.writes.push(TreeWrite {
                     path: to_repo_relative(&path, sub),
-                    blob_sha: None,
+                    write: TreeContent::Delete,
                 });
                 if description.is_none() {
                     let base_content = state::read_base_file(state_dir, &path)?;
@@ -5064,14 +5123,14 @@ async fn cascade_replays(
                         .ok_or_else(|| unreplayable_layer(layer.number))?;
                     writes.push(TreeWrite {
                         path: to_repo_relative(&file.path, sub),
-                        blob_sha: Some(blob_sha),
+                        write: TreeContent::Blob { blob_sha },
                     });
                 }
                 ProposedChange::Deleted => {
                     if below.contains_key(&file.path) {
                         writes.push(TreeWrite {
                             path: to_repo_relative(&file.path, sub),
-                            blob_sha: None,
+                            write: TreeContent::Delete,
                         });
                     }
                 }
@@ -6035,7 +6094,7 @@ pub async fn fetch_proposed_copies(
                     copy.number,
                     copy.path
                 );
-                if matches!(e, RemoteError::AuthExpired) {
+                if matches!(e, RemoteError::AuthExpired { .. }) {
                     out.auth_expired = true;
                 }
                 Unrestorable::FetchFailed
@@ -6757,9 +6816,11 @@ async fn push_blob_edit(
     edits: &mut Vec<UpstreamEdit>,
     skipped_large: &mut Vec<(String, u64)>,
 ) -> Result<(), RemoteError> {
-    let sha = blob_sha.ok_or_else(|| RemoteError::Api {
-        status: 0,
-        message: format!("the origin reported a change to {rel} without a blob to fetch"),
+    let sha = blob_sha.ok_or_else(|| {
+        RemoteError::api(
+            0,
+            format!("the origin reported a change to {rel} without a blob to fetch"),
+        )
     })?;
     let content = provider.blob(spec, sha).await?;
     if content.len() as u64 > MAX_SHARED_FILE_BYTES {

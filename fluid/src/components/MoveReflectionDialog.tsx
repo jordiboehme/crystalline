@@ -11,7 +11,6 @@ import type { ReactElement } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { moveReflection, reflectionDocKey } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
 import { useAuth } from "../auth/AuthContext";
@@ -19,6 +18,7 @@ import { FOCUS_HEADING } from "../focusHeading";
 import { reflectionPageRoute } from "../paths";
 import { movePageDrafts } from "../reflectionPageDrafts";
 import { BUTTON, FIELD } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 export function MoveReflectionDialog({
   domain,
@@ -140,12 +140,10 @@ export function MoveReflectionDialog({
               className={FIELD}
             />
             {move.error && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={move.error}
                 className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {problemDetail(move.error)}
-              </p>
+              />
             )}
             {unlinked.length > 0 && (
               <div role="status" className="text-sm">

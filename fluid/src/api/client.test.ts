@@ -137,6 +137,46 @@ describe("api", () => {
     expect((failure as ApiProblem).described).toBe(false);
   });
 
+  it.each([
+    [
+      502,
+      "A proxy in front of Crystalline could not reach it. Crystalline may be restarting. Try again in a minute.",
+    ],
+    [
+      503,
+      "A proxy in front of Crystalline could not reach it. Crystalline may be restarting. Try again in a minute.",
+    ],
+    [
+      504,
+      "A proxy in front of Crystalline stopped waiting for the answer. The work may still be running on the server. Check its state before you try again.",
+    ],
+    [
+      413,
+      "The request is larger than a proxy in front of Crystalline accepts.",
+    ],
+    [429, "Too many requests. Wait a minute and try again."],
+    [
+      500,
+      "The answer did not come from Crystalline. If this repeats, report it with the time and this status.",
+    ],
+  ])(
+    "says what a %i without a problem body means, never 'request failed'",
+    async (status, sentence) => {
+      stubFetch(new Response("<html>gateway</html>", { status }));
+
+      const failure = (await api("/domains").catch(
+        (error: unknown) => error,
+      )) as ApiProblem;
+
+      expect(failure.title).toBe(`The server answered ${String(status)}`);
+      expect(failure.detail).toBe(
+        `The server answered ${String(status)}. ${sentence}`,
+      );
+      expect(failure.message).not.toMatch(/request failed/i);
+      expect(failure.described).toBe(false);
+    },
+  );
+
   it("wraps a transport failure as an ApiProblem too", async () => {
     vi.stubGlobal(
       "fetch",
@@ -350,5 +390,168 @@ describe("path building", () => {
     expect(spy.mock.calls[0]?.[0]).toBe(
       "/api/v1/domains/eng/engrams/notes/deep/gamma",
     );
+  });
+});
+
+describe("what a failure carries for a report", () => {
+  it("keeps the method, the path without its query, the time and the request id header", async () => {
+    stubFetch(
+      new Response(
+        JSON.stringify({
+          type: "about:blank",
+          status: 500,
+          title: "internal error",
+          detail: "Something went wrong on the server.",
+          request_id: "from-the-body",
+        }),
+        {
+          status: 500,
+          headers: {
+            "content-type": "application/problem+json",
+            "x-request-id": "3f2a9c",
+          },
+        },
+      ),
+    );
+    const before = Date.now();
+    const failure = (await api("/domains/eng/sync/share?token=secret", {
+      method: "post",
+      body: "{}",
+    }).catch((error: unknown) => error)) as ApiProblem;
+
+    expect(failure).toBeInstanceOf(ApiProblem);
+    expect(failure.method).toBe("POST");
+    expect(failure.path).toBe("/domains/eng/sync/share");
+    expect(failure.requestId).toBe("3f2a9c");
+    expect(failure.at).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/);
+    expect(Date.parse(failure.at)).toBeGreaterThanOrEqual(before - 1000);
+    expect(failure.cause).toBeNull();
+    // The id is a field, not an extension the screens would print twice.
+    expect(failure.extensions.request_id).toBeUndefined();
+  });
+
+  it("falls back to the body's request_id when the header is not readable", async () => {
+    stubFetch(
+      new Response(
+        JSON.stringify({
+          type: "about:blank",
+          status: 500,
+          title: "internal error",
+          detail: "Something went wrong on the server.",
+          request_id: "body-id-7",
+        }),
+        {
+          status: 500,
+          headers: { "content-type": "application/problem+json" },
+        },
+      ),
+    );
+    const failure = (await api("/domains").catch(
+      (error: unknown) => error,
+    )) as ApiProblem;
+    expect(failure.requestId).toBe("body-id-7");
+    expect(failure.method).toBe("GET");
+  });
+
+  it("keeps the request id on an answer that is not a problem detail", async () => {
+    stubFetch(
+      new Response("<html>bad gateway</html>", {
+        status: 502,
+        headers: { "content-type": "text/html", "x-request-id": "edge-1" },
+      }),
+    );
+    const failure = (await api("/domains", { method: "DELETE" }).catch(
+      (error: unknown) => error,
+    )) as ApiProblem;
+    expect(failure.status).toBe(502);
+    expect(failure.requestId).toBe("edge-1");
+    expect(failure.method).toBe("DELETE");
+    expect(failure.path).toBe("/domains");
+    expect(failure.detail).toMatch(/^The server answered 502\./);
+  });
+
+  it("keeps the context on a 200 whose body cannot be used", async () => {
+    stubFetch(
+      new Response("<html></html>", {
+        status: 200,
+        headers: { "content-type": "text/html", "x-request-id": "r-9" },
+      }),
+    );
+    const failure = (await api("/domains/eng").catch(
+      (error: unknown) => error,
+    )) as ApiProblem;
+    expect(failure.path).toBe("/domains/eng");
+    expect(failure.requestId).toBe("r-9");
+  });
+
+  it("keeps the network cause, logs it once and does not call an online browser offline", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    try {
+      const failure = (await api("/domains/eng", { method: "PUT" }).catch(
+        (error: unknown) => error,
+      )) as ApiProblem;
+      expect(failure.status).toBe(0);
+      expect(failure.cause).toBe("Failed to fetch");
+      expect(failure.method).toBe("PUT");
+      expect(failure.path).toBe("/domains/eng");
+      expect(failure.requestId).toBeNull();
+      expect(failure.detail).toMatch(/could not reach the server/i);
+      expect(failure.detail).not.toMatch(/offline/i);
+      expect(logged).toHaveBeenCalledTimes(1);
+      expect(String(logged.mock.calls[0]?.[0])).toContain("PUT /domains/eng");
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("logs a failure once, not again for its retry or the next poll", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    try {
+      await api("/domains/once").catch(() => undefined);
+      await api("/domains/once").catch(() => undefined);
+      await api("/domains/once").catch(() => undefined);
+      expect(logged).toHaveBeenCalledTimes(1);
+      // Another request is another failure.
+      await api("/domains/other").catch(() => undefined);
+      expect(logged).toHaveBeenCalledTimes(2);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
+  it("says offline only when the browser says it is offline", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const onLine = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+    );
+    try {
+      const failure = (await api("/domains").catch(
+        (error: unknown) => error,
+      )) as ApiProblem;
+      expect(failure.detail).toMatch(/offline/i);
+      expect(failure.detail).toMatch(/could not reach the server/i);
+    } finally {
+      onLine.mockRestore();
+      logged.mockRestore();
+    }
+  });
+
+  it("still builds from the five plain arguments, stamped with the time", () => {
+    const problem = new ApiProblem(0, "network error", "could not reach");
+    expect(problem.method).toBeNull();
+    expect(problem.path).toBeNull();
+    expect(problem.requestId).toBeNull();
+    expect(problem.cause).toBeNull();
+    expect(Date.parse(problem.at)).not.toBeNaN();
   });
 });

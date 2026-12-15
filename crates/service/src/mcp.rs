@@ -4693,20 +4693,28 @@ impl McpServer {
         // goes back the same way: `isError` with the words in it, never a
         // protocol error the client renders opaquely. Every other engine error
         // keeps the shape it had.
+        //
+        // The share runs as a job (`Engine::run_share`) and this call waits
+        // for its end: a session that closes meanwhile drops the wait, not
+        // the share.
         match self
             .engine
-            .origin_share_with(
+            .run_share(
                 &p.domain,
-                p.title.as_deref(),
-                p.description.as_deref(),
-                p.proposal,
-                p.files.as_deref(),
-                p.as_proposal,
+                crate::engine::ShareRequest {
+                    title: p.title,
+                    description: p.description,
+                    proposal: p.proposal,
+                    files: p.files,
+                    as_proposal: p.as_proposal,
+                },
                 actor,
+                None,
             )
             .await
         {
-            Ok(shared) => Ok(Verdict::Done(shared)),
+            Ok(crate::engine::ShareRun::Finished(shared)) => Ok(Verdict::Done(shared)),
+            Ok(crate::engine::ShareRun::Running(job)) => Ok(Verdict::Done(job.view())),
             Err(e) => overlay_verdict(e),
         }
     }
@@ -6194,7 +6202,7 @@ impl McpServer {
     #[tool(
         name = "reflect",
         title = "Reflect",
-        description = "Get the work queue of a domain's Reflection and work it. The Reflection is the domain's documents for people under reflections/, written at the level its PACT.md agrees on; it exists where the domain's MANIFEST says reflection: on. Three kinds of item: feedback (a person changed a section - the diff, who changed it and the engrams the section was built from; judge it into the engrams, keep it as their text, or answer it in a thread), update (an engram behind a section changed, was retired or is gone, in this domain or another; source_unavailable when a source's domain cannot be checked here: keep such a source while its domain may come back, and drop it only by writing its section's sources without it once the domain is gone for good; source_too_wide when a section cites a domain fewer people may read than the page's domain: remove that source and the text drawn from it; engrams no section covers yet (unreflected, one per top-level folder, with folder and version: cover them, or dismiss a folder that needs no page, for example one the pact gives no page on purpose, with write_reflection action=dismiss and the item's folder and version; it stays out of the queue until the folder's engrams change, the answer's dismissed lists dismissed folders with who and when, and action=undismiss takes one back); a page off the pact's structure; a changed pact; a file nobody links, a link to a missing file, an embedded engram attachment - bring the engrams into the reflections; page_pact_changed when a pact on a page's chain changed: apply it to the page, then settle the pact file (with pacts empty and pact_hash_changed true no pact text changed, but the page's settings or the pages it follows did: bring the page in line and record write_reflection action=reconciled); owner_gone when the page that owned a page is gone or retired: retire it, or retire it and restore it without owner; link_retired and link_broken when a section links a retired or removed page: correct or drop the link; stale when a page's freshness ran out or a person marked it not fresh (refresh_requested; owned_marked for its owned pages): reconcile it with its pacts - read the pact texts the answer's pacts carries, in chain order, search the domains you may read for what changed, change only what new information requires, name every source, create owned pages with owner, retire never delete, then record write_reflection action=reconciled with the item's version. A stale item's changed_engrams counts the engrams changed since the last reconcile (0: record unchanged quickly, never for a marked page (refresh_requested or owned_marked set: a person asked for a full look); null: unknown, so search; a reconciled receipt's still_marked names pages marked again meanwhile: read the queue again), owned lists its owned pages and owned_reconciled those already reconciled this period: reconcile the owned pages first and the owner last, and skip owned_reconciled) and review (threads waiting for you; a thread item carries label and blocking when its opening comment is a conventional comment, and a blocking thread comes first in its section; a thread on the whole page (section _page) comes before the other threads of its page). Every group with feedback comes first, so you read a person's change before you rewrite it; a stale page a person marked comes right after the feedback, then every other group oldest first. A source in a domain you cannot open is never named: a feedback or update item carries hidden_sources and a note instead, so ask a person instead of updating blind. Read-only: it changes nothing. Call it when a session-end reminder or the routing block names a domain's Reflection, when the user asks what the Reflection needs, and in a scheduled run on the home instance. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server. domains narrows the queue, kinds filters it, limit and page page through it (10 items a page by default: a run reads the next page while total is larger than the items it has seen); stale items go to a scheduled run (a session marked unattended or a loop lease holder), and stale true asks for them in a session with a person. An unattended run writes no pact text, moves no page that has its own page pact and changes no page's freshness or follows: it answers a feedback item or thread that asks for such a change in its thread, and a curator makes the change; an item on a pact file whose fix changes its text (a missing file, an embedded engram attachment) is left for a curator the same way. When the answer's scope carries unreadable, those domains were left out because their Reflection could not be read; the rest of the queue is complete. When it carries pending, those domains' Reflection waits until the engrams in their reflections/ folder are moved out: tell the person.",
+        description = "Get the work queue of a domain's Reflection and work it. The Reflection is the domain's documents for people under reflections/, written at the level its PACT.md agrees on; it exists where the domain's MANIFEST says reflection: on. Three kinds of item: feedback (a person changed a section - the diff, who changed it and the engrams the section was built from; judge it into the engrams, keep it as their text, or answer it in a thread), update (an engram behind a section changed, was retired or is gone, in this domain or another; source_unavailable when a source's domain cannot be checked here, with its reason: not_registered (no such domain here), not_asked (a connected server this session or page does not ask), no_answer (its server did not answer) or cut (its server cut its answer short): keep such a source while its domain may come back, and drop it only by writing its section's sources without it once the domain is gone for good; source_too_wide when a section cites a domain fewer people may read than the page's domain: remove that source and the text drawn from it; engrams no section covers yet (unreflected, one per top-level folder, with folder and version: cover them, or dismiss a folder that needs no page, for example one the pact gives no page on purpose, with write_reflection action=dismiss and the item's folder and version; it stays out of the queue until the folder's engrams change, the answer's dismissed lists dismissed folders with who and when, and action=undismiss takes one back); a page off the pact's structure; a changed pact; a file nobody links, a link to a missing file, an embedded engram attachment - bring the engrams into the reflections; page_pact_changed when a pact on a page's chain changed: apply it to the page, then settle the pact file (with pacts empty and pact_hash_changed true no pact text changed, but the page's settings or the pages it follows did: bring the page in line and record write_reflection action=reconciled); owner_gone when the page that owned a page is gone or retired: retire it, or retire it and restore it without owner; link_retired and link_broken when a section links a retired or removed page: correct or drop the link; stale when a page's freshness ran out or a person marked it not fresh (refresh_requested; owned_marked for its owned pages): reconcile it with its pacts - read the pact texts the answer's pacts carries, in chain order, search the domains you may read for what changed, change only what new information requires, name every source, create owned pages with owner, retire never delete, then record write_reflection action=reconciled with the item's version. A stale item's changed_engrams counts the engrams changed since the last reconcile (0: record unchanged quickly, never for a marked page (refresh_requested or owned_marked set: a person asked for a full look); null: unknown, so search; a reconciled receipt's still_marked names pages marked again meanwhile: read the queue again), owned lists its owned pages and owned_reconciled those already reconciled this period: reconcile the owned pages first and the owner last, and skip owned_reconciled) and review (threads waiting for you; a thread item carries label and blocking when its opening comment is a conventional comment, and a blocking thread comes first in its section; a thread on the whole page (section _page) comes before the other threads of its page). Every group with feedback comes first, so you read a person's change before you rewrite it; a stale page a person marked comes right after the feedback, then every other group oldest first. A source in a domain you cannot open is never named: a feedback or update item carries hidden_sources and a note instead, so ask a person instead of updating blind. Read-only: it changes nothing. Call it when a session-end reminder or the routing block names a domain's Reflection, when the user asks what the Reflection needs, and in a scheduled run on the home instance. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server. domains narrows the queue, kinds filters it, limit and page page through it (10 items a page by default: a run reads the next page while total is larger than the items it has seen); stale items go to a scheduled run (a session marked unattended or a loop lease holder), and stale true asks for them in a session with a person. An unattended run writes no pact text, moves no page that has its own page pact and changes no page's freshness or follows: it answers a feedback item or thread that asks for such a change in its thread, and a curator makes the change; an item on a pact file whose fix changes its text (a missing file, an embedded engram attachment) is left for a curator the same way. When the answer's scope carries unreadable, those domains were left out because their Reflection could not be read; the rest of the queue is complete. When it carries pending, those domains' Reflection waits until the engrams in their reflections/ folder are moved out: tell the person.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     async fn reflect(
@@ -6216,7 +6224,7 @@ impl McpServer {
     #[tool(
         name = "read_reflection",
         title = "Read reflection",
-        description = "Read a domain's Reflection - its documents for people under reflections/, where the MANIFEST says reflection: on. Without path: the tree of reflections with titles, section counts and open thread counts, and PACT.md, the agreement on audience, level of detail, presentation and structure; a page is marked retired (hidden in the navigation) and names its owner. With path: one reflection's markdown with every section's hidden id (the <!-- r:... --> line under its ## heading), whether its text changed since it was last reflected, the engrams it was built from (each with its state: current, changed, retired, missing, or unavailable when its domain cannot be checked here; each source it can check also carries the engram's status, so a section built on a draft, proposed, idea, poc or open engram shows as tentative; a source in another domain also carries that domain, and sources in a domain you cannot open are only counted as hidden_sources) and its open threads; a page also carries page: its freshness, follows and status, its owner, its retired record, the chain of pages it follows with their titles, the pacts that apply in order (PACT.md, each page pact on the way, then its own page pact <page>.pact.md) and findings for settings that did not read. With query: search the reflections by words and meaning (search_type hybrid by default, text or semantic) and get the matching sections, best first, each with its page, title, section id, heading, a snippet and retired for a hit on a retired page (at most 100 hits per page); pass path or query, not both. A path under assets/ (for example assets/diagrams/flow.png) downloads that Reflection file instead, in the same shape as read_engram's download: domain, path, mime, size, sha256 plus text or base64, and a picture up to 5 MiB as an image block, or as base64 with include_images: false; to edit or copy a picture, download it with include_images: false, change it and write that base64 back with write_reflection write_asset (overwrite true to replace). Files the reflection shows (under reflections/assets/) come back as resource links; fetch one with resources/read when the file itself matters. A page from a domain served by another machine carries them too and resources/read fetches them from that server, which needs Crystalline 0.27 or newer on that server. A source from a connected server carries web_url (its page on the server) when known, and the answer carries notes, one sentence per connected server that did not answer. Read before write_reflection or discuss, and pass the checksum back as expected_checksum. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server.",
+        description = "Read a domain's Reflection - its documents for people under reflections/, where the MANIFEST says reflection: on. Without path: the tree of reflections with titles, section counts and open thread counts, and PACT.md, the agreement on audience, level of detail, presentation and structure; a page is marked retired (hidden in the navigation) and names its owner. With path: one reflection's markdown with every section's hidden id (the <!-- r:... --> line under its ## heading), whether its text changed since it was last reflected, the engrams it was built from (each with its state: current, changed, retired, missing, or unavailable when its domain cannot be checked here, then with reason not_registered, not_asked, no_answer or cut and a note that says why in one sentence; each source it can check also carries the engram's status, so a section built on a draft, proposed, idea, poc or open engram shows as tentative; a source in another domain also carries that domain, and sources in a domain you cannot open are only counted as hidden_sources) and its open threads; a page also carries page: its freshness, follows and status, its owner, its retired record, the chain of pages it follows with their titles, the pacts that apply in order (PACT.md, each page pact on the way, then its own page pact <page>.pact.md) and findings for settings that did not read. With query: search the reflections by words and meaning (search_type hybrid by default, text or semantic) and get the matching sections, best first, each with its page, title, section id, heading, a snippet and retired for a hit on a retired page (at most 100 hits per page); pass path or query, not both. A path under assets/ (for example assets/diagrams/flow.png) downloads that Reflection file instead, in the same shape as read_engram's download: domain, path, mime, size, sha256 plus text or base64, and a picture up to 5 MiB as an image block, or as base64 with include_images: false; to edit or copy a picture, download it with include_images: false, change it and write that base64 back with write_reflection write_asset (overwrite true to replace). Files the reflection shows (under reflections/assets/) come back as resource links; fetch one with resources/read when the file itself matters. A page from a domain served by another machine carries them too and resources/read fetches them from that server, which needs Crystalline 0.27 or newer on that server. A source from a connected server carries web_url (its page on the server) when known, and the answer carries notes, one sentence per connected server that did not answer. Read before write_reflection or discuss, and pass the checksum back as expected_checksum. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     async fn read_reflection(
@@ -8178,6 +8186,17 @@ impl ServerHandler for McpServer {
         // `github.agent_identity` on a domain GitHub governs.
         let scope = self.scope_of(&context);
         let may_change_instance = self.refuse_instance_change(&scope).is_none();
+        // What the log names this call by, should it fail: the tool, its
+        // domain, who called and the request id (the HTTP request's own when
+        // there is one, so both surfaces search the same).
+        let facts = request_facts(&context);
+        let logged = Arc::new(ToolCall::of(&request, &context, facts.as_deref()));
+        // Over HTTP the call runs in its request's span, so every line it
+        // writes carries the request id; rmcp's own worker span is not that
+        // request's. Over stdio there is no request span to join.
+        let span = facts
+            .as_ref()
+            .map_or_else(tracing::Span::current, |facts| facts.span().clone());
         // On a task of its own, so the call finishes when its caller goes
         // away: a handler future dropped halfway (a client that times out or
         // disconnects) would cut a write off between its steps. Every tool
@@ -8185,19 +8204,20 @@ impl ServerHandler for McpServer {
         // nothing. The task-locals the call needs are set inside the task.
         let server = self.clone();
         let call = tokio::spawn(tracing::Instrument::instrument(
-            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
-                limit,
-                async move { server.call_tool_limited(request, context).await },
-            )),
-            tracing::Span::current(),
+            TOOL_CALL.scope(
+                logged.clone(),
+                crystalline_engine::request_id::within(
+                    facts,
+                    crystalline_engine::engine::as_mcp_call(
+                        crystalline_engine::read_limit::within(limit, async move {
+                            server.call_tool_limited(request, context).await
+                        }),
+                    ),
+                ),
+            ),
+            span,
         ));
-        let response = call.await.unwrap_or_else(|e| {
-            tracing::error!("a tool call stopped unexpectedly: {e}");
-            Err(ErrorData::internal_error(
-                "the call stopped unexpectedly",
-                None,
-            ))
-        });
+        let response = call.await.unwrap_or_else(|e| Err(tool_stopped(e, &logged)));
         let response = reader_response(response, &scope, may_change_instance);
         match (note, response) {
             (Some(note), Ok(rmcp::model::CallToolResponse::Complete(mut result))) => {
@@ -9944,12 +9964,153 @@ fn to_error(e: EngineError) -> ErrorData {
         // that reads it can retry correctly in one step.
         | EngineError::Refused(_) => ErrorData::invalid_params(e.to_string(), None),
         EngineError::Remote(remote) => remote_to_error(remote),
-        EngineError::Io { .. }
-        | EngineError::Internal(_)
-        | EngineError::ConfigMaybeStored(_) => {
-            ErrorData::internal_error(e.to_string(), None)
+        EngineError::Io { .. } | EngineError::Internal(_) => internal_tool_error(&e, None),
+        // A busy database says so in plain words: nothing was done and the
+        // caller may try again. The pool's own WARN is the operator's line.
+        EngineError::Busy(_) => ErrorData::internal_error(e.to_string(), None),
+        // A change that may not be stored keeps its own sentence, as on REST.
+        EngineError::ConfigMaybeStored(ref text) => internal_tool_error(&e, Some(text)),
+    }
+}
+
+/// One tool call as its failure line names it. The client-supplied values
+/// (`tool`, `domain`, `client`) are logged Debug-formatted, so a newline in
+/// them cannot start a log line of its own.
+#[derive(Clone, Debug, Default)]
+struct ToolCall {
+    tool: String,
+    domain: String,
+    account: Option<String>,
+    client: Option<String>,
+    /// The HTTP request's id when the call came over HTTP, else a new one.
+    request_id: String,
+    /// The JSON-RPC id of the call, which only its own session tells apart.
+    rpc_id: String,
+}
+
+/// The longest JSON-RPC id a reported id carries, in characters.
+const REPORTED_RPC_CHARS: usize = 16;
+
+impl ToolCall {
+    /// The id a failed call tells its caller to report: the request id and
+    /// the call's own JSON-RPC id, as `<request id>-<rpc id>`. The JSON-RPC
+    /// id is the client's, so only `[A-Za-z0-9._-]` of it is kept, and at
+    /// most [`REPORTED_RPC_CHARS`] of that.
+    fn reported_id(&self) -> String {
+        let rpc: String = self
+            .rpc_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .take(REPORTED_RPC_CHARS)
+            .collect();
+        if rpc.is_empty() {
+            self.request_id.clone()
+        } else {
+            format!("{}-{rpc}", self.request_id)
         }
     }
+}
+
+/// The longest client name a failure line carries, in characters.
+const LOGGED_CLIENT_CHARS: usize = 60;
+
+impl ToolCall {
+    fn of(
+        request: &rmcp::model::CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+        facts: Option<&crystalline_engine::request_id::RequestFacts>,
+    ) -> ToolCall {
+        ToolCall {
+            tool: request.name.to_string(),
+            domain: logged_domain(request.arguments.as_ref()),
+            account: mcp_account(context),
+            client: client_actor(context)
+                .map(|client| client.chars().take(LOGGED_CLIENT_CHARS).collect()),
+            request_id: facts.map_or_else(crystalline_engine::request_id::mint, |facts| {
+                facts.id().to_string()
+            }),
+            rpc_id: context.id.to_string(),
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The tool call the current task serves, set around every call.
+    static TOOL_CALL: Arc<ToolCall>;
+}
+
+/// The HTTP request a call came in, when it came over HTTP: the surface tags
+/// every request before the transport sees it (`rest::request_id`).
+fn request_facts(
+    context: &RequestContext<RoleServer>,
+) -> Option<Arc<crystalline_engine::request_id::RequestFacts>> {
+    context
+        .extensions
+        .get::<axum::http::request::Parts>()?
+        .extensions
+        .get::<Arc<crystalline_engine::request_id::RequestFacts>>()
+        .cloned()
+}
+
+/// An engine failure on the server's side, as a tool call answers it: one
+/// ERROR line with the tool, its domain, who called and the whole cause
+/// chain, and for the caller the fixed sentence with the id to report
+/// ([`ToolCall::reported_id`]). The internal text (a path, SQL, a library's
+/// error) is never in the answer.
+///
+/// `shown` is a sentence the caller keeps (a change that may not be stored),
+/// with the id appended; `None` answers the fixed sentence.
+fn internal_tool_error(e: &EngineError, shown: Option<&str>) -> ErrorData {
+    let error = crystalline_engine::request_id::error_chain(e);
+    let mut call = TOOL_CALL
+        .try_with(|call| ToolCall::clone(call))
+        .unwrap_or_default();
+    if call.request_id.is_empty() {
+        call.request_id = crystalline_engine::request_id::current_id()
+            .unwrap_or_else(crystalline_engine::request_id::mint);
+    }
+    let reported_id = call.reported_id();
+    tracing::error!(
+        tool = ?call.tool,
+        domain = ?call.domain,
+        account = call.account.as_deref(),
+        client = ?call.client.as_deref().unwrap_or(""),
+        request_id = call.request_id,
+        rpc_id = ?call.rpc_id,
+        reported_id,
+        error,
+        "tool failed"
+    );
+    let message = match shown {
+        Some(text) => crate::rest::maybe_stored_detail(text, &reported_id),
+        None => crystalline_engine::request_id::sentence(&reported_id),
+    };
+    ErrorData::internal_error(message, None)
+}
+
+/// A tool call whose task ended without an answer (it panicked, or the
+/// runtime is stopping), as the caller is told it: one ERROR line with the
+/// tool, its domain, who called and what the panic said, and for the caller
+/// the fixed sentence with the id to report ([`ToolCall::reported_id`]).
+fn tool_stopped(e: tokio::task::JoinError, call: &ToolCall) -> ErrorData {
+    let payload = if e.is_panic() {
+        crystalline_engine::request_id::panic_payload(&*e.into_panic())
+    } else {
+        e.to_string()
+    };
+    let reported_id = call.reported_id();
+    tracing::error!(
+        tool = ?call.tool,
+        domain = ?call.domain,
+        account = call.account.as_deref(),
+        client = ?call.client.as_deref().unwrap_or(""),
+        request_id = call.request_id,
+        rpc_id = ?call.rpc_id,
+        reported_id,
+        payload,
+        "a tool call stopped unexpectedly"
+    );
+    ErrorData::internal_error(crystalline_engine::request_id::sentence(&reported_id), None)
 }
 
 /// Map a GitHub collaboration error to an rmcp tool error, splitting by
@@ -9980,9 +10141,9 @@ fn to_error(e: EngineError) -> ErrorData {
 fn remote_to_error(e: RemoteError) -> ErrorData {
     let message = e.to_string();
     match e {
-        RemoteError::Offline
+        RemoteError::Offline { .. }
         | RemoteError::RateLimited { .. }
-        | RemoteError::AuthExpired
+        | RemoteError::AuthExpired { .. }
         | RemoteError::AuthPending
         | RemoteError::Api { .. }
         | RemoteError::Io(_)
@@ -10041,6 +10202,126 @@ mod tests {
     use rmcp::model::ErrorCode;
 
     use super::*;
+
+    /// A log a test reads back: every line the scoped subscriber wrote.
+    #[derive(Clone, Default)]
+    struct Written(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Written {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Written {
+        /// Installs a scoped subscriber that writes here, for this thread.
+        fn capture() -> (Written, tracing::subscriber::DefaultGuard) {
+            let written = Written::default();
+            let sink = written.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || sink.clone())
+                .finish();
+            (written, tracing::subscriber::set_default(subscriber))
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    /// The call a failure line names, as an HTTP request by `ada` gives it.
+    fn ada_writes_into_eng() -> ToolCall {
+        ToolCall {
+            tool: "write_engram".to_string(),
+            domain: "eng".to_string(),
+            account: Some("ada".to_string()),
+            client: Some("claude-code/2.1".to_string()),
+            request_id: "3f9a1c0b7d2e4a58".to_string(),
+            rpc_id: "7".to_string(),
+        }
+    }
+
+    /// A failure on the server's side inside a tool call is one ERROR line
+    /// with the tool, its domain, who called and the whole cause, path
+    /// included; the caller reads the sentence with the request id, and no
+    /// path.
+    #[tokio::test]
+    async fn an_internal_tool_error_is_logged_with_tool_domain_account_and_hides_the_path() {
+        let (written, _guard) = Written::capture();
+        let error = TOOL_CALL
+            .scope(Arc::new(ada_writes_into_eng()), async {
+                to_error(EngineError::Io {
+                    path: "/srv/crystalline/eng/notes/a.md".to_string(),
+                    source: std::io::Error::other("disk full"),
+                })
+            })
+            .await;
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+        assert_eq!(
+            error.message,
+            "Something went wrong on the server. Report this request id to your \
+             administrator: 3f9a1c0b7d2e4a58-7."
+        );
+        assert!(!error.message.contains("/srv"), "{}", error.message);
+        let log = written.text();
+        let line = log
+            .lines()
+            .find(|line| line.contains("tool failed"))
+            .unwrap_or_else(|| panic!("no failure line: {log}"));
+        assert!(line.contains("ERROR"), "{line}");
+        for field in [
+            "tool=\"write_engram\"",
+            "domain=\"eng\"",
+            "account=\"ada\"",
+            "client=\"claude-code/2.1\"",
+            "request_id=\"3f9a1c0b7d2e4a58\"",
+            "rpc_id=\"7\"",
+            "reported_id=\"3f9a1c0b7d2e4a58-7\"",
+            "/srv/crystalline/eng/notes/a.md",
+            "disk full",
+        ] {
+            assert!(line.contains(field), "{field} in {line}");
+        }
+    }
+
+    /// A tool call that panics is logged with the tool, its domain, who
+    /// called and what the panic said; the caller reads the sentence with
+    /// the request id.
+    #[tokio::test]
+    async fn a_panicking_tool_call_names_the_tool() {
+        let (written, _guard) = Written::capture();
+        let stopped = tokio::spawn(async { panic!("the index went away") })
+            .await
+            .unwrap_err();
+        let error = tool_stopped(stopped, &ada_writes_into_eng());
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+        assert!(
+            error.message.contains("3f9a1c0b7d2e4a58-7."),
+            "{}",
+            error.message
+        );
+        let log = written.text();
+        let line = log
+            .lines()
+            .find(|line| line.contains("a tool call stopped unexpectedly"))
+            .unwrap_or_else(|| panic!("no failure line: {log}"));
+        assert!(line.contains("ERROR"), "{line}");
+        for field in [
+            "tool=\"write_engram\"",
+            "domain=\"eng\"",
+            "account=\"ada\"",
+            "request_id=\"3f9a1c0b7d2e4a58\"",
+            "reported_id=\"3f9a1c0b7d2e4a58-7\"",
+            "the index went away",
+        ] {
+            assert!(line.contains(field), "{field} in {line}");
+        }
+    }
 
     /// The agent tool-call log names the one `domain`, or the `domains` list
     /// of `reflect` and `evolve_engrams` when there is no `domain`.
@@ -10923,14 +11204,14 @@ mod tests {
     #[test]
     fn transient_remote_errors_map_to_the_internal_error_class() {
         let cases = [
-            RemoteError::Offline,
-            RemoteError::RateLimited { reset: None },
-            RemoteError::AuthExpired,
-            RemoteError::AuthPending,
-            RemoteError::Api {
-                status: 502,
-                message: "bad gateway".to_string(),
+            RemoteError::offline("api.github.com", "connection refused"),
+            RemoteError::RateLimited {
+                reset: None,
+                answer: None,
             },
+            RemoteError::auth_expired(),
+            RemoteError::AuthPending,
+            RemoteError::api(502, "bad gateway".to_string()),
             RemoteError::State("corrupt".to_string()),
             RemoteError::Credential {
                 detail: "locked".to_string(),
@@ -10956,6 +11237,7 @@ mod tests {
             RemoteError::NotConnected,
             RemoteError::RepoNotFound {
                 repo: "acme/brand-knowledge".to_string(),
+                answer: None,
             },
             // Carries a candidate so this loop's `assert_eq!(err.message,
             // message)` below actually exercises that the suggestion clause
@@ -11007,7 +11289,10 @@ mod tests {
         let err = to_error(EngineError::Remote(RemoteError::NotEnabled));
         assert_eq!(err.code, ErrorCode::INVALID_PARAMS);
 
-        let err = to_error(EngineError::Remote(RemoteError::Offline));
+        let err = to_error(EngineError::Remote(RemoteError::offline(
+            "api.github.com",
+            "connection refused",
+        )));
         assert_eq!(err.code, ErrorCode::INTERNAL_ERROR);
     }
 

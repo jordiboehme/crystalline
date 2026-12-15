@@ -34,8 +34,22 @@ pub struct AgentsResponse {
     /// Whether `auth.mcp` is on in the effective configuration, the value a
     /// new agent is checked against. Agents work only with it on. The MCP
     /// endpoint reads the setting when the server starts, so a change made
-    /// since needs a restart there.
+    /// since needs a restart there. Unset, it is on exactly when
+    /// `listens_on_network` is true.
     auth_mcp: bool,
+    /// Whether other machines can reach this server: its HTTP endpoint binds
+    /// an address that is not loopback, or `service.public_url` names
+    /// another host (a reverse proxy in front). `false` on loopback with no
+    /// such URL and with no HTTP endpoint: such an instance only serves this
+    /// machine, and agents are for a shared server.
+    listens_on_network: bool,
+    /// `auth.mcp` and where the value came from, the way `crystalline status`
+    /// says it but without the bind address and the public URL host, which
+    /// are operator settings no REST answer carries:
+    /// `on (default, listens on the network)`, `on (default, public URL)`,
+    /// `on (set)`, `off (default, loopback)`,
+    /// `off (default, no HTTP endpoint)` or `off (set)`.
+    auth_mcp_source: String,
 }
 
 /// A freshly issued agent token. `token` is shown here and nowhere else.
@@ -146,7 +160,7 @@ fn store_error(e: anyhow::Error) -> ApiError {
             | RefusalKind::InvalidDisplayName
             | RefusalKind::InvalidTokenExpiry,
         ) => ApiError::unprocessable(words()),
-        _ => ApiError::internal(format!("{e:#}")),
+        _ => ApiError::store_failure(e),
     }
 }
 
@@ -180,9 +194,12 @@ pub async fn list(
 ) -> Result<Json<AgentsResponse>, ApiError> {
     identity.require_admin()?;
     let agents = state.auth.agents().await.map_err(store_error)?;
+    let mcp = state.engine.auth_mcp_state();
     Ok(Json(AgentsResponse {
         agents,
-        auth_mcp: state.engine.auth_mcp(),
+        auth_mcp: mcp.on,
+        listens_on_network: mcp.reachable(),
+        auth_mcp_source: mcp.display_without_addresses(),
     }))
 }
 

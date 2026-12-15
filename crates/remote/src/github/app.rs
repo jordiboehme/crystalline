@@ -29,8 +29,8 @@ use serde::{Deserialize, Serialize};
 
 use super::app_store::AppCredentials;
 use super::{
-    API_VERSION, DEFAULT_API_URL, REQUEST_TIMEOUT, URL_COMPONENT, auth, check_response, header,
-    parse_json, split_repo,
+    API_VERSION, DEFAULT_API_URL, Expect, REQUEST_TIMEOUT, URL_COMPONENT, auth, check_answer,
+    check_response, header, parse_json, split_repo,
 };
 use crate::error::RemoteError;
 
@@ -526,10 +526,10 @@ fn visibility_of(repo: &str, answer: &VisibilityResponse) -> Result<RepoVisibili
         Some("public") => Ok(RepoVisibility::Public),
         Some("private") => Ok(RepoVisibility::Private),
         Some("internal") => Ok(RepoVisibility::Internal),
-        Some(other) => Err(RemoteError::Api {
-            status: 200,
-            message: format!("{repo} has a visibility this client does not know: {other}"),
-        }),
+        Some(other) => Err(RemoteError::api(
+            200,
+            format!("{repo} has a visibility this client does not know: {other}"),
+        )),
         None if answer.private => Ok(RepoVisibility::Private),
         None => Ok(RepoVisibility::Public),
     }
@@ -553,12 +553,10 @@ pub const MAX_COLLABORATOR_PAGES: usize = 1000;
 
 /// The error for a collaborator listing past [`MAX_COLLABORATOR_PAGES`].
 pub fn too_many_collaborator_pages(repo: &str) -> RemoteError {
-    RemoteError::Api {
-        status: 200,
-        message: format!(
-            "the collaborator listing of {repo} has more than {MAX_COLLABORATOR_PAGES} pages"
-        ),
-    }
+    RemoteError::api(
+        200,
+        format!("the collaborator listing of {repo} has more than {MAX_COLLABORATOR_PAGES} pages"),
+    )
 }
 
 /// How many collaborators one page holds (GitHub's maximum).
@@ -878,7 +876,9 @@ impl GithubApp {
         }
         let path = format!("/app/installations/{id}/access_tokens");
         let response = self.send_as_app(Method::POST, &path).await?;
-        let response = check_response(response, None, true, &self.api_url).await?;
+        // A 404 here is an installation that is gone; the callers forget it
+        // and look again, so it is no error to warn about.
+        let response = check_answer(response, None, true, &self.api_url, Expect::MaybeGone).await?;
         let minted: AccessTokenResponse = parse_json(response).await?;
         let token = minted.token.clone();
         *cached = Some(CachedToken {
@@ -1072,13 +1072,13 @@ impl GithubApp {
             Some(next) => match next.strip_prefix(&self.api_url) {
                 Some(rest) if rest.starts_with('/') => Some(rest.to_string()),
                 _ => {
-                    return Err(RemoteError::Api {
-                        status: 200,
-                        message: format!(
+                    return Err(RemoteError::api(
+                        200,
+                        format!(
                             "the collaborator listing of {repo} pointed at a page outside {}",
                             self.api_url
                         ),
-                    });
+                    ));
                 }
             },
         };
@@ -1480,12 +1480,12 @@ pub async fn convert_manifest(
         let server = version
             .map(|v| format!("GitHub Enterprise Server {v}"))
             .unwrap_or_else(|| "GitHub".to_string());
-        return Err(RemoteError::Api {
-            status: 404,
-            message: format!(
+        return Err(RemoteError::api(
+            404,
+            format!(
                 "{server} does not know the code it sent back: it was already used or is more than an hour old"
             ),
-        });
+        ));
     }
     let response = check_response(response, None, false, api_url).await?;
     let app: ConversionResponse = parse_json(response).await?;
@@ -1524,16 +1524,7 @@ fn next_link(link: &str) -> Option<String> {
 /// redirect that was refused (more than one hop) did get an answer, so it is
 /// an [`RemoteError::Api`] error instead.
 async fn send(builder: reqwest::RequestBuilder) -> Result<Response, RemoteError> {
-    builder.send().await.map_err(|e| {
-        if e.is_redirect() {
-            RemoteError::Api {
-                status: 301,
-                message: "GitHub redirected the request more than once".to_string(),
-            }
-        } else {
-            RemoteError::Offline
-        }
-    })
+    super::send_request(builder, super::DEFAULT_API_URL).await
 }
 
 #[cfg(test)]

@@ -126,7 +126,7 @@ fn store_error(e: anyhow::Error) -> ApiError {
         Some(RefusalKind::NoSuchAccount) => ApiError::unauthorized(
             "the account this request was made as no longer exists: log in again",
         ),
-        _ => ApiError::internal(format!("{e:#}")),
+        _ => ApiError::store_failure(e),
     }
 }
 

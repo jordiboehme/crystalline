@@ -44,8 +44,16 @@ pub async fn run(command: AgentsCommand, json: bool) -> Result<()> {
             expires,
             label,
         } => {
-            // An agent token opens nothing while `auth.mcp` is off.
-            if !loaded.effective.auth_mcp() {
+            // An agent token opens nothing while `auth.mcp` is off: the
+            // running daemon's effective value (derived from the address it
+            // binds), else the one the configured address gives.
+            let status = crystalline_service::ctl_if_running_passive(
+                serde_json::json!({ "v": 1, "cmd": "status" }),
+            )
+            .await
+            .ok()
+            .flatten();
+            if !crate::cmd::auth_mcp_of(status.as_ref(), &loaded.effective).on {
                 bail!("{}", crystalline_service::rest::AGENTS_NEED_AUTH_MCP);
             }
             let loops = parse_loops(&loops)?;

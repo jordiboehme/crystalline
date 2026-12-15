@@ -114,6 +114,17 @@ export interface ProviderHandlers {
    *  step answered, so everything typed before is on its way ahead of any
    *  control sent from here on. Called once per connection. */
   onLive?: () => void;
+  /** A socket closed, with the code and reason the close carried. Called
+   *  before the status it leads to, so the owner holds the why by the time
+   *  it hears "failed". */
+  onClose?: (close: CollabClose) => void;
+}
+
+/** How a socket closed: 4400-4499 are permanent (4401/4403 access, 4404
+ *  gone), 1006 is a connection that dropped or was never upgraded. */
+export interface CollabClose {
+  code: number;
+  reason: string;
 }
 
 export type SocketFactory = (url: string) => WebSocket;
@@ -200,6 +211,8 @@ export class CollabProvider {
   /** Whether ANY connection of this provider ever had a hello accepted. */
   private everAccepted = false;
   private statusValue: CollabStatus = "connecting";
+  /** How the last socket of this provider closed; null before any did. */
+  private lastCloseValue: CollabClose | null = null;
   /** The server session's epoch, adopted from the first hello. */
   private epoch: string | null = null;
   /** Whether THIS connection's hello has been accepted: no y-sync or
@@ -247,6 +260,11 @@ export class CollabProvider {
 
   get status(): CollabStatus {
     return this.statusValue;
+  }
+
+  /** How the last socket closed (see {@link CollabClose}). */
+  get lastClose(): CollabClose | null {
+    return this.lastCloseValue;
   }
 
   /** Whether this connection is live (see `live`). */
@@ -372,6 +390,9 @@ export class CollabProvider {
       if (this.closed) {
         return;
       }
+      const close = { code: event.code, reason: event.reason ?? "" };
+      this.lastCloseValue = close;
+      this.handlers.onClose?.(close);
       if (event.code >= 4400 && event.code <= 4499) {
         // Permanent by convention: auth revoked, engram gone.
         this.stop();

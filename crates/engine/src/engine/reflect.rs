@@ -23,7 +23,7 @@ pub(crate) use pages::{
 };
 
 /// How an agent works the queue, returned with every page.
-pub const REFLECT_GUIDANCE: &str = "Work feedback items first: read what the person changed and decide - take it into the engrams (change them, then write_reflection the section with its sources), keep it as their text (write_reflection action=settle outcome=kept), or answer it in a thread (discuss with answers_feedback). Taking feedback into the engrams of another domain needs write access there; without it, answer in a thread or settle it as kept. When an engram write is refused in a run, answer in a thread or settle it as kept too, and say so in the run's summary. Then update items: bring changed engrams into their sections and write them with sources; for a source_too_wide item, the section cites a domain fewer people may read than the page's domain: write the section again without that source and without the text drawn from it (the check sees only named sources, so dropping the source and keeping its text still leaks it); when write_reflection refuses a source for the same reason, leave out its text as well, unless your person, asked, wants to share it on purpose (the write asks them when their client can, and Fluid's Review offers it on the item; this is a deliberate step for a person, not a guard against their own agent; an unattended run never asks, cannot read such a domain at all, and leaves the text out); cover unreflected engrams with a new section or reflection, or, when an unreflected folder needs no page (for example the pact gives it none on purpose), dismiss it with write_reflection action=dismiss and the item's folder and version, so no run looks at it again until its engrams change (the answer's dismissed lists such folders; action=undismiss takes one back); move pages the pact's structure does not fit (its ## Structure bullets are globs, one per top-level bullet); apply a changed pact to the pages it affects, and when the pages follow the pact again, settle PACT.md (write_reflection action=settle without sections settles the whole page). A section built from tentative engrams (status draft, proposed, idea, poc or open) shows a status chip, for example :status[Proposed]{purple}. A chip is text, so it stays on a page whose PACT allows only plain text and tables, unless the PACT says no chips. When a person asks you for a page or space in a session with them, add a bullet to the pact's ## Pages (add the heading if the pact has none) with its path or glob, their request in their words, who asked and the date. Add a matching ## Structure glob and name each section's sources. To place new engrams read ## Pages, and to recreate a page rebuild it from its bullet. An unattended run (a scheduled run or an agent of the loops) writes no pact text (PACT.md or a page pact), moves no page that has its own page pact and changes no page's freshness or follows: where feedback or a thread asks for such a change, answer in the thread and leave the change to a curator, and leave an item on a pact file whose fix changes its text (a missing file, an embedded engram attachment) for a curator, asked in a thread; it still settles a pact. Files under reflections/assets/: link an unreferenced file from the section it belongs to, or remove it with write_reflection action=delete_asset (ask first: removing is irreversible); for a missing file, correct the link, or ask a person to add the file when no engram holds it; an engram attachment cannot be embedded, so copy it into reflections/assets/ yourself (read_engram with include_images: false, then write_reflection action=write_asset) and point the link there. A host_moved item means this instance took the domain over on a shared database and its disk lacks files the previous host wrote: their rows are kept and counted, never written here, so do not rewrite or delete those pages and files; ask a person to copy the domain folder over (or restore it) and sync, or to run the sync with --accept-disk if the files are gone for good. A stale item means the page's freshness ran out or a person marked it not fresh (refresh_requested, owned_marked): reconcile it with its pacts - read the pact texts the answer's pacts carries, in chain order, search the domains you may read for what changed, change only what new information requires and name every source; create the pages its pact asks for with owner set to the page, update the pages it owns and retire the obsolete ones (retire, never delete: an unattended run cannot delete); then record write_reflection action=reconciled with outcome updated or unchanged for each page, the owned pages first and the owner last (the owner with the item's version), skipping the pages in owned_reconciled. changed_engrams 0 lets a page that does not move with the calendar be recorded unchanged at once, unless the page is marked not fresh (refresh_requested, or listed in owned_marked): then read its pacts, the presentation rules and its sources and search before you record it; when a reconciled receipt names still_marked, read the queue again; null means the count is unknown. For page_pact_changed apply the changed pact, then settle the pact file; when its pacts is empty and pact_hash_changed is true, no pact text changed but the page's settings or the pages it follows did, so bring the page in line and record write_reflection action=reconciled; for owner_gone retire the page, or retire it and restore it without owner; for link_retired and link_broken correct or drop the link. Answer review threads in plain words - the people reading them may not see engrams. Answer a person's thread and leave it open. The person who opened it resolves it. Post in a thread only when a person must answer or decide (a question about a page or pact that is empty, unclear, wrong or contradicts the engrams; a decision only a person can take; a change only a curator can make) and to answer a person; never post a progress report (progress shows on the page and in the run's summary), and do not post a request again that an open thread already holds, unless something about it changed. A thread item carries the label of its opening comment and whether it blocks: answer blocking threads first; a praise needs no answer unless it asks something. On a domain only you read, a page may cite engrams of connected domains (by their local name), and the pact's ## Covers bullets (<domain>/<folder glob>) choose which folders count as unreflected. A connected source shown unavailable means its server did not answer: keep it. Present every page you write with the crystalline-presentation skill (the skills tool serves it).";
+pub const REFLECT_GUIDANCE: &str = "Work feedback items first: read what the person changed and decide - take it into the engrams (change them, then write_reflection the section with its sources), keep it as their text (write_reflection action=settle outcome=kept), or answer it in a thread (discuss with answers_feedback). Taking feedback into the engrams of another domain needs write access there; without it, answer in a thread or settle it as kept. When an engram write is refused in a run, answer in a thread or settle it as kept too, and say so in the run's summary. Then update items: bring changed engrams into their sections and write them with sources; for a source_too_wide item, the section cites a domain fewer people may read than the page's domain: write the section again without that source and without the text drawn from it (the check sees only named sources, so dropping the source and keeping its text still leaks it); when write_reflection refuses a source for the same reason, leave out its text as well, unless your person, asked, wants to share it on purpose (the write asks them when their client can, and Fluid's Review offers it on the item; this is a deliberate step for a person, not a guard against their own agent; an unattended run never asks, cannot read such a domain at all, and leaves the text out); cover unreflected engrams with a new section or reflection, or, when an unreflected folder needs no page (for example the pact gives it none on purpose), dismiss it with write_reflection action=dismiss and the item's folder and version, so no run looks at it again until its engrams change (the answer's dismissed lists such folders; action=undismiss takes one back); move pages the pact's structure does not fit (its ## Structure bullets are globs, one per top-level bullet); apply a changed pact to the pages it affects, and when the pages follow the pact again, settle PACT.md (write_reflection action=settle without sections settles the whole page). A section built from tentative engrams (status draft, proposed, idea, poc or open) shows a status chip, for example :status[Proposed]{purple}. A chip is text, so it stays on a page whose PACT allows only plain text and tables, unless the PACT says no chips. When a person asks you for a page or space in a session with them, add a bullet to the pact's ## Pages (add the heading if the pact has none) with its path or glob, their request in their words, who asked and the date. Add a matching ## Structure glob and name each section's sources. To place new engrams read ## Pages, and to recreate a page rebuild it from its bullet. An unattended run (a scheduled run or an agent of the loops) writes no pact text (PACT.md or a page pact), moves no page that has its own page pact and changes no page's freshness or follows: where feedback or a thread asks for such a change, answer in the thread and leave the change to a curator, and leave an item on a pact file whose fix changes its text (a missing file, an embedded engram attachment) for a curator, asked in a thread; it still settles a pact. Files under reflections/assets/: link an unreferenced file from the section it belongs to, or remove it with write_reflection action=delete_asset (ask first: removing is irreversible); for a missing file, correct the link, or ask a person to add the file when no engram holds it; an engram attachment cannot be embedded, so copy it into reflections/assets/ yourself (read_engram with include_images: false, then write_reflection action=write_asset) and point the link there. A host_moved item means this instance took the domain over on a shared database and its disk lacks files the previous host wrote: their rows are kept and counted, never written here, so do not rewrite or delete those pages and files; ask a person to copy the domain folder over (or restore it) and sync, or to run the sync with --accept-disk if the files are gone for good. A stale item means the page's freshness ran out or a person marked it not fresh (refresh_requested, owned_marked): reconcile it with its pacts - read the pact texts the answer's pacts carries, in chain order, search the domains you may read for what changed, change only what new information requires and name every source; create the pages its pact asks for with owner set to the page, update the pages it owns and retire the obsolete ones (retire, never delete: an unattended run cannot delete); then record write_reflection action=reconciled with outcome updated or unchanged for each page, the owned pages first and the owner last (the owner with the item's version), skipping the pages in owned_reconciled. changed_engrams 0 lets a page that does not move with the calendar be recorded unchanged at once, unless the page is marked not fresh (refresh_requested, or listed in owned_marked): then read its pacts, the presentation rules and its sources and search before you record it; when a reconciled receipt names still_marked, read the queue again; null means the count is unknown. For page_pact_changed apply the changed pact, then settle the pact file; when its pacts is empty and pact_hash_changed is true, no pact text changed but the page's settings or the pages it follows did, so bring the page in line and record write_reflection action=reconciled; for owner_gone retire the page, or retire it and restore it without owner; for link_retired and link_broken correct or drop the link. Answer review threads in plain words - the people reading them may not see engrams. Answer a person's thread and leave it open. The person who opened it resolves it. Post in a thread only when a person must answer or decide (a question about a page or pact that is empty, unclear, wrong or contradicts the engrams; a decision only a person can take; a change only a curator can make) and to answer a person; never post a progress report (progress shows on the page and in the run's summary), and do not post a request again that an open thread already holds, unless something about it changed. A thread item carries the label of its opening comment and whether it blocks: answer blocking threads first; a praise needs no answer unless it asks something. On a domain only you read, a page may cite engrams of connected domains (by their local name), and the pact's ## Covers bullets (<domain>/<folder glob>) choose which folders count as unreflected. A source shown unavailable carries a reason: not_registered (its domain is not registered here: keep it while the domain may come back), not_asked (its domain comes from a connected server this session or page does not ask), no_answer (its server did not answer) or cut (its server cut its answer short); keep it, and drop it only by writing its section's sources without it. Present every page you write with the crystalline-presentation skill (the skills tool serves it).";
 
 /// An off-structure item's hint when no Structure glob fits any page.
 pub const STRUCTURE_HINT: &str = "The pact's ## Structure bullets are read as globs, one per top-level bullet, for example - guides/*.md. None of them matches a page.";
@@ -793,6 +793,19 @@ impl Engine {
             Some(self.source_sight(scope, mounts != Mounts::Hidden).await?)
         };
         let sees = |src: &r::SourceRef| sight.as_ref().is_none_or(|sight| sight.sees(src));
+        // The mounted domain each source is read as: a connected source's,
+        // or the mount a source written while its domain was local is read
+        // through now ([`Engine::source_mount`]).
+        let table = if foreign.is_empty() {
+            None
+        } else {
+            Some(self.name_table_now().await)
+        };
+        let mount_of = |src: &r::SourceRef| {
+            table
+                .as_ref()
+                .and_then(|table| self.source_mount(table, src))
+        };
         // The connected sources: their servers are asked once for every
         // page of the domain, and only while the domain is owner-private
         // and the caller the owner through a door that reaches them. Once
@@ -806,7 +819,7 @@ impl Engine {
             foreign
                 .iter()
                 .copied()
-                .filter(|src| src.server.is_some() && sees(src))
+                .filter(|src| mount_of(src).is_some() && sees(src))
                 .collect()
         };
         // The pact's `## Covers`: read only on an owner-private domain.
@@ -846,32 +859,35 @@ impl Engine {
         };
         // A cut answer for a domain asked for folders alone is the
         // covered folders' to tell.
-        let cites: HashSet<super::personal::MountedKey> = mounted
-            .iter()
-            .filter_map(|src| {
-                Some(super::personal::MountedKey {
-                    server: src.server.clone()?,
-                    remote: src.domain.clone()?,
-                })
-            })
-            .collect();
+        let cites: HashSet<super::personal::MountedKey> =
+            mounted.iter().filter_map(|src| mount_of(src)).collect();
         let mut notes = remote
             .as_ref()
             .map(|remote| super::personal::reflection_notes_citing(remote, |k| cites.contains(k)))
             .unwrap_or_default();
         // A connected source nothing was asked about: no item tells of it.
-        let unasked =
-            |src: &r::SourceRef| src.server.is_some() && owner_private && mounts == Mounts::Unasked;
+        let unasked = |src: &r::SourceRef| {
+            mount_of(src).is_some() && owner_private && mounts == Mounts::Unasked
+        };
         let own = self.engram_facts(access.domain_id, domain).await?;
-        let facts = self
+        let mut facts = self
             .source_facts(
                 domain,
                 access.domain_id,
                 Some(own),
-                foreign.into_iter(),
+                foreign.iter().copied(),
                 remote.as_ref(),
             )
             .await?;
+        // Why the servers were not asked about the sources the pages cite
+        // there, when they were not.
+        if remote.is_none() && foreign.iter().any(|src| mount_of(src).is_some()) {
+            let why = self
+                .why_mounts_not_asked(domain, scope, mounts != Mounts::Hidden)
+                .await?
+                .unwrap_or_else(|| "this read does not ask connected servers".to_string());
+            facts.not_asked_because(&why);
+        }
         let open_thread = |id: &str| {
             threads
                 .iter()
@@ -1055,7 +1071,10 @@ impl Engine {
             }
             // The sources of domains that cannot be checked here, by
             // domain: the count and the sections that cite them.
-            let mut unavailable: BTreeMap<&str, (usize, Vec<String>)> = BTreeMap::new();
+            let mut unavailable: BTreeMap<
+                (&str, &'static str),
+                (usize, Vec<String>, super::sources::Unavailable),
+            > = BTreeMap::new();
             for section in r::split_sections(&row.content) {
                 let Some(id) = section.id.as_deref() else {
                     continue;
@@ -1093,16 +1112,11 @@ impl Engine {
                         cited.insert(src.engram.clone());
                     }
                     if let Some(stored) = src.domain.as_deref() {
-                        match &src.server {
-                            Some(server) => {
-                                cover_cited.mounted.insert((
-                                    super::personal::MountedKey {
-                                        server: server.clone(),
-                                        remote: stored.to_string(),
-                                    },
-                                    src.engram.clone(),
-                                ));
+                        match mount_of(src) {
+                            Some(key) => {
+                                cover_cited.mounted.insert((key, src.engram.clone()));
                             }
+                            None if src.server.is_some() => {}
                             None => {
                                 if let Some(local) =
                                     names.as_ref().and_then(|names| names.resolve(stored))
@@ -1117,7 +1131,7 @@ impl Engine {
                     // A connected source of a page that is not
                     // owner-private any more is too wide (below), and one
                     // nothing was asked about tells nothing.
-                    if src.server.is_some() && (!owner_private || unasked(src)) {
+                    if (src.server.is_some() && !owner_private) || unasked(src) {
                         continue;
                     }
                     // The read and the queue decide a source's state in one place.
@@ -1126,10 +1140,11 @@ impl Engine {
                     // itself: whatever its state, and whether its domain is
                     // registered here or not, it counts as one changed
                     // source, aged by the page, never by its engram. A
-                    // connected source the caller does not see is never
-                    // asked about, so nothing is known of it to count.
+                    // connected source the caller does not see (or one from
+                    // before its domain was connected) is never asked
+                    // about, so nothing is known of it to count.
                     if !sees(src) {
-                        if src.server.is_some() {
+                        if mount_of(src).is_some() {
                             continue;
                         }
                         if state != "current" {
@@ -1158,8 +1173,11 @@ impl Engine {
                             // By the name the read view shows (the local
                             // one), the stored name when nothing resolves.
                             if let Some(domain) = facts.shown_domain(src).or(src.domain.as_deref())
+                                && let Some(why) = facts.unavailable_why(src)
                             {
-                                let entry = unavailable.entry(domain).or_default();
+                                let entry = unavailable
+                                    .entry((domain, why.code()))
+                                    .or_insert_with(|| (0, Vec::new(), why));
                                 entry.0 += 1;
                                 if !entry.1.iter().any(|s| s == id) {
                                     entry.1.push(id.to_string());
@@ -1304,7 +1322,7 @@ impl Engine {
             // no agent drops a source because a domain is offline. Those in
             // a domain the caller may not open are on the section's changed
             // item above, as any other source it may not see.
-            for (source_domain, (count, sections)) in unavailable {
+            for ((source_domain, code), (count, sections, why)) in unavailable {
                 let basis = item_basis(
                     [source_domain, &count.to_string()]
                         .into_iter()
@@ -1322,7 +1340,8 @@ impl Engine {
                         "source_domain": source_domain,
                         "count": count,
                         "sections": sections,
-                        "note": unavailable_note(source_domain),
+                        "reason": code,
+                        "note": unavailable_note(source_domain, &why),
                     }),
                     basis,
                 });
@@ -2374,7 +2393,7 @@ mod rank_tests {
     #[test]
     fn the_guidance_tells_how_a_personal_domain_cites_connected_domains() {
         assert!(REFLECT_GUIDANCE.contains(
-            "On a domain only you read, a page may cite engrams of connected domains (by their local name), and the pact's ## Covers bullets (<domain>/<folder glob>) choose which folders count as unreflected. A connected source shown unavailable means its server did not answer: keep it."
+            "On a domain only you read, a page may cite engrams of connected domains (by their local name), and the pact's ## Covers bullets (<domain>/<folder glob>) choose which folders count as unreflected. A source shown unavailable carries a reason: not_registered (its domain is not registered here: keep it while the domain may come back), not_asked (its domain comes from a connected server this session or page does not ask), no_answer (its server did not answer) or cut (its server cut its answer short); keep it, and drop it only by writing its section's sources without it."
         ));
     }
 

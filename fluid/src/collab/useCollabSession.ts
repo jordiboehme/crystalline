@@ -125,6 +125,10 @@ export interface CollabSession {
   /** Why the room closed, from the `closed` control: `deleted` means the
    *  document is gone, `moved` that it has a new address; null while open. */
   closedReason: string | null;
+  /** The close code of the last socket that closed: 4401/4403 access
+   *  changed, 4404 gone, anything else a connection that failed. Null before
+   *  any closed. What the editor names when it edits alone. */
+  closeCode: number | null;
   /** Where the document went, when the room closed with `moved`; null
    *  otherwise. */
   movedTo: CollabMovedTo | null;
@@ -213,6 +217,7 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
   const [conflict, setConflict] = useState<CollabConflict | null>(null);
   const [closed, setClosed] = useState(false);
   const [closedReason, setClosedReason] = useState<string | null>(null);
+  const [closeCode, setCloseCode] = useState<number | null>(null);
   const [movedTo, setMovedTo] = useState<CollabMovedTo | null>(null);
   const [mergeNotice, setMergeNotice] = useState(false);
   const [permalink, setPermalink] = useState(address);
@@ -425,6 +430,9 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
           }
         }
       },
+      onClose: (close) => {
+        setCloseCode(close.code);
+      },
       onStatus: (next) => {
         setStatus(next);
         if (next !== "connected") {
@@ -495,6 +503,7 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
         setSaveDetail(null);
         setConflict(null);
         setMergeNotice(false);
+        setCloseCode(null);
         setGeneration((current) => current + 1);
       },
     };
@@ -632,6 +641,7 @@ export function useCollabSession(options: CollabSessionOptions): CollabSession {
     resolve,
     closed,
     closedReason,
+    closeCode,
     movedTo,
     mergeNotice,
   };

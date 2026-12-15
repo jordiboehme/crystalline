@@ -91,6 +91,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use walkdir::WalkDir;
 
+use crystalline_core::log_limit::{Failure, FailureTrack};
 use crystalline_core::reflection::ReflectionFile;
 use crystalline_core::time::{self, Delta, Stamp};
 use crystalline_core::{
@@ -2200,7 +2201,7 @@ pub async fn reindex_domains(
     let store = store.lock().await;
     resolve_forward_refs(&*store, &mut applied)
         .await
-        .map_err(|e| IndexError::Db(format!("resolving forward references failed: {e}")))?;
+        .map_err(|e| IndexError::db(format!("resolving forward references failed: {e}")))?;
     // Any reindex, full or incremental, is a snapshot-preparation verb: a
     // downstream pipeline may ship index.db as a single file (sidecars
     // deleted), so whatever this run just wrote must not sit stranded in the
@@ -2246,6 +2247,123 @@ fn rebuild_hold() -> Option<Duration> {
             .filter(|ms| *ms > 0)
             .map(Duration::from_millis)
     })
+}
+
+/// The most files one sync names in its log when it could not read them;
+/// one more line counts the rest.
+pub const FAILED_LINES: usize = 20;
+
+impl SyncReport {
+    /// Logs the files this sync could not read, parse or index. Such a file
+    /// is left out of the index, so without a line a hand-edited engram with
+    /// broken YAML is gone in silence; but a sync runs again on every change
+    /// in its domain, so the same broken file must not warn on each one.
+    ///
+    /// `unreadable` holds the files that fail now, by domain and path,
+    /// across syncs. A file that starts failing writes WARN `engram could not
+    /// be read` with `domain`, `path` and `error`, and again at most once an
+    /// hour while it keeps failing; in between it is DEBUG. At most 20 such
+    /// WARN lines per sync (`FAILED_LINES`); one more line counts the rest.
+    /// A `full` sync walked every file of the domain under `root`, so it
+    /// ends the run of a file it no longer reports: INFO `engram readable
+    /// again` with `domain` and `path` when this sync indexed the file (added,
+    /// changed or moved there), INFO `unreadable engram gone` when the file
+    /// is no longer on disk. A file that is still there but was not indexed
+    /// (a concurrent write deferred it) keeps its run. A targeted sync ends
+    /// no run.
+    pub fn log_failed(&self, unreadable: &FailureTrack, full: bool, root: &Path, now: Instant) {
+        let domain = &self.domain;
+        let mut written = 0usize;
+        let mut rest = 0usize;
+        for (path, error) in &self.failed {
+            let failure = unreadable.failed(&unreadable_key(domain, path), now, time::now());
+            let failures = match failure {
+                Failure::Quiet { failures } => {
+                    tracing::debug!(
+                        domain = %domain,
+                        path = %path,
+                        error = %error,
+                        failures,
+                        "engram still could not be read"
+                    );
+                    continue;
+                }
+                Failure::First => 1,
+                Failure::StillFailing { failures, .. } => failures,
+            };
+            if written == FAILED_LINES {
+                rest += 1;
+                continue;
+            }
+            written += 1;
+            tracing::warn!(
+                domain = %domain,
+                path = %path,
+                error = %error,
+                failures,
+                "engram could not be read"
+            );
+        }
+        if rest > 0 {
+            tracing::warn!(
+                domain = %domain,
+                more = rest,
+                "{rest} more engram(s) could not be read"
+            );
+        }
+        if full {
+            let prefix = unreadable_key(domain, "");
+            let failing: HashSet<String> = self
+                .failed
+                .iter()
+                .map(|(path, _)| unreadable_key(domain, path))
+                .collect();
+            let indexed: HashSet<String> = self
+                .changes
+                .iter()
+                .filter(|change| change.kind != PathChangeKind::Deleted)
+                .map(|change| unreadable_key(domain, &change.path))
+                .collect();
+            let gone = |key: &str| !root.join(&key[prefix.len()..]).exists();
+            for (key, run) in unreadable.end_where(|key| {
+                key.starts_with(&prefix)
+                    && !failing.contains(key)
+                    && (indexed.contains(key) || gone(key))
+            }) {
+                let path = &key[prefix.len()..];
+                if indexed.contains(&key) {
+                    tracing::info!(
+                        domain = %domain,
+                        path = %path,
+                        failures = run.failures,
+                        since = %run.since.rfc3339_secs_z(),
+                        "engram readable again"
+                    );
+                } else {
+                    tracing::info!(
+                        domain = %domain,
+                        path = %path,
+                        failures = run.failures,
+                        since = %run.since.rfc3339_secs_z(),
+                        "unreadable engram gone"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Forgets every unreadable file of `domain` in `unreadable`, with no line:
+/// the domain was removed.
+pub fn forget_unreadable(unreadable: &FailureTrack, domain: &str) {
+    let prefix = unreadable_key(domain, "");
+    unreadable.retain(|key| !key.starts_with(&prefix));
+}
+
+/// The key of a file in [`SyncReport::log_failed`]'s track: the domain and
+/// the path, apart by a character no domain name holds.
+fn unreadable_key(domain: &str, path: &str) -> String {
+    format!("{domain}\n{path}")
 }
 
 /// Name the domain a multi-domain run failed in, keeping the failure itself as

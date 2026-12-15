@@ -2110,8 +2110,9 @@ async fn sources_in_a_domain_not_here_are_unavailable_never_missing() {
     assert_eq!(items[0]["count"], 3);
     assert_eq!(
         items[0]["note"],
-        "sources in elsewhere cannot be checked here; keep them while the domain may come back, or drop one by writing its section's sources without it"
+        "elsewhere is not registered here; keep these sources while it may come back, or drop one by writing its section's sources without it"
     );
+    assert_eq!(items[0]["reason"], "not_registered", "{queue}");
     assert_eq!(items[0]["path"], "overview.md");
 
     // A signed-in account: a name no registration covers is not shown.

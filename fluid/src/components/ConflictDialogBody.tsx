@@ -60,7 +60,7 @@ import {
   sharePlanKey,
   syncStatusKey,
 } from "../api/admin";
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
@@ -68,6 +68,7 @@ import { keptKey } from "../api/kept";
 import type { ConflictDialogProps } from "./ConflictDialog";
 import { BUTTON } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
@@ -199,7 +200,7 @@ export default function ConflictDialogBody({
   // prefill happen once; a string is the text, empty string included - a merge
   // that deletes everything is a decision, not an unseeded editor.
   const [merged, setMerged] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   // A receipt that carried a sentence of the server's, held so the dialog can
   // say it before it goes. Null while nothing is settled.
   const [receipt, setReceipt] = useState<DraftResolveReceipt | null>(null);
@@ -286,7 +287,7 @@ export default function ConflictDialogBody({
       }
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
       // The team's side moved since it was shown: read it again, so "look
       // at it again" shows what is there now. A merge being written stays.
       if (
@@ -325,8 +326,8 @@ export default function ConflictDialogBody({
   // The page under a taken address changed too: a merged text with a new
   // address settles the address, and the page is asked about after it.
   const pageKind = addressTaken ? (shown?.pageKind ?? null) : null;
-  const readProblem =
-    detail.error === null ? null : problemDetail(detail.error);
+  const readProblem = detail.error;
+  const shownProblem = problem ?? readProblem;
 
   function settle(resolution: string, content?: string): void {
     if (resolve.isPending) {
@@ -371,10 +372,11 @@ export default function ConflictDialogBody({
                   ) + pageKindSentence(pageKind, conflict.path)}
           </Dialog.Description>
 
-          {(problem ?? readProblem) !== null && (
-            <p role="alert" className={`mt-3 ${ALERT_CLASSES}`}>
-              {problem ?? readProblem}
-            </p>
+          {shownProblem !== null && (
+            <ProblemNotice
+              error={shownProblem}
+              className={`mt-3 ${ALERT_CLASSES}`}
+            />
           )}
 
           {receipt !== null && (

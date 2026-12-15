@@ -45,6 +45,7 @@ import { BUTTON } from "../components/primitives";
 import { formatInstant } from "../format";
 import { domainRoute } from "../paths";
 import { usePageTitle } from "../usePageTitle";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** What every bad link reads, whatever made it bad. */
 export const INVALID_LINK = "This invite link is not valid any more.";
@@ -87,7 +88,7 @@ export default function InviteRedeem() {
   // Read once: the address bar loses the fragment on the next line.
   const [token] = useState(() => tokenFromHash(location.hash));
   const [result, setResult] = useState<RedeemResponse | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   // While "Sign in and join" runs, the sign-in lands before the redemption
   // does; the page keeps that form until both are done.
   const [joining, setJoining] = useState(false);
@@ -132,18 +133,18 @@ export default function InviteRedeem() {
     body = <p className="text-sm text-muted">Reading the invite...</p>;
   } else if (offer.isError) {
     body = (
-      <p role="alert" className={ALERT}>
-        {confirmProblem(offer.error)}
-      </p>
+      <ProblemNotice
+        error={offer.error}
+        message={confirmProblem(offer.error)}
+        className={ALERT}
+      />
     );
   } else {
     body = (
       <>
         <OfferFacts offer={offer.data} />
         {problem !== null && (
-          <p role="alert" className={ALERT}>
-            {problem}
-          </p>
+          <ProblemNotice error={problem} className={ALERT} />
         )}
         <WayIn
           token={token}
@@ -219,7 +220,7 @@ function WayIn({
   signedIn: { name: string; display: string } | null;
   onJoining: (joining: boolean) => void;
   onRedeemed: (answer: RedeemResponse) => void;
-  onProblem: (text: string | null) => void;
+  onProblem: (problem: Error | string | null) => void;
 }) {
   const accept = useMutation({
     // Never retried: a redemption is single use.
@@ -233,7 +234,7 @@ function WayIn({
       onRedeemed(answer);
     },
     onError: (error: Error) => {
-      onProblem(problemDetail(error));
+      onProblem(error);
     },
   });
 
@@ -317,7 +318,7 @@ function NewAccount({
 }: {
   token: string;
   onRedeemed: (answer: RedeemResponse) => void;
-  onProblem: (text: string | null) => void;
+  onProblem: (problem: Error | string | null) => void;
 }) {
   const ids = useId();
   const [login, setLogin] = useState("");
@@ -334,7 +335,7 @@ function NewAccount({
       }),
     onSuccess: onRedeemed,
     onError: (error: Error) => {
-      onProblem(problemDetail(error));
+      onProblem(error);
     },
   });
   return (
@@ -424,7 +425,7 @@ function ExistingAccount({
   token: string;
   onJoining: (joining: boolean) => void;
   onRedeemed: (answer: RedeemResponse) => void;
-  onProblem: (text: string | null) => void;
+  onProblem: (problem: Error | string | null) => void;
 }) {
   const ids = useId();
   const { login } = useAuth();
@@ -442,7 +443,7 @@ function ExistingAccount({
       onJoining(false);
     },
     onError: (error: Error) => {
-      onProblem(problemDetail(error));
+      onProblem(error);
     },
   });
   return (

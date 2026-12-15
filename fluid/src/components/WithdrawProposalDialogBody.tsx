@@ -26,7 +26,6 @@ import type { ReactElement } from "react";
 import { useState } from "react";
 
 import { syncStatusKey, withdrawProposal } from "../api/admin";
-import { problemDetail } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
@@ -80,7 +79,7 @@ export default function WithdrawProposalDialogBody({
       void refreshAfterWrite(queryClient, { queryKey: DOMAINS_QUERY_KEY });
     },
     onError: (error: Error) => {
-      onProblem(problemDetail(error));
+      onProblem(error);
     },
   });
 

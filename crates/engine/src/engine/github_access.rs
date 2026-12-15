@@ -413,7 +413,7 @@ enum FetchError {
 impl std::fmt::Display for FetchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            FetchError::Remote(RemoteError::AuthExpired) => {
+            FetchError::Remote(RemoteError::AuthExpired { .. }) => {
                 f.write_str("GitHub refused the App's installation token twice")
             }
             FetchError::Remote(e) => e.fmt(f),
@@ -460,10 +460,10 @@ impl Outcome {
             RemoteError::RepoNotFound { .. } | RemoteError::Api { status: 404, .. } => {
                 Outcome::Gone
             }
-            RemoteError::Offline
+            RemoteError::Offline { .. }
             | RemoteError::RateLimited { .. }
             | RemoteError::Api { .. }
-            | RemoteError::AuthExpired
+            | RemoteError::AuthExpired { .. }
             | RemoteError::NotConnected
             | RemoteError::AuthPending
             | RemoteError::NotEnabled
@@ -1645,7 +1645,7 @@ pub async fn as_mcp_call<F: std::future::Future>(work: F) -> F::Output {
 }
 
 /// Whether the current task serves an MCP request.
-fn in_mcp_call() -> bool {
+pub(crate) fn in_mcp_call() -> bool {
     MCP_CALL.try_with(|_| ()).is_ok()
 }
 
@@ -3474,8 +3474,9 @@ mod tests {
         rig.github.grant(REPO, 1, "alice-gh", RepoRole::Write);
         assert_eq!(rig.knowledge("alice").await, level(MemberLevel::Editor));
         tokio::time::advance(FRESH_FOR - REFRESH_AHEAD).await;
-        rig.github
-            .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+        rig.github.with(REPO, |r| {
+            r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+        });
         for _ in 0..5 {
             assert_eq!(rig.knowledge("alice").await, level(MemberLevel::Editor));
             settle().await;
@@ -3490,8 +3491,9 @@ mod tests {
         let rig = rig().await;
         rig.github.grant(REPO, 1, "alice-gh", RepoRole::Write);
         assert_eq!(rig.knowledge("alice").await, level(MemberLevel::Editor));
-        rig.github
-            .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+        rig.github.with(REPO, |r| {
+            r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+        });
         tokio::time::advance(5 * MIN + 59 * MIN).await;
         assert_eq!(rig.knowledge("alice").await, level(MemberLevel::Editor));
         tokio::time::advance(2 * MIN).await;
@@ -3501,20 +3503,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn failures_to_learn_serve_the_last_role_inside_the_window() {
         let failures: [fn() -> RemoteError; 6] = [
-            || RemoteError::RateLimited { reset: None },
-            || RemoteError::Api {
-                status: 502,
-                message: "bad gateway".to_string(),
+            || RemoteError::RateLimited {
+                reset: None,
+                answer: None,
             },
-            || RemoteError::Api {
-                status: 403,
-                message: "forbidden".to_string(),
-            },
-            || RemoteError::Api {
-                status: 301,
-                message: "moved twice".to_string(),
-            },
-            || RemoteError::AuthExpired,
+            || RemoteError::api(502, "bad gateway".to_string()),
+            || RemoteError::api(403, "forbidden".to_string()),
+            || RemoteError::api(301, "moved twice".to_string()),
+            || RemoteError::auth_expired(),
             || RemoteError::AppCredential("the key does not parse".to_string()),
         ];
         for failure in failures {
@@ -3541,6 +3537,7 @@ mod tests {
         rig.github.with(REPO, |r| {
             r.down = Some(|| RemoteError::RepoNotFound {
                 repo: REPO.to_string(),
+                answer: None,
             })
         });
         tokio::time::advance(6 * MIN).await;
@@ -3554,8 +3551,9 @@ mod tests {
         rig.github.grant(REPO, 1, "alice-gh", RepoRole::Write);
         assert_eq!(rig.knowledge("alice").await, level(MemberLevel::Editor));
         assert_eq!(rig.governor.degraded_since(), None);
-        rig.github
-            .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+        rig.github.with(REPO, |r| {
+            r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+        });
         tokio::time::advance(6 * MIN).await;
         let before = time::now();
         rig.knowledge("alice").await;
@@ -3574,8 +3572,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_failed_lookup_is_not_repeated_for_every_question() {
         let rig = rig().await;
-        rig.github
-            .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+        rig.github.with(REPO, |r| {
+            r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+        });
         rig.knowledge("alice").await;
         rig.knowledge("alice").await;
         assert_eq!(rig.github.listings(), 1);
@@ -3870,8 +3869,9 @@ mod tests {
     async fn a_domain_whose_installation_is_unknown_is_closed_not_open() {
         let rig = rig().await;
         rig.github.grant(REPO, 1, "alice-gh", RepoRole::Write);
-        rig.github
-            .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+        rig.github.with(REPO, |r| {
+            r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+        });
         assert!(rig.governor.governed_domains().contains(DOMAIN));
         assert_eq!(rig.knowledge("alice").await, level(MemberLevel::None));
         assert_eq!(rig.governor.readers(DOMAIN).await, None);
@@ -3918,8 +3918,9 @@ mod tests {
         let rig = rig().await;
         rig.github.grant(REPO, 1, "alice-gh", RepoRole::Read);
         assert!(rig.governor.readers(DOMAIN).await.is_some());
-        rig.github
-            .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+        rig.github.with(REPO, |r| {
+            r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+        });
         tokio::time::advance(5 * MIN + 59 * MIN).await;
         assert!(rig.governor.readers(DOMAIN).await.is_some());
         assert!(rig.governor.repository_readers(DOMAIN).await.is_some());
@@ -4065,8 +4066,9 @@ mod tests {
             let rig = rig().await;
             rig.github.grant(REPO, 1, "alice-gh", RepoRole::Write);
             assert_eq!(rig.knowledge("alice").await, level(MemberLevel::Editor));
-            rig.github
-                .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+            rig.github.with(REPO, |r| {
+                r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+            });
             rig.governor.invalidate(what.clone());
             assert_eq!(
                 rig.knowledge("alice").await,
@@ -4210,8 +4212,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_pause_after_a_failure_counts_from_when_it_failed() {
         let rig = rig().await;
-        rig.github
-            .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+        rig.github.with(REPO, |r| {
+            r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+        });
         *lock(&rig.github.delay) = Some(Duration::from_secs(8));
         rig.knowledge("alice").await;
         // Failed at 8 s. At 33 s the pause (30 s from the failure) holds.
@@ -4226,8 +4229,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_invalidation_ends_the_pause_after_a_failure() {
         let rig = rig().await;
-        rig.github
-            .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+        rig.github.with(REPO, |r| {
+            r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+        });
         rig.knowledge("alice").await;
         rig.governor.invalidate(Invalidate::Repo(REPO.to_string()));
         rig.knowledge("alice").await;
@@ -4245,6 +4249,7 @@ mod tests {
         rig.github.with(REPO, |r| {
             r.down = Some(|| RemoteError::RepoNotFound {
                 repo: REPO.to_string(),
+                answer: None,
             })
         });
         assert_eq!(rig.knowledge("alice").await, level(MemberLevel::None));
@@ -4254,8 +4259,9 @@ mod tests {
         assert_eq!(rig.governor.stale_since(), None);
         assert!(rig.governor.degraded_since().is_some());
         // An outage after it keeps it closed: only a good lookup opens it.
-        rig.github
-            .with(REPO, |r| r.down = Some(|| RemoteError::Offline));
+        rig.github.with(REPO, |r| {
+            r.down = Some(|| RemoteError::offline("api.github.com", "connection refused"))
+        });
         tokio::time::advance(MIN).await;
         rig.knowledge("alice").await;
         assert!(rig.governor.closed_domains().contains(DOMAIN));

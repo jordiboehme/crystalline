@@ -3713,6 +3713,13 @@ async fn finish_status(
     update: &(crystalline_core::update::UpdateFacts, [String; 2]),
 ) -> anyhow::Result<()> {
     let mut value = cmd::status_value(route, cfg).await?;
+    // No daemon answered: the value the configured address gives.
+    if let serde_json::Value::Object(map) = &mut value {
+        map.insert(
+            "auth_mcp".to_string(),
+            serde_json::to_value(cfg.auth_mcp_configured())?,
+        );
+    }
     if json {
         if let serde_json::Value::Object(map) = &mut value {
             insert_update(map, &update.0)?;

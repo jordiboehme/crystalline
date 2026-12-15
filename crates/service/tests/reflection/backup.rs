@@ -275,6 +275,57 @@ async fn an_offline_forge_keeps_the_change_marked_and_the_next_tick_commits_it_o
     );
 }
 
+/// A backup that fails writes one WARN naming the domain and the cause,
+/// stays at DEBUG on the retries, and writes one INFO when it lands.
+#[tokio::test]
+async fn a_failing_backup_warns_once_and_recovers_at_info() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let fx = home(mock.clone()).await;
+    mock.set_offline_writes(true);
+    fx.engine
+        .write_reflection(&write("a.md", "# A\n"), &agent())
+        .await
+        .unwrap();
+    let (logs, _guard) = crate::support::capture_logs();
+    let warns = || -> Vec<String> {
+        logs.lines()
+            .into_iter()
+            .filter(|l| l.starts_with("WARN") && l.contains("reflection backup"))
+            .collect()
+    };
+    let t0 = Instant::now();
+    assert!(fx.engine.reflection_backup_tick(t0).await[0].1.is_err());
+    assert!(
+        fx.engine
+            .reflection_backup_tick(t0 + Duration::from_secs(61))
+            .await[0]
+            .1
+            .is_err()
+    );
+    let lines = warns();
+    assert_eq!(lines.len(), 1, "{:?}", logs.lines());
+    assert!(lines[0].contains("reflection backup failing"), "{lines:?}");
+    assert!(lines[0].contains("key=\"eng\""), "{lines:?}");
+
+    mock.set_offline_writes(false);
+    assert!(
+        fx.engine
+            .reflection_backup_tick(t0 + Duration::from_secs(600))
+            .await[0]
+            .1
+            .is_ok()
+    );
+    assert_eq!(warns().len(), 1, "{:?}", logs.lines());
+    assert!(
+        logs.lines()
+            .iter()
+            .any(|l| l.starts_with("INFO") && l.contains("reflection backup recovered")),
+        "{:?}",
+        logs.lines()
+    );
+}
+
 /// A local Reflection (no origin, no home) is never backed up, with GitHub
 /// collaboration on and a forge at hand.
 #[tokio::test]
@@ -560,15 +611,11 @@ async fn two_subpaths_on_one_branch_upload_only_their_own_changes() {
     let first = fx.engine.reflection_backup_tick(Instant::now()).await;
     assert_eq!(first.len(), 2, "{first:?}");
     assert!(first.iter().all(|(_, r)| r.is_ok()), "{first:?}");
-    let blobs = |mock: &MockProvider| {
-        mock.calls()
-            .iter()
-            .filter(|c| c.starts_with("create_blob:"))
-            .count()
-    };
+    // Every file a tree write put content at, inline text and blobs alike.
+    let sent = |mock: &MockProvider| mock.sent_files().len();
     // `ops` moved the branch after `eng`'s backup; `eng` changes one page.
     // Its baseline moves too, but baselines stay on this disk.
-    let before = blobs(&mock);
+    let before = sent(&mock);
     fx.engine
         .write_reflection(&in_domain("eng", "one.md", "# Changed\n"), &agent())
         .await
@@ -581,7 +628,7 @@ async fn two_subpaths_on_one_branch_upload_only_their_own_changes() {
         ),
         "{again:?}"
     );
-    assert_eq!(blobs(&mock), before + 1, "the changed page alone");
+    assert_eq!(sent(&mock), before + 1, "the changed page alone");
     // And `ops`, whose head `eng` just moved, has nothing to send.
     fx.engine.mark_reflection_dirty("ops", BackupCause::Settled);
     let ops = fx.engine.reflection_backup_tick(Instant::now()).await;
@@ -589,7 +636,7 @@ async fn two_subpaths_on_one_branch_upload_only_their_own_changes() {
         matches!(ops[..], [(_, Ok(BackupOutcome::NothingToBackUp))]),
         "{ops:?}"
     );
-    assert_eq!(blobs(&mock), before + 1, "no upload for ops");
+    assert_eq!(sent(&mock), before + 1, "no upload for ops");
     let head = mock.branch_commit(BACKUP_BRANCH).unwrap();
     let paths = mock.commit_paths(&head);
     assert!(

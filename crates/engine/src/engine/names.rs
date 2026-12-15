@@ -683,8 +683,8 @@ impl Engine {
     ) -> crystalline_index::Result<()> {
         #[cfg(any(test, feature = "testing"))]
         if self.spelling_push_fault() == Some(SpellingPushFault::FailAfterReplace) {
-            return Err(crystalline_index::IndexError::Db(
-                "the test seam failed the spelling push after its replace".to_string(),
+            return Err(crystalline_index::IndexError::db(
+                "the test seam failed the spelling push after its replace",
             ));
         }
         store.reset_references_to_spellings(changed).await?;

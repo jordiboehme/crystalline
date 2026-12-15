@@ -222,9 +222,27 @@ export type AgentsResponse = {
      * Whether `auth.mcp` is on in the effective configuration, the value a
      * new agent is checked against. Agents work only with it on. The MCP
      * endpoint reads the setting when the server starts, so a change made
-     * since needs a restart there.
+     * since needs a restart there. Unset, it is on exactly when
+     * `listens_on_network` is true.
      */
     auth_mcp: boolean;
+    /**
+     * `auth.mcp` and where the value came from, the way `crystalline status`
+     * says it but without the bind address and the public URL host, which
+     * are operator settings no REST answer carries:
+     * `on (default, listens on the network)`, `on (default, public URL)`,
+     * `on (set)`, `off (default, loopback)`,
+     * `off (default, no HTTP endpoint)` or `off (set)`.
+     */
+    auth_mcp_source: string;
+    /**
+     * Whether other machines can reach this server: its HTTP endpoint binds
+     * an address that is not loopback, or `service.public_url` names
+     * another host (a reverse proxy in front). `false` on loopback with no
+     * such URL and with no HTTP endpoint: such an instance only serves this
+     * machine, and agents are for a shared server.
+     */
+    listens_on_network: boolean;
 };
 
 /**
@@ -2711,6 +2729,13 @@ export type ProblemDetail = {
      * problem document on this surface.
      */
     reason?: string | null;
+    /**
+     * An RFC 9457 extension member, present on every failure with a status
+     * of 500 or more: the id of the request, also sent as the
+     * `x-request-id` header. A person reports it, and an operator finds
+     * every log line of the request by it. Absent below 500.
+     */
+    request_id?: string | null;
     /**
      * The HTTP status, mirrored into the body so a client that only has the
      * parsed payload can still branch on it.
@@ -7662,7 +7687,7 @@ export type GetReflectQueueError = GetReflectQueueErrors[keyof GetReflectQueueEr
 
 export type GetReflectQueueResponses = {
     /**
-     * ReflectQueue. `kind` is `feedback` (`what`: `new`, `changed`, `removed`), `update` (`source_changed`, `source_retired`, `source_missing`, `unreflected`, `off_structure`, `pact_changed`) or `review` (`thread`, with `thread`, the thread's id, and, when its opening comment is a conventional comment, `label` and `blocking`; a blocking thread comes first among the threads of its section; a thread on the whole page has `section` `_page` and an empty `heading`; a thread on the whole page comes before the other threads of its page). `sources`, an `unreflected` item's `folder` and `engrams`, and an `engram_attachment` item's `targets` are absent for a caller who cannot read engrams. An `unreflected` item (one per top-level folder) carries `version`; a folder an agent dismissed (MCP `write_reflection` action `dismiss`) is left out until its engrams change. The MCP `reflect` tool answers the same shape with `scope: { domains, kinds }` in place of `domain` and a `domain` member on each row; its `scope` may carry `unreadable`, the names of the domains whose queue could not be read, and `pending`, the names of the domains whose Reflection waits for engrams to leave `reflections/`. An update item's `what` may also be `asset_missing` (per section, with `assets`), `engram_attachment` (per section, with `targets`), `asset_unreferenced` (`path` empty, with `asset`) or `host_moved` (`path` empty, one per domain, after the domain moved to this instance on a shared database and this disk lacks files the previous host wrote: `only_elsewhere` is `{ previous_host, engrams, attachments, pages, files }`, counts only, `previous_host` null when unknown), `source_unavailable` (one per page and domain that cannot be checked here, `section` null, with `source_domain`, `count`, `sections` and `note`) or `source_too_wide` (one per section that cites a domain fewer people may read than the page's domain, with `sources`, `note`, `question`, what a person is asked before they share it on purpose through `POST /domains/{domain}/reflection/disclose`, and `basis`, what that call carries back; only sources the caller may open count). A source in `sources` may carry `domain`, the local name of another domain than the page's. Sources in a domain the caller may not open are never named. A feedback item and an update item then carry `hidden_sources`, their count, and `note`, one plain sentence whatever their state. A feedback item keeps its own `what`; for update items such sources are always on the section's `source_changed` item, aged by its page. An `off_structure` item carries `structure`, the pact's globs, and `hint` when none of them fits any page; a `pact_changed` item carries `diff` and `sections`, the ids of the changed parts of the pact. A `page_pact_changed` item (a page pact on the page's chain changed, or its stored pact hash no longer matches) carries `pacts`, `chain`, `pact_hash_changed` and `diff`; an `owner_gone` item carries `owner`, `owner_is` (`missing` or `retired`) and `hint`; `link_retired` and `link_broken` (per section) carry `links`, the pages it links that are retired or gone. `stale` items (a page whose freshness ran out) are a run's and never in this queue. `changed_by_display` maps each login in an item's `changed_by` that has a display name other than itself to that name; absent when none has.
+     * ReflectQueue. `kind` is `feedback` (`what`: `new`, `changed`, `removed`), `update` (`source_changed`, `source_retired`, `source_missing`, `unreflected`, `off_structure`, `pact_changed`) or `review` (`thread`, with `thread`, the thread's id, and, when its opening comment is a conventional comment, `label` and `blocking`; a blocking thread comes first among the threads of its section; a thread on the whole page has `section` `_page` and an empty `heading`; a thread on the whole page comes before the other threads of its page). `sources`, an `unreflected` item's `folder` and `engrams`, and an `engram_attachment` item's `targets` are absent for a caller who cannot read engrams. An `unreflected` item (one per top-level folder) carries `version`; a folder an agent dismissed (MCP `write_reflection` action `dismiss`) is left out until its engrams change. The MCP `reflect` tool answers the same shape with `scope: { domains, kinds }` in place of `domain` and a `domain` member on each row; its `scope` may carry `unreadable`, the names of the domains whose queue could not be read, and `pending`, the names of the domains whose Reflection waits for engrams to leave `reflections/`. An update item's `what` may also be `asset_missing` (per section, with `assets`), `engram_attachment` (per section, with `targets`), `asset_unreferenced` (`path` empty, with `asset`) or `host_moved` (`path` empty, one per domain, after the domain moved to this instance on a shared database and this disk lacks files the previous host wrote: `only_elsewhere` is `{ previous_host, engrams, attachments, pages, files }`, counts only, `previous_host` null when unknown), `source_unavailable` (one per page and domain that cannot be checked here, `section` null, with `source_domain`, `count`, `sections`, `reason` (`not_registered`, `not_asked`, `no_answer` or `cut`, as on a source) and `note`) or `source_too_wide` (one per section that cites a domain fewer people may read than the page's domain, with `sources`, `note`, `question`, what a person is asked before they share it on purpose through `POST /domains/{domain}/reflection/disclose`, and `basis`, what that call carries back; only sources the caller may open count). A source in `sources` may carry `domain`, the local name of another domain than the page's. Sources in a domain the caller may not open are never named. A feedback item and an update item then carry `hidden_sources`, their count, and `note`, one plain sentence whatever their state. A feedback item keeps its own `what`; for update items such sources are always on the section's `source_changed` item, aged by its page. An `off_structure` item carries `structure`, the pact's globs, and `hint` when none of them fits any page; a `pact_changed` item carries `diff` and `sections`, the ids of the changed parts of the pact. A `page_pact_changed` item (a page pact on the page's chain changed, or its stored pact hash no longer matches) carries `pacts`, `chain`, `pact_hash_changed` and `diff`; an `owner_gone` item carries `owner`, `owner_is` (`missing` or `retired`) and `hint`; `link_retired` and `link_broken` (per section) carry `links`, the pages it links that are retired or gone. `stale` items (a page whose freshness ran out) are a run's and never in this queue. `changed_by_display` maps each login in an item's `changed_by` that has a display name other than itself to that name; absent when none has.
      */
     200: {
         [key: string]: unknown;
@@ -8206,7 +8231,7 @@ export type GetReflectionError = GetReflectionErrors[keyof GetReflectionErrors];
 
 export type GetReflectionResponses = {
     /**
-     * ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. A source a connected server serves (seen only by an instance admin, on a page nobody else may read) carries `web_url`, its page on that server, when the server has given its page address; a client opens it there, since this instance holds no copy. `notes` holds one sentence per connected server that could not be asked (its sources then show as `unavailable`); absent when there is none. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the account's display name, present when it has one other than its login. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.
+     * ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here; then it carries `reason`, `not_registered` (no such domain here), `not_asked` (its domain comes from a connected server this caller or page does not ask), `no_answer` (its server did not answer) or `cut` (its server cut its answer short), and `note`, the reason in one sentence); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. A source a connected server serves (seen only by an instance admin, on a page nobody else may read) carries `web_url`, its page on that server, when the server has given its page address; a client opens it there, since this instance holds no copy. `notes` holds one sentence per connected server that could not be asked (its sources then show as `unavailable`); absent when there is none. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the account's display name, present when it has one other than its login. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.
      */
     200: ReflectionDoc;
 };
@@ -8795,6 +8820,46 @@ export type WithdrawDomainProposalResponses = {
 
 export type WithdrawDomainProposalResponse = WithdrawDomainProposalResponses[keyof WithdrawDomainProposalResponses];
 
+export type ShareDomainStatusData = {
+    body?: never;
+    path: {
+        /**
+         * The registered team domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/sync/share';
+};
+
+export type ShareDomainStatusErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller may not share on this instance (an admin, or an editor when `github.share_identity` is `personal`, the default with a GitHub App; on a domain GitHub governs, whoever may write it), or the trusted-header identity names a disabled account.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain, a domain with no team origin, or no share of this domain ran since this server started.
+     */
+    404: ProblemDetail;
+};
+
+export type ShareDomainStatusError = ShareDomainStatusErrors[keyof ShareDomainStatusErrors];
+
+export type ShareDomainStatusResponses = {
+    /**
+     * The job. `state` is `running` with `step` (`preparing`, `uploading`, `committing` or `recording`), `files_total` (the added and modified files it sends) and `files_sent` (how many reached GitHub); `done` with `result`, the body the share answers when it ends within the wait of `POST`; or `failed` with `message`, `step`, `files_sent` and `files_total`. `actor` names who started it, `started` when and `request_id` the request that started it (the id its log lines carry, to report a failure with).
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type ShareDomainStatusResponse = ShareDomainStatusResponses[keyof ShareDomainStatusResponses];
+
 export type ShareDomainData = {
     body: ShareBody;
     path: {
@@ -8821,7 +8886,7 @@ export type ShareDomainErrors = {
      */
     404: ProblemDetail;
     /**
-     * The domain has no team origin to share with, GitHub is switched off on this instance, or it is on but no account is connected.
+     * The domain has no team origin to share with, GitHub is switched off on this instance, it is on but no account is connected, or a share of this domain is already running (the detail says who started it and when).
      */
     409: ProblemDetail;
     /**
@@ -8845,6 +8910,12 @@ export type ShareDomainResponses = {
      * A `proposed` or `updated` outcome also names where the proposal sits in its chain: `stack_number` is the chain's number on the forge and `stack_position` is `[layer, open layers]` with a 1-based layer. Both are null off the stacked path - an unstacked forge, a lone proposal - rather than absent, so one reader handles either path. On the stacked path `stack_position` is always set while `stack_number` is null when the call that groups the chain on the forge has not landed yet, so a client keys off `stack_position` to decide whether it is looking at a layer at all and names the stack number only when it has one.
      */
     200: {
+        [key: string]: unknown;
+    };
+    /**
+     * The share is still running after 20 seconds. It goes on as a job on the server; `GET` on this path follows it. The body is the running job: `id`, `domain`, `actor`, `started`, `state: "running"`, `step`, `files_total`, `files_sent` and `request_id` (the id of this request). A share of this domain while one runs is refused with 409.
+     */
+    202: {
         [key: string]: unknown;
     };
 };

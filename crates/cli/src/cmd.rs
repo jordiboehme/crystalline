@@ -785,7 +785,7 @@ impl crystalline_index::ReindexHooks for DirectReindexHooks<'_> {
         let claim = host
             .claim(store, domain, false)
             .await
-            .map_err(|e| crystalline_index::IndexError::Db(e.to_string()))?;
+            .map_err(|e| crystalline_index::IndexError::db(e.to_string()))?;
         match claim {
             DirectClaim::Taken(lease) => {
                 self.claimed.lock().unwrap().push((domain, lease));
@@ -3761,11 +3761,33 @@ pub(crate) fn embedding_pace_lines(data: &serde_json::Value) -> Vec<String> {
 /// Render a status report (the daemon's or the in-process one) as human
 /// text. `daemon_note` says where the numbers come from - the one line that
 /// keeps a fallback read from masquerading as the daemon's view.
+/// The effective `auth.mcp` as `status` and `doctor` show it: the running
+/// daemon's own answer when its `status` reply carries one (resolved from the
+/// address it binds), else what the configured address gives, which says it
+/// is a default when nobody set it.
+pub fn auth_mcp_of(
+    status: Option<&serde_json::Value>,
+    cfg: &crystalline_core::config::GlobalConfig,
+) -> crystalline_core::config::McpAuth {
+    status
+        .and_then(|s| s.get("auth_mcp"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_else(|| cfg.auth_mcp_configured())
+}
+
 pub fn render_status(data: &serde_json::Value, daemon_note: &str) {
     use serde_json::Value;
 
     println!("Daemon: {daemon_note}");
     print_share_identity(data);
+    // Whether MCP over HTTP needs sign-in, and why: the daemon's own answer,
+    // or on a direct read the one the configured address gives.
+    if let Some(mcp) = data
+        .get("auth_mcp")
+        .and_then(|v| serde_json::from_value::<crystalline_core::config::McpAuth>(v.clone()).ok())
+    {
+        println!("auth.mcp: {}", mcp.display());
+    }
     // Only the daemon's own report carries these; a direct index read has no
     // daemon to describe, so the line is absent rather than guessed at. The
     // phrasing says "asked to bind" on purpose: these are the exposure facts
@@ -5181,7 +5203,7 @@ fn first_sentence(text: &str) -> &str {
 /// landed. Every other error passes through unchanged; a declined sign-in,
 /// offline and the rest already carry their own actionable message.
 fn device_flow_error(auth_base: &str, e: crystalline_remote::RemoteError) -> anyhow::Error {
-    if matches!(e, crystalline_remote::RemoteError::AuthExpired) {
+    if matches!(e, crystalline_remote::RemoteError::AuthExpired { .. }) {
         // "Next time:" frames the repeated Authorize sentence as advice for
         // the retry rather than an instruction to act on a code that no
         // longer exists - the sentence itself is reused verbatim from
@@ -5968,7 +5990,7 @@ mod device_flow_error_tests {
     fn auth_expired_repeats_the_authorize_sentence_and_the_applications_url() {
         let err = device_flow_error(
             "https://github.com",
-            crystalline_remote::RemoteError::AuthExpired,
+            crystalline_remote::RemoteError::auth_expired(),
         )
         .to_string();
         assert!(err.contains("expired"), "{err}");
@@ -5985,7 +6007,7 @@ mod device_flow_error_tests {
     fn auth_expired_derives_the_applications_url_from_a_ghes_auth_base() {
         let err = device_flow_error(
             "https://github.example.com",
-            crystalline_remote::RemoteError::AuthExpired,
+            crystalline_remote::RemoteError::auth_expired(),
         )
         .to_string();
         assert!(
@@ -6000,10 +6022,14 @@ mod device_flow_error_tests {
     fn every_other_error_passes_through_unchanged() {
         let err = device_flow_error(
             "https://github.com",
-            crystalline_remote::RemoteError::Offline,
+            crystalline_remote::RemoteError::offline("api.github.com", "connection refused"),
         )
         .to_string();
-        assert_eq!(err, crystalline_remote::RemoteError::Offline.to_string());
+        assert_eq!(
+            err,
+            crystalline_remote::RemoteError::offline("api.github.com", "connection refused")
+                .to_string()
+        );
     }
 }
 

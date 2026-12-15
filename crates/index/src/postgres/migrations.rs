@@ -1178,10 +1178,16 @@ pub async fn apply_locked_set(
             tainted: false,
         };
     }
-    if let Err(e) = sqlx::query("SELECT pg_advisory_lock($1)")
+    let lock = sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(MIGRATION_LOCK)
-        .execute(&mut *conn)
-        .await
+        .execute(&mut *conn);
+    if let Err(e) = warn_if_slow(lock, LOCK_WAIT_WARN, || {
+        tracing::warn!(
+            waited = ?LOCK_WAIT_WARN,
+            "still waiting for the migration lock: another instance is migrating this database"
+        );
+    })
+    .await
     {
         return LockedRun {
             version: Err(IndexError::Migration(format!(
@@ -1227,6 +1233,26 @@ pub async fn apply_locked_set(
     }
 }
 
+/// How long a start waits for [`MIGRATION_LOCK`] before it says so.
+const LOCK_WAIT_WARN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Await `work`; when it has not finished after `after`, call `slow` once
+/// and keep waiting.
+async fn warn_if_slow<F: std::future::Future>(
+    work: F,
+    after: std::time::Duration,
+    slow: impl FnOnce(),
+) -> F::Output {
+    tokio::pin!(work);
+    tokio::select! {
+        done = &mut work => done,
+        _ = tokio::time::sleep(after) => {
+            slow();
+            work.await
+        }
+    }
+}
+
 /// Ensure the migration ledger exists, then apply every migration above the
 /// recorded version. Returns the resulting schema version. The caller holds
 /// [`MIGRATION_LOCK`].
@@ -1251,6 +1277,7 @@ async fn apply_unlocked(conn: &mut PgConnection, set: &MigrationSet) -> Result<i
             known,
         });
     }
+    let started = std::time::Instant::now();
     for m in set.steps {
         if m.version <= current {
             continue;
@@ -1289,7 +1316,18 @@ async fn apply_unlocked(conn: &mut PgConnection, set: &MigrationSet) -> Result<i
             .await
             .map_err(|e| IndexError::Migration(e.to_string()))?;
     }
-    current_version(conn, ledger).await
+    let version = current_version(conn, ledger).await?;
+    if version != current {
+        tracing::info!(
+            backend = "postgres",
+            ledger,
+            from = current,
+            to = version,
+            elapsed = ?started.elapsed(),
+            "schema migrated"
+        );
+    }
+    Ok(version)
 }
 
 /// The set's last version when `set`'s ledger already holds it, read
@@ -1388,6 +1426,29 @@ async fn backfill_meta_values(conn: &mut PgConnection) -> Result<()> {
 mod tests {
     use super::*;
     use sqlx::Connection;
+
+    /// A wait for the migration lock that passes its bound says so once and
+    /// keeps waiting; a short one says nothing.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_wait_for_the_migration_lock_is_said_once() {
+        let said = std::sync::atomic::AtomicUsize::new(0);
+        let note = || {
+            said.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        };
+        let quick = async {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            7
+        };
+        assert_eq!(warn_if_slow(quick, LOCK_WAIT_WARN, note).await, 7);
+        assert_eq!(said.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let slow = async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            9
+        };
+        assert_eq!(warn_if_slow(slow, LOCK_WAIT_WARN, note).await, 9);
+        assert_eq!(said.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(LOCK_WAIT_WARN, std::time::Duration::from_secs(10));
+    }
 
     /// Every pending migration under [`MIGRATION_LOCK`], as a store open runs
     /// them, on a connection the test holds.

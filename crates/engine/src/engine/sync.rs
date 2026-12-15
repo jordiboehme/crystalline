@@ -209,7 +209,10 @@ impl Engine {
                             if only.is_some() {
                                 return Err(EngineError::Conflict(reason));
                             }
-                            tracing::info!("sync skipped: {reason}");
+                            // Every sync tick passes over every domain another
+                            // instance hosts: DEBUG, or one line per domain
+                            // per tick fills the log.
+                            tracing::debug!("sync skipped: {reason}");
                             skipped.push(json!({
                                 "domain": name,
                                 "hosted_by": host.instance_id,
@@ -281,6 +284,14 @@ impl Engine {
                     )));
                 }
             };
+            // A walk of every file: a file it no longer reports is
+            // readable again.
+            report.log_failed(
+                &self.unreadable_engrams,
+                true,
+                root,
+                std::time::Instant::now(),
+            );
             self.bump_after_apply(name, &report);
             self.after_host_move_resolved(name, &report);
             // Files changed under us, so the generated index files follow.
@@ -601,7 +612,7 @@ impl Engine {
                         return Err(EngineError::Conflict(host_refusal(name, &host)));
                     }
                     HostClaim::HeldByOther(host) => {
-                        tracing::info!(
+                        tracing::debug!(
                             "targeted sync skipped: domain '{name}' is hosted by {}",
                             host.label
                         );
@@ -643,6 +654,12 @@ impl Engine {
                 )));
             }
         };
+        report.log_failed(
+            &self.unreadable_engrams,
+            false,
+            &root,
+            std::time::Instant::now(),
+        );
         self.bump_after_apply(name, &report);
         // An out-of-band edit the watcher caught changes what the folder's
         // generated index should say.

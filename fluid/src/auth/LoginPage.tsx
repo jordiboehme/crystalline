@@ -64,6 +64,7 @@ import { FirstRunSetup } from "./FirstRunSetup";
 import type { FromLocation } from "./RequireAuth";
 import { CARD_FIELD, CARD_LABEL } from "./card";
 import { LOGIN_MUTATION_KEY } from "./keys";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /**
  * The single-use GitHub link the server sent this browser here from, when it
@@ -284,12 +285,11 @@ export default function LoginPage() {
             </div>
 
             {message && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={problem ?? message}
+                message={message}
                 className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-              >
-                {message}
-              </p>
+              />
             )}
 
             {/*

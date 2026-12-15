@@ -2428,7 +2428,10 @@ async fn origin_status_survives_a_live_offline_probe_for_a_connected_domain() {
     let probe_error = domains[0]["probe_error"]
         .as_str()
         .expect("probe_error must carry the offline message");
-    assert!(probe_error.contains("offline"), "{probe_error}");
+    assert!(
+        probe_error.contains("Could not reach GitHub"),
+        "{probe_error}"
+    );
 }
 
 #[tokio::test]
@@ -2728,7 +2731,7 @@ async fn a_share_records_the_login_it_acted_as_on_the_proposal() {
 
 /// A direct domain registered from the forge: the MANIFEST already declares
 /// `sharing: direct`, so the first share is a commit.
-async fn direct_team(
+pub(super) async fn direct_team(
     tmp: &tempfile::TempDir,
     mock: Arc<MockProvider>,
 ) -> (Engine, std::path::PathBuf, std::path::PathBuf) {
@@ -8737,7 +8740,10 @@ async fn a_discard_of_a_proposal_shared_before_the_upgrade_fetches_its_file() {
         "{report}"
     );
     assert_eq!(std::fs::read(root.join("notes/a.md")).unwrap(), alpha_v(2));
-    assert_eq!(mock.blob_reads(), vec![sha256_hex(&alpha_v(2))]);
+    assert_eq!(
+        mock.blob_reads(),
+        vec![crystalline_remote::git_blob_sha(&alpha_v(2))]
+    );
 
     std::fs::write(root.join("notes/a.md"), alpha_v(4)).unwrap();
     let again = discard_paths(&eng, &["notes/a.md"]).await;
@@ -8754,7 +8760,7 @@ async fn a_discard_whose_fetch_fails_refuses_with_a_detail() {
     let tmp = tempfile::tempdir().unwrap();
     let (eng, mock, root, state_dir) = engine_with_an_open_proposal(&tmp).await;
     std::fs::remove_dir_all(state_dir.join("proposed")).unwrap();
-    mock.fail_blob(&sha256_hex(&alpha_v(2)));
+    mock.fail_blob(&crystalline_remote::git_blob_sha(&alpha_v(2)));
     std::fs::write(root.join("notes/a.md"), alpha_v(3)).unwrap();
     std::fs::write(
         root.join("notes/c.md"),

@@ -258,8 +258,10 @@ pub enum NotOwnerPrivate {
 
 impl NotOwnerPrivate {
     /// The reason in one plain sentence, with the command that fixes it
-    /// where one does: `account` is the owner's account for that command.
-    pub fn sentence(&self, domain: &str, account: Option<&str>) -> String {
+    /// where one does: `accounts` are the accounts that command may name
+    /// as the domain's owner ([`Engine::owner_accounts`]), one command per
+    /// account, one per line.
+    pub fn sentence(&self, domain: &str, accounts: &[String]) -> String {
         match self {
             NotOwnerPrivate::Unknown => format!("'{domain}' is not a registered domain"),
             NotOwnerPrivate::Origin => format!(
@@ -274,10 +276,26 @@ impl NotOwnerPrivate {
             NotOwnerPrivate::ReadersUnknown => {
                 "the accounts store cannot be read, so who reads it is not known".to_string()
             }
-            NotOwnerPrivate::Shared => format!(
-                "this instance has accounts, and '{domain}' is shared with all of them; make it private with: crystalline domain visibility {domain} private --owner {}",
-                account.unwrap_or("<account>")
-            ),
+            NotOwnerPrivate::Shared => {
+                let command = |account: &str| {
+                    format!("crystalline domain visibility {domain} private --owner {account}")
+                };
+                let commands = match accounts {
+                    [] => format!("Make it private with: {}", command("<account>")),
+                    [account] => format!("Make it private with: {}", command(account)),
+                    accounts => format!(
+                        "Make it private with one of these, one per admin account:\n{}",
+                        accounts
+                            .iter()
+                            .map(|account| command(account))
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    ),
+                };
+                format!(
+                    "this instance has accounts, and '{domain}' is shared with all of them; once it is private, the other accounts lose the domain and the instance admins keep it. {commands}"
+                )
+            }
             NotOwnerPrivate::Member(other) => format!(
                 "the account '{other}' may read '{domain}'; only you and the instance admins may"
             ),
@@ -296,6 +314,15 @@ pub fn owner_account(scope: &Scope) -> Option<&str> {
         _ => None,
     }
 }
+
+// Why the reads of a page do not ask the connected servers, each as the
+// end of a sentence: what `Engine::why_mounts_not_asked` answers.
+const NOT_OWNER_WHY: &str = "only the machine owner's reads ask connected servers";
+const DOOR_WHY: &str = "this session does not reach connected servers";
+/// Why a run does not ask a connected server for a mounted domain its
+/// limit does not admit.
+pub(crate) const RUN_WHY: &str = "this run may not read connected domains";
+const NO_SERVERS_WHY: &str = "no server is connected here";
 
 impl Engine {
     /// Whether `domain` is a local domain only the owner (and the instance admins) may reach.
@@ -379,19 +406,83 @@ impl Engine {
         Ok(None)
     }
 
+    /// The accounts a command may name as a domain's owner for `scope`:
+    /// the signed-in account, or for the machine owner, who has none here,
+    /// every enabled instance admin, sorted. Empty without an accounts store.
+    pub async fn owner_accounts(&self, scope: &Scope) -> Vec<String> {
+        if let Some(account) = owner_account(scope) {
+            return vec![account.to_string()];
+        }
+        match self.domain_access.get() {
+            Some(access) => access.admin_accounts().await.unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
     /// Whether a write by `scope` into `page_domain` may reach the domains a connected server serves.
     pub async fn may_reach_mounts(&self, page_domain: &str, scope: &Scope) -> Result<bool> {
-        if self.sources().is_none() || !caller_is_owner(scope) {
-            return Ok(false);
+        Ok(self
+            .why_not_reach_mounts(page_domain, scope)
+            .await?
+            .is_none())
+    }
+
+    /// Why `scope` may not reach the domains a connected server serves
+    /// from a page of `page_domain`, as the end of a sentence; `None` when
+    /// it may ([`Engine::may_reach_mounts`]).
+    async fn why_not_reach_mounts(
+        &self,
+        page_domain: &str,
+        scope: &Scope,
+    ) -> Result<Option<String>> {
+        if self.sources().is_none() {
+            return Ok(Some(NO_SERVERS_WHY.to_string()));
+        }
+        if !caller_is_owner(scope) {
+            return Ok(Some(NOT_OWNER_WHY.to_string()));
         }
         // A limited request reaches them only when its limit admits some
         // (`read_limit::Limit::mounts`): a run whose every domain is
         // owner-private. Which of them it reaches is asked per mounted
         // domain ([`Engine::mount_admitted`]). `lifted` admits none.
         if !crate::read_limit::admits_mounts() {
-            return Ok(false);
+            return Ok(Some(RUN_WHY.to_string()));
         }
-        self.owner_private(page_domain).await
+        Ok((!self.owner_private(page_domain).await?).then(|| {
+            format!(
+                "only a page in a domain only you read asks them, and '{page_domain}' is not one"
+            )
+        }))
+    }
+
+    /// Why a read of `page_domain`'s Reflection by `scope`, through a door
+    /// that `reaches_mounts` or not, does not ask the connected servers, as
+    /// the end of a sentence; `None` when it does ([`Engine::asks_mounts`]).
+    pub(crate) async fn why_mounts_not_asked(
+        &self,
+        page_domain: &str,
+        scope: &Scope,
+        reaches_mounts: bool,
+    ) -> Result<Option<String>> {
+        if caller_is_owner(scope) && !reaches_mounts {
+            return Ok(Some(DOOR_WHY.to_string()));
+        }
+        self.why_not_reach_mounts(page_domain, scope).await
+    }
+
+    /// The name this machine connected the server `server` (a
+    /// [`SourceRecord::key`]) under; the key itself when it is not
+    /// connected any more.
+    pub(crate) fn server_name(&self, server: &str) -> String {
+        self.sources()
+            .and_then(|sources| {
+                sources
+                    .records()
+                    .into_iter()
+                    .find(|record| record.key() == server)
+                    .map(|record| record.name)
+            })
+            .unwrap_or_else(|| server.to_string())
     }
 
     /// Whether the current request may read the mounted domain `key` on
@@ -504,7 +595,8 @@ impl Engine {
     }
 
     /// The connected servers' facts of the engrams `sources` cite there (a
-    /// source with a `server`), asked in one [`Engine::remote_facts`] call
+    /// source with a `server`, or one [`Engine::source_mount`] reads
+    /// through a mount), asked in one [`Engine::remote_facts`] call
     /// by permalink. No such source asks nothing.
     pub(crate) async fn cited_remote_facts<'a>(
         &self,
@@ -530,13 +622,20 @@ impl Engine {
                 .folders
                 .extend(globs.iter().cloned());
         }
+        let mut table = None;
         for src in sources {
-            if let (Some(server), Some(remote)) = (&src.server, &src.domain) {
+            // A source from before its domain was connected is asked of
+            // the mount's server ([`Engine::source_mount`]).
+            if table.is_none() && src.server.is_none() && src.domain.is_some() {
+                table = Some(self.name_table_now().await);
+            }
+            let key = match &table {
+                Some(table) => self.source_mount(table, src),
+                None => super::sources::mounted_key_of(src),
+            };
+            if let Some(key) = key {
                 wanted
-                    .entry(MountedKey {
-                        server: server.clone(),
-                        remote: remote.clone(),
-                    })
+                    .entry(key)
                     .or_default()
                     .permalinks
                     .insert(src.engram.clone());
@@ -558,7 +657,10 @@ impl Engine {
         scope: &Scope,
         reaches_mounts: bool,
     ) -> Result<bool> {
-        Ok(reaches_mounts && self.may_reach_mounts(page_domain, scope).await?)
+        Ok(self
+            .why_mounts_not_asked(page_domain, scope, reaches_mounts)
+            .await?
+            .is_none())
     }
 
     /// The page address template of the connected server `server` (a

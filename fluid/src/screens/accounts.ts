@@ -12,6 +12,9 @@ export const ROLES: readonly Role[] = ["none", "viewer", "editor", "admin"];
 export interface Notice {
   kind: "problem" | "done";
   text: string;
+  /** The failure behind a problem, so it can be reported; absent for a
+   *  sentence the screen wrote itself. */
+  error?: Error | undefined;
 }
 
 /** How an account signs in, in the words the table and the panel use. */

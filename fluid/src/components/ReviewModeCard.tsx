@@ -29,7 +29,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
 
-import { problemDetail } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import type { FoldChoice, PlannedActor, ReviewPlan } from "../api/review";
 import { enableReview, fetchReviewPlan, leaveReview } from "../api/review";
@@ -37,6 +36,7 @@ import { useAuth } from "../auth/AuthContext";
 import { BUTTON } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { displayFrom, personLabel } from "../people";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** Why a control is disabled on an instance that serves reads only. */
 const READ_ONLY_REASON =
@@ -84,7 +84,7 @@ export function ReviewModeCard({
   const { capabilities } = useAuth();
   const queryClient = useQueryClient();
   const headingId = useId();
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const [plan, setPlan] = useState<ReviewPlan | null>(null);
   const [choices, setChoices] = useState<Record<string, FoldChoice>>({});
   const readOnly = capabilities.readOnly;
@@ -99,7 +99,7 @@ export function ReviewModeCard({
   const enable = useMutation({
     mutationFn: () => enableReview(domain),
     onSuccess: settled,
-    onError: (error: Error) => setProblem(problemDetail(error)),
+    onError: (error: Error) => setProblem(error),
   });
 
   const ask = useMutation({
@@ -113,13 +113,13 @@ export function ReviewModeCard({
         ),
       );
     },
-    onError: (error: Error) => setProblem(problemDetail(error)),
+    onError: (error: Error) => setProblem(error),
   });
 
   const leave = useMutation({
     mutationFn: () => leaveReview(domain, choices),
     onSuccess: settled,
-    onError: (error: Error) => setProblem(problemDetail(error)),
+    onError: (error: Error) => setProblem(error),
   });
 
   return (
@@ -309,12 +309,10 @@ export function ReviewModeCard({
           </p>
         )}
         {problem !== null && (
-          <p
-            role="alert"
+          <ProblemNotice
+            error={problem}
             className="mt-2 text-sm text-red-700 dark:text-red-300"
-          >
-            {problem}
-          </p>
+          />
         )}
       </div>
     </section>

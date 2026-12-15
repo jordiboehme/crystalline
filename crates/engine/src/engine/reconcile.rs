@@ -518,6 +518,9 @@ impl Engine {
             return Ok(false);
         }
         prov.page.clear_mark();
+        // The record stores the page's sources again: one from before its
+        // domain was connected goes in the connected form.
+        self.connect_stored_sources(&mut prov).await;
         let changed = r::write_provenance(text, &prov).map_err(EngineError::Invalid)?;
         self.land_page_record(domain, access, inner, abs, text, &changed, caller, true)
             .await?;

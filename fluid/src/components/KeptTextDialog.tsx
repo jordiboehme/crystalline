@@ -14,7 +14,6 @@ import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useState } from "react";
 
-import { problemDetail } from "../api/client";
 import type { KeptTextEntry } from "../api/kept";
 import {
   fetchKeptText,
@@ -26,6 +25,7 @@ import { formatInstant } from "../format";
 import { Loading } from "./Loading";
 import { useSaid } from "./useSaid";
 import { BUTTON } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 export function KeptTextDialog({
   domain,
@@ -84,12 +84,10 @@ export function KeptTextDialog({
           {text.isPending ? (
             <Loading compact label="Loading the kept text" />
           ) : text.error !== null ? (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={text.error}
               className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problemDetail(text.error)}
-            </p>
+            />
           ) : (
             <pre
               // Reachable by keyboard, so a long text scrolls without a mouse.

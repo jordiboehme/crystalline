@@ -183,3 +183,48 @@ async fn an_unreadable_database_is_set_aside_rather_than_deleted() {
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
+
+/// The lines a scoped subscriber wrote.
+#[derive(Clone, Default)]
+struct Written(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl Write for Written {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// An index set aside names why it would not open, so an operator can tell
+/// a damaged file from anything else after the rebuild.
+#[tokio::test]
+async fn the_index_set_aside_names_its_cause() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("index.db");
+    std::fs::write(
+        &db_path,
+        b"this is not a database, only garbage \x00\x01\x02",
+    )
+    .unwrap();
+
+    let written = Written::default();
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || sink.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    let store = TursoStore::open_resilient(&db_path).await.unwrap();
+    assert!(store.set_aside_database().is_some());
+    let text = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
+    let line = text
+        .lines()
+        .find(|l| l.contains("the index would not open"))
+        .unwrap_or_else(|| panic!("no set-aside line: {text}"));
+    assert!(line.contains("WARN"), "{line}");
+    assert!(line.contains("set_aside="), "{line}");
+    assert!(line.contains(" error="), "the cause is named: {line}");
+}

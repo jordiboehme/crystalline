@@ -61,7 +61,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import {
   fetchMembers,
@@ -89,6 +88,7 @@ import {
 } from "./reflectionLevels";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PersonName } from "./PersonName";
+import { ProblemNotice } from "./ProblemNotice";
 
 /**
  * Every knowledge level a member can be invited at, or moved to, least to
@@ -128,7 +128,7 @@ export function MembersCard({ domain }: { domain: string }) {
   const { user, capabilities } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const [inviteFormOpen, setInviteFormOpen] = useState(false);
 
   const query = useQuery({
@@ -160,7 +160,7 @@ export function MembersCard({ domain }: { domain: string }) {
       void invalidate();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -179,7 +179,7 @@ export function MembersCard({ domain }: { domain: string }) {
       void invalidate();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -203,7 +203,7 @@ export function MembersCard({ domain }: { domain: string }) {
       void invalidate();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -227,7 +227,7 @@ export function MembersCard({ domain }: { domain: string }) {
       void invalidate();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -293,12 +293,10 @@ export function MembersCard({ domain }: { domain: string }) {
       </p>
 
       {problem !== null && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={problem}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problem}
-        </p>
+        />
       )}
       {governance.github ? (
         <GovernedMembers
