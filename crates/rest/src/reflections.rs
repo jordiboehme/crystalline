@@ -423,7 +423,14 @@ pub struct ReflectionDoc {
                            `sections[].sources` is absent, not empty, without \
                            `engrams_visible`. A source's `state` is `current`, \
                            `changed`, `retired`, `missing` or `unavailable` \
-                           (its domain cannot be checked here); a source it \
+                           (its domain cannot be checked here; then it \
+                           carries `reason`, `not_registered` (no such \
+                           domain here), `not_asked` (its domain comes \
+                           from a connected server this caller or page \
+                           does not ask), `no_answer` (its server did not \
+                           answer) or `cut` (its server cut its answer \
+                           short), and `note`, the reason in one \
+                           sentence); a source it \
                            can check carries the engram's `status` as written \
                            (a `draft`, `proposed`, `idea`, `poc` or `open` \
                            engram is tentative); a source of \
@@ -1277,7 +1284,9 @@ pub struct QueueQuery {
                            files }`, counts only, `previous_host` null when \
                            unknown), `source_unavailable` (one per page and \
                            domain that cannot be checked here, `section` null, \
-                           with `source_domain`, `count`, `sections` and \
+                           with `source_domain`, `count`, `sections`, \
+                           `reason` (`not_registered`, `not_asked`, \
+                           `no_answer` or `cut`, as on a source) and \
                            `note`) or `source_too_wide` (one per section that \
                            cites a domain fewer people may read than the \
                            page's domain, with `sources`, `note`, \

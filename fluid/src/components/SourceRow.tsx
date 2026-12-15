@@ -6,7 +6,8 @@
  * in a tab of its own, whatever its state: this instance holds no copy, and
  * the server may well answer the browser when it did not answer this one.
  * Any other source whose domain cannot be checked here is not linked: there
- * is no engram here to open.
+ * is no engram here to open. An unavailable source says why in a short
+ * sentence the server gives.
  */
 
 import { ExternalLink } from "lucide-react";
@@ -77,6 +78,11 @@ export function SourceRow({
         </span>
       )}
       {sourceChip(source.state)}
+      {source.state === "unavailable" &&
+        source.note !== undefined &&
+        source.note !== null && (
+          <span className="text-[12.5px] text-muted">{`${source.note}.`}</span>
+        )}
     </li>
   );
 }

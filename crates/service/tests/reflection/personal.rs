@@ -519,7 +519,7 @@ async fn a_page_that_is_not_owner_private_still_refuses_a_connected_source() {
     assert_ne!(after, before);
     assert_eq!(
         after,
-        "'crystalline://corp/guides/onboarding': 'corp' comes from a connected server, and only a page in a domain only you read may cite it. this instance has accounts, and 'eng' is shared with all of them; make it private with: crystalline domain visibility eng private --owner <account>.",
+        "'crystalline://corp/guides/onboarding': 'corp' comes from a connected server, and only a page in a domain only you read may cite it. this instance has accounts, and 'eng' is shared with all of them; once it is private, the other accounts lose the domain and the instance admins keep it. Make it private with: crystalline domain visibility eng private --owner boss.",
     );
     let boss = ReflectionCaller::person(user("boss", true), "boss");
     assert!(
@@ -544,7 +544,7 @@ async fn domain_settings_show_the_owner_whether_a_domain_is_owner_private() {
     assert_eq!(shown["owner_private"], false, "{shown}");
     assert_eq!(
         shown["owner_private_why"],
-        "this instance has accounts, and 'eng' is shared with all of them; make it private with: crystalline domain visibility eng private --owner boss"
+        "this instance has accounts, and 'eng' is shared with all of them; once it is private, the other accounts lose the domain and the instance admins keep it. Make it private with: crystalline domain visibility eng private --owner boss"
     );
     let ann = fx
         .engine
@@ -1862,7 +1862,7 @@ async fn covers_on_a_shared_domain_gives_a_finding_and_no_items() {
         json!([{
             "bullet": "## Covers",
             "reason": format!(
-                "{}: this instance has accounts, and 'eng' is shared with all of them; make it private with: crystalline domain visibility eng private --owner <account>",
+                "{}: this instance has accounts, and 'eng' is shared with all of them; once it is private, the other accounts lose the domain and the instance admins keep it. Make it private with: crystalline domain visibility eng private --owner <account>",
                 crystalline_core::reflection::COVERS_NOT_PERSONAL
             ),
         }]),
@@ -2362,4 +2362,389 @@ async fn a_runs_queue_does_not_take_an_answer_without_the_limit_applied() {
         1,
         "{queue}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Sources written while their domain was a local one, before a connected
+// server served it, and why a source reads unavailable.
+// ---------------------------------------------------------------------------
+
+/// Rewrite the stored sources of `overview.md` the way a page written while
+/// `domain` was a local domain stores them: `domain` set, no `server`, the
+/// checksum kept. The page is indexed again.
+async fn store_as_local(fx: &Fx, domain: &str) {
+    let path = fx.root.join("reflections/overview.md");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut prov = crystalline_core::reflection::read_provenance(&text);
+    for record in prov.sections.values_mut() {
+        for src in &mut record.sources {
+            src.server = None;
+            src.domain = Some(domain.to_string());
+        }
+    }
+    let text = crystalline_core::reflection::write_provenance(&text, &prov).unwrap();
+    std::fs::write(&path, text).unwrap();
+    fx.engine.sync(None).await.unwrap();
+}
+
+/// [`cited_page`] with its source stored as `domain: corp` and no server,
+/// as a page written while `corp` was a local domain; `corp` is now the
+/// mount of [`REMOTE`] on `team`. The call count starts at zero.
+async fn page_from_before_the_mount() -> (Fx, Team) {
+    let (fx, team) = cited_page().await;
+    store_as_local(&fx, "corp").await;
+    let stored = stored_sources(&fx);
+    assert_eq!(stored[0].server, None);
+    assert_eq!(stored[0].domain.as_deref(), Some("corp"));
+    team.calls.store(0, Ordering::SeqCst);
+    (fx, team)
+}
+
+/// The owner over a door that does not reach connected servers, as MCP
+/// over HTTP is.
+fn owner_over_http() -> ReflectionCaller {
+    ReflectionCaller {
+        reaches_mounts: false,
+        ..ReflectionCaller::owner()
+    }
+}
+
+#[tokio::test]
+async fn a_source_written_while_its_domain_was_local_is_checked_through_the_mount() {
+    let (fx, team) = page_from_before_the_mount().await;
+    let owner = ReflectionCaller::owner();
+    let read = read_overview(&fx, &owner).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["state"], "current", "{read}");
+    assert_eq!(sources[0]["title"], "Onboarding", "{read}");
+    assert_eq!(sources[0]["domain"], "corp", "{read}");
+    assert!(sources[0].get("reason").is_none(), "{read}");
+    assert!(team.calls() >= 1, "asked of its server");
+    let queue = fx.engine.reflect(&eng_queue(), &owner).await.unwrap();
+    assert!(
+        queue_items(&queue, "source_unavailable").is_empty(),
+        "{queue}"
+    );
+    assert!(queue_items(&queue, "source_changed").is_empty(), "{queue}");
+    // A read does not rewrite the stored record.
+    assert_eq!(stored_sources(&fx)[0].server, None);
+}
+
+#[tokio::test]
+async fn a_changed_engram_behind_such_a_source_gives_an_update_item() {
+    let (fx, team) = page_from_before_the_mount().await;
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    let queue = fx
+        .engine
+        .reflect(&eng_queue(), &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    let changed = queue_items(&queue, "source_changed");
+    assert_eq!(changed.len(), 1, "{queue}");
+    assert_eq!(changed[0]["sources"][0]["state"], "changed", "{queue}");
+    assert_eq!(changed[0]["sources"][0]["domain"], "corp", "{queue}");
+    assert!(
+        queue_items(&queue, "source_unavailable").is_empty(),
+        "{queue}"
+    );
+}
+
+#[tokio::test]
+async fn settling_the_section_stores_the_connected_form() {
+    let (fx, _team) = page_from_before_the_mount().await;
+    let key = fx.engine.sources().unwrap().records()[0].key();
+    fx.engine
+        .settle_reflection(
+            "eng",
+            "overview.md",
+            &[],
+            "kept",
+            &ReflectionCaller::owner(),
+        )
+        .await
+        .unwrap();
+    let stored = stored_sources(&fx);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].server.as_deref(), Some(key.as_str()));
+    assert_eq!(stored[0].domain.as_deref(), Some(REMOTE));
+    assert_eq!(stored[0].engram, HELD);
+    assert_eq!(stored[0].checksum, HELD_SUM, "the checksum it had");
+}
+
+#[tokio::test]
+async fn a_rewrite_of_another_section_stores_the_connected_form() {
+    let (fx, _team) = page_from_before_the_mount().await;
+    let key = fx.engine.sources().unwrap().records()[0].key();
+    let text = std::fs::read_to_string(fx.root.join("reflections/overview.md")).unwrap();
+    let write = WriteReflectionParams {
+        domain: "eng".into(),
+        path: "overview.md".into(),
+        markdown: Some(format!("{text}\n## Later\n\nMore.\n")),
+        ..Default::default()
+    };
+    fx.engine
+        .write_reflection(&write, &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    let stored = stored_sources(&fx);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].server.as_deref(), Some(key.as_str()));
+    assert_eq!(stored[0].domain.as_deref(), Some(REMOTE));
+    assert_eq!(stored[0].checksum, HELD_SUM);
+}
+
+/// While the server does not answer, a section that stores such a source
+/// may be written again citing it by the mount's name: it keeps the
+/// checksum it had, in the connected form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offline_server_lets_a_section_keep_a_source_from_before_the_mount() {
+    let (fx, team) = page_from_before_the_mount().await;
+    let key = fx.engine.sources().unwrap().records()[0].key();
+    team.down.store(true, Ordering::SeqCst);
+    let mut rewrite = citing(&["crystalline://corp/guides/onboarding"]);
+    rewrite.markdown =
+        Some("# Overview\n\nFor me.\n\n## Onboarding\n\nHow I joined, offline.\n".into());
+    fx.engine
+        .write_reflection(&rewrite, &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    let stored = stored_sources(&fx);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].server.as_deref(), Some(key.as_str()));
+    assert_eq!(stored[0].checksum, HELD_SUM, "the stored checksum");
+}
+
+#[tokio::test]
+async fn an_unregistered_domain_reads_unavailable_with_reason_not_registered() {
+    let (fx, team) = cited_page().await;
+    store_as_local(&fx, "project2030").await;
+    team.calls.store(0, Ordering::SeqCst);
+    let owner = ReflectionCaller::owner();
+    let read = read_overview(&fx, &owner).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["state"], "unavailable", "{read}");
+    assert_eq!(sources[0]["reason"], "not_registered", "{read}");
+    assert_eq!(
+        sources[0]["note"], "project2030 is not registered here",
+        "{read}"
+    );
+    let queue = fx.engine.reflect(&eng_queue(), &owner).await.unwrap();
+    let items = queue_items(&queue, "source_unavailable");
+    assert_eq!(items.len(), 1, "{queue}");
+    assert_eq!(items[0]["reason"], "not_registered", "{queue}");
+    assert_eq!(
+        items[0]["note"],
+        "project2030 is not registered here; keep these sources while it may come back, or drop one by writing its section's sources without it",
+        "{queue}"
+    );
+    assert_eq!(team.calls(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_silent_server_reads_unavailable_with_reason_no_answer_and_names_it() {
+    let (fx, team) = page_from_before_the_mount().await;
+    team.down.store(true, Ordering::SeqCst);
+    let owner = ReflectionCaller::owner();
+    let read = read_overview(&fx, &owner).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["state"], "unavailable", "{read}");
+    assert_eq!(sources[0]["reason"], "no_answer", "{read}");
+    let note = sources[0]["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("corp comes from team, which did not answer ("),
+        "{note}"
+    );
+    let queue = fx.engine.reflect(&eng_queue(), &owner).await.unwrap();
+    let items = queue_items(&queue, "source_unavailable");
+    assert_eq!(items.len(), 1, "{queue}");
+    assert_eq!(items[0]["reason"], "no_answer", "{queue}");
+    let note = items[0]["note"].as_str().unwrap();
+    assert!(
+        note.starts_with("corp comes from team, which did not answer (")
+            && note.ends_with("); keep these sources"),
+        "{note}"
+    );
+    assert_eq!(stored_sources(&fx).len(), 1, "kept");
+}
+
+#[tokio::test]
+async fn an_http_session_reads_reason_not_asked() {
+    let (fx, team) = page_from_before_the_mount().await;
+    let read = read_overview(&fx, &owner_over_http()).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["state"], "unavailable", "{read}");
+    assert_eq!(sources[0]["reason"], "not_asked", "{read}");
+    assert_eq!(
+        sources[0]["note"],
+        "corp comes from team, which is not asked here: this session does not reach connected servers",
+        "{read}"
+    );
+    assert_eq!(team.calls(), 0);
+}
+
+#[tokio::test]
+async fn the_shared_refusal_names_the_admin_accounts_to_a_stdio_session() {
+    let (fx, auth) = with_accounts().await;
+    auth.add_user("chief", "chief", None, Role::Admin, "pw12345678")
+        .await
+        .unwrap();
+    let why = fx.engine.not_owner_private("eng").await.unwrap().unwrap();
+    let accounts = fx.engine.owner_accounts(&Scope::Unrestricted).await;
+    assert_eq!(accounts, vec!["boss".to_string(), "chief".to_string()]);
+    let sentence = why.sentence("eng", &accounts);
+    assert!(
+        sentence.contains(
+            "\ncrystalline domain visibility eng private --owner boss\ncrystalline domain visibility eng private --owner chief"
+        ),
+        "{sentence}"
+    );
+    assert!(!sentence.contains("<account>"), "{sentence}");
+    assert!(
+        sentence.contains("the other accounts lose the domain and the instance admins keep it"),
+        "{sentence}"
+    );
+    let signed_in = fx.engine.owner_accounts(&user("boss", true)).await;
+    assert_eq!(signed_in, vec!["boss".to_string()]);
+}
+
+/// Review Focus 5 for a source from before the mount: an account that is
+/// no instance admin learns nothing of it or of its server, and its read
+/// asks no server. An admin sees it as a connected source: through the
+/// JSON API, not over MCP on HTTP.
+#[tokio::test]
+async fn a_non_admin_reader_does_not_see_a_source_from_before_the_mount() {
+    let (fx, team) = page_from_before_the_mount().await;
+    let auth = Arc::new(
+        AuthStore::open(&fx.tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("ann", "ann", None, Role::Editor, "pw12345678")
+        .await
+        .unwrap();
+    auth.add_user("boss", "boss", None, Role::Admin, "pw12345678")
+        .await
+        .unwrap();
+    fx.engine
+        .set_domain_access(Arc::new(DomainAccess::new(auth.clone())));
+    let ann = ReflectionCaller::person(user("ann", false), "ann");
+    let read = read_overview(&fx, &ann).await;
+    assert_eq!(read_sources(&read), json!([]), "{read}");
+    let section = read["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["heading"] == "Onboarding")
+        .unwrap();
+    assert_eq!(section["hidden_sources"], 1, "{read}");
+    let markdown = read["markdown"].as_str().unwrap();
+    assert!(!markdown.contains("corp"), "{markdown}");
+    assert!(!markdown.contains(HELD), "{markdown}");
+    let text = read.to_string();
+    assert!(
+        !text.contains("team") && !text.contains("not_asked"),
+        "{read}"
+    );
+    let queue = fx.engine.reflect(&eng_queue(), &ann).await.unwrap();
+    let text = queue["queue"].to_string();
+    assert!(
+        !text.contains(HELD) && !text.contains("team") && !text.contains("not_asked"),
+        "{queue}"
+    );
+    assert!(queue_items(&queue, "source_changed").is_empty(), "{queue}");
+    assert!(
+        queue_items(&queue, "source_unavailable").is_empty(),
+        "{queue}"
+    );
+    assert_eq!(team.calls(), 0);
+
+    // An admin over MCP on HTTP is no machine owner: as for a connected
+    // source, nothing shows and no server is asked.
+    let admin_over_http = ReflectionCaller {
+        reaches_mounts: false,
+        ..ReflectionCaller::person(user("boss", true), "boss")
+    };
+    let read = read_overview(&fx, &admin_over_http).await;
+    assert_eq!(read_sources(&read), json!([]), "{read}");
+    assert_eq!(team.calls(), 0);
+    // The same admin through the JSON API is the owner's stand-in and sees
+    // it, but `eng` is shared with ann now, so no server is asked, and the
+    // source says why.
+    let boss = ReflectionCaller::person(user("boss", true), "boss");
+    let read = read_overview(&fx, &boss).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["state"], "unavailable", "{read}");
+    assert_eq!(sources[0]["reason"], "not_asked", "{read}");
+    assert_eq!(
+        sources[0]["note"],
+        "corp comes from team, which is not asked here: only a page in a domain only you read asks them, and 'eng' is not one",
+        "{read}"
+    );
+    assert_eq!(team.calls(), 0);
+}
+
+/// A source from before the mount whose local domain is still registered,
+/// now shadowed by the mount of the same name, is read through the mount.
+#[tokio::test]
+async fn a_source_whose_local_domain_a_mount_shadows_is_checked_through_the_mount() {
+    let fx = fixture_with(
+        &[("MANIFEST.md", &crate::fixture::manifest("reflection: on\n"))],
+        |cfg, base| {
+            cfg.remote = Some(crystalline_core::config::RemoteConfig {
+                deadline_ms: Some(DEADLINE.as_millis() as u64),
+            });
+            let root = base.join("corp");
+            std::fs::create_dir_all(root.join("guides")).unwrap();
+            std::fs::write(
+                root.join("MANIFEST.md"),
+                crystalline_core::manifest_template("corp", "2026-01-01"),
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("guides/onboarding.md"),
+                crate::fixture::engram("Local", "guides/onboarding", "- [fact] local"),
+            )
+            .unwrap();
+            cfg.domains.insert(
+                "corp".to_string(),
+                crystalline_core::config::DomainEntry::file(root),
+            );
+        },
+    )
+    .await;
+    let team = Team::new();
+    let url = serve(team.app()).await;
+    connect_team_at(&fx, &url);
+    assert!(
+        fx.engine.shadowed_domains().contains("corp"),
+        "the mount shadows the local corp"
+    );
+    let owner = ReflectionCaller::owner();
+    fx.engine
+        .write_reflection(&citing(&["crystalline://corp/guides/onboarding"]), &owner)
+        .await
+        .unwrap();
+    store_as_local(&fx, "corp").await;
+    let read = read_overview(&fx, &owner).await;
+    let sources = read_sources(&read);
+    assert_eq!(sources[0]["state"], "current", "the server's: {read}");
+    assert_eq!(sources[0]["title"], "Onboarding", "{read}");
+
+    // The local copy changes: no item.
+    std::fs::write(
+        fx.tmp.path().join("corp").join("guides/onboarding.md"),
+        crate::fixture::engram("Local", "guides/onboarding", "- [fact] local, changed"),
+    )
+    .unwrap();
+    fx.engine.sync(None).await.unwrap();
+    let queue = fx.engine.reflect(&eng_queue(), &owner).await.unwrap();
+    assert!(queue_items(&queue, "source_changed").is_empty(), "{queue}");
+    assert!(
+        queue_items(&queue, "source_unavailable").is_empty(),
+        "{queue}"
+    );
+    // The server's engram changes: an update item.
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    let queue = fx.engine.reflect(&eng_queue(), &owner).await.unwrap();
+    assert_eq!(queue_items(&queue, "source_changed").len(), 1, "{queue}");
 }

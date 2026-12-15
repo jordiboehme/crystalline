@@ -829,7 +829,7 @@ function QueueRow({
         item.sourceDomain !== null &&
         item.count !== null && (
           <p className="mt-1">
-            {unavailableSourcesText(item.count, item.sourceDomain)}
+            {unavailableSourcesText(item.count, item.sourceDomain, item.reason)}
           </p>
         )}
       {engramsVisible && item.sources !== null && item.sources.length > 0 && (
