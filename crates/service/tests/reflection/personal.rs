@@ -1026,6 +1026,58 @@ async fn a_retired_connected_engram_shows_retired() {
     assert_eq!(queue_items(&queue, "source_retired").len(), 1, "{queue}");
 }
 
+/// Final review, Important 4: while a server does not answer, a section
+/// is rewritten with the connected source it already stores, which keeps
+/// its stored checksum.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offline_server_lets_a_section_keep_the_connected_sources_it_stores() {
+    let (fx, team) = cited_page().await;
+    // Changed on the server: the stored checksum stays until it answers.
+    team.set(HELD, "7a7a7a", "current", 1_800_000_000);
+    team.down.store(true, Ordering::SeqCst);
+    let mut rewrite = citing(&["crystalline://corp/guides/onboarding"]);
+    rewrite.markdown =
+        Some("# Overview\n\nFor me.\n\n## Onboarding\n\nHow I joined, offline.\n".into());
+    let started = Instant::now();
+    fx.engine
+        .write_reflection(&rewrite, &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    assert!(started.elapsed() < DEADLINE + Duration::from_secs(1));
+    let text = std::fs::read_to_string(fx.root.join("reflections/overview.md")).unwrap();
+    assert!(text.contains("offline"), "{text}");
+    let stored = stored_sources(&fx);
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert_eq!(stored[0].engram, HELD);
+    assert_eq!(stored[0].checksum, HELD_SUM, "the stored checksum");
+}
+
+/// Final review, Important 4: a connected source new to the section still
+/// needs its server to answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_offline_server_refuses_a_connected_source_new_to_the_section() {
+    let (fx, team) = cited_page().await;
+    team.down.store(true, Ordering::SeqCst);
+    let err = fx
+        .engine
+        .write_reflection(
+            &citing(&[
+                "crystalline://corp/guides/onboarding",
+                "crystalline://corp/guides/payroll",
+            ]),
+            &ReflectionCaller::owner(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "team cannot be reached right now; the page was not written - try again"
+    );
+    let stored = stored_sources(&fx);
+    assert_eq!(stored.len(), 1, "unchanged: {stored:?}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_offline_server_leaves_its_sources_unavailable_with_a_note() {
     let (fx, team) = cited_page().await;

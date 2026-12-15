@@ -2344,6 +2344,12 @@ impl Engine {
             })
             .collect();
         let changed_ids = changed.clone();
+        // The provenance as stored, before this write: what a connected
+        // source keeps while its server does not answer.
+        let stored_prov = current
+            .as_deref()
+            .map(r::read_provenance)
+            .unwrap_or_default();
         let mut advanced: Vec<String> = Vec::new();
         // Each section and source domain this write carries on a person's
         // confirmation.
@@ -2379,6 +2385,24 @@ impl Engine {
                         .clone(),
                     // A preview records no connected checksum.
                     (Some(_), None) => String::new(),
+                    // Its server did not answer: a source this section
+                    // already stores keeps its stored checksum, and only a
+                    // source new to the section is refused.
+                    (Some(key), Some(mounted)) if mounted.unanswered.contains_key(&key) => {
+                        let stored = stored_prov.get(&id).and_then(|record| {
+                            record.sources.iter().find(|src| {
+                                src.server.as_deref() == Some(key.server.as_str())
+                                    && src.domain.as_deref() == Some(key.remote.as_str())
+                                    && src.engram == source.permalink
+                            })
+                        });
+                        match stored {
+                            Some(src) => src.checksum.clone(),
+                            None => {
+                                return Err(EngineError::Refused(mounted.unanswered[&key].clone()));
+                            }
+                        }
+                    }
                     (Some(key), Some(mounted)) => {
                         match mounted
                             .facts

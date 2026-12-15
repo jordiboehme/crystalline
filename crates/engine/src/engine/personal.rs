@@ -80,6 +80,11 @@ pub(crate) struct MountedSourceFacts {
     pub facts: HashMap<MountedKey, HashMap<String, EngramFact>>,
     /// The mounted domains whose answer was cut, with the source's name.
     pub cut: HashMap<MountedKey, String>,
+    /// The mounted domains whose server did not answer (it cannot be
+    /// reached, or took the call and did not answer in time), with the
+    /// refusal a source new to its section gets. One the section already
+    /// stores keeps its stored checksum.
+    pub unanswered: HashMap<MountedKey, String>,
 }
 
 /// Why a write that cites engrams of a connected server is not written when
@@ -471,6 +476,14 @@ impl Engine {
                 }
                 None => {
                     return Err(match answer.failures.get(key) {
+                        Some((source, failure))
+                            if failure.is_unreachable()
+                                || matches!(failure, RemoteFailure::Slow { .. }) =>
+                        {
+                            out.unanswered
+                                .insert(key.clone(), unanswered_refusal(source, failure));
+                            continue;
+                        }
                         Some((source, failure)) => {
                             EngineError::Refused(unanswered_refusal(source, failure))
                         }
