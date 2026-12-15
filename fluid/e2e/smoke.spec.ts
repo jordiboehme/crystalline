@@ -774,6 +774,20 @@ test("a refused direct share offers to share as a proposal", async ({
   );
   const bodies: Record<string, unknown>[] = [];
   await page.route(`**/api/v1/domains/${DOMAIN}/sync/share`, (route) => {
+    // The dialog reads the share job on this path with a GET when it opens:
+    // no share has run, so there is none.
+    if (route.request().method() === "GET") {
+      return route.fulfill({
+        status: 404,
+        contentType: "application/problem+json",
+        body: JSON.stringify({
+          type: "about:blank",
+          status: 404,
+          title: "Not Found",
+          detail: "No share has run for this domain.",
+        }),
+      });
+    }
     const body = route.request().postDataJSON() as Record<string, unknown>;
     bodies.push(body);
     return route.fulfill({
