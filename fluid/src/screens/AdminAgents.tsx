@@ -116,6 +116,12 @@ export default function AdminAgents() {
         Each agent has its own tokens.
       </PageHeader>
 
+      {agents.data !== undefined && (
+        <p className={HINT}>
+          MCP sign-in: auth.mcp {agents.data.auth_mcp_source}
+        </p>
+      )}
+
       {agents.data !== undefined &&
         !agents.data.auth_mcp &&
         !agents.data.listens_on_network && (

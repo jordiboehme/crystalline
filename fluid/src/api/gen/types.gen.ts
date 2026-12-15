@@ -227,9 +227,20 @@ export type AgentsResponse = {
      */
     auth_mcp: boolean;
     /**
-     * Whether the HTTP endpoint binds an address other machines can reach.
-     * `false` on loopback and with no HTTP endpoint: such an instance only
-     * serves this machine, and agents are for a shared server.
+     * `auth.mcp` and where the value came from, the way `crystalline status`
+     * says it but without the bind address and the public URL host, which
+     * are operator settings no REST answer carries:
+     * `on (default, listens on the network)`, `on (default, public URL)`,
+     * `on (set)`, `off (default, loopback)`,
+     * `off (default, no HTTP endpoint)` or `off (set)`.
+     */
+    auth_mcp_source: string;
+    /**
+     * Whether other machines can reach this server: its HTTP endpoint binds
+     * an address that is not loopback, or `service.public_url` names
+     * another host (a reverse proxy in front). `false` on loopback with no
+     * such URL and with no HTTP endpoint: such an instance only serves this
+     * machine, and agents are for a shared server.
      */
     listens_on_network: boolean;
 };

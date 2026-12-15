@@ -37,10 +37,19 @@ pub struct AgentsResponse {
     /// since needs a restart there. Unset, it is on exactly when
     /// `listens_on_network` is true.
     auth_mcp: bool,
-    /// Whether the HTTP endpoint binds an address other machines can reach.
-    /// `false` on loopback and with no HTTP endpoint: such an instance only
-    /// serves this machine, and agents are for a shared server.
+    /// Whether other machines can reach this server: its HTTP endpoint binds
+    /// an address that is not loopback, or `service.public_url` names
+    /// another host (a reverse proxy in front). `false` on loopback with no
+    /// such URL and with no HTTP endpoint: such an instance only serves this
+    /// machine, and agents are for a shared server.
     listens_on_network: bool,
+    /// `auth.mcp` and where the value came from, the way `crystalline status`
+    /// says it but without the bind address and the public URL host, which
+    /// are operator settings no REST answer carries:
+    /// `on (default, listens on the network)`, `on (default, public URL)`,
+    /// `on (set)`, `off (default, loopback)`,
+    /// `off (default, no HTTP endpoint)` or `off (set)`.
+    auth_mcp_source: String,
 }
 
 /// A freshly issued agent token. `token` is shown here and nowhere else.
@@ -189,7 +198,8 @@ pub async fn list(
     Ok(Json(AgentsResponse {
         agents,
         auth_mcp: mcp.on,
-        listens_on_network: mcp.listens_on_network(),
+        listens_on_network: mcp.reachable(),
+        auth_mcp_source: mcp.display_without_addresses(),
     }))
 }
 

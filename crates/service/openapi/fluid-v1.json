@@ -15127,7 +15127,8 @@
         "required": [
           "agents",
           "auth_mcp",
-          "listens_on_network"
+          "listens_on_network",
+          "auth_mcp_source"
         ],
         "properties": {
           "agents": {
@@ -15141,9 +15142,13 @@
             "type": "boolean",
             "description": "Whether `auth.mcp` is on in the effective configuration, the value a\nnew agent is checked against. Agents work only with it on. The MCP\nendpoint reads the setting when the server starts, so a change made\nsince needs a restart there. Unset, it is on exactly when\n`listens_on_network` is true."
           },
+          "auth_mcp_source": {
+            "type": "string",
+            "description": "`auth.mcp` and where the value came from, the way `crystalline status`\nsays it but without the bind address and the public URL host, which\nare operator settings no REST answer carries:\n`on (default, listens on the network)`, `on (default, public URL)`,\n`on (set)`, `off (default, loopback)`,\n`off (default, no HTTP endpoint)` or `off (set)`."
+          },
           "listens_on_network": {
             "type": "boolean",
-            "description": "Whether the HTTP endpoint binds an address other machines can reach.\n`false` on loopback and with no HTTP endpoint: such an instance only\nserves this machine, and agents are for a shared server."
+            "description": "Whether other machines can reach this server: its HTTP endpoint binds\nan address that is not loopback, or `service.public_url` names\nanother host (a reverse proxy in front). `false` on loopback with no\nsuch URL and with no HTTP endpoint: such an instance only serves this\nmachine, and agents are for a shared server."
           }
         }
       },

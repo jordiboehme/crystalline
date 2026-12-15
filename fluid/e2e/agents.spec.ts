@@ -47,6 +47,9 @@ test.describe("the agents page", () => {
       page.getByRole("heading", { name: "Agents", level: 1 }),
     ).toBeVisible();
 
+    await expect(
+      page.getByText("MCP sign-in: auth.mcp off (default, loopback)"),
+    ).toBeVisible();
     const note = page.getByRole("note", {
       name: "This instance is not shared",
     });
