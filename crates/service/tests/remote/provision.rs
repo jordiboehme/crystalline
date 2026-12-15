@@ -191,6 +191,7 @@ fn claude_dir() -> std::path::PathBuf {
 }
 
 /// Every call the stand-in `claude` CLI got, one line each.
+#[cfg(unix)]
 fn claude_calls() -> String {
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
     std::fs::read_to_string(home.join("claude-calls.log")).unwrap_or_default()
@@ -567,6 +568,7 @@ async fn an_unreadable_decision_on_the_server_removes_nothing() {
 }
 
 /// The MCP servers this machine's receipt holds for `open`, by name.
+#[cfg(unix)]
 fn receipt_mcps() -> std::collections::BTreeSet<String> {
     let path = crystalline_core::provision::receipt_path().unwrap();
     let receipt = crystalline_core::provision::load(&path).unwrap_or_default();
@@ -633,6 +635,8 @@ fn provision_cache(machine: &LocalMachine) -> std::path::PathBuf {
 
 /// A person's decision installs the bundle's MCP server through the same
 /// installer as a local domain's (the harness CLI) and records it.
+// The stand-in `claude` is a shell script, which Windows cannot run.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_decision_registers_the_bundles_mcp_server_through_the_harness_cli() {
     let (_server, _machine, _client, _s) = allowed().await;
@@ -644,6 +648,8 @@ async fn a_decision_registers_the_bundles_mcp_server_through_the_harness_cli() {
 /// The poll installs a changed bundle's files on its own but registers no
 /// MCP server: that waits for an explicit `provision apply`, and session
 /// start says it is waiting.
+// The stand-in `claude` is a shell script, which Windows cannot run.
+#[cfg(unix)]
 #[tokio::test]
 async fn the_poll_installs_files_and_leaves_mcp_servers_to_an_explicit_apply() {
     let (server, machine, client, _s) = allowed().await;
@@ -719,6 +725,7 @@ async fn a_server_default_is_installed_at_session_start_with_its_notice_once() {
 /// A held domain (its server cannot be reached and its bundle cannot be
 /// used) keeps files, MCP servers and receipt rows through an apply and a
 /// session start; nothing is removed through the harness CLI.
+#[cfg(unix)]
 async fn held_keeps_everything(spoil: impl FnOnce(&std::path::Path)) {
     let (server, machine, client, _s) = allowed().await;
     server.stop().await;
@@ -741,11 +748,15 @@ async fn held_keeps_everything(spoil: impl FnOnce(&std::path::Path)) {
     assert!(!claude_calls().contains("remove"), "{}", claude_calls());
 }
 
+// The stand-in `claude` is a shell script, which Windows cannot run.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_missing_bundle_holds_what_was_installed() {
     held_keeps_everything(|bundle| std::fs::remove_dir_all(bundle).unwrap()).await;
 }
 
+// The stand-in `claude` is a shell script, which Windows cannot run.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_tampered_bundle_holds_what_was_installed() {
     held_keeps_everything(|bundle| {
@@ -754,6 +765,8 @@ async fn a_tampered_bundle_holds_what_was_installed() {
     .await;
 }
 
+// The stand-in `claude` is a shell script, which Windows cannot run.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_bundle_of_another_account_holds_what_was_installed() {
     held_keeps_everything(|bundle| {

@@ -1468,11 +1468,13 @@ async fn a_long_call_after_the_network_dropped_fails_fast_and_marks_the_server_d
     dropped.store(true, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_millis(50)).await;
 
-    let long = Duration::from_secs(5);
+    // Windows answers a refused connect after about 2 s of retries, so the
+    // bound is half the long limit rather than a fixed short time.
+    let long = Duration::from_secs(10);
     let started = Instant::now();
     let failure = connection.ctl_within(status(), long).await.unwrap_err();
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < long / 2,
         "{:?}: {failure}",
         started.elapsed()
     );
