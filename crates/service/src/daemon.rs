@@ -2681,9 +2681,13 @@ type GatedMcpService = crate::mcp_gate::McpGate<McpService>;
 /// # Why it also releases session claims and draft joins
 ///
 /// This is the one seam rmcp calls on *every* end of a session:
-/// `close_session` runs from the DELETE handler (`tower.rs:2073`) and from
-/// `spawn_session_worker`'s exit path (`tower.rs:1331`), which is where a
-/// session ended by the 300 second idle keep-alive or by a worker error lands.
+/// `close_session` runs from the DELETE handler (rmcp 3.14.0 `tower.rs:2614`)
+/// and from `spawn_session_worker` (`tower.rs:1848` and `:1856`), which is
+/// where a session ended by the 300 second idle keep-alive or by a worker
+/// error lands. Since 3.14.0 that worker path calls it as soon as the
+/// session's input ends, before the serve loop has waited for running
+/// handlers, so on every path a tool call of the session may still be running
+/// when this runs.
 /// The identity gate's claim map has to be released on all three or it grows one
 /// permanent entry per connection that ever went idle, so the map is threaded
 /// through here rather than released only where the gate can see it - see
@@ -2699,6 +2703,12 @@ type GatedMcpService = crate::mcp_gate::McpGate<McpService>;
 /// hour of an author's draft holding a guest who cannot come back is a floor
 /// rather than an answer. Threading the registry through here makes one rule of
 /// the three endings, and makes each of them immediate.
+///
+/// A join a still-running call opens AFTER this close is not ended here: it
+/// is remembered on the session's server object, whose last clone goes away
+/// when that call finishes, and `SessionJoins`' drop ends it then
+/// (`tests/mcp/mcp_modern_era.rs`,
+/// `a_tool_call_running_when_its_session_closes_leaves_no_draft_join`).
 pub(crate) struct CountingSessions<M> {
     inner: M,
     created: Arc<AtomicUsize>,
@@ -5415,7 +5425,8 @@ mod tests {
     /// `spawn_session_worker`, with no seam a test can drive without standing up
     /// a real session and waiting out a timer that is not on a pausable clock
     /// from out here. So this drives `close_session` itself, which is the single
-    /// point all three arrive at (rmcp 3.2.0 `tower.rs:1331` and `:2073`).
+    /// point all three arrive at (rmcp 3.14.0 `tower.rs:1848`, `:1856` and
+    /// `:2614`).
     #[tokio::test]
     async fn closing_a_session_releases_the_identity_that_claimed_it() {
         use rmcp::transport::streamable_http_server::session::SessionManager;

@@ -1617,6 +1617,9 @@ pub struct Engine {
     // And a hold on the next write right after it is counted.
     #[cfg(any(test, feature = "testing"))]
     write_hold: std::sync::Mutex<Option<Arc<crate::rename::RenameHold>>>,
+    // And a hold on the next share-link join right before it is opened.
+    #[cfg(any(test, feature = "testing"))]
+    join_hold: std::sync::Mutex<Option<Arc<crate::rename::JoinHold>>>,
     // And a hold on the next adoption between its plan and its renames.
     #[cfg(any(test, feature = "testing"))]
     adoption_hold: std::sync::Mutex<Option<Arc<crate::rename::RenameHold>>>,
@@ -1878,9 +1881,9 @@ pub enum PreviewCredential {
     ReadScopeFallback,
 }
 
-#[cfg(any(test, feature = "testing"))]
-pub use crate::rename::RenameHold;
 pub use crate::rename::RenameStep;
+#[cfg(any(test, feature = "testing"))]
+pub use crate::rename::{JoinHold, RenameHold};
 pub use crate::scope::OWNER_IDENTITY_NAME;
 pub use crystalline_core::provision::{
     ArtifactListing, ArtifactListingReport, SelectionChange, SelectionOutcome,
@@ -2850,6 +2853,8 @@ impl Engine {
             reflection_index_fault: std::sync::atomic::AtomicBool::new(false),
             #[cfg(any(test, feature = "testing"))]
             write_hold: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
+            join_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             adoption_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]

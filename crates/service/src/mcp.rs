@@ -1535,10 +1535,12 @@ impl crate::subscribers::ToolListSink for RmcpListSink {
 /// name; [`Engine::actor`] then falls back. A version of `0.0.0` (rmcp's
 /// stand-in for a client that sent none) is dropped rather than recorded.
 fn client_actor(ctx: &RequestContext<RoleServer>) -> Option<String> {
-    // The modern era first: with no handshake there is no peer info to read,
-    // and rmcp synthesizes one carrying `Implementation::default()` (an empty
-    // name), so without this every write by a 2026-07-28 peer would fall back
-    // to the generic actor rather than naming who asked.
+    // The modern era first: with no handshake there is no peer info to read.
+    // Since rmcp 3.14.0 a stateless HTTP request's synthesized peer info takes
+    // its `clientInfo` from this same `_meta` (an empty name when the request
+    // has none), so the fallback below now answers the same; the order still
+    // matters for a server object built outside the HTTP transport, where no
+    // peer info is synthesized from `_meta` at all.
     //
     // **Reading `clientInfo` here is what the specification intends it for and
     // is not the thing it forbids.** The SHOULD NOT on `clientInfo` is about
