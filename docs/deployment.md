@@ -936,6 +936,8 @@ Refusals that come with every request are written once per key every 10 minutes,
 
 An HTTP address that cannot be bound is an error. A foreground `serve`, as in a container, then stops with exit status 1, because HTTP is the only way in. A `--daemon` run keeps its socket. On Postgres a request that gets no database connection within 5 seconds gets a short answer that says to try again. When every connection was in use, the answer says the database is busy. Otherwise the time went into connecting, and the answer says the database did not answer and may be down or unreachable. The log has one warning for each case at most every 30 seconds, with `kind` (`busy` or `unreachable`), `size` and `idle`. At start a first connect that gets no connection within 5 seconds stops the start with an error that names the host.
 
+For what each line means and what to check first, see [What to look for when Crystalline goes wrong](operations.md).
+
 Some `RUST_LOG` examples:
 
 - `RUST_LOG=info,xet=warn` is the default.

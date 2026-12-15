@@ -1,0 +1,114 @@
+# What to look for when Crystalline goes wrong
+
+This page is for the person who runs a shared server. A user tells you something broke. You open the log. This page says what to search for and what each line means.
+
+The log setup itself is in [Logs](deployment.md#logs): where the log goes, the JSON format, the default level and which refusals are written only once in a while. This page does not repeat it.
+
+## Follow one request
+
+Every answer of the server carries a request id. It is in the `x-request-id` header. A failed answer also has it in the body, as `request_id`. An id that comes from your ingress or load balancer is kept when it is 1 to 64 characters of letters, digits, dot, dash and underscore. Otherwise the server makes a new one.
+
+Fluid shows the id with the error. The "Copy details" button copies a short text for the user to send you. It has the message, the status, the method, the path, the time, the request id, the cause and the Fluid version. A failed share adds the job id, the step, the number of files sent and the id of the request that started it.
+
+A tool call over MCP has an id of the form `<request id>-<JSON-RPC id>`. The first part is the request id. The second part is the id of the call in the client, cut to 16 characters. Search for the whole text or for the first part.
+
+Every line written while a request runs carries the fields of that request. These are the fields you can search for:
+
+| Field | What it holds |
+|---|---|
+| `request_id` | The id above |
+| `method` | The HTTP method |
+| `route` | The matched route, for example a path with its parameters |
+| `account` | The signed-in account, when there is one |
+| `domain` | The domain a share or a tool call works on |
+| `job` | The id of a share job. A share runs after its request has ended, so its lines carry the `request_id` that started it, the `job` and the `domain` |
+| `github_request_id` | The id GitHub gave to its answer. Give it to GitHub support when GitHub is at fault |
+
+The steps for a user report:
+
+1. Take the request id from the copied details.
+2. Search your log platform for that id. Use the filters below.
+3. Read the line with level `error`. Its `error` field holds the whole chain of causes.
+4. For a share, search for the job id as well.
+
+## Lines that matter at the default level
+
+At the default level these lines are written. The table lists them by message.
+
+| Message | Level | What it means | Check first |
+|---|---|---|---|
+| `request failed` | error | A request ended with a server error (status 500 or more). Fields: `request_id`, `method`, `route`, `status`, `account`, `error` | The `error` field. Then the lines of the same `request_id` just before it |
+| `tool failed` | error | An MCP tool call failed on the server. Fields: `tool`, `domain`, `account`, `client`, `request_id`, `rpc_id`, `reported_id`, `error`. The caller got only a fixed sentence with `reported_id` | The `error` field. Search for `reported_id` to find the call |
+| `panic` | error | Code stopped with a panic. Fields: `thread`, `location`, `payload` and, when it is on, `backtrace` | `location` and `payload`. Send them with your report. A panic is always a bug |
+| `share failed` | error | A share stopped because of a fault. Fields: `domain`, `actor`, `step`, `files_sent`, `files_total`, `error` | `step` tells where it stopped: `preparing`, `uploading`, `committing` or `recording`. Then look for `GitHub answered an error` with the same time |
+| `share refused` | warn | A share stopped for a reason the person can fix, for example a write the server refuses. It is not a fault of the server, so alert on `error` and not on this line | The `error` field. Tell the user |
+| `<job> failing` | warn | A background job failed for the first time. `job` names it and `key` says for what. Jobs are `origin poll`, `reflection backup`, `host lock renewal`, `co-editing save` and `sealed secret read` | The `error` field. The job tries again on its own |
+| `<job> still failing` | warn | The job fails still. The line comes again after some time, with `since` and `failures`. In between the repeats are at debug level | How long it has been going on (`since`). A job that fails for hours needs you |
+| `<job> recovered` | info | The job works again. Fields: `failures`, `since` | Nothing. It closes the `failing` line of the same `job` and `key` |
+| `GitHub answered an error` | warn | GitHub answered with an error status. Fields: `method`, `path`, `status`, `github_message`, `github_request_id`, `ratelimit_remaining`, `ratelimit_resource` | `status` and `github_message`. A `403` or `429` with a low `ratelimit_remaining` is a limit |
+| `GitHub asked to wait` | warn | GitHub asked for a pause, for example at a secondary rate limit. The server waits and tries again. Fields: `repo`, `wait`, `path` | How often it comes. Many in a row means too many shares at the same time |
+| `GitHub unreachable` | warn | The server could not reach GitHub at all. Fields: `host`, `cause` | The `cause`. Check the network, DNS and the proxy of the server |
+| `engram could not be read` | warn | A file in a domain could not be read or parsed. Fields: `domain`, `path`, `error`, `failures`. After many such files one line says how many more there are | The `path` and the `error`. Open the file |
+| `engram readable again` | info | A file that failed before can be read now | Nothing |
+| `unreadable engram gone` | info | A file that failed before was deleted | Nothing |
+| `schema migrated` | info | A start changed the database schema. Fields: `backend`, `from`, `to`, `elapsed` | A migration that took very long, or one at a time you did not plan an update |
+| `ready` | info | The start is done. Fields: `version`, `pid`, `backend`, `embedding`, `auth`, `github`, `read_only`, `http`, `domains`, `elapsed` | The `version`. It is the version of the instance for your report. Check `auth` and `github` too |
+
+The start also writes one line about MCP sign-in. It reads `MCP sign-in is on because this server listens on <address>` or `MCP sign-in is on because this server is published at <host>`. An explicit `auth.mcp: false` on an address other machines can reach writes a warning at every start. See [Authenticated agents](deployment.md#authenticated-agents).
+
+The pause lines of the embedding work are listed in [deployment.md](deployment.md). This page does not list them again.
+
+Some more lines you may see on a Postgres server: a request that gets no database connection in time gets a short answer, and the log has one warning for it with `kind` set to `busy` or `unreachable`. `busy` means all connections were in use. `unreachable` means the time went into connecting. Details are in [Logs](deployment.md#logs).
+
+## Filters for your log platform
+
+The server writes one JSON object per line with `CRYSTALLINE_LOG_FORMAT=json`. The names below are the generic form. Use the query syntax of your log platform.
+
+| Question | Filter |
+|---|---|
+| Everything that went wrong | `level:error` |
+| Everything that went wrong or may soon | `level:error OR level:warn` |
+| One request of a user | `@request_id:<id>` |
+| One MCP call of a user | `@reported_id:<id>` or `@request_id:<request id>` |
+| A job that does not recover | `msg:"<job> still failing"`, for example `msg:"origin poll still failing"` |
+| Every failed or refused share of one domain | `msg:"share failed" @domain:<name>` |
+| What GitHub said | `msg:"GitHub answered an error"` |
+| One GitHub answer for GitHub support | `@github_request_id:<id>` |
+| What one person did | `@account:<name>` |
+| The start of an instance and its version | `msg:"ready"` |
+
+Some platforms read the message from `message` and some from `msg`. The JSON from Crystalline has `message` at the top level.
+
+An alert needs only two rules to start with. Alert on `level:error`. Alert on any `<job> still failing` that stays for an hour.
+
+## More detail when a question stays open
+
+Turn on more lines only for the time you need them. Set `RUST_LOG` and restart the server. The default is `info,xet=warn`.
+
+| Question | `RUST_LOG` |
+|---|---|
+| Which job or call is slow | `info,xet=warn,crystalline_engine::timing=debug` writes every job pass with its time |
+| What does the engine do between the lines | `info,xet=warn,crystalline_engine=debug` |
+| What does GitHub get and answer | `info,xet=warn,crystalline_remote=debug` writes the answers GitHub gave that the code expected, with `github_request_id` |
+| What does the store do | `info,xet=warn,crystalline_index=debug` |
+| What does an MCP client send | `info,xet=warn,crystalline_service=debug,rmcp=debug` |
+| Only trouble | `warn` |
+
+Do not leave debug on for a server with many users. A line per request fills the log fast. The library `rmcp` writes the payload of requests and results only at `trace`, so a debug level does not write tool arguments.
+
+## Stopping and restarting
+
+A graceful stop waits up to 60 seconds for a share that is running. After that the server needs up to 10 more seconds to stop. If you run Crystalline under Kubernetes, set `terminationGracePeriodSeconds` above 70 seconds. With a shorter time the share is cut off in the middle. Docker has the same limit in `stop_grace_period`.
+
+A foreground `serve` that cannot bind its HTTP address stops with exit status 1 and an error. In a container that shows as a container that restarts at once. Look at the first lines of the log.
+
+## Report a problem
+
+When you send a problem to the maintainers, include:
+
+1. The details a user copied from Fluid, with the request id.
+2. The time of the failure, with the time zone.
+3. The `version` from the `ready` line of the instance.
+4. The lines of that request id and the lines just before the first error. Remove names and tokens first.
+5. The `backend` from the `ready` line (index store) and whether you use Postgres.
+6. What the user did and what they expected.
