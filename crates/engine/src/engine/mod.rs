@@ -1095,9 +1095,10 @@ pub struct Engine {
     // `EngineError::ReadOnly`. Set at construction from the effective mode
     // (explicit flag or `service.read_only`). Index maintenance is unaffected.
     read_only: bool,
-    /// `auth.mcp` as the HTTP MCP door read it when the daemon started, or
-    /// `None` for an engine with no door (the CLI, tests that never pin it).
-    auth_mcp_pinned: Option<bool>,
+    /// The effective `auth.mcp` the daemon resolved from the address its HTTP
+    /// endpoint binds, or `None` for an engine with no door (the CLI, tests
+    /// that never pin it), which answers from the configured address.
+    auth_mcp_pinned: Option<crystalline_core::config::McpAuth>,
     // A test seam: when armed, the next source edit fails on its far side,
     // once. See `Engine::fail_next_source_edit`.
     // Compiled only into a test build (`cfg(test)` for this crate's unit tests,
@@ -4944,12 +4945,14 @@ impl Engine {
         self.read_only
     }
 
-    /// Pin `auth.mcp` to the value the daemon starts with. The HTTP MCP door
-    /// reads the setting once, when it is built, and the open tier, the agent
-    /// checks and the ctl route must answer as that door does: a `config set
+    /// Pin the effective `auth.mcp` to the value the daemon starts with,
+    /// resolved once from the address its HTTP endpoint binds
+    /// ([`crystalline_core::config::McpAuth::resolve`]). The HTTP MCP door
+    /// reads it once, when it is built, and the open tier, the agent checks,
+    /// OAuth and the ctl route must answer as that door does: a `config set
     /// auth.mcp` on a running daemon changes the file and applies at the next
     /// start, for every reader at once.
-    pub fn with_auth_mcp_pinned(mut self, auth_mcp: bool) -> Engine {
+    pub fn with_auth_mcp_pinned(mut self, auth_mcp: crystalline_core::config::McpAuth) -> Engine {
         self.auth_mcp_pinned = Some(auth_mcp);
         self
     }
@@ -5518,9 +5521,32 @@ impl Engine {
     /// so a runtime change waits for the restart, as the door does. An engine
     /// with no pin reads the live config.
     pub fn auth_mcp(&self) -> bool {
-        match self.auth_mcp_pinned {
-            Some(pinned) => pinned,
-            None => self.config.read().unwrap().auth_mcp(),
+        match &self.auth_mcp_pinned {
+            Some(pinned) => pinned.on,
+            None => self.config.read().unwrap().auth_mcp_configured().on,
+        }
+    }
+
+    /// The effective `auth.mcp` in full: the value, whether it was set, and
+    /// the address it was resolved from. The pinned value on a daemon, the
+    /// configured address's answer on an engine with no door.
+    pub fn auth_mcp_state(&self) -> crystalline_core::config::McpAuth {
+        match &self.auth_mcp_pinned {
+            Some(pinned) => pinned.clone(),
+            None => self.config.read().unwrap().auth_mcp_configured(),
+        }
+    }
+
+    /// Whether OAuth is served for MCP clients: `auth.oauth` when set, else
+    /// the effective [`Engine::auth_mcp`] where the UI is served. Every
+    /// reader of "is OAuth on" on a daemon asks this, so the gate, the
+    /// well-known documents, the OAuth server and the REST auth settings
+    /// give one answer.
+    pub fn auth_oauth(&self) -> bool {
+        let config = self.config.read().unwrap();
+        match &self.auth_mcp_pinned {
+            Some(pinned) => pinned.oauth(&config),
+            None => config.auth_mcp_configured().oauth(&config),
         }
     }
 

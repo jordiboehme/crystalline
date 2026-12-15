@@ -120,6 +120,10 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 // its clients. `crystalline status` renders it as a line.
                 "idle_exit_secs": shared.idle_exit().map(|d| d.as_secs()),
                 "http": shared.http_addr.clone(),
+                // The effective `auth.mcp` this daemon resolved from the
+                // address it binds: `on`, `explicit` and `http`. `status` and
+                // `doctor` show it, so they never disagree with the door.
+                "auth_mcp": shared.engine.auth_mcp_state(),
                 "http_sessions": shared.http_session_count(),
                 "read_only": shared.engine.read_only(),
                 // How this daemon came to be running, and the Host allow-list

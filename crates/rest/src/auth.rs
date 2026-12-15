@@ -276,7 +276,14 @@ impl AuthCfg {
     /// two answers to one question, an instance that carried both would believe
     /// whichever header arrived first, and an operator who set both meant one
     /// of them. Refusing at startup is the one moment they are still watching.
-    pub fn resolve(config: &GlobalConfig) -> anyhow::Result<AuthCfg> {
+    ///
+    /// `mcp` is the effective `auth.mcp` (the engine's, resolved from the
+    /// address the HTTP endpoint binds), and `auth.oauth` follows it, so the
+    /// guard below compares the two answers the gate itself serves.
+    pub fn resolve(
+        config: &GlobalConfig,
+        mcp: &crystalline_core::config::McpAuth,
+    ) -> anyhow::Result<AuthCfg> {
         let trusted_header = match config.auth_trusted_header() {
             Some(raw) => Some(HeaderName::try_from(raw.to_ascii_lowercase()).with_context(
                 || format!("auth.trusted_header is not a valid HTTP header name: '{raw}'"),
@@ -298,8 +305,8 @@ impl AuthCfg {
             .and_then(|oidc| oidc.default_role.as_deref())
             .and_then(|raw| raw.parse::<Role>().ok())
             .unwrap_or(DEFAULT_OIDC_ROLE);
-        let mcp = config.auth_mcp();
-        let oauth = config.auth_oauth();
+        let oauth = mcp.oauth(config);
+        let mcp = mcp.on;
         if oauth && !mcp {
             anyhow::bail!(
                 "auth.oauth needs auth.mcp: OAuth issues the credential the MCP gate \
@@ -2713,10 +2720,21 @@ mod tests {
     #[test]
     fn a_trusted_header_name_is_validated_at_startup() {
         let mut config = GlobalConfig::default();
-        assert!(AuthCfg::resolve(&config).unwrap().trusted_header.is_none());
-        assert!(!AuthCfg::resolve(&config).unwrap().anonymous);
+        assert!(
+            AuthCfg::resolve(&config, &config.auth_mcp_configured())
+                .unwrap()
+                .trusted_header
+                .is_none()
+        );
+        assert!(
+            !AuthCfg::resolve(&config, &config.auth_mcp_configured())
+                .unwrap()
+                .anonymous
+        );
         assert_eq!(
-            AuthCfg::resolve(&config).unwrap().max_users,
+            AuthCfg::resolve(&config, &config.auth_mcp_configured())
+                .unwrap()
+                .max_users,
             crystalline_core::config::DEFAULT_MAX_USERS,
             "an absent auth.max_users resolves to the default cap"
         );
@@ -2732,7 +2750,7 @@ mod tests {
             login: None,
             invites: None,
         });
-        let cfg = AuthCfg::resolve(&config).unwrap();
+        let cfg = AuthCfg::resolve(&config, &config.auth_mcp_configured()).unwrap();
         assert_eq!(cfg.trusted_header.unwrap().as_str(), "remote-user");
         assert!(cfg.anonymous);
         assert_eq!(cfg.max_users, 5);
@@ -2748,7 +2766,9 @@ mod tests {
             login: None,
             invites: None,
         });
-        let err = AuthCfg::resolve(&config).unwrap_err().to_string();
+        let err = AuthCfg::resolve(&config, &config.auth_mcp_configured())
+            .unwrap_err()
+            .to_string();
         assert!(
             err.contains("auth.trusted_header"),
             "the startup error must name the setting, got: {err}"
@@ -2758,7 +2778,7 @@ mod tests {
     #[test]
     fn the_proxy_header_mode_is_off_until_it_is_turned_on() {
         let config = GlobalConfig::default();
-        let cfg = AuthCfg::resolve(&config).unwrap();
+        let cfg = AuthCfg::resolve(&config, &config.auth_mcp_configured()).unwrap();
         assert!(
             !cfg.proxy_headers,
             "trust-the-proxy is opt in: a fresh install believes no Remote-* header"
@@ -2775,7 +2795,7 @@ mod tests {
         let mut config = GlobalConfig::default();
         crate::settings::apply(&mut config, "auth.proxy_headers", "true").unwrap();
         crate::settings::apply(&mut config, "auth.oidc.default_role", "editor").unwrap();
-        let cfg = AuthCfg::resolve(&config).unwrap();
+        let cfg = AuthCfg::resolve(&config, &config.auth_mcp_configured()).unwrap();
         assert!(cfg.proxy_headers);
         assert_eq!(cfg.proxy_role, Role::Editor);
     }
@@ -2785,7 +2805,9 @@ mod tests {
         let mut config = GlobalConfig::default();
         crate::settings::apply(&mut config, "auth.trusted_header", "X-Auth-User").unwrap();
         crate::settings::apply(&mut config, "auth.proxy_headers", "true").unwrap();
-        let err = AuthCfg::resolve(&config).unwrap_err().to_string();
+        let err = AuthCfg::resolve(&config, &config.auth_mcp_configured())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("pick one"), "{err}");
         assert!(
             err.contains("auth.trusted_header") && err.contains("auth.proxy_headers"),
@@ -3255,20 +3277,20 @@ mod tests {
     #[test]
     fn auth_oauth_round_trips_and_needs_auth_mcp() {
         let mut config = GlobalConfig::default();
-        assert!(!config.auth_oauth());
+        assert!(!config.auth_oauth_configured());
         apply(&mut config, "auth.oauth", "true").unwrap();
-        assert!(config.auth_oauth());
+        assert!(config.auth_oauth_configured());
         assert_eq!(oauth_effective(&config), ("true".to_string(), false));
 
         let no_env = EnvOverlay::default();
         assert!(change_note("auth.oauth", &no_env).is_some());
 
-        let err = AuthCfg::resolve(&config)
+        let err = AuthCfg::resolve(&config, &config.auth_mcp_configured())
             .expect_err("auth.oauth without auth.mcp must refuse to resolve");
         assert!(err.to_string().contains("auth.mcp"), "{err}");
 
         unset(&mut config, "auth.oauth").unwrap();
-        assert!(!config.auth_oauth());
+        assert!(!config.auth_oauth_configured());
         assert!(
             config.auth.is_none(),
             "the block this key created goes with it"
@@ -3278,11 +3300,11 @@ mod tests {
     #[test]
     fn auth_oauth_follows_auth_mcp_when_unset() {
         let mut config = GlobalConfig::default();
-        assert!(!config.auth_oauth());
+        assert!(!config.auth_oauth_configured());
 
         apply(&mut config, "auth.mcp", "true").unwrap();
         assert!(
-            config.auth_oauth(),
+            config.auth_oauth_configured(),
             "auth.mcp on with the UI served turns OAuth on unasked"
         );
         assert_eq!(oauth_effective(&config), ("true".to_string(), true));
@@ -3294,16 +3316,16 @@ mod tests {
 
         unset(&mut config, "auth.oauth").unwrap();
         assert!(
-            config.auth_oauth(),
+            config.auth_oauth_configured(),
             "unset returns to following auth.mcp, still true"
         );
 
         apply(&mut config, "service.ui", "false").unwrap();
         assert!(
-            !config.auth_oauth(),
+            !config.auth_oauth_configured(),
             "a derived value never turns on where it cannot be served"
         );
-        AuthCfg::resolve(&config)
+        AuthCfg::resolve(&config, &config.auth_mcp_configured())
             .expect("a derived oauth value must never trip the auth.mcp guard");
         // The daemon guards in `http_base` (`service.api`, `service.ui`) are
         // private to `daemon.rs` and not reachable from here;

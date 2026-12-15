@@ -34,8 +34,13 @@ pub struct AgentsResponse {
     /// Whether `auth.mcp` is on in the effective configuration, the value a
     /// new agent is checked against. Agents work only with it on. The MCP
     /// endpoint reads the setting when the server starts, so a change made
-    /// since needs a restart there.
+    /// since needs a restart there. Unset, it is on exactly when
+    /// `listens_on_network` is true.
     auth_mcp: bool,
+    /// Whether the HTTP endpoint binds an address other machines can reach.
+    /// `false` on loopback and with no HTTP endpoint: such an instance only
+    /// serves this machine, and agents are for a shared server.
+    listens_on_network: bool,
 }
 
 /// A freshly issued agent token. `token` is shown here and nowhere else.
@@ -180,9 +185,11 @@ pub async fn list(
 ) -> Result<Json<AgentsResponse>, ApiError> {
     identity.require_admin()?;
     let agents = state.auth.agents().await.map_err(store_error)?;
+    let mcp = state.engine.auth_mcp_state();
     Ok(Json(AgentsResponse {
         agents,
-        auth_mcp: state.engine.auth_mcp(),
+        auth_mcp: mcp.on,
+        listens_on_network: mcp.listens_on_network(),
     }))
 }
 

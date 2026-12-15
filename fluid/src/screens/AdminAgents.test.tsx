@@ -109,7 +109,12 @@ function serve(
       "/agents": (_path, init) => {
         const write = routes["/agents"];
         if (write && init?.method === "POST") return write(_path, init);
-        return { agents: [nightly(), reflector()], auth_mcp: true, ...listing };
+        return {
+          agents: [nightly(), reflector()],
+          auth_mcp: true,
+          listens_on_network: true,
+          ...listing,
+        };
       },
       ...Object.fromEntries(
         Object.entries(routes).filter(([path]) => path !== "/agents"),
@@ -192,7 +197,7 @@ describe("the agents page", () => {
   });
 
   it("says when auth.mcp is off and holds the create button back", async () => {
-    serve({ auth_mcp: false });
+    serve({ auth_mcp: false, listens_on_network: true });
     renderApp("/admin/agents");
 
     const note = await screen.findByRole("note", { name: "auth.mcp is off" });
@@ -206,6 +211,35 @@ describe("the agents page", () => {
     await userEvent.type(screen.getByLabelText("Name"), "nightly2");
     await userEvent.click(create);
     expect(sent("/agents", "POST")).toBe(false);
+  });
+
+  it("says agents are for a shared server on an instance only this machine reaches", async () => {
+    serve({ auth_mcp: false, listens_on_network: false });
+    renderApp("/admin/agents");
+
+    const note = await screen.findByRole("note", {
+      name: "This instance is not shared",
+    });
+    expect(note).toHaveTextContent(
+      "Agents are for a shared server. This instance only listens on this machine.",
+    );
+    expect(note).not.toHaveTextContent("auth.mcp");
+    expect(
+      screen.queryByRole("note", { name: "auth.mcp is off" }),
+    ).not.toBeInTheDocument();
+    const create = screen.getByRole("button", { name: "Add agent" });
+    expect(create).toHaveAttribute("aria-disabled", "true");
+    expect(create).toHaveAccessibleDescription(
+      "Agents are for a shared server. This instance only listens on this machine.",
+    );
+  });
+
+  it("shows no note while auth.mcp is on", async () => {
+    serve();
+    renderApp("/admin/agents");
+
+    await cardFor("Nightly runner");
+    expect(screen.queryByRole("note")).not.toBeInTheDocument();
   });
 
   it("makes an agent and shows its token once, until Done", async () => {

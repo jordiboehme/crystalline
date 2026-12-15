@@ -4,13 +4,13 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crystalline_core::config::{self, GlobalConfig, HttpSetting};
+use crystalline_core::config::{self, GlobalConfig, McpAuth, bind_is_loopback};
 use crystalline_index::{HostClaim, Store};
 use interprocess::local_socket::tokio::Stream as IpcStream;
 use notify::{RecursiveMode, Watcher};
@@ -299,7 +299,7 @@ impl Shared {
         }
         log_ready(&ready_facts(
             &self.engine.config(),
-            self.engine.auth_mcp(),
+            &self.engine.auth_mcp_state(),
             self.engine.github_app_configured(),
             read_only,
             http,
@@ -475,17 +475,14 @@ pub async fn run_serve(
             tracing::warn!("{line}");
         }
     }
-    // An open MCP tier on a reachable bind is said out loud at every start,
+    // MCP sign-in on a reachable bind is said out loud at every start,
     // through the same channel as the notices above: stderr for a foreground
-    // serve (and so `docker logs`), daemon.log for a daemonized one.
+    // serve (and so `docker logs`), daemon.log for a daemonized one. An open
+    // tier there is a warning, sign-in that the bind turned on an INFO line.
     // On Postgres `auth.mcp` may come from the configuration document, so
-    // the warning waits for the takeover read (below).
-    if overlay::config_mode(&loaded.effective) == overlay::ConfigMode::File
-        && let Some(line) = http_addr
-            .as_deref()
-            .and_then(|addr| open_mcp_warning(addr, loaded.effective.auth_mcp()))
-    {
-        tracing::warn!("{line}");
+    // the lines wait for the takeover read (below).
+    if overlay::config_mode(&loaded.effective) == overlay::ConfigMode::File {
+        announce_mcp_auth(&resolve_mcp_auth(&loaded.effective, http_addr.as_deref()));
     }
     // The state folder holds the index, the accounts database and the log,
     // none of which another account on this machine may read: owner-only on
@@ -650,12 +647,7 @@ pub async fn run_serve(
             {
                 tracing::warn!("{line}");
             }
-            if let Some(line) = http_addr
-                .as_deref()
-                .and_then(|addr| open_mcp_warning(addr, loaded.effective.auth_mcp()))
-            {
-                tracing::warn!("{line}");
-            }
+            announce_mcp_auth(&resolve_mcp_auth(&loaded.effective, http_addr.as_deref()));
             warn_shadowed_domains(&loaded.overlay, &*loaded.persisted_view()?);
             Some(document)
         }
@@ -706,7 +698,11 @@ pub async fn run_serve(
         .with_embed_channel(embed_tx)
         .with_contradiction_channel(contradiction_tx)
         .with_read_only(read_only)
-        .with_auth_mcp_pinned(loaded.effective.auth_mcp())
+        // Resolved once from the address the HTTP endpoint binds (the flag,
+        // the environment or the config, read above as `http_addr`), after
+        // the takeover read on Postgres, and read by every caller through
+        // the engine.
+        .with_auth_mcp_pinned(resolve_mcp_auth(&loaded.effective, http_addr.as_deref()))
         .with_instance_id(instance_id)
         .with_env_overlay(loaded.overlay.clone())
         .with_machine_owner_lookup(crate::client::machine_owner_for_engine());
@@ -965,7 +961,9 @@ pub async fn run_serve(
         if let Some(addr) = &http_addr {
             crate::logging::console_line(&format!("crystalline HTTP endpoint on http://{addr}"));
             crate::logging::console_line(&ui_startup_line(&loaded.effective, addr));
-            if let Some(line) = oauth_without_a_consent_page(&loaded.effective) {
+            if let Some(line) =
+                oauth_without_a_consent_page(&loaded.effective, shared.engine.auth_oauth())
+            {
                 crate::logging::console_warning(line);
             }
             if let Some(drawn) = &setup_token {
@@ -1747,12 +1745,13 @@ struct ReadyFacts {
     elapsed: Duration,
 }
 
-/// The facts of the `ready` line. `auth_mcp` is the engine's effective
-/// value (what the MCP door enforces), and `github_app` whether a GitHub App
-/// is configured.
+/// The facts of the `ready` line. `mcp` is the engine's effective `auth.mcp`
+/// (what the MCP door enforces, derived from the bound address when unset),
+/// which `auth.oauth` follows, and `github_app` whether a GitHub App is
+/// configured.
 fn ready_facts(
     config: &GlobalConfig,
-    auth_mcp: bool,
+    mcp: &McpAuth,
     github_app: bool,
     read_only: bool,
     http: Option<&str>,
@@ -1771,8 +1770,8 @@ fn ready_facts(
         .unwrap_or("local");
     let model = crystalline_index::embed::configured_model_id(config.embeddings.as_ref());
     let modes: Vec<&str> = [
-        (auth_mcp, "mcp"),
-        (config.auth_oauth(), "oauth"),
+        (mcp.on, "mcp"),
+        (mcp.oauth(config), "oauth"),
         (config.auth_oidc().is_some(), "oidc"),
     ]
     .into_iter()
@@ -2795,22 +2794,6 @@ async fn has_an_account(store: &crate::rest::AuthStore, what: &str) -> bool {
     }
 }
 
-/// Whether a bind address can only be reached from this machine.
-fn bind_is_loopback(addr: &str) -> bool {
-    if let Ok(socket) = addr.parse::<SocketAddr>() {
-        return socket.ip().is_loopback();
-    }
-    let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
-    let host = host
-        .strip_prefix('[')
-        .and_then(|h| h.strip_suffix(']'))
-        .unwrap_or(host);
-    match host.parse::<IpAddr>() {
-        Ok(ip) => ip.is_loopback(),
-        Err(_) => host.eq_ignore_ascii_case("localhost"),
-    }
-}
-
 /// The two lines a serve process says about its setup token, in the order it
 /// says them. Built here rather than inlined so the exact wording is testable
 /// and so the foreground banner and the daemon log cannot drift apart.
@@ -3479,7 +3462,7 @@ fn http_base(
     // - a config nobody set `auth.oauth` on can never trip either bail, which
     // is what lets an upgrade turn OAuth on for a shared instance without
     // also risking its daemon start.
-    let oauth = config.auth_oauth();
+    let oauth = engine.auth_oauth();
     if oauth && !api {
         anyhow::bail!("auth.oauth needs service.api: its endpoints live under /api/v1");
     }
@@ -3782,8 +3765,8 @@ fn ui_bundled() -> bool {
 ///
 /// `None` for every ordinary start. The second startup guard in [`http_base`]
 /// carries the reasoning for why this is a line rather than a refusal.
-fn oauth_without_a_consent_page(config: &GlobalConfig) -> Option<&'static str> {
-    consent_page_warning(config, ui_bundled())
+fn oauth_without_a_consent_page(config: &GlobalConfig, oauth: bool) -> Option<&'static str> {
+    consent_page_warning(config, oauth, ui_bundled())
 }
 
 /// [`oauth_without_a_consent_page`] with the bundle answered rather than
@@ -3794,8 +3777,9 @@ fn oauth_without_a_consent_page(config: &GlobalConfig) -> Option<&'static str> {
 /// on every machine that has a bundle, which is every machine this is
 /// developed and released on - and this line is the only signal a build
 /// without one gets.
-fn consent_page_warning(config: &GlobalConfig, bundled: bool) -> Option<&'static str> {
-    (config.auth_oauth() && config.api_enabled() && config.ui_enabled() && !bundled).then_some(
+/// `oauth` is the effective value (`Engine::auth_oauth`).
+fn consent_page_warning(config: &GlobalConfig, oauth: bool, bundled: bool) -> Option<&'static str> {
+    (oauth && config.api_enabled() && config.ui_enabled() && !bundled).then_some(
         "auth.oauth is on but this binary carries no web UI: /oauth/authorize redirects to \
          the consent page and there is none, so no client can finish connecting - rebuild \
          with the bundle or set auth.oauth: false",
@@ -4649,12 +4633,42 @@ pub(crate) fn resolve_http(flag: Option<&str>, config: &GlobalConfig) -> Option<
             addr => Some(addr.to_string()),
         };
     }
-    match config.service.as_ref().and_then(|s| s.http.as_ref()) {
-        Some(HttpSetting::Enabled(false)) => None,
-        Some(HttpSetting::Address(a)) => Some(a.clone()),
-        // Explicitly on, and unset, are the same answer: the loopback default.
-        Some(HttpSetting::Enabled(true)) | None => Some(DEFAULT_HTTP_ADDR.to_string()),
+    // Explicitly on, and unset, are the same answer: the loopback default.
+    config.configured_http()
+}
+
+/// The effective `auth.mcp` for an HTTP endpoint that binds `http` (`None`:
+/// no HTTP endpoint): `auth.mcp` when set, else on exactly when `http` is an
+/// address other machines can reach. Resolved once per start from the
+/// address the endpoint actually binds and pinned on the engine, which every
+/// other reader asks.
+fn resolve_mcp_auth(config: &GlobalConfig, http: Option<&str>) -> McpAuth {
+    McpAuth::resolve(config.auth_mcp_setting(), http)
+}
+
+/// Say at start what MCP sign-in is on a reachable bind: the WARN for an
+/// explicit `auth.mcp: false` ([`open_mcp_warning`]), or one INFO line when
+/// sign-in is on there ([`mcp_sign_in_line`]), with `source` saying whether
+/// it was set or is the default. An operator who upgraded and now sees 401s
+/// finds the reason in the log.
+fn announce_mcp_auth(mcp: &McpAuth) {
+    let Some(addr) = mcp.http.as_deref() else {
+        return;
+    };
+    if let Some(line) = open_mcp_warning(addr, mcp.on) {
+        tracing::warn!("{line}");
     }
+    if let Some(line) = mcp_sign_in_line(mcp) {
+        tracing::info!(source = mcp.source(), "{line}");
+    }
+}
+
+/// The INFO line for MCP sign-in on an address other machines can reach,
+/// `None` on loopback, without HTTP and with sign-in off.
+fn mcp_sign_in_line(mcp: &McpAuth) -> Option<String> {
+    let addr = mcp.http.as_deref()?;
+    (mcp.on && mcp.listens_on_network())
+        .then(|| format!("MCP sign-in is on because this server listens on {addr}"))
 }
 
 /// Resolve the HTTP `Host` allow-list from the flag then the config. The
@@ -4722,10 +4736,11 @@ fn exposure_override_notice(
 
 /// The startup warning for a daemon that serves MCP over HTTP with no sign-in
 /// on an address other machines can reach: `auth.mcp` off and a bind that is
-/// not loopback, which is the container image's default. `None` otherwise.
+/// not loopback. Since 0.39.1 an unset `auth.mcp` is on there, so only an
+/// explicit `false` gets here. `None` otherwise.
 ///
-/// A warning, not a refusal: the open tier is the documented default and a
-/// trusted network is a real reason to keep it. What the line does is say out
+/// A warning, not a refusal: a trusted network is a real reason to keep the
+/// open tier. What the line does is say out
 /// loud, at every start, what that default means, because the one guard in
 /// front of the open tier (the `Host` allow-list) stops a browser and nothing
 /// else. Loopback is read with [`bind_is_loopback`], the same question the
@@ -4735,12 +4750,12 @@ fn open_mcp_warning(addr: &str, auth_mcp: bool) -> Option<String> {
         return None;
     }
     Some(format!(
-        "the HTTP endpoint binds {addr}, which other machines can reach, and auth.mcp is off. \
-         Any client that reaches this port is served over MCP with no sign-in: it can read and \
-         change every shared domain, register folders and change settings. The Host allow-list \
-         is not access control. Turn sign-in on with CRYSTALLINE_AUTH_MCP=true or crystalline \
-         config set auth.mcp true, then give each agent a token with crystalline users mcp-token \
-         <name>"
+        "the HTTP endpoint binds {addr}, which other machines can reach, and auth.mcp is off \
+         because it is set to false. Any client that reaches this port is served over MCP with \
+         no sign-in: it can read and change every shared domain, register folders and change \
+         settings. The Host allow-list is not access control. Turn sign-in on with \
+         crystalline config unset auth.mcp (or CRYSTALLINE_AUTH_MCP=true), then give each agent \
+         a token with crystalline users mcp-token <name>"
     ))
 }
 
@@ -5087,7 +5102,7 @@ mod tests {
         let quiet = GlobalConfig::default();
         let facts = ready_facts(
             &quiet,
-            false,
+            &McpAuth::resolve(None, None),
             false,
             false,
             None,
@@ -5114,9 +5129,10 @@ mod tests {
             "eng".to_string(),
             serde_yaml_ng::from_str("path: /tmp/eng").unwrap(),
         );
+        // Nobody set `auth.mcp`: the reachable bind turns it on.
         let facts = ready_facts(
             &shared,
-            true,
+            &McpAuth::resolve(None, Some("0.0.0.0:7411")),
             true,
             true,
             Some("0.0.0.0:7411"),
@@ -5129,7 +5145,15 @@ mod tests {
         assert_eq!(facts.http, "0.0.0.0:7411");
         assert_eq!(facts.domains, 1);
         assert!(facts.read_only);
-        let token = ready_facts(&shared, true, false, false, None, 42, Duration::ZERO);
+        let token = ready_facts(
+            &shared,
+            &McpAuth::resolve(Some(true), None),
+            false,
+            false,
+            None,
+            42,
+            Duration::ZERO,
+        );
         assert_eq!(token.github, "token");
 
         let captured = Captured::default();
@@ -5879,7 +5903,9 @@ mod tests {
     fn resolve_http_off_disables_regardless_of_config() {
         let mut config = GlobalConfig::default();
         config.service = Some(crystalline_core::config::ServiceConfig {
-            http: Some(HttpSetting::Address("0.0.0.0:7411".to_string())),
+            http: Some(crystalline_core::config::HttpSetting::Address(
+                "0.0.0.0:7411".to_string(),
+            )),
             ..Default::default()
         });
         assert_eq!(resolve_http(Some("off"), &config), None);
@@ -5889,7 +5915,9 @@ mod tests {
     fn resolve_http_falls_back_to_config_address_without_a_flag() {
         let mut config = GlobalConfig::default();
         config.service = Some(crystalline_core::config::ServiceConfig {
-            http: Some(HttpSetting::Address("0.0.0.0:7411".to_string())),
+            http: Some(crystalline_core::config::HttpSetting::Address(
+                "0.0.0.0:7411".to_string(),
+            )),
             ..Default::default()
         });
         assert_eq!(
@@ -5918,7 +5946,7 @@ mod tests {
     fn resolve_http_config_false_disables() {
         let mut config = GlobalConfig::default();
         config.service = Some(crystalline_core::config::ServiceConfig {
-            http: Some(HttpSetting::Enabled(false)),
+            http: Some(crystalline_core::config::HttpSetting::Enabled(false)),
             ..Default::default()
         });
         assert_eq!(resolve_http(None, &config), None);
@@ -5942,7 +5970,7 @@ mod tests {
     fn resolve_http_flag_address_wins_over_a_config_that_turned_it_off() {
         let mut config = GlobalConfig::default();
         config.service = Some(crystalline_core::config::ServiceConfig {
-            http: Some(HttpSetting::Enabled(false)),
+            http: Some(crystalline_core::config::HttpSetting::Enabled(false)),
             ..Default::default()
         });
         assert_eq!(
@@ -6051,10 +6079,11 @@ mod tests {
             mcp: Some(true),
             ..Default::default()
         });
-        assert!(config.auth_oauth(), "derived on where the UI is served");
+        let oauth = config.auth_oauth_configured();
+        assert!(oauth, "derived on where the UI is served");
         // Both arms, decided rather than detected, so neither depends on
         // whether the machine running this test happens to hold a bundle.
-        let warned = consent_page_warning(&config, false).expect("no bundle, so a warning");
+        let warned = consent_page_warning(&config, oauth, false).expect("no bundle, so a warning");
         assert!(
             warned.contains("auth.oauth"),
             "the warning names the key to change: {warned}"
@@ -6064,19 +6093,19 @@ mod tests {
             "a wrapped literal that lost its continuations reads with gaps in it: {warned}"
         );
         assert!(
-            consent_page_warning(&config, true).is_none(),
+            consent_page_warning(&config, oauth, true).is_none(),
             "and an ordinary build says nothing"
         );
         assert_eq!(
-            oauth_without_a_consent_page(&config).is_some(),
+            oauth_without_a_consent_page(&config, oauth).is_some(),
             !ui_bundled(),
             "the production predicate answers for this binary's own bundle"
         );
 
         // Never for an instance that is not serving OAuth at all.
         let off = config_with_ui(None, None);
-        assert!(!off.auth_oauth());
-        assert!(consent_page_warning(&off, false).is_none());
+        assert!(!off.auth_oauth_configured());
+        assert!(consent_page_warning(&off, false, false).is_none());
     }
 
     fn config_with_allowed_hosts(hosts: Vec<String>) -> GlobalConfig {
@@ -6217,11 +6246,54 @@ mod tests {
         let line = open_mcp_warning("0.0.0.0:7411", false).expect("a warning");
         assert!(line.contains("0.0.0.0:7411"), "{line}");
         assert!(line.contains("auth.mcp is off"), "{line}");
+        assert!(line.contains("set to false"), "{line}");
         assert!(line.contains("CRYSTALLINE_AUTH_MCP=true"), "{line}");
         assert!(line.contains("not access control"), "{line}");
         assert!(open_mcp_warning("192.168.1.20:7411", false).is_some());
         assert!(open_mcp_warning("[::]:7411", false).is_some());
         assert!(open_mcp_warning("muthur.lan:7411", false).is_some());
+    }
+
+    /// What a start says follows the effective value: an explicit `false` on
+    /// a reachable bind keeps the warning and has no INFO line; unset there
+    /// is on, with the INFO line and no warning; loopback and no HTTP say
+    /// nothing at all.
+    #[test]
+    fn the_start_lines_follow_the_effective_value() {
+        let mut off = GlobalConfig::default();
+        crate::settings::apply(&mut off, "auth.mcp", "false").unwrap();
+        let set_off = resolve_mcp_auth(&off, Some("0.0.0.0:7411"));
+        assert!(!set_off.on && set_off.explicit);
+        assert!(open_mcp_warning("0.0.0.0:7411", set_off.on).is_some());
+        assert_eq!(mcp_sign_in_line(&set_off), None);
+
+        let unset = resolve_mcp_auth(&GlobalConfig::default(), Some("0.0.0.0:7411"));
+        assert!(unset.on && !unset.explicit);
+        assert_eq!(unset.source(), "default");
+        assert_eq!(open_mcp_warning("0.0.0.0:7411", unset.on), None);
+        assert_eq!(
+            mcp_sign_in_line(&unset).as_deref(),
+            Some("MCP sign-in is on because this server listens on 0.0.0.0:7411")
+        );
+
+        let mut on = GlobalConfig::default();
+        crate::settings::apply(&mut on, "auth.mcp", "true").unwrap();
+        let set_on = resolve_mcp_auth(&on, Some("[::]:7411"));
+        assert_eq!(set_on.source(), "config");
+        assert!(mcp_sign_in_line(&set_on).is_some());
+
+        for http in [Some("127.0.0.1:7411"), None] {
+            let quiet = resolve_mcp_auth(&GlobalConfig::default(), http);
+            assert!(!quiet.on, "{http:?}");
+            assert_eq!(mcp_sign_in_line(&quiet), None, "{http:?}");
+        }
+        // A flag that binds a reachable address over a loopback config is
+        // what decides, not the config's own address.
+        let flagged = resolve_mcp_auth(
+            &GlobalConfig::default(),
+            resolve_http(Some("0.0.0.0:7411"), &GlobalConfig::default()).as_deref(),
+        );
+        assert!(flagged.on);
     }
 
     /// Loopback is the machine owner's own port, and with `auth.mcp` on every

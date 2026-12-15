@@ -631,13 +631,13 @@ impl RestState {
         allowed_hosts: &[String],
     ) -> anyhow::Result<RestState> {
         let config = engine.config();
-        let auth_cfg = AuthCfg::resolve(&config)?;
+        let auth_cfg = AuthCfg::resolve(&config, &engine.auth_mcp_state())?;
         // Read here with the rest of `auth.*`, so the throttle a running
         // daemon applies is the one it came up with.
         let login_free_attempts = config.auth_login_free_attempts();
         let login_max_delay = config.auth_login_max_delay();
         let oidc = OidcClient::new(&config)?;
-        let oauth = OauthServer::new(&config, allowed_hosts);
+        let oauth = OauthServer::new(&config, engine.auth_oauth(), allowed_hosts);
         if oauth.is_some() {
             // The registrations nobody used, collected once at startup as well
             // as at every registration: an instance nobody connects to again

@@ -1271,12 +1271,19 @@ mod document_tests {
             None,
             Some(tmp.path().join("pinned.yaml")),
         )
-        .with_auth_mcp_pinned(false);
+        .with_auth_mcp_pinned(crystalline_core::config::McpAuth::resolve(
+            Some(false),
+            None,
+        ));
         engine
             .configure_as_operator(&set("auth.mcp", "true"))
             .await
             .unwrap();
-        assert!(engine.config().auth_mcp(), "the saved value changed");
+        assert_eq!(
+            engine.config().auth_mcp_setting(),
+            Some(true),
+            "the saved value changed"
+        );
         assert!(
             !engine.auth_mcp(),
             "the running engine keeps its start value"

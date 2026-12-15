@@ -7631,3 +7631,150 @@ fn a_daemon_pins_the_old_root_before_it_serves() {
     drop(c1);
     let _ = env.run(&["ctl", "shutdown"]);
 }
+
+/// An MCP `initialize` with no `Authorization` header, posted to the HTTP
+/// endpoint at `addr`; the status it is answered with.
+fn post_mcp_initialize(addr: &str) -> u16 {
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://{addr}/"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "auth-default-test", "version": "0.0.0" }
+            }
+        }))
+        .send()
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// A server that listens on every interface and never set `auth.mcp` asks
+/// every MCP client to sign in: an `initialize` without a token is answered
+/// 401, and the start log says why in one INFO line.
+#[test]
+fn an_mcp_request_without_a_token_on_0_0_0_0_with_no_setting_is_401() {
+    let env = Env::new("mcpdefault");
+    env.setup_domain("eng");
+    let addr = format!("0.0.0.0:{}", free_port());
+    let probe = addr.replace("0.0.0.0", "127.0.0.1");
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&probe, Duration::from_secs(20), &mut child);
+    assert_eq!(post_mcp_initialize(&probe), 401);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains(&format!(
+            "MCP sign-in is on because this server listens on {addr}"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("default"), "{text}");
+    assert!(!text.contains("auth.mcp is off"), "{text}");
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
+}
+
+/// An explicit `auth.mcp: false` on a reachable bind is what the operator
+/// asked for: the open tier answers without a token, and the start still
+/// warns about it.
+#[test]
+fn an_explicit_false_keeps_the_open_tier_and_the_warning() {
+    let env = Env::new("mcpexplicitoff");
+    env.setup_domain("eng");
+    let (ok, out) = env.run(&["config", "set", "auth.mcp", "false"]);
+    assert!(ok, "{out}");
+    let addr = format!("0.0.0.0:{}", free_port());
+    let probe = addr.replace("0.0.0.0", "127.0.0.1");
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&probe, Duration::from_secs(20), &mut child);
+    assert_eq!(post_mcp_initialize(&probe), 200);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains(&format!(
+            "the HTTP endpoint binds {addr}, which other machines can reach, and auth.mcp is off"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("MCP sign-in is on"), "{text}");
+    let (ok, out) = env.run(&["status"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("\nauth.mcp: off (set)\n"), "{out}");
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
+}
+
+/// `status` and `doctor` say whether MCP needs sign-in and where the answer
+/// came from. With a daemon running they show its own value, derived from the
+/// address it binds (here a `--http` flag the config knows nothing of); with
+/// no daemon they show what the configured address gives.
+#[test]
+fn doctor_and_status_name_the_source() {
+    let env = Env::new("mcpsource");
+    env.setup_domain("eng");
+    let addr = format!("0.0.0.0:{}", free_port());
+    let probe = addr.replace("0.0.0.0", "127.0.0.1");
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&probe, Duration::from_secs(20), &mut child);
+    let line = format!("auth.mcp: on (default, listens on {addr})");
+    let (ok, out) = env.run(&["status"]);
+    assert!(ok, "{out}");
+    assert!(out.contains(&format!("\n{line}\n")), "{out}");
+    let (_, out) = env.run(&["doctor"]);
+    assert!(out.contains(&format!("  {line}\n")), "{out}");
+    let json: Value = serde_json::from_str(&env.run(&["--json", "status"]).1).unwrap();
+    assert_eq!(json["auth_mcp"]["on"], true);
+    assert_eq!(json["auth_mcp"]["explicit"], false);
+    assert_eq!(json["auth_mcp"]["http"], addr.as_str());
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
+    wait_lock_released(&env);
+
+    // An override reads the configuration alone. This Env turns HTTP off
+    // (`CRYSTALLINE_SERVICE_HTTP=false`), so there is no network door; an
+    // address from the environment that other machines can reach turns it
+    // on; and a value an operator set wins.
+    let config = env.config_path();
+    let config = config.to_str().unwrap();
+    let run_with_http = |http: &str, args: &[&str]| {
+        let mut cmd = Command::new(bin());
+        env.apply(&mut cmd);
+        let out = cmd
+            .env("CRYSTALLINE_SERVICE_HTTP", http)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy_owned(out.stdout)
+    };
+    for (http, line) in [
+        ("false", "auth.mcp: off (default, no HTTP endpoint)"),
+        ("127.0.0.1:7411", "auth.mcp: off (default, loopback)"),
+        (
+            "0.0.0.0:7411",
+            "auth.mcp: on (default, listens on 0.0.0.0:7411)",
+        ),
+    ] {
+        let out = run_with_http(http, &["status", "--config", config]);
+        assert!(out.contains(&format!("\n{line}\n")), "{http}: {out}");
+        let out = run_with_http(http, &["doctor", "--config", config]);
+        assert!(out.contains(&format!("  {line}\n")), "{http}: {out}");
+    }
+    let (ok, out) = env.run(&["config", "set", "auth.mcp", "true"]);
+    assert!(ok, "{out}");
+    let (ok, out) = env.run(&["status", "--config", config]);
+    assert!(ok, "{out}");
+    assert!(out.contains("\nauth.mcp: on (set)\n"), "{out}");
+    let (_, out) = env.run(&["doctor", "--config", config]);
+    assert!(out.contains("  auth.mcp: on (set)\n"), "{out}");
+}

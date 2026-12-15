@@ -3735,11 +3735,33 @@ pub(crate) fn embeddings_line(emb: &serde_json::Value) -> String {
 /// Render a status report (the daemon's or the in-process one) as human
 /// text. `daemon_note` says where the numbers come from - the one line that
 /// keeps a fallback read from masquerading as the daemon's view.
+/// The effective `auth.mcp` as `status` and `doctor` show it: the running
+/// daemon's own answer when its `status` reply carries one (resolved from the
+/// address it binds), else what the configured address gives, which says it
+/// is a default when nobody set it.
+pub fn auth_mcp_of(
+    status: Option<&serde_json::Value>,
+    cfg: &crystalline_core::config::GlobalConfig,
+) -> crystalline_core::config::McpAuth {
+    status
+        .and_then(|s| s.get("auth_mcp"))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_else(|| cfg.auth_mcp_configured())
+}
+
 pub fn render_status(data: &serde_json::Value, daemon_note: &str) {
     use serde_json::Value;
 
     println!("Daemon: {daemon_note}");
     print_share_identity(data);
+    // Whether MCP over HTTP needs sign-in, and why: the daemon's own answer,
+    // or on a direct read the one the configured address gives.
+    if let Some(mcp) = data
+        .get("auth_mcp")
+        .and_then(|v| serde_json::from_value::<crystalline_core::config::McpAuth>(v.clone()).ok())
+    {
+        println!("auth.mcp: {}", mcp.display());
+    }
     // Only the daemon's own report carries these; a direct index read has no
     // daemon to describe, so the line is absent rather than guessed at. The
     // phrasing says "asked to bind" on purpose: these are the exposure facts

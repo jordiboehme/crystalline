@@ -45,7 +45,7 @@ pub fn is_secret_key(key: &str) -> bool {
 /// case too. `crate::settings` reports it as the effective `service.http` value
 /// so `config show` and the daemon cannot drift apart.
 #[doc(hidden)]
-pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:7411";
+pub use crystalline_core::config::DEFAULT_HTTP_ADDR;
 
 /// An error applying, resetting or looking up a setting. The message is
 /// actionable and safe to show an agent or a terminal as-is.
@@ -510,7 +510,7 @@ pub fn registry() -> &'static [SettingSpec] {
         },
         SettingSpec {
             key: "auth.mcp",
-            doc: "Require every MCP connection over HTTP to authenticate with a personal MCP token (issue one in Fluid under profile > Agent access); off means the legacy open HTTP tier. Turning this on also serves OAuth for MCP clients wherever the UI is served, unless auth.oauth says otherwise (applies at the next daemon start)",
+            doc: "Require every MCP connection over HTTP to authenticate with a personal MCP token (issue one in Fluid under profile > Agent access); off means the legacy open HTTP tier. Unset, it is on when the HTTP endpoint binds an address other machines can reach and off on loopback. Turning this on also serves OAuth for MCP clients wherever the UI is served, unless auth.oauth says otherwise (applies at the next daemon start)",
             kind: SettingKind::Bool,
             startup_effective: true,
             secret: false,
@@ -2293,9 +2293,13 @@ fn clear_mcp(config: &mut GlobalConfig) {
     drop_auth_if_empty(config);
 }
 
+/// The value the configured address gives ([`GlobalConfig::auth_mcp_configured`]):
+/// unset is on where `service.http` binds an address other machines can reach.
+/// A daemon started with `--http` resolves it from that address instead;
+/// `crystalline status` and `doctor` show the running daemon's own answer.
 fn mcp_effective(config: &GlobalConfig) -> (String, bool) {
-    let is_default = config.auth.as_ref().and_then(|a| a.mcp).is_none();
-    (config.auth_mcp().to_string(), is_default)
+    let state = config.auth_mcp_configured();
+    (state.on.to_string(), !state.explicit)
 }
 
 // --- auth.oauth -----------------------------------------------------------
@@ -2317,8 +2321,8 @@ fn clear_oauth(config: &mut GlobalConfig) {
 
 #[doc(hidden)]
 pub fn oauth_effective(config: &GlobalConfig) -> (String, bool) {
-    let is_default = config.auth.as_ref().and_then(|a| a.oauth).is_none();
-    (config.auth_oauth().to_string(), is_default)
+    let is_default = config.auth_oauth_setting().is_none();
+    (config.auth_oauth_configured().to_string(), is_default)
 }
 
 // --- auth.proxy_headers -------------------------------------------------------
@@ -5087,12 +5091,18 @@ mod tests {
     // --- auth.mcp -----------------------------------------------------------
 
     #[test]
-    fn auth_mcp_round_trips_and_defaults_off() {
+    fn auth_mcp_round_trips_and_defaults_by_the_bind() {
         let mut config = GlobalConfig::default();
         apply(&mut config, "auth.mcp", "true").unwrap();
-        assert!(config.auth_mcp());
+        assert_eq!(config.auth_mcp_setting(), Some(true));
+        assert_eq!(mcp_effective(&config), ("true".to_string(), false));
         unset(&mut config, "auth.mcp").unwrap();
-        assert!(!config.auth_mcp());
+        assert_eq!(config.auth_mcp_setting(), None);
+        // Unset on the loopback default is off, on a reachable bind on.
+        assert_eq!(mcp_effective(&config), ("false".to_string(), true));
+        apply(&mut config, "service.http", "0.0.0.0:7411").unwrap();
+        assert_eq!(mcp_effective(&config), ("true".to_string(), true));
+        assert_eq!(oauth_effective(&config), ("true".to_string(), true));
     }
 
     // --- auth.proxy_headers ---------------------------------------------------

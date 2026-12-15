@@ -222,9 +222,16 @@ export type AgentsResponse = {
      * Whether `auth.mcp` is on in the effective configuration, the value a
      * new agent is checked against. Agents work only with it on. The MCP
      * endpoint reads the setting when the server starts, so a change made
-     * since needs a restart there.
+     * since needs a restart there. Unset, it is on exactly when
+     * `listens_on_network` is true.
      */
     auth_mcp: boolean;
+    /**
+     * Whether the HTTP endpoint binds an address other machines can reach.
+     * `false` on loopback and with no HTTP endpoint: such an instance only
+     * serves this machine, and agents are for a shared server.
+     */
+    listens_on_network: boolean;
 };
 
 /**
