@@ -280,7 +280,9 @@ impl Engine {
                     )));
                 }
             };
-            report.log_failed();
+            // A walk of every file: a file it no longer reports is
+            // readable again.
+            report.log_failed(&self.unreadable_engrams, true, std::time::Instant::now());
             self.bump_after_apply(name, &report);
             self.after_host_move_resolved(name, &report);
             // Files changed under us, so the generated index files follow.
@@ -643,7 +645,7 @@ impl Engine {
                 )));
             }
         };
-        report.log_failed();
+        report.log_failed(&self.unreadable_engrams, false, std::time::Instant::now());
         self.bump_after_apply(name, &report);
         // An out-of-band edit the watcher caught changes what the folder's
         // generated index should say.

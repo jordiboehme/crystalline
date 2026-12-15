@@ -139,6 +139,31 @@ impl FailureTrack {
         runs.retain(|key, _| keep(key));
     }
 
+    /// Ends the run of every key `ended` picks, as [`FailureTrack::succeeded`]
+    /// would one by one, and answers each with its run: for a caller that
+    /// learns of many successes at once (a walk that no longer reports a
+    /// file).
+    pub fn end_where(&self, mut ended: impl FnMut(&str) -> bool) -> Vec<(String, Recovered)> {
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<String> = runs.keys().filter(|key| ended(key)).cloned().collect();
+        let mut out: Vec<(String, Recovered)> = keys
+            .into_iter()
+            .filter_map(|key| {
+                runs.remove(&key).map(|run| {
+                    (
+                        key,
+                        Recovered {
+                            since: run.since,
+                            failures: run.failures,
+                        },
+                    )
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     /// How many keys are failing now.
     pub fn failing(&self) -> usize {
         self.runs.lock().unwrap_or_else(|e| e.into_inner()).len()
@@ -223,6 +248,10 @@ mod tests {
         }
         assert_eq!(track.failing(), MAX_KEYS);
 
+        let ended = track.end_where(|key| key == "k1029");
+        assert_eq!(ended.len(), 1);
+        assert_eq!(ended[0].0, "k1029");
+        assert_eq!(ended[0].1.failures, 1);
         track.retain(|key| key == "k1030");
         assert_eq!(track.failing(), 1);
         track.forget("k1030");

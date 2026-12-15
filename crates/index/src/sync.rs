@@ -91,6 +91,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 use walkdir::WalkDir;
 
+use crystalline_core::log_limit::{Failure, FailureTrack};
 use crystalline_core::reflection::ReflectionFile;
 use crystalline_core::time::{self, Delta, Stamp};
 use crystalline_core::{
@@ -2253,29 +2254,85 @@ fn rebuild_hold() -> Option<Duration> {
 pub const FAILED_LINES: usize = 20;
 
 impl SyncReport {
-    /// Logs every file this sync could not read, parse or index: one WARN
-    /// `engram could not be read` per file with `domain`, `path` and
-    /// `error`, at most 20 of them (`FAILED_LINES`) and one line with the
-    /// count of the rest. Such a file is left out of the index, so without
-    /// this line a hand-edited engram with broken YAML is gone in silence.
-    pub fn log_failed(&self) {
-        for (path, error) in self.failed.iter().take(FAILED_LINES) {
+    /// Logs the files this sync could not read, parse or index. Such a file
+    /// is left out of the index, so without a line a hand-edited engram with
+    /// broken YAML is gone in silence; but a sync runs again on every change
+    /// in its domain, so the same broken file must not warn on each one.
+    ///
+    /// `unreadable` holds the files that fail now, by domain and path,
+    /// across syncs. A file that starts failing writes WARN `engram could not
+    /// be read` with `domain`, `path` and `error`, and again at most once an
+    /// hour while it keeps failing; in between it is DEBUG. At most 20 such
+    /// WARN lines per sync (`FAILED_LINES`); one more line counts the rest.
+    /// A `full` sync walked every file of the domain, so a file it no longer
+    /// reports is readable again: INFO `engram readable again` with
+    /// `domain` and `path`. A targeted sync ends no run.
+    pub fn log_failed(&self, unreadable: &FailureTrack, full: bool, now: Instant) {
+        let domain = &self.domain;
+        let mut written = 0usize;
+        let mut rest = 0usize;
+        for (path, error) in &self.failed {
+            let failure = unreadable.failed(&unreadable_key(domain, path), now, time::now());
+            let failures = match failure {
+                Failure::Quiet { failures } => {
+                    tracing::debug!(
+                        domain = %domain,
+                        path = %path,
+                        error = %error,
+                        failures,
+                        "engram still could not be read"
+                    );
+                    continue;
+                }
+                Failure::First => 1,
+                Failure::StillFailing { failures, .. } => failures,
+            };
+            if written == FAILED_LINES {
+                rest += 1;
+                continue;
+            }
+            written += 1;
             tracing::warn!(
-                domain = %self.domain,
+                domain = %domain,
                 path = %path,
                 error = %error,
+                failures,
                 "engram could not be read"
             );
         }
-        let rest = self.failed.len().saturating_sub(FAILED_LINES);
         if rest > 0 {
             tracing::warn!(
-                domain = %self.domain,
+                domain = %domain,
                 more = rest,
                 "{rest} more engram(s) could not be read"
             );
         }
+        if full {
+            let prefix = unreadable_key(domain, "");
+            let failing: HashSet<String> = self
+                .failed
+                .iter()
+                .map(|(path, _)| unreadable_key(domain, path))
+                .collect();
+            for (key, run) in
+                unreadable.end_where(|key| key.starts_with(&prefix) && !failing.contains(key))
+            {
+                tracing::info!(
+                    domain = %domain,
+                    path = %&key[prefix.len()..],
+                    failures = run.failures,
+                    since = %run.since.rfc3339_secs_z(),
+                    "engram readable again"
+                );
+            }
+        }
     }
+}
+
+/// The key of a file in [`SyncReport::log_failed`]'s track: the domain and
+/// the path, apart by a character no domain name holds.
+fn unreadable_key(domain: &str, path: &str) -> String {
+    format!("{domain}\n{path}")
 }
 
 /// Name the domain a multi-domain run failed in, keeping the failure itself as

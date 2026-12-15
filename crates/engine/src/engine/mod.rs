@@ -1346,6 +1346,10 @@ pub struct Engine {
     backup_failures: FailureWatch,
     host_renew_failures: FailureWatch,
     pub(crate) coedit_save_failures: FailureWatch,
+    // The engram files the syncs could not read, by domain and path, so a
+    // broken file warns once while it stays broken, not on every sync
+    // (`SyncReport::log_failed`).
+    unreadable_engrams: crystalline_core::log_limit::FailureTrack,
     // Per domain, the pages its last backup held back because they cite a
     // domain fewer people may read (`Engine::reflection_backup_held_back`).
     backup_held: std::sync::Mutex<HashMap<String, Vec<String>>>,
@@ -2849,6 +2853,7 @@ impl Engine {
             backup_failures: FailureWatch::new("reflection backup"),
             host_renew_failures: FailureWatch::new("host lock renewal"),
             coedit_save_failures: FailureWatch::new("co-editing save"),
+            unreadable_engrams: Default::default(),
             backup_held: Default::default(),
             backup_archived_logged: Default::default(),
             backup_full_logged: Default::default(),
@@ -6279,7 +6284,7 @@ impl Engine {
                         Ok(None) => "nobody".to_string(),
                         Err(_) => "unknown".to_string(),
                     };
-                    log_lost_host_lock(&name, &holder, &label);
+                    log_lost_host_lock(&name, &holder, &self.own_label());
                     self.host_renew_failures.forget(&name);
                     self.hosted.write().unwrap().remove(&name);
                     self.announce_host_moved(&name);
@@ -14404,11 +14409,58 @@ mod lock_tests {
             .into_iter()
             .filter(|l| l.contains("WARN") && l.contains("engram could not be read"))
             .collect();
-        // Two syncs, one line each.
-        assert_eq!(warns.len(), 2, "{warns:?}");
+        // Two syncs, one line: the second sync finds the same file still
+        // broken and says so at DEBUG only.
+        assert_eq!(warns.len(), 1, "{warns:?}");
         assert!(warns[0].contains("domain=eng"), "{warns:?}");
         assert!(warns[0].contains("path=notes/broken.md"), "{warns:?}");
         assert!(warns[0].contains("error="), "{warns:?}");
+    }
+
+    /// A file that was unreadable and is fixed is named once at INFO by the
+    /// next full sync, and a later break of it warns again.
+    #[tokio::test]
+    async fn an_engram_readable_again_is_logged_at_info() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        let broken = "---\ntitle: [unclosed\ntype: engram\n---\n\nBody.\n";
+        std::fs::write(root.join("notes/broken.md"), broken).unwrap();
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        let engine = file_engine(&root).await;
+        std::fs::write(
+            root.join("notes/broken.md"),
+            engram("Fixed", "notes/broken", "Fine now."),
+        )
+        .unwrap();
+        engine.sync(None).await.unwrap();
+        let taken = lines.take();
+        let again: Vec<&String> = taken
+            .iter()
+            .filter(|l| l.contains("INFO") && l.contains("engram readable again"))
+            .collect();
+        assert_eq!(again.len(), 1, "{taken:?}");
+        assert!(again[0].contains("domain=eng"), "{again:?}");
+        assert!(again[0].contains("path=notes/broken.md"), "{again:?}");
+
+        // A full sync after that says nothing more about it.
+        engine.sync(None).await.unwrap();
+        assert!(
+            !lines.take().iter().any(|l| l.contains("readable again")),
+            "one line per recovery"
+        );
+
+        // Broken again: a new run, a new WARN.
+        std::fs::write(root.join("notes/broken.md"), broken).unwrap();
+        engine.sync(None).await.unwrap();
+        assert_eq!(
+            lines
+                .take()
+                .iter()
+                .filter(|l| l.contains("WARN") && l.contains("engram could not be read"))
+                .count(),
+            1
+        );
     }
 
     /// A heartbeat that finds its lock taken names who holds it now and

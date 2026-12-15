@@ -2836,18 +2836,6 @@ impl CollabSession {
         None
     }
 
-    /// Record and announce a save refusal that is nobody's conflict.
-    ///
-    /// The re-broadcast is guarded on the DETAIL as well as the state: a
-    /// parse refusal replacing an io failure (or either replacing a resolved
-    /// conflict) has to reach the room, or its alert keeps naming a reason
-    /// that no longer applies.
-    ///
-    /// `detail` comes from the caller: the engine's own refusal of the save
-    /// (`err.to_string()`), so a move-blocked author's room says the exact
-    /// sentence [`crate::engine::joined_write_is_elsewhere`] gives the request
-    /// path, or a policy refusal (`CollabSession::doc_policy_refusal`) when
-    /// the room itself refuses. It is never composed here.
     /// [`CollabSession::fail_save`] for an engine error: a fault of the
     /// server (the disk, the store) is also counted by the engine's co-editing
     /// save watch, which logs WARN when the domain's saves start failing,
@@ -2873,6 +2861,18 @@ impl CollabSession {
         }
     }
 
+    /// Record and announce a save refusal that is nobody's conflict.
+    ///
+    /// The re-broadcast is guarded on the DETAIL as well as the state: a
+    /// parse refusal replacing an io failure (or either replacing a resolved
+    /// conflict) has to reach the room, or its alert keeps naming a reason
+    /// that no longer applies.
+    ///
+    /// `detail` comes from the caller: the engine's own refusal of the save
+    /// (`err.to_string()`), so a move-blocked author's room says the exact
+    /// sentence [`crate::engine::joined_write_is_elsewhere`] gives the request
+    /// path, or a policy refusal (`CollabSession::doc_policy_refusal`) when
+    /// the room itself refuses. It is never composed here.
     fn fail_save(&self, state: &mut SessionState, detail: String) {
         let repeat = matches!(state.save_state, SaveStateTag::Failed)
             && state.failure_detail.as_deref() == Some(detail.as_str());
