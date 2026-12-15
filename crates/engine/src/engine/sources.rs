@@ -209,11 +209,11 @@ impl SourceFacts {
     pub(crate) fn web_url(&self, src: &r::SourceRef) -> Option<String> {
         let key = mounted_key_of(src)?;
         let template = self.templates.get(&key.server)?;
-        Some(
-            template
-                .replace("{domain}", &key.remote)
-                .replace("{permalink}", &src.engram),
-        )
+        Some(crate::web_url::fill_engram_template(
+            template,
+            &key.remote,
+            &src.engram,
+        ))
     }
 }
 

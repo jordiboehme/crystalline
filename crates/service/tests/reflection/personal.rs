@@ -1390,6 +1390,29 @@ async fn read_reflection_gives_a_connected_source_its_server_link() {
     assert_eq!(team.calls(), 1, "one call for the read");
 }
 
+/// Final review, Minor 4: a connected source's link encodes its permalink
+/// (and its domain), as the sidebar link does.
+#[tokio::test]
+async fn a_connected_source_link_encodes_the_permalink() {
+    let fx = personal().await;
+    let team = Team::new();
+    team.set("guides/über", HELD_SUM, "current", 1_700_000_000);
+    connect_team(&fx, team.app()).await;
+    fx.engine
+        .write_reflection(
+            &citing(&["crystalline://corp/guides/über"]),
+            &ReflectionCaller::owner(),
+        )
+        .await
+        .unwrap();
+    let read = read_overview(&fx, &ReflectionCaller::owner()).await;
+    assert_eq!(
+        read_sources(&read)[0]["web_url"],
+        "https://team.example/d/handbook/e/guides/%C3%BCber",
+        "{read}"
+    );
+}
+
 /// Review Focus 5, the engine half: an account that is no instance admin
 /// never sees a connected source, and its read asks no server.
 #[tokio::test]
@@ -1949,7 +1972,7 @@ async fn covers_of_a_cut_answer_change_no_item_and_say_so() {
     assert_eq!(
         queue["notes"],
         json!([
-            "corp/guides/** has more engrams than one answer holds; its unreflected items are not complete"
+            "corp/guides/** has more engrams than one answer holds; its unreflected items are not complete. Name a narrower folder in ## Covers."
         ]),
         "no cited-engram note when nothing is cited: {queue}"
     );

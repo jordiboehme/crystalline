@@ -93,7 +93,7 @@ fn not_connected(name: &str) -> String {
 /// The note for a covered glob whose server cut its answer short.
 fn cut_folder(shown: &str, glob: &str) -> String {
     format!(
-        "{shown}/{glob} has more engrams than one answer holds; its unreflected items are not complete"
+        "{shown}/{glob} has more engrams than one answer holds; its unreflected items are not complete. Name a narrower folder in ## Covers."
     )
 }
 

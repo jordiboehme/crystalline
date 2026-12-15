@@ -1759,6 +1759,8 @@ pub struct PlaceChoice {
     /// Why the server's domain is not offered: the server refused the
     /// removal for this account, or could not be asked.
     pub server_refused: Option<String>,
+    /// Whether that is because the server cannot be reached right now.
+    pub server_unreachable: bool,
 }
 
 /// The [`PlaceChoice`] for `domain`, when this machine's sources make it a
@@ -1783,6 +1785,7 @@ pub async fn place_choice(engine: &Arc<Engine>, domain: &str) -> Option<PlaceCho
         server_kind: None,
         server_engrams: None,
         server_refused: None,
+        server_unreachable: false,
     })
 }
 
@@ -1865,6 +1868,10 @@ impl PlaceChoice {
     pub fn question(&self, removes: bool) -> String {
         let local = format!("- local: {}", self.local_option());
         match &self.server_refused {
+            Some(_) if self.server_unreachable => format!(
+                "'{}' names two domains. {} cannot be reached right now, so only the local copy is offered.\nWhat now?\n{local}\n- cancel: change nothing",
+                self.domain, self.source
+            ),
             Some(why) => format!(
                 "'{}' names two domains. {} refuses it for this account: {why}\nWhat now?\n{local}\n- cancel: change nothing",
                 self.domain, self.source
@@ -1892,7 +1899,33 @@ mod place_tests {
             server_kind: None,
             server_engrams: None,
             server_refused: None,
+            server_unreachable: false,
         }
+    }
+
+    /// Final review, Minor 2: a server that cannot be reached is not said to
+    /// refuse; the question says only the local copy is offered.
+    #[test]
+    fn an_unreachable_server_is_not_said_to_refuse() {
+        let mut c = choice();
+        c.server_refused = Some("acme cannot be reached right now".into());
+        c.server_unreachable = true;
+        let question = c.question(true);
+        assert!(
+            question.starts_with(
+                "'platform' names two domains. acme cannot be reached right now, so only the local copy is offered.\nWhat now?"
+            ),
+            "{question}"
+        );
+        assert!(!question.contains("refuses"), "{question}");
+        c.server_unreachable = false;
+        c.server_refused = Some("no right to remove it".into());
+        assert!(
+            c.question(true)
+                .contains("acme refuses it for this account: no right to remove it"),
+            "{}",
+            c.question(true)
+        );
     }
 
     /// The server's removal question carries its kind and count.
