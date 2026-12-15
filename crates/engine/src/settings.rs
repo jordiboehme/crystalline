@@ -510,7 +510,7 @@ pub fn registry() -> &'static [SettingSpec] {
         },
         SettingSpec {
             key: "auth.mcp",
-            doc: "Require every MCP connection over HTTP to authenticate with a personal MCP token (issue one in Fluid under profile > Agent access); off means the legacy open HTTP tier. Unset, it is on when the HTTP endpoint binds an address other machines can reach and off on loopback. Turning this on also serves OAuth for MCP clients wherever the UI is served, unless auth.oauth says otherwise (applies at the next daemon start)",
+            doc: "Require every MCP connection over HTTP to authenticate with a personal MCP token (issue one in Fluid under profile > Agent access); off means the legacy open HTTP tier. Unset, it is on when the HTTP endpoint binds an address other machines can reach, or a loopback address behind a reverse proxy that service.public_url names with a host that is not loopback, and off on loopback otherwise. Turning this on also serves OAuth for MCP clients wherever the UI is served, unless auth.oauth says otherwise (applies at the next daemon start)",
             kind: SettingKind::Bool,
             startup_effective: true,
             secret: false,
