@@ -2073,7 +2073,13 @@ pub async fn install_connected(
         return Ok(None);
     };
     let deadline = Duration::from_millis(engine.config().remote_deadline_ms());
-    let refreshed = crystalline_remote::refresh_bundles(&sources, deadline).await;
+    // A person's own decision waits longer per bundle than the poll.
+    let limits = if explicit {
+        crystalline_remote::BundleLimits::explicit(deadline)
+    } else {
+        crystalline_remote::BundleLimits::poll(deadline)
+    };
+    let refreshed = crystalline_remote::refresh_bundles(&sources, limits).await;
     let applied = if refreshed.changed && !engine.read_only() {
         let applied = if explicit {
             engine
@@ -2113,10 +2119,11 @@ fn log_background(report: &Value) {
     }
 }
 
-/// Fetch every connected domain's bundle into the cache, within
-/// `remote.deadline_ms` per source: one sentence per source that could not
-/// be asked, whose cache stays as it was. A changed bundle tells the skill
-/// list's subscribers.
+/// Fetch every connected domain's bundle into the cache for an apply a
+/// person asked for, within the longer limits of an explicit apply
+/// ([`crystalline_remote::BundleLimits::explicit`]): one sentence per source
+/// that could not be asked, whose cache stays as it was. A changed bundle
+/// tells the skill list's subscribers.
 pub async fn refresh_connected_bundles(engine: &Arc<Engine>) -> Vec<String> {
     let Some(sources) = engine.sources() else {
         return Vec::new();
@@ -2125,7 +2132,11 @@ pub async fn refresh_connected_bundles(engine: &Arc<Engine>) -> Vec<String> {
         return Vec::new();
     }
     let deadline = Duration::from_millis(engine.config().remote_deadline_ms());
-    let refreshed = crystalline_remote::refresh_bundles(&sources, deadline).await;
+    let refreshed = crystalline_remote::refresh_bundles(
+        &sources,
+        crystalline_remote::BundleLimits::explicit(deadline),
+    )
+    .await;
     if refreshed.changed {
         engine.announce_skills_changed().await;
     }

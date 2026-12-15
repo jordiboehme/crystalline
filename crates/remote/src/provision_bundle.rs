@@ -399,17 +399,51 @@ pub fn connected_provision_for(
 pub struct BundleRefresh {
     /// Whether any cached bundle changed (or was removed).
     pub changed: bool,
-    /// One sentence per source that could not be asked or answered with an
-    /// error, naming it.
+    /// One sentence per source that could not be asked or ran out of time,
+    /// and one per bundle a source answered with an error, naming it.
     pub notes: Vec<String>,
 }
 
+/// How long a bundle refresh may take per source, and per bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BundleLimits {
+    /// All bundles of one source together.
+    pub total: Duration,
+    /// One bundle: the source's own limit. A call cut shorter by what is
+    /// left of `total` is the caller's cut and never marks the source down.
+    pub per_bundle: Duration,
+}
+
+/// The least an explicit apply waits for all bundles of one source.
+const EXPLICIT_TOTAL: Duration = Duration::from_secs(60);
+
+impl BundleLimits {
+    /// The background poll: `remote.deadline_ms` for all bundles of a
+    /// source together, and for one bundle.
+    pub fn poll(deadline: Duration) -> BundleLimits {
+        BundleLimits {
+            total: deadline,
+            per_bundle: deadline,
+        }
+    }
+
+    /// An apply a person asked for: they wait for it, so one bundle may take
+    /// as long as one domain's call ([`crate::ONE_DOMAIN_LIMIT`]) and all of
+    /// a source's bundles a minute, never less than `deadline`.
+    pub fn explicit(deadline: Duration) -> BundleLimits {
+        BundleLimits {
+            total: deadline.max(EXPLICIT_TOTAL),
+            per_bundle: deadline.max(crate::ONE_DOMAIN_LIMIT),
+        }
+    }
+}
+
 /// Fetch the bundle of every mounted domain from its source, with the
-/// cached etag, within `deadline` per source, and cache what changed. A
+/// cached etag, within `limits` per source, and cache what changed. A
 /// source that cannot be reached keeps its cache whole, and one sentence
 /// names it. A source that answers without a bundle for a domain this
 /// machine no longer mounts has that folder removed.
-pub async fn refresh_bundles(set: &Arc<SourceSet>, deadline: Duration) -> BundleRefresh {
+pub async fn refresh_bundles(set: &Arc<SourceSet>, limits: BundleLimits) -> BundleRefresh {
     let table = set.routing_table();
     let mut out = BundleRefresh::default();
     let mut asked = tokio::task::JoinSet::new();
@@ -421,9 +455,7 @@ pub async fn refresh_bundles(set: &Arc<SourceSet>, deadline: Duration) -> Bundle
         let set = set.clone();
         asked.spawn(async move {
             let host_dir = record.host_dir(set.remote_dir());
-            let (changed, note) =
-                refresh_source(&set, &record, &host_dir, &remotes, deadline).await;
-            (changed, note)
+            refresh_source(&set, &record, &host_dir, &remotes, limits).await
         });
     }
     while let Some(done) = asked.join_next().await {
@@ -436,24 +468,44 @@ pub async fn refresh_bundles(set: &Arc<SourceSet>, deadline: Duration) -> Bundle
     out
 }
 
-/// [`refresh_bundles`] for one source.
+/// [`refresh_bundles`] for one source. Every call gets the source's own
+/// limit for one bundle, cut to what is left of the source's total; a call
+/// cut short is the caller's cut ([`Budget::of`]) and never marks the source
+/// down. A source that cannot be reached ends the round; a refusal concerns
+/// one domain only, so the next domain is asked.
 async fn refresh_source(
     set: &SourceSet,
     record: &SourceRecord,
     host_dir: &Path,
     remotes: &[String],
-    deadline: Duration,
-) -> (bool, Option<String>) {
+    limits: BundleLimits,
+) -> (bool, Vec<String>) {
     let mut changed = false;
+    let mut notes: Vec<String> = Vec::new();
+    let mut finished = true;
     let started = std::time::Instant::now();
     for remote in remotes {
+        let left = limits.total.saturating_sub(started.elapsed());
+        if left.is_zero() {
+            notes.push(format!(
+                "{} did not send all bundles in time; the rest follow at the next refresh",
+                record.name
+            ));
+            finished = false;
+            break;
+        }
         let mut request = json!({ "v": 1, "cmd": BUNDLE_COMMAND, "domain": remote });
         if let Some(meta) = read_bundle_meta(host_dir, &record.account, remote) {
             request["if_none_match"] = json!(meta.etag);
         }
-        let left = deadline.saturating_sub(started.elapsed());
+        let limit = left.min(limits.per_bundle);
         match set
-            .command_answer(&record.name, request, left, Budget::Own)
+            .command_answer(
+                &record.name,
+                request,
+                limit,
+                Budget::of(limit, limits.per_bundle),
+            )
             .await
         {
             Ok(CtlAnswer::NotModified { .. }) => {}
@@ -468,32 +520,53 @@ async fn refresh_source(
                     Ok(()) => changed = true,
                     Err(why) => {
                         tracing::warn!("{}: {why}", record.name);
-                        let note = format!("{}: {why}", record.name);
-                        note_failure(host_dir, Some(&note));
-                        return (changed, Some(note));
+                        notes.push(format!("{}: {why}", record.name));
                     }
                 }
             }
+            Err(failure) if failure.is_unreachable() => {
+                notes.push(unreached(&record.name, &failure));
+                finished = false;
+                break;
+            }
             Err(failure) => {
-                let note = unreached(&record.name, &failure);
-                note_failure(host_dir, Some(&note));
-                return (changed, Some(note));
+                let note = refused_bundle(&record.name, remote, &failure);
+                tracing::warn!("{note}");
+                notes.push(note);
             }
         }
     }
-    note_failure(host_dir, None);
-    // A domain this machine no longer mounts leaves the cache.
-    let kept: BTreeSet<&str> = remotes.iter().map(String::as_str).collect();
-    if let Ok(read) = std::fs::read_dir(host_dir.join(PROVISION_DIR)) {
-        for found in read.flatten() {
-            let name = found.file_name().to_string_lossy().into_owned();
-            if !name.starts_with('.') && !kept.contains(name.as_str()) {
-                let _ = std::fs::remove_dir_all(found.path());
-                changed = true;
+    note_failure(
+        host_dir,
+        (!notes.is_empty()).then(|| notes.join(" ")).as_deref(),
+    );
+    // A domain this machine no longer mounts leaves the cache, once the
+    // round got through every mounted domain.
+    if finished {
+        let kept: BTreeSet<&str> = remotes.iter().map(String::as_str).collect();
+        if let Ok(read) = std::fs::read_dir(host_dir.join(PROVISION_DIR)) {
+            for found in read.flatten() {
+                let name = found.file_name().to_string_lossy().into_owned();
+                if !name.starts_with('.') && !kept.contains(name.as_str()) {
+                    let _ = std::fs::remove_dir_all(found.path());
+                    changed = true;
+                }
             }
         }
     }
-    (changed, None)
+    (changed, notes)
+}
+
+/// The sentence for one domain's bundle that `source` answered with an
+/// error: the server's own words where it gave any.
+fn refused_bundle(source: &str, remote: &str, failure: &RemoteFailure) -> String {
+    let why = match failure {
+        RemoteFailure::Refused(text) | RemoteFailure::Invalid(text) => text.clone(),
+        failure => crate::fanout::missing_from(source, failure).reason,
+    };
+    format!(
+        "{source} did not send the bundle of '{remote}' ({why}); what this machine installed from it stays as it is"
+    )
 }
 
 /// Keep `note` as the source's last failed fetch, or forget it.
@@ -537,4 +610,159 @@ pub fn unreached(source: &str, failure: &RemoteFailure) -> String {
         "{source} {}; what this machine installed from it stays as it is",
         missing.reason
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server_client::{Health, warm_http_client};
+    use crate::sources::{REMOTE_DOMAINS_ENV, REMOTE_TOKEN_ENV, REMOTE_URL_ENV, env_source};
+    use crate::{Cached, ROUTING_FILE, write_cached};
+
+    /// A fake server whose ctl endpoint answers `provision_bundle` with an
+    /// empty bundle after `delay`, and refuses the domains in `refused`.
+    async fn bundle_server(delay: Duration, refused: &'static [&'static str]) -> String {
+        warm_http_client().await;
+        let app = axum::Router::new().route(
+            "/api/v1/ctl",
+            axum::routing::post(move |axum::Json(body): axum::Json<Value>| async move {
+                tokio::time::sleep(delay).await;
+                let domain = body["domain"].as_str().unwrap_or_default().to_string();
+                if refused.contains(&domain.as_str()) {
+                    return axum::Json(json!({
+                        "v": 1,
+                        "ok": false,
+                        "error": format!("the decision on '{domain}' cannot be read"),
+                    }));
+                }
+                axum::Json(json!({
+                    "v": 1,
+                    "ok": true,
+                    "data": { "keys": [], "files": [] },
+                }))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        url
+    }
+
+    /// The environment's source at `url` with `domains` mounted, keeping
+    /// its down windows in `health`.
+    fn mounted(
+        dir: &Path,
+        url: &str,
+        domains: &[String],
+        health: &Health,
+    ) -> (Arc<SourceSet>, SourceRecord) {
+        let url = url.to_string();
+        let listed = domains.join(",");
+        let env = move |name: &str| match name {
+            REMOTE_URL_ENV => Some(url.clone()),
+            REMOTE_TOKEN_ENV => Some("cmt_env".to_string()),
+            REMOTE_DOMAINS_ENV => Some(listed.clone()),
+            _ => None,
+        };
+        let record = env_source(&env, &[]).unwrap();
+        let offered: Vec<Value> = domains
+            .iter()
+            .map(|d| json!({ "name": d, "bullets": [], "origin": null }))
+            .collect();
+        write_cached(
+            &record.host_dir(dir),
+            ROUTING_FILE,
+            &Cached {
+                account: record.account.clone(),
+                etag: "e".into(),
+                fetched_at: time::now(),
+                data: json!({ "domains": offered }),
+                last_failure: None,
+            },
+        )
+        .unwrap();
+        let set = SourceSet::load(dir.to_path_buf(), Vec::new(), env).with_health(health.clone());
+        assert_eq!(
+            set.routing_table().of_source(&record.name).count(),
+            domains.len()
+        );
+        (Arc::new(set), record)
+    }
+
+    fn names(count: usize) -> Vec<String> {
+        (0..count).map(|i| format!("d{i:02}")).collect()
+    }
+
+    /// Final review, Important 3: running out of the poll's shared budget is
+    /// the poll's own cut. A healthy server that is slow over many mounted
+    /// domains is never marked down for it.
+    #[tokio::test]
+    async fn a_slow_server_with_many_domains_is_not_marked_down_by_the_poll() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = bundle_server(Duration::from_millis(60), &[]).await;
+        let health = Health::new(Duration::from_secs(30));
+        let (set, record) = mounted(dir.path(), &url, &names(20), &health);
+        let started = std::time::Instant::now();
+        let refreshed = refresh_bundles(&set, BundleLimits::poll(Duration::from_millis(300))).await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            health.down(&record.key()).is_none(),
+            "no down window: {:?}",
+            refreshed.notes
+        );
+        assert!(refreshed.changed, "the first bundles came in");
+        // The next round asks the server again and gets an answer.
+        let answer = set
+            .command_answer(
+                &record.name,
+                json!({ "v": 1, "cmd": BUNDLE_COMMAND, "domain": "d19" }),
+                Duration::from_secs(2),
+                Budget::Own,
+            )
+            .await;
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+
+    /// Final review, Important 3: a refusal concerns one domain; the
+    /// domains after it still get their bundles.
+    #[tokio::test]
+    async fn a_refused_domain_does_not_starve_the_domains_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = bundle_server(Duration::ZERO, &["d01"]).await;
+        let health = Health::new(Duration::from_secs(30));
+        let (set, record) = mounted(dir.path(), &url, &names(4), &health);
+        let refreshed = refresh_bundles(&set, BundleLimits::poll(Duration::from_secs(3))).await;
+        let host = record.host_dir(dir.path());
+        for got in ["d00", "d02", "d03"] {
+            assert!(
+                read_bundle_meta(&host, &record.account, got).is_some(),
+                "{got}: {:?}",
+                refreshed.notes
+            );
+        }
+        assert!(read_bundle_meta(&host, &record.account, "d01").is_none());
+        assert_eq!(refreshed.notes.len(), 1, "{:?}", refreshed.notes);
+        assert!(
+            refreshed.notes[0].contains("'d01' (the decision on 'd01' cannot be read)"),
+            "{:?}",
+            refreshed.notes
+        );
+        assert!(health.down(&record.key()).is_none());
+    }
+
+    /// An explicit apply waits longer per bundle than the background poll.
+    #[test]
+    fn an_explicit_apply_waits_longer_per_bundle_than_the_poll() {
+        let deadline = Duration::from_secs(3);
+        assert!(
+            BundleLimits::explicit(deadline).per_bundle > BundleLimits::poll(deadline).per_bundle
+        );
+        assert!(BundleLimits::explicit(deadline).total > BundleLimits::poll(deadline).total);
+    }
 }
