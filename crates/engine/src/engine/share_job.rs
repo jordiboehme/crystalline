@@ -302,7 +302,10 @@ fn job_span(domain: &str, actor: &ShareActor, id: &str) -> tracing::Span {
         _ => None,
     };
     let request_id = crate::request_id::current_id();
-    tracing::info_span!(
+    // At ERROR, so the span is on whenever an error line is: under
+    // `RUST_LOG=warn` an INFO span would be off and `share failed` would
+    // lose its job and request id.
+    tracing::error_span!(
         parent: None,
         "share_job",
         job = id,
@@ -546,11 +549,14 @@ impl Engine {
                 let files_sent = slot.progress.files_sent();
                 let files_total = slot.progress.files_total();
                 let actor = slot.actor.as_str();
+                let request_id = slot.request_id.as_deref();
                 let error = cause_chain(e);
                 // A refusal the caller can act on is no fault of the server,
                 // and an operator alerting on ERROR is not paged for it.
                 if is_fault(e) {
                     tracing::error!(
+                        job = id,
+                        request_id,
                         domain,
                         actor,
                         step = step.as_str(),
@@ -561,6 +567,8 @@ impl Engine {
                     );
                 } else {
                     tracing::warn!(
+                        job = id,
+                        request_id,
                         domain,
                         actor,
                         step = step.as_str(),
@@ -570,8 +578,17 @@ impl Engine {
                         "share refused"
                     );
                 }
+                // A fault inside the server (a path, a store error, a
+                // panic) reads as the same sentence a quick share's answer
+                // gets; its text is in the line above.
+                let message = match e {
+                    EngineError::Io { .. } | EngineError::Internal(_) => {
+                        crate::request_id::sentence(request_id.unwrap_or(id))
+                    }
+                    _ => e.to_string(),
+                };
                 ShareJobState::Failed {
-                    message: e.to_string(),
+                    message,
                     step,
                     files_sent,
                     files_total,

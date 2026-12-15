@@ -327,7 +327,12 @@ async fn a_share_that_panics_ends_failed_and_frees_the_domain() {
     let ShareJobState::Failed { message, .. } = &ended.state else {
         panic!("a panicked share fails: {ended:?}");
     };
-    assert!(message.contains("stopped unexpectedly"), "{message}");
+    // The person reads the same sentence a quick failure gets, naming the
+    // job when no request started it; the panic text stays in the log.
+    assert!(message.contains("Report this request id"), "{message}");
+    assert!(message.contains(&first.id), "{message}");
+    assert!(!message.contains("panicked"), "{message}");
+    assert!(!message.contains("stopped unexpectedly"), "{message}");
 
     mock.panic_on_commit(false);
     let next = eng
@@ -338,6 +343,32 @@ async fn a_share_that_panics_ends_failed_and_frees_the_domain() {
         panic!("a share with no wait always finishes: {next:?}");
     };
     assert_eq!(next["outcome"], "committed", "{next}");
+}
+
+/// A share that GitHub's rate limit stops says when to try again and does
+/// not promise a retry nobody makes.
+#[tokio::test]
+async fn a_rate_limited_share_says_when_to_try_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, _origins) = direct_team(&tmp, mock.clone()).await;
+    let eng = Arc::new(eng);
+    let reset = crystalline_core::time::Stamp::from_ymd_hms(2026, 12, 15, 14, 5, 0).unwrap();
+    mock.fail_branch_head_rate_limited("main", Some(reset));
+
+    let err = eng
+        .run_share("brand", ShareRequest::default(), ShareActor::Owner, None)
+        .await
+        .unwrap_err();
+    let job = eng.share_job("brand").expect("the job is kept");
+    let ShareJobState::Failed { message, .. } = &job.state else {
+        panic!("a rate-limited share fails: {job:?}");
+    };
+    for text in [message.as_str(), &err.to_string()] {
+        assert!(text.contains("2026-12-15 14:05:00 UTC"), "{text}");
+        assert!(text.contains("Try again after"), "{text}");
+        assert!(!text.contains("trying again later"), "{text}");
+    }
 }
 
 /// A share outlives the request that started it, so its span is no child of
@@ -381,6 +412,13 @@ async fn a_share_job_carries_the_request_id_that_started_it() {
         .unwrap_or_else(|| panic!("no share line: {text}"));
     assert!(line.contains("share_job{"), "{line}");
     assert!(line.contains("request_id=\"ingress-4711\""), "{line}");
+    // The line carries both as its own fields too, not only in the span.
+    let (_, fields) = line
+        .split_once("share refused")
+        .unwrap_or_else(|| panic!("{line}"));
+    assert!(fields.contains("request_id=\"ingress-4711\""), "{line}");
+    let job_id = eng.share_job("brand").expect("the job is kept").id;
+    assert!(fields.contains(&format!("job={job_id}")) || fields.contains(&format!("job=\"{job_id}\"")), "{line}");
     // And the job itself, so the status read hands it to the person too.
     let job = eng.share_job("brand").expect("the job is kept");
     assert_eq!(job.request_id.as_deref(), Some("ingress-4711"));

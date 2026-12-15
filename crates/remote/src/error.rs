@@ -65,8 +65,10 @@ pub enum RemoteError {
         org: String,
     },
 
-    /// GitHub is rate limiting requests from this machine.
-    #[error("GitHub is rate limiting this machine; trying again later. Nothing is lost.")]
+    /// GitHub is rate limiting requests from this server. Nothing retries
+    /// the request on its own (the poller keeps its own pause), so the text
+    /// says when the person may try again.
+    #[error("{}", rate_limited_text(.reset.as_ref()))]
     RateLimited {
         /// When the rate limit window resets, if GitHub reported one.
         reset: Option<crystalline_core::time::Stamp>,
@@ -647,6 +649,18 @@ fn conflicts_pending_clause(count: usize) -> String {
     }
 }
 
+/// The sentence of [`RemoteError::RateLimited`]: when to try again, in
+/// whole seconds, or "in a few minutes" when GitHub named no time.
+fn rate_limited_text(reset: Option<&crystalline_core::time::Stamp>) -> String {
+    let when = reset
+        .and_then(|reset| crystalline_core::time::Stamp::from_unix(reset.unix_seconds(), 0))
+        .map_or_else(
+            || "in a few minutes".to_string(),
+            |reset| format!("after {}", reset.display_utc()),
+        );
+    format!("GitHub is rate limiting this server. Nothing is lost. Try again {when}.")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -786,14 +800,23 @@ mod tests {
     }
 
     #[test]
-    fn rate_limited_message_says_nothing_is_lost() {
+    fn rate_limited_message_says_when_to_try_again() {
         let err = RemoteError::RateLimited {
             reset: None,
             answer: None,
         };
         assert_eq!(
             err.to_string(),
-            "GitHub is rate limiting this machine; trying again later. Nothing is lost."
+            "GitHub is rate limiting this server. Nothing is lost. Try again in a few minutes."
+        );
+        let reset = crystalline_core::time::Stamp::from_unix(1_797_084_300, 250_000_000).unwrap();
+        let err = RemoteError::RateLimited {
+            reset: Some(reset),
+            answer: None,
+        };
+        assert_eq!(
+            err.to_string(),
+            "GitHub is rate limiting this server. Nothing is lost. Try again after 2026-12-12 14:05:00 UTC."
         );
     }
 
