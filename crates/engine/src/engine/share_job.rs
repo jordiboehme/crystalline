@@ -658,6 +658,21 @@ mod tests {
         assert!(is_fault(&bare), "{bare:?}");
     }
 
+    /// A secondary limit that GitHub kept sending after the waits is a
+    /// rate limit, so a share that ends on it is a fault.
+    #[test]
+    fn a_secondary_limit_is_a_fault() {
+        let limited = EngineError::Remote(RemoteError::RateLimited {
+            reset: None,
+            answer: Some(crystalline_remote::error::GitHubAnswer {
+                status: 403,
+                message: "You have exceeded a secondary rate limit.".to_string(),
+                request_id: None,
+            }),
+        });
+        assert!(is_fault(&limited), "{limited:?}");
+    }
+
     #[test]
     fn the_log_line_carries_the_whole_cause_chain() {
         let io = EngineError::Io {

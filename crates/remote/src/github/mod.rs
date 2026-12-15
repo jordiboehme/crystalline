@@ -113,6 +113,9 @@ pub struct GitHubProvider {
     /// Who [`Provider::create_commit`] names as author and committer; `None`
     /// leaves both to GitHub, which records the token's own identity.
     commit: Option<CommitIdentities>,
+    /// How long a secondary limit with no wait in its headers is waited
+    /// out, [`SECONDARY_LIMIT_WAIT`] unless a test set it shorter.
+    secondary_limit_wait: Duration,
 }
 
 impl GitHubProvider {
@@ -271,6 +274,7 @@ impl GitHubProvider {
             api_url,
             token,
             commit: None,
+            secondary_limit_wait: SECONDARY_LIMIT_WAIT,
         }
     }
 
@@ -278,6 +282,14 @@ impl GitHubProvider {
     /// this provider creates. Nothing else it sends changes.
     pub fn with_commit_identities(mut self, identities: CommitIdentities) -> GitHubProvider {
         self.commit = Some(identities);
+        self
+    }
+
+    /// Sets how long a secondary limit that names no wait is waited out
+    /// (default [`SECONDARY_LIMIT_WAIT`]). Tests set it to zero so they do
+    /// not sit out a real minute.
+    pub fn with_secondary_limit_wait(mut self, wait: Duration) -> GitHubProvider {
+        self.secondary_limit_wait = wait;
         self
     }
 
@@ -322,6 +334,10 @@ impl GitHubProvider {
     /// provider can be sent again safely: a limit answer means GitHub did
     /// not do the work. A longer limit comes back as the response, which
     /// [`check_response`] turns into [`RemoteError::RateLimited`].
+    ///
+    /// A secondary limit may come with no wait in its headers at all; only
+    /// its message names it (see [`secondary_limit`]). It is waited out for
+    /// `secondary_limit_wait`, as GitHub asks: at least a minute.
     async fn send(&self, builder: reqwest::RequestBuilder) -> Result<Response, RemoteError> {
         let mut waits = 0;
         let mut builder = builder;
@@ -332,9 +348,16 @@ impl GitHubProvider {
                 .map_err(|e| unreachable(&e, &self.api_url))?;
             let target = request.url().clone();
             let response = execute(&self.client, request, &self.api_url).await?;
+            let (response, wait) = match short_limit_wait(&response) {
+                Some(wait) => (response, Some(wait)),
+                None => {
+                    let (response, secondary) = secondary_limit(response).await;
+                    (response, secondary.then_some(self.secondary_limit_wait))
+                }
+            };
             if waits < RATE_LIMIT_WAITS
                 && let Some(next) = again
-                && let Some(wait) = short_limit_wait(&response)
+                && let Some(wait) = wait
             {
                 waits += 1;
                 let wait = wait + jitter();
@@ -357,6 +380,17 @@ impl GitHubProvider {
     /// matching [`RemoteError`] variant; see [`check_response`].
     async fn check(&self, response: Response, repo: Option<&str>) -> Result<Response, RemoteError> {
         check_response(response, repo, self.token.is_some(), &self.api_url).await
+    }
+
+    /// [`check`](GitHubProvider::check) for an answer the caller expects
+    /// to say "already gone", which is then logged at DEBUG ([`Expect`]).
+    async fn check_expecting(
+        &self,
+        response: Response,
+        repo: Option<&str>,
+        expect: Expect,
+    ) -> Result<Response, RemoteError> {
+        check_answer(response, repo, self.token.is_some(), &self.api_url, expect).await
     }
 
     /// Walks every page of a list endpoint that takes no query parameters of
@@ -666,8 +700,21 @@ impl Provider for GitHubProvider {
         let (owner, repo_name) = split_repo(&origin.repo)?;
         let path = format!("/repos/{owner}/{repo_name}/git/refs/heads/{name}");
         let response = self.send(self.request(Method::DELETE, &path)).await?;
-        self.check(response, Some(&origin.repo)).await?;
-        Ok(())
+        // GitHub answers 422 "Reference does not exist" for a branch it has
+        // already deleted, for example on its own after a merge. The branch
+        // is gone, which is what was asked for.
+        match self
+            .check_expecting(response, Some(&origin.repo), Expect::RefMaybeGone)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(RemoteError::Api {
+                status: 422,
+                message,
+                ..
+            }) if is_reference_gone(&message) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     async fn branch_ref(
@@ -939,8 +986,9 @@ impl Provider for GitHubProvider {
         // rather than that the forge has no stacks - and a dissolve of
         // something already dissolved is a dissolve that is done. Passing no
         // repository to `check` keeps it a 404 instead of `RepoNotFound`, and
-        // every caller reads it as done.
-        self.check(response, None).await?;
+        // every caller reads it as done, so it is logged at DEBUG only.
+        self.check_expecting(response, None, Expect::MaybeGone)
+            .await?;
         Ok(())
     }
 }
@@ -952,6 +1000,45 @@ const RATE_LIMIT_WAIT_MAX: Duration = Duration::from_secs(120);
 /// How many times one provider call waits out a limit before the limit is
 /// the error.
 const RATE_LIMIT_WAITS: u32 = 5;
+
+/// How long a secondary limit that names no wait is waited out. GitHub
+/// asks for at least one minute.
+pub const SECONDARY_LIMIT_WAIT: Duration = Duration::from_secs(60);
+
+/// Whether GitHub's message names a secondary rate limit, in any case.
+fn is_secondary_limit(message: &str) -> bool {
+    message.to_lowercase().contains("secondary rate limit")
+}
+
+/// Whether GitHub's message says a ref does not exist, in any case.
+fn is_reference_gone(message: &str) -> bool {
+    message.to_lowercase().contains("reference does not exist")
+}
+
+/// Whether `response` is a secondary limit that names no wait in its
+/// headers: a 403 or 429 whose message names the limit. The body has to
+/// be read to tell, so the response is handed back rebuilt with the same
+/// status, headers, extensions and body.
+async fn secondary_limit(response: Response) -> (Response, bool) {
+    let status = response.status();
+    if status != StatusCode::FORBIDDEN && status != StatusCode::TOO_MANY_REQUESTS {
+        return (response, false);
+    }
+    let version = response.version();
+    let headers = response.headers().clone();
+    let mut extensions = response.extensions().clone();
+    if extensions.get::<SentPath>().is_none() {
+        extensions.insert(SentPath(response.url().path().to_string()));
+    }
+    let body = response.bytes().await.unwrap_or_default();
+    let secondary = is_secondary_limit(&String::from_utf8_lossy(&body));
+    let mut rebuilt = http::Response::new(body);
+    *rebuilt.status_mut() = status;
+    *rebuilt.version_mut() = version;
+    *rebuilt.headers_mut() = headers;
+    *rebuilt.extensions_mut() = extensions;
+    (Response::from(rebuilt), secondary)
+}
 
 /// The wait a rate-limit answer asks for, when it is a limit and the wait is
 /// at most [`RATE_LIMIT_WAIT_MAX`]. `retry-after` (seconds) wins over
@@ -1023,6 +1110,10 @@ pub(crate) enum Expect {
     /// A 404 is an answer the caller handles, so it is logged at DEBUG.
     /// Every other error answer is still logged at WARN.
     MaybeGone,
+    /// A 422 "Reference does not exist" is a ref that is already gone,
+    /// which the caller handles, so it is logged at DEBUG. Every other
+    /// error answer is still logged at WARN.
+    RefMaybeGone,
 }
 
 /// [`check_response`], with the caller saying whether a 404 is an expected
@@ -1049,7 +1140,14 @@ pub(crate) async fn check_answer(
     let reset_at = header(&response, "x-ratelimit-reset");
     let sso_header = header(&response, "x-github-sso");
     let message = error_message(response).await;
-    if expect == Expect::MaybeGone && status == StatusCode::NOT_FOUND {
+    let expected = match expect {
+        Expect::Found => false,
+        Expect::MaybeGone => status == StatusCode::NOT_FOUND,
+        Expect::RefMaybeGone => {
+            status == StatusCode::UNPROCESSABLE_ENTITY && is_reference_gone(&message)
+        }
+    };
+    if expected {
         facts.log_quietly(&message);
     } else {
         facts.log(&message);
@@ -1071,6 +1169,19 @@ pub(crate) async fn check_answer(
     {
         return Err(RemoteError::RateLimited {
             reset: parse_reset(reset_at.as_deref(), retry_after.as_deref()),
+            answer: Some(answer),
+        });
+    }
+
+    // A secondary limit may name no wait at all; GitHub asks for at least a
+    // minute.
+    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
+        && is_secondary_limit(&message)
+    {
+        return Err(RemoteError::RateLimited {
+            reset: Some(time::now().saturating_add(time::saturating_seconds(
+                SECONDARY_LIMIT_WAIT.as_secs() as i64,
+            ))),
             answer: Some(answer),
         });
     }
@@ -1103,6 +1214,11 @@ pub(crate) async fn check_answer(
 #[derive(Clone)]
 struct SentMethod(Method);
 
+/// The URL path a request was sent to, kept on its response for the same
+/// log line: a response rebuilt after its body was read has no URL.
+#[derive(Clone)]
+struct SentPath(String);
+
 /// What the headers of an error answer say, read before its body is.
 pub(crate) struct AnswerFacts {
     method: String,
@@ -1122,7 +1238,10 @@ impl AnswerFacts {
                 .extensions()
                 .get::<SentMethod>()
                 .map_or_else(|| "-".to_string(), |sent| sent.0.to_string()),
-            path: response.url().path().to_string(),
+            path: response
+                .extensions()
+                .get::<SentPath>()
+                .map_or_else(|| response.url().path().to_string(), |sent| sent.0.clone()),
             status: response.status().as_u16(),
             request_id: header(response, "x-github-request-id"),
             ratelimit_remaining: header(response, "x-ratelimit-remaining"),

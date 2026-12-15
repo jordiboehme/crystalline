@@ -15953,6 +15953,25 @@ mod share_actor_tests {
         assert!(text.contains("Repository rule violations found"), "{text}");
     }
 
+    /// A secondary limit reaches the share as a rate limit and passes both
+    /// rewrites unchanged: it is no refusal of the write.
+    #[test]
+    fn a_secondary_limit_is_no_refusal_of_the_write() {
+        let limited = || RemoteError::RateLimited {
+            reset: None,
+            answer: None,
+        };
+        for login in [Some("alice"), None] {
+            assert!(
+                matches!(
+                    share_write_error(limited(), login, "acme/kb"),
+                    RemoteError::RateLimited { .. }
+                ),
+                "{login:?}"
+            );
+        }
+    }
+
     /// GitHub's three permission refusals still teach the collaborator
     /// requirement, whatever their case.
     #[test]

@@ -64,6 +64,8 @@ struct Seen {
     /// Answers the fake gives before it serves a request again, one per
     /// request, as a status and the headers GitHub sends with a limit.
     limits: Vec<(StatusCode, Vec<(&'static str, String)>)>,
+    /// The message a limit answer carries, "slow down" when unset.
+    limit_message: Option<&'static str>,
     /// Requests the fake received, the limited ones included.
     requests: usize,
     /// A share's progress, read as each tree call comes in.
@@ -102,17 +104,18 @@ async fn handle(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let limited = {
+    let (limited, message) = {
         let mut seen = fake.seen.lock().unwrap();
         seen.requests += 1;
+        let message = seen.limit_message.unwrap_or("slow down");
         if seen.limits.is_empty() {
-            None
+            (None, message)
         } else {
-            Some(seen.limits.remove(0))
+            (Some(seen.limits.remove(0)), message)
         }
     };
     if let Some((status, headers)) = limited {
-        let mut response = (status, axum::Json(json!({"message": "slow down"}))).into_response();
+        let mut response = (status, axum::Json(json!({ "message": message }))).into_response();
         for (name, value) in headers {
             response.headers_mut().insert(name, value.parse().unwrap());
         }
@@ -663,5 +666,64 @@ async fn waits_stop_after_five() {
         "{error:?}"
     );
     // The first try and five retries, then the sixth answer is the error.
+    assert_eq!(fake.seen.lock().unwrap().requests, 6);
+}
+
+const SECONDARY: &str =
+    "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.";
+
+/// GitHub may send a secondary limit as a bare 403 with no wait in its
+/// headers; only its message names it. It is waited out like any short
+/// limit, and the call then goes through.
+#[tokio::test]
+async fn a_secondary_limit_without_headers_is_waited_out() {
+    let mock = Arc::new(MockProvider::new());
+    let (fake, provider) = serve(mock).await;
+    let provider = provider.with_secondary_limit_wait(std::time::Duration::ZERO);
+    {
+        let mut seen = fake.seen.lock().unwrap();
+        seen.limit_message = Some(SECONDARY);
+        seen.limits = vec![
+            (StatusCode::FORBIDDEN, vec![]),
+            (StatusCode::TOO_MANY_REQUESTS, vec![]),
+        ];
+    }
+    let sha = provider
+        .create_blob(&spec(), b"hello")
+        .await
+        .expect("a secondary limit is waited out");
+    assert_eq!(sha, git_blob_sha(b"hello"));
+    assert_eq!(fake.seen.lock().unwrap().requests, 3);
+}
+
+/// After the waits the secondary limit is the error: a rate limit that
+/// passes, never a refusal of the write.
+#[tokio::test]
+async fn a_secondary_limit_after_the_waits_is_a_rate_limit() {
+    let mock = Arc::new(MockProvider::new());
+    let (fake, provider) = serve(mock).await;
+    let provider = provider.with_secondary_limit_wait(std::time::Duration::ZERO);
+    {
+        let mut seen = fake.seen.lock().unwrap();
+        seen.limit_message = Some(SECONDARY);
+        seen.limits = (0..10).map(|_| (StatusCode::FORBIDDEN, vec![])).collect();
+    }
+    let before = crystalline_core::time::now();
+    let error = provider.create_blob(&spec(), b"hello").await.unwrap_err();
+    match &error {
+        RemoteError::RateLimited {
+            reset: Some(reset),
+            answer: Some(answer),
+        } => {
+            assert!(
+                reset.unix_seconds() >= before.unix_seconds() + 59,
+                "{reset:?}"
+            );
+            assert_eq!(answer.status, 403);
+            assert_eq!(answer.message, SECONDARY);
+        }
+        other => panic!("expected a rate limit, got {other:?}"),
+    }
+    assert!(error.is_temporary(), "{error:?}");
     assert_eq!(fake.seen.lock().unwrap().requests, 6);
 }

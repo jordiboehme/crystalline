@@ -25,6 +25,8 @@ diffy = { workspace = true }
 fs4 = { workspace = true }
 flate2 = { workspace = true }
 getrandom = { workspace = true }
+# Rebuilds a response whose body was read to tell a secondary rate limit.
+http = { workspace = true }
 keyring = { workspace = true }
 percent-encoding = { workspace = true }
 reqwest = { workspace = true }

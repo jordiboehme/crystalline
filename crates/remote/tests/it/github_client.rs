@@ -1834,3 +1834,52 @@ async fn an_error_answer_logs_one_warn_line_with_the_request_id() {
     assert!(!line.contains('?'), "no query string: {line}");
     assert!(!line.contains("tok-secret"), "no token: {line}");
 }
+
+/// Two answers that say "already gone" are normal and write no WARN line:
+/// a branch GitHub already deleted (422 "Reference does not exist") and a
+/// stack that is already dissolved (404).
+#[tokio::test]
+async fn an_already_gone_answer_writes_no_warn_line() {
+    let app = Router::new()
+        .route(
+            "/repos/acme/brand-knowledge/git/refs/heads/crystalline-share-1",
+            delete(|| async {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(serde_json::json!({ "message": "Reference does not exist" })),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/brand-knowledge/stacks/7/unstack",
+            post(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "message": "Not Found" })),
+                )
+            }),
+        );
+    let base = spawn(app).await;
+    let provider = GitHubProvider::new(Some(base), Some("tok".to_string()));
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    provider
+        .delete_branch(&origin(), "crystalline-share-1")
+        .await
+        .expect("a branch that is already gone is deleted");
+    let dissolved = provider.dissolve_stack(&origin(), 7).await.unwrap_err();
+    assert!(
+        matches!(dissolved, RemoteError::Api { status: 404, .. }),
+        "{dissolved:?}"
+    );
+
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains("WARN"), "{text}");
+}
