@@ -21,7 +21,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type { EngramPage, EngramRow } from "../api/engrams";
 import { hasNextPage as envelopeHasNext } from "../api/engrams";
 import { formatDayLong } from "../format";
@@ -32,6 +31,7 @@ import { snippetParts, stripSnippetMarkup } from "../snippet";
 import EndOfLine from "./EndOfLine";
 import { Loading } from "./Loading";
 import { Chip, statusVariant } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** How tall one row is, in pixels. The tests scroll by it, so it is exported. */
 export const ENGRAM_ROW_HEIGHT = 76;
@@ -508,13 +508,10 @@ function Marked({ text, highlight }: { text: string; highlight: string[] }) {
  * answer about this list, not a reason to bounce a reader to a login form.
  */
 function ListProblem({ error }: { error: Error }) {
-  const detail = problemDetail(error);
   return (
-    <p
-      role="alert"
+    <ProblemNotice
+      error={error}
       className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-    >
-      {detail}
-    </p>
+    />
   );
 }

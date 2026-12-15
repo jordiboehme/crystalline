@@ -132,6 +132,7 @@ import {
 } from "../reflectionText";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** What a tick on a page that moved underneath says. */
 const PAGE_CHANGED = "The page changed. Try again.";
@@ -623,9 +624,10 @@ function PageBody({
         {missing ? (
           <p className="text-sm">{`No page at ${path} in ${domain}.`}</p>
         ) : (
-          <p role="alert" className="text-sm text-red-800 dark:text-red-200">
-            {problemDetail(doc.error)}
-          </p>
+          <ProblemNotice
+            error={doc.error}
+            className="text-sm text-red-800 dark:text-red-200"
+          />
         )}
         <Link to={reflectionRoute(domain)} className={`text-sm ${LINK}`}>
           {`See the Reflection of ${domain}`}
@@ -835,28 +837,22 @@ function PageBody({
             </div>
           )}
           {remove.error && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={remove.error}
               className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problemDetail(remove.error)}
-            </p>
+            />
           )}
           {retire.error && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={retire.error}
               className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problemDetail(retire.error)}
-            </p>
+            />
           )}
           {markStale.error && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={markStale.error}
               className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problemDetail(markStale.error)}
-            </p>
+            />
           )}
           {markStale.isSuccess && (
             <p role="status" className="text-sm text-ink-3">

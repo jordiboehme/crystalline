@@ -29,11 +29,12 @@ import { usePageTitle } from "../usePageTitle";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router";
 
-import { ApiProblem, navigateTo, problemDetail } from "../api/client";
+import { ApiProblem, navigateTo } from "../api/client";
 import { decideAuthorization, fetchAuthorization } from "../api/oauth";
 import { BUTTON } from "../components/primitives";
 import { useAuth } from "../auth/AuthContext";
 import { PersonName } from "../components/PersonName";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 const MUTED = "text-sm text-slate-500 dark:text-slate-400";
 
@@ -88,11 +89,7 @@ export default function OauthConsent() {
     return <p className={MUTED}>Reading the request</p>;
   }
   if (authorization.isError) {
-    return (
-      <p role="alert" className={PROBLEM}>
-        {problemDetail(authorization.error)}
-      </p>
-    );
+    return <ProblemNotice error={authorization.error} className={PROBLEM} />;
   }
 
   const view = authorization.data;
@@ -135,9 +132,7 @@ export default function OauthConsent() {
       )}
 
       {decide.isError && (
-        <p role="alert" className={PROBLEM}>
-          {problemDetail(decide.error)}
-        </p>
+        <ProblemNotice error={decide.error} className={PROBLEM} />
       )}
 
       <div className="flex gap-3">

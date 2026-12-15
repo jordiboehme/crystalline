@@ -111,6 +111,7 @@ import NotFound from "./NotFound";
 import { grantEndedText } from "./grantEnded";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** How often the identity is asked again while a device flow is running. */
 const POLL_MS = 3000;
@@ -736,12 +737,10 @@ function SsoIdentityCard({ user }: { user: User }) {
       )}
 
       {identities.isError && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={identities.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(identities.error)}
-        </p>
+        />
       )}
 
       {unknown ? (
@@ -950,12 +949,10 @@ function IdentityPanel() {
       )}
 
       {identity.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={identity.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(identity.error)}
-        </p>
+        />
       )}
 
       {identity.isPending ? (
@@ -1336,12 +1333,10 @@ export function AgentAccessCard() {
       )}
 
       {tokens.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={tokens.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(tokens.error)}
-        </p>
+        />
       )}
 
       {tokens.isPending ? (
@@ -1779,12 +1774,10 @@ export function OauthGrantsCard() {
       )}
 
       {grants.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={grants.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(grants.error)}
-        </p>
+        />
       )}
 
       {grants.isPending ? (

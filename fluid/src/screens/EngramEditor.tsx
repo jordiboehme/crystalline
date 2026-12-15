@@ -32,7 +32,6 @@ import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
 import { changedVersions } from "../api/assetVersions";
-import { problemDetail } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { heldJoin } from "../api/draftLinks";
 import { ASSETS_PREFIX, attachmentsKey, listAttachments } from "../api/files";
@@ -49,6 +48,7 @@ import { CollabConflictDialog } from "../collab/CollabConflictDialog";
 import { normalizePastedEndings } from "../collab/pastedEndings";
 import { cursorFlags } from "../collab/cursorFlags";
 import { PresenceChips } from "../collab/PresenceChips";
+import { soloReason } from "../collab/soloReason";
 import type { CollabConflict, CollabSession } from "../collab/useCollabSession";
 import {
   NOT_LIVE,
@@ -114,6 +114,7 @@ import { buildWikilinkResolver } from "../wikilinks";
 import NotFound from "./NotFound";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** The buffer's accessible name - shared with the state a conflict rebuilds. */
 const ARIA_LABEL = "Engram source";
@@ -342,12 +343,10 @@ export default function EngramEditor() {
   }
   if (detail.error) {
     return (
-      <p
-        role="alert"
+      <ProblemNotice
+        error={detail.error}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      >
-        {problemDetail(detail.error)}
-      </p>
+      />
     );
   }
   if (!detail.data) {
@@ -1328,14 +1327,15 @@ function Surface({
           {/*
             No room to join, and the attempt is over rather than still running:
             one quiet line, because editing solo is the ordinary older behavior
-            and not a failure the author has to act on.
+            and not a failure the author has to act on. It says why: no access
+            any more, the engram was deleted, or the connection failed.
           */}
           {!inRoom && collab.status === "failed" && (
             <p
               role="status"
               className="text-sm text-slate-500 dark:text-slate-400"
             >
-              Editing solo - live collaboration is not available here
+              {soloReason(collab.closeCode)}
             </p>
           )}
           {movedTo !== null && (
@@ -1372,7 +1372,9 @@ function Surface({
                 ? "This engram was deleted; your text is kept as a draft"
                 : collab.closedReason === "moved"
                   ? "This engram was moved to a place you cannot open. Your text is kept as a draft."
-                  : "The session ended; your text is kept as a draft"}
+                  : collab.closedReason === "left"
+                    ? "Your access to this draft ended. Your text is kept as a draft."
+                    : "The session ended; your text is kept as a draft"}
             </p>
           )}
           {closed && fieldSettled?.lost != null && (

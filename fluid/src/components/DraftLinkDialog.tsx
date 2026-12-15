@@ -29,6 +29,7 @@ import {
 } from "../api/draftLinks";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { ProblemNotice } from "./ProblemNotice";
 
 export interface DraftLinkDialogProps {
   /** The domain the draft lives in. */
@@ -137,12 +138,10 @@ export function DraftLinkDialog({
               </p>
             )}
             {links.isError && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={links.error}
                 className="mt-1 text-sm text-red-700 dark:text-red-300"
-              >
-                {problemDetail(links.error)}
-              </p>
+              />
             )}
             {links.data?.length === 0 && (
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">

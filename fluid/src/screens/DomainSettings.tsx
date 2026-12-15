@@ -54,6 +54,7 @@ import { useDomainWritable } from "../domainWritable";
 import { isMissing, mayEditManifestIn, useDomainRights } from "../domainRights";
 import { engramsRoute, manifestEditRoute } from "../paths";
 import { MissingOrReflection } from "./DomainMissing";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 export default function DomainSettings() {
   const { domain = "" } = useParams();
@@ -301,12 +302,10 @@ function Settings({
           */}
           {manifest.error !== null && !isMissing(manifest.error) && (
             <div className="py-8 first:pt-0 last:pb-0">
-              <p
-                role="alert"
+              <ProblemNotice
+                error={manifest.error}
                 className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {problemDetail(manifest.error)}
-              </p>
+              />
             </div>
           )}
           {sections !== null && (

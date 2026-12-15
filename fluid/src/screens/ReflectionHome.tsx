@@ -66,6 +66,7 @@ import { RETIRED_CLASS } from "../lifecycle";
 import { stripIdLines } from "../reflectionText";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** The refusal face, the one `DomainPoliciesCard` announces a problem in. */
 const ALERT =
@@ -100,9 +101,7 @@ export default function ReflectionHome(): ReactElement {
         {isMissing(status.error) ? (
           <p className="text-sm">{problemDetail(status.error)}</p>
         ) : (
-          <p role="alert" className={ALERT}>
-            {problemDetail(status.error)}
-          </p>
+          <ProblemNotice error={status.error} className={ALERT} />
         )}
       </div>
     );
@@ -156,11 +155,7 @@ function OnHome({
   return (
     <>
       <SearchSection domain={domain} />
-      {tree.error && (
-        <p role="alert" className={ALERT}>
-          {problemDetail(tree.error)}
-        </p>
-      )}
+      {tree.error && <ProblemNotice error={tree.error} className={ALERT} />}
       {tree.data && (
         <div className="mt-7 grid gap-3.5 sm:grid-cols-2">
           <PactCard
@@ -707,9 +702,10 @@ function LeaveDomain({ domain }: { domain: string }): ReactElement {
         }}
       />
       {leave.error && (
-        <p role="alert" className="text-sm text-red-800 dark:text-red-200">
-          {problemDetail(leave.error)}
-        </p>
+        <ProblemNotice
+          error={leave.error}
+          className="text-sm text-red-800 dark:text-red-200"
+        />
       )}
     </section>
   );

@@ -215,6 +215,17 @@ describe("useCollabSession", () => {
     expect(session().ytext).toBeNull();
   });
 
+  it("keeps the close code of a permanent close, so the editor can say why it edits alone", () => {
+    mount();
+    expect(session().closeCode).toBeNull();
+    act(() => {
+      socketAt(0).dropWith(4403);
+    });
+    expect(session().status).toBe("failed");
+    expect(session().mode).toBe("solo");
+    expect(session().closeCode).toBe(4403);
+  });
+
   it("opens no socket at all when it is not enabled", () => {
     mount(false);
     expect(session().mode).toBe("solo");

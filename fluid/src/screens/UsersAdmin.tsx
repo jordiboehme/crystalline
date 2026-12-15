@@ -76,6 +76,7 @@ import {
   writeUsersSearch,
 } from "./usersQuery";
 import { personLabelWithLogin } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 const DANGER_BUTTON = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.destructive}`;
@@ -361,12 +362,10 @@ function UsersScreen() {
           {listing.isPending && <AccountsSkeleton />}
 
           {listing.error && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={listing.error}
               className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problemDetail(listing.error)}
-            </p>
+            />
           )}
 
           {listing.data && accounts.length === 0 && (

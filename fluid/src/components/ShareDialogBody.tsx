@@ -102,6 +102,7 @@ import {
   syncStatusKey,
 } from "../api/admin";
 import { ApiProblem, problemDetail } from "../api/client";
+import { ProblemNotice } from "./ProblemNotice";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
@@ -171,7 +172,7 @@ export default function ShareDialogBody({
   const [title, setTitle] = useState<string | null>(null);
   const [description, setDescription] = useState("");
   const [outcome, setOutcome] = useState<OutcomeSentence | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | null>(null);
   // `null` is "nobody has touched a box", which is what lets the preselection
   // below stay in charge while the plan is still arriving and re-arriving. A
   // set - empty included - is a choice somebody made.
@@ -351,11 +352,11 @@ export default function ShareDialogBody({
   const [followed, setFollowed] = useState(false);
 
   /** Stop following a share without an answer for it, and say why. */
-  const giveUp = (sentence: string) => {
+  const giveUp = (failure: Error) => {
     followingRef.current = false;
     missesRef.current = 0;
     setJob(null);
-    setProblem(sentence);
+    setProblem(failure);
   };
 
   /** Act on a job view: follow it, or end on what it ended with. */
@@ -376,7 +377,7 @@ export default function ShareDialogBody({
         setProblem(null);
         setOutcome(describeOutcome(view.result));
       } else {
-        setProblem(view.message);
+        setProblem(new Error(view.message));
       }
     }
     return false;
@@ -401,14 +402,16 @@ export default function ShareDialogBody({
         // a row ends the wait with what it said.
         missesRef.current += 1;
         if (missesRef.current >= SHARE_POLL_MISSES) {
-          giveUp(problemDetail(error as Error));
+          giveUp(error as Error);
         }
         return null;
       }
       missesRef.current = 0;
       if (view === null && followingRef.current) {
         giveUp(
-          "The server lost track of this share, maybe because it restarted. Open the changes again to see what is still unshared.",
+          new Error(
+            "The server lost track of this share, maybe because it restarted. Open the changes again to see what is still unshared.",
+          ),
         );
       } else if (
         view !== null &&
@@ -480,7 +483,7 @@ export default function ShareDialogBody({
           // The status could not be read either: say the first failure.
         }
       }
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -612,7 +615,8 @@ export default function ShareDialogBody({
       action === "stack" ||
       action === "amend" ||
       action === "commit");
-  const planProblem = plan.error === null ? null : problemDetail(plan.error);
+  const planProblem = plan.error;
+  const shownProblem = problem ?? planProblem;
 
   return (
     <Dialog.Root
@@ -746,9 +750,7 @@ export default function ShareDialogBody({
                   </p>
                 )}
               {problem !== null && (
-                <p role="alert" className={ALERT_CLASSES}>
-                  {problem}
-                </p>
+                <ProblemNotice error={problem} className={ALERT_CLASSES} />
               )}
               <div className="flex justify-end gap-2">
                 {outcome.offerProposal === true && (
@@ -842,10 +844,8 @@ export default function ShareDialogBody({
                 }
               }}
             >
-              {(problem ?? planProblem) !== null && (
-                <p role="alert" className={ALERT_CLASSES}>
-                  {problem ?? planProblem}
-                </p>
+              {shownProblem !== null && (
+                <ProblemNotice error={shownProblem} className={ALERT_CLASSES} />
               )}
               {/* What the last discard did, once, above the list it changed.
                   Announced rather than merely drawn: the rows it took away

@@ -137,6 +137,7 @@ import type { WikilinkResolver } from "../wikilinks";
 import { buildWikilinkResolver, innerOf, referenceState } from "../wikilinks";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** Where the neighborhood section writes down whether it was left open. */
 const GRAPH_SECTION_KEY = "fluid.section.graph";
@@ -549,12 +550,10 @@ export default function EngramPage() {
   }
   if (detail.error) {
     return (
-      <p
-        role="alert"
+      <ProblemNotice
+        error={detail.error}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      >
-        {problemDetail(detail.error)}
-      </p>
+      />
     );
   }
   if (!detail.data || !wikilinks) {

@@ -102,6 +102,7 @@ import type { ChipVariant } from "../components/primitives";
 import { plural, relativeTime } from "../format";
 import { engramRoute } from "../paths";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** Every domain, as the filter writes it. */
 const EVERY_DOMAIN = "";
@@ -320,12 +321,10 @@ export default function Maintenance() {
       )}
 
       {sweep.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={sweep.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(sweep.error)}
-        </p>
+        />
       )}
 
       {/*

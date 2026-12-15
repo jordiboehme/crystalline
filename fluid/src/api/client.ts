@@ -51,6 +51,22 @@ export class ApiProblem extends Error {
    * nothing about whether the thing asked for exists.
    */
   readonly described: boolean;
+  /** The request's method, upper case. Null when the request is not known. */
+  readonly method: string | null;
+  /**
+   * The request's path below the API base, without its query: a query can
+   * carry a token, and this field is shown and copied.
+   */
+  readonly path: string | null;
+  /** When the failure was seen, as an ISO time. */
+  readonly at: string;
+  /**
+   * The id the server gave the request (the `x-request-id` header, else the
+   * body's `request_id`), so an operator can find it in the server's log.
+   */
+  readonly requestId: string | null;
+  /** What the browser said when the request never reached the server. */
+  override readonly cause: string | null;
 
   constructor(
     status: number,
@@ -58,6 +74,7 @@ export class ApiProblem extends Error {
     detail: string,
     extensions: Record<string, unknown> = {},
     described = true,
+    context: ProblemContext = {},
   ) {
     super(detail || title);
     this.name = "ApiProblem";
@@ -66,7 +83,41 @@ export class ApiProblem extends Error {
     this.detail = detail;
     this.extensions = extensions;
     this.described = described;
+    this.method = context.method ?? null;
+    this.path = context.path ?? null;
+    this.at = context.at ?? new Date().toISOString();
+    this.requestId = context.requestId ?? null;
+    this.cause = context.cause ?? null;
   }
+}
+
+/** Where and when a failure happened, for {@link ApiProblem}. */
+export interface ProblemContext {
+  method?: string | null;
+  path?: string | null;
+  at?: string;
+  requestId?: string | null;
+  cause?: string | null;
+}
+
+/** The header the server names each request's id in. */
+export const REQUEST_ID_HEADER = "x-request-id";
+
+/** A path as it may be shown: the query and the fragment cut off. */
+function shownPath(path: string): string {
+  return path.split(/[?#]/, 1)[0] ?? "";
+}
+
+/**
+ * The text for a request that never reached the server. "Offline" only when
+ * the browser says so: a browser that is online and cannot connect is looking
+ * at a server that is down or a network in between that dropped the request.
+ */
+function unreachedDetail(): string {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "Could not reach the server: this browser is offline.";
+  }
+  return "Could not reach the server. It may be down or restarting.";
 }
 
 /**
@@ -153,6 +204,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
 
+  const where = { method, path: shownPath(path) };
   let response: Response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
@@ -164,20 +216,28 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       // be added, so "same-origin" is both what is needed and all that works.
       credentials: "same-origin",
     });
-  } catch {
-    throw new ApiProblem(
-      0,
-      "network error",
-      "could not reach the server: it may be down, or this browser may be offline",
-    );
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    // Once, here: the screens show the detail, and this is the line an
+    // operator asks for. A cancelled request is the app's own doing.
+    if (!(error instanceof Error && error.name === "AbortError")) {
+      console.error(
+        `Fluid: ${method} ${where.path} did not reach the server:`,
+        error,
+      );
+    }
+    throw new ApiProblem(0, "network error", unreachedDetail(), {}, true, {
+      ...where,
+      cause,
+    });
   }
 
   if (!response.ok) {
-    throw await problemFrom(response);
+    throw await problemFrom(response, where);
   }
   const body = await readBody(response);
   if (body.kind === "foreign" || body.kind === "unreadable") {
-    throw unusableBodyProblem(response, body);
+    throw unusableBodyProblem(response, body, where);
   }
   return (body.kind === "json" ? body.value : undefined) as T;
 }
@@ -191,7 +251,11 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
  * problem detail it should be still becomes an `ApiProblem` on its status
  * alone: the request failed either way, and that is the fact the caller needs.
  */
-async function problemFrom(response: Response): Promise<ApiProblem> {
+async function problemFrom(
+  response: Response,
+  where: { method: string; path: string },
+): Promise<ApiProblem> {
+  const header = response.headers.get(REQUEST_ID_HEADER);
   const fallbackTitle = `The server answered ${String(response.status)}`;
   const sentence = statusSentence(response.status);
   const body = await readBody(response);
@@ -211,14 +275,25 @@ async function problemFrom(response: Response): Promise<ApiProblem> {
         : title === fallbackTitle
           ? `${title}. ${sentence}`
           : title;
-    const KNOWN = new Set(["type", "status", "title", "detail", "instance"]);
+    const KNOWN = new Set([
+      "type",
+      "status",
+      "title",
+      "detail",
+      "instance",
+      "request_id",
+    ]);
     const extensions: Record<string, unknown> = {};
     for (const [key, member] of Object.entries(body.value)) {
       if (!KNOWN.has(key)) {
         extensions[key] = member;
       }
     }
-    return new ApiProblem(response.status, title, detail, extensions);
+    const bodyId = (body.value as { request_id?: unknown }).request_id;
+    return new ApiProblem(response.status, title, detail, extensions, true, {
+      ...where,
+      requestId: header ?? (typeof bodyId === "string" ? bodyId : null),
+    });
   }
   return new ApiProblem(
     response.status,
@@ -226,6 +301,7 @@ async function problemFrom(response: Response): Promise<ApiProblem> {
     `${fallbackTitle}. ${sentence}`,
     {},
     false,
+    { ...where, requestId: header },
   );
 }
 
@@ -312,6 +388,7 @@ async function readBody(response: Response): Promise<Body> {
 function unusableBodyProblem(
   response: Response,
   body: Extract<Body, { kind: "foreign" | "unreadable" }>,
+  where: { method: string; path: string },
 ): ApiProblem {
   return new ApiProblem(
     response.status,
@@ -319,6 +396,9 @@ function unusableBodyProblem(
     body.kind === "unreadable"
       ? "the response body could not be read: the connection may have dropped before the answer was complete"
       : foreignBodyDetail(body),
+    {},
+    true,
+    { ...where, requestId: response.headers.get(REQUEST_ID_HEADER) },
   );
 }
 

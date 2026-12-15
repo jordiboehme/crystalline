@@ -36,6 +36,7 @@ import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { domainRoute, engramRoute, reflectionRoute } from "../paths";
 import { ENGRAM_PREFETCH, PREFETCH } from "../prefetch";
 import { useWide } from "../useWide";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 export default function Home() {
   usePageTitle("Home");
@@ -351,12 +352,10 @@ function ActivityFeed({
   }
   if (error) {
     return (
-      <p
-        role="alert"
+      <ProblemNotice
+        error={error}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      >
-        {problemDetail(error)}
-      </p>
+      />
     );
   }
   // The window is the engine's choice, so it is quoted rather than restated.

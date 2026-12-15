@@ -47,6 +47,7 @@ import {
 } from "../components/primitives";
 import NotFound from "./NotFound";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** How often the status is asked again while a device flow is running. */
 const POLL_MS = 3000;
@@ -286,12 +287,10 @@ function GithubPanel() {
       )}
 
       {status.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={status.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(status.error)}
-        </p>
+        />
       )}
 
       <section aria-labelledby="github-connection" className={CARD}>

@@ -116,6 +116,7 @@ import {
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
 import { PersonName } from "./PersonName";
+import { ProblemNotice } from "./ProblemNotice";
 
 const ALERT = "text-red-800 dark:text-red-200";
 
@@ -1802,11 +1803,7 @@ function CommentForm({
         }}
         className="rounded border border-hair-strong bg-raised px-2 py-1"
       />
-      {error && (
-        <p role="alert" className={ALERT}>
-          {problemDetail(error)}
-        </p>
-      )}
+      {error && <ProblemNotice error={error} className={ALERT} />}
       <div className="flex gap-2">
         <LabelMenu
           head={label.head}
@@ -1889,11 +1886,7 @@ function StepForm({
         placeholder={optional ? "Optional" : undefined}
         className={`min-w-0 ${FIELD}`}
       />
-      {error && (
-        <p role="alert" className={ALERT}>
-          {problemDetail(error)}
-        </p>
-      )}
+      {error && <ProblemNotice error={error} className={ALERT} />}
       <div className="flex gap-2">
         {labelled && (
           <LabelMenu

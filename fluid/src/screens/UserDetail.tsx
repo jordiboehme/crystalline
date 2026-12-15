@@ -53,6 +53,7 @@ import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import type { Notice } from "./accounts";
 import { ROLES, signInWords } from "./accounts";
 import { personLabelWithLogin } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 const SECONDARY = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.secondary}`;
 const DANGER = `${CONTROL_HEIGHT} whitespace-nowrap ${BUTTON.destructive}`;
@@ -245,12 +246,10 @@ export function UserDetail({
       )}
 
       {account.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={account.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(account.error)}
-        </p>
+        />
       )}
 
       {shown === null && (

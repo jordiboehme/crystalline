@@ -68,6 +68,7 @@ import { WHOLE_MANIFEST, engramsRoute } from "../paths";
 import { useTheme } from "../theme/context";
 import NotFound from "./NotFound";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /**
  * The MANIFEST's stand-in permalink in the draft store. A domain's MANIFEST
@@ -205,24 +206,20 @@ export default function ManifestEditor() {
     // A members read that failed says nothing about the caller's right.
     if (members.error) {
       return (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={members.error}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(members.error)}
-        </p>
+        />
       );
     }
     return <NotFound />;
   }
   if (detail.error) {
     return (
-      <p
-        role="alert"
+      <ProblemNotice
+        error={detail.error}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      >
-        {problemDetail(detail.error)}
-      </p>
+      />
     );
   }
   if (!detail.data) {

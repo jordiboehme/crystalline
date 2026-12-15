@@ -357,6 +357,7 @@ export function soloCollabSession(): CollabSession {
     resolve: () => false,
     closed: false,
     closedReason: null,
+    closeCode: null,
     movedTo: null,
     mergeNotice: false,
   };

@@ -12,7 +12,6 @@ import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { problemDetail } from "../api/client";
 import { ASSETS_PREFIX } from "../api/files";
 import type { AssetMoveReceipt } from "../api/reflection";
 import { moveReflectionAsset, reflectionAssetsKey } from "../api/reflection";
@@ -20,6 +19,7 @@ import { invalidateReflection } from "../api/reflectionDomains";
 import { focusPageHeading } from "../focusHeading";
 import { BUTTON, FIELD } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** "Moved. 2 links updated.", with one link said as one. */
 function movedText(links: number): string {
@@ -160,12 +160,10 @@ export function MoveAssetDialog({
               </p>
             )}
             {move.error && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={move.error}
                 className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {problemDetail(move.error)}
-              </p>
+              />
             )}
             {receipt !== null && (
               <div role="status" className="flex flex-col gap-1 text-sm">

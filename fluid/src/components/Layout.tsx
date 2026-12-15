@@ -145,6 +145,7 @@ import type { IconComponent } from "./primitives";
 import { keyLabel } from "../platform";
 import { SidebarStateContext, useSidebarState } from "./sidebarState";
 import type { SidebarCreate, SidebarState } from "./sidebarState";
+import { ProblemNotice } from "./ProblemNotice";
 
 const ReflectionNav = lazyChunk(() => import("./ReflectionNav"));
 const NewReflectionDialog = lazyChunk(() =>
@@ -1904,13 +1905,10 @@ function DomainMark({
  * on it, and the gate redirects.
  */
 function SidebarProblem({ error }: { error: Error }) {
-  const detail = problemDetail(error);
   return (
-    <p
-      role="alert"
+    <ProblemNotice
+      error={error}
       className="rounded bg-red-50 px-2 py-1.5 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-    >
-      {detail}
-    </p>
+    />
   );
 }
