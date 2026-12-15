@@ -1,0 +1,231 @@
+//! How often a log line about the same thing may be written.
+//!
+//! A background job that fails every 30 seconds must not write a warning
+//! every 30 seconds, and it must not go quiet either. [`FailureTrack`]
+//! decides, per key (a domain, an account, a secret's name), which failure
+//! is the first one, which one is the hourly reminder and which ones stay
+//! quiet, and it reports the first success after a failure as a recovery.
+//!
+//! Plain std code: no logging and no runtime. The caller passes the time
+//! and writes the line, so the engine and the GitHub client word their own
+//! lines over the same decisions.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use crate::time::Stamp;
+
+/// How long a key keeps failing before it is named again.
+pub const REMINDER_EVERY: Duration = Duration::from_secs(60 * 60);
+
+/// How long a key that stopped reporting is kept: a domain or an account
+/// removed while it failed is forgotten after this, so the state never
+/// grows with keys that are gone.
+pub const FORGET_AFTER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// The most keys one track holds. A new key past it drops the one that
+/// reported longest ago.
+pub const MAX_KEYS: usize = 1024;
+
+/// What a failure is, for the line it gets.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The first failure of a run: worth a warning.
+    First,
+    /// The key has kept failing for another [`REMINDER_EVERY`]: worth a
+    /// reminder that says since when and how often.
+    StillFailing {
+        /// When the run of failures started.
+        since: Stamp,
+        /// The failures of this run, this one included.
+        failures: u64,
+    },
+    /// A failure inside a run that was named less than an hour ago.
+    Quiet {
+        /// The failures of this run, this one included.
+        failures: u64,
+    },
+}
+
+/// The end of a run of failures: the first success after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recovered {
+    /// When the run of failures started.
+    pub since: Stamp,
+    /// The failures of the run.
+    pub failures: u64,
+}
+
+struct Run {
+    since: Stamp,
+    failures: u64,
+    named_at: Instant,
+    last_at: Instant,
+}
+
+/// The runs of failures of one job, by key. Only a key that is failing now
+/// has an entry: a success removes it.
+#[derive(Default)]
+pub struct FailureTrack {
+    runs: Mutex<HashMap<String, Run>>,
+}
+
+impl FailureTrack {
+    /// A track with no key failing.
+    pub fn new() -> FailureTrack {
+        FailureTrack::default()
+    }
+
+    /// Records a failure of `key` at `now` (`wall` is the same moment on
+    /// the clock, for the `since` of a later line) and says what it is.
+    pub fn failed(&self, key: &str, now: Instant, wall: Stamp) -> Failure {
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(run) = runs.get_mut(key) {
+            run.failures += 1;
+            run.last_at = now;
+            if now.saturating_duration_since(run.named_at) >= REMINDER_EVERY {
+                run.named_at = now;
+                return Failure::StillFailing {
+                    since: run.since,
+                    failures: run.failures,
+                };
+            }
+            return Failure::Quiet {
+                failures: run.failures,
+            };
+        }
+        runs.retain(|_, run| now.saturating_duration_since(run.last_at) < FORGET_AFTER);
+        if runs.len() >= MAX_KEYS
+            && let Some(oldest) = runs
+                .iter()
+                .min_by_key(|(_, run)| run.last_at)
+                .map(|(key, _)| key.clone())
+        {
+            runs.remove(&oldest);
+        }
+        runs.insert(
+            key.to_string(),
+            Run {
+                since: wall,
+                failures: 1,
+                named_at: now,
+                last_at: now,
+            },
+        );
+        Failure::First
+    }
+
+    /// Records a success of `key`: the end of its run of failures, if it
+    /// had one.
+    pub fn succeeded(&self, key: &str) -> Option<Recovered> {
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        runs.remove(key).map(|run| Recovered {
+            since: run.since,
+            failures: run.failures,
+        })
+    }
+
+    /// Forgets `key` without a recovery: it is gone, or its job no longer
+    /// runs for it here.
+    pub fn forget(&self, key: &str) {
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        runs.remove(key);
+    }
+
+    /// Keeps only the keys `keep` says are still there.
+    pub fn retain(&self, mut keep: impl FnMut(&str) -> bool) {
+        let mut runs = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        runs.retain(|key, _| keep(key));
+    }
+
+    /// How many keys are failing now.
+    pub fn failing(&self) -> usize {
+        self.runs.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wall() -> Stamp {
+        crate::time::now()
+    }
+
+    #[test]
+    fn a_run_is_named_first_then_hourly_and_ends_with_its_count() {
+        let track = FailureTrack::new();
+        let start = Instant::now();
+        let since = wall();
+        assert_eq!(track.failed("eng", start, since), Failure::First);
+        assert_eq!(
+            track.failed("eng", start + Duration::from_secs(30), wall()),
+            Failure::Quiet { failures: 2 }
+        );
+        assert_eq!(
+            track.failed("eng", start + REMINDER_EVERY, wall()),
+            Failure::StillFailing { since, failures: 3 }
+        );
+        assert_eq!(
+            track.failed(
+                "eng",
+                start + REMINDER_EVERY + Duration::from_secs(30),
+                wall()
+            ),
+            Failure::Quiet { failures: 4 }
+        );
+        assert_eq!(
+            track.succeeded("eng"),
+            Some(Recovered { since, failures: 4 })
+        );
+        assert_eq!(
+            track.succeeded("eng"),
+            None,
+            "a success with no run is quiet"
+        );
+        assert_eq!(track.failing(), 0);
+    }
+
+    #[test]
+    fn keys_are_apart() {
+        let track = FailureTrack::new();
+        let now = Instant::now();
+        assert_eq!(track.failed("a", now, wall()), Failure::First);
+        assert_eq!(track.failed("b", now, wall()), Failure::First);
+        assert!(track.succeeded("a").is_some());
+        assert_eq!(
+            track.failed("b", now, wall()),
+            Failure::Quiet { failures: 2 }
+        );
+    }
+
+    #[test]
+    fn the_state_stays_bounded() {
+        let track = FailureTrack::new();
+        let start = Instant::now();
+        track.failed("gone", start, wall());
+        // A key that stopped reporting is forgotten a day later.
+        track.failed("new", start + FORGET_AFTER, wall());
+        assert_eq!(track.failing(), 1);
+        assert_eq!(
+            track.failed("gone", start + FORGET_AFTER, wall()),
+            Failure::First
+        );
+
+        let track = FailureTrack::new();
+        for n in 0..MAX_KEYS + 10 {
+            track.failed(
+                &format!("k{n}"),
+                start + Duration::from_secs(n as u64),
+                wall(),
+            );
+        }
+        assert_eq!(track.failing(), MAX_KEYS);
+
+        track.retain(|key| key == "k1030");
+        assert_eq!(track.failing(), 1);
+        track.forget("k1030");
+        assert_eq!(track.failing(), 0);
+    }
+}

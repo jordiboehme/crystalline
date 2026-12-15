@@ -1835,6 +1835,56 @@ async fn an_error_answer_logs_one_warn_line_with_the_request_id() {
     assert!(!line.contains("tok-secret"), "no token: {line}");
 }
 
+/// Inside a background job that keeps its own record of failures, an error
+/// answer is logged at DEBUG: the job's own WARN carries the same facts once,
+/// not on every poll.
+#[tokio::test]
+async fn an_error_answer_inside_a_background_job_is_logged_at_debug() {
+    let app = Router::new().route(
+        "/repos/acme/brand-knowledge/pulls",
+        get(|| async {
+            (
+                StatusCode::BAD_GATEWAY,
+                [("x-github-request-id", "EEEE:5")],
+                Json(serde_json::json!({ "message": "Server Error" })),
+            )
+        }),
+    );
+    let base = spawn(app).await;
+    let provider = GitHubProvider::new(Some(base), Some("tok-secret".to_string()));
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let err =
+        crystalline_remote::github::answers_logged_quietly(provider.list_open_proposals(&origin()))
+            .await
+            .unwrap_err();
+    assert!(
+        matches!(err, RemoteError::Api { status: 502, .. }),
+        "{err:?}"
+    );
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains("WARN"), "{text}");
+    let line = text
+        .lines()
+        .find(|line| line.contains("GitHub answered an error"))
+        .unwrap_or_else(|| panic!("the answer is still logged: {text}"));
+    assert!(line.contains("DEBUG"), "{line}");
+    assert!(line.contains("github_request_id=\"EEEE:5\""), "{line}");
+
+    // Outside the scope the same answer is a WARN again.
+    let _ = provider.list_open_proposals(&origin()).await;
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("WARN"), "{text}");
+}
+
 /// Two answers that say "already gone" are normal and write no WARN line:
 /// a branch GitHub already deleted (422 "Reference does not exist") and a
 /// stack that is already dissolved (404).

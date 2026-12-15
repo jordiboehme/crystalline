@@ -809,6 +809,13 @@ impl MockProvider {
         inner.offline_branches.insert(branch.to_string());
     }
 
+    /// Clears a previously injected outage for `branch`: GitHub answers
+    /// again.
+    pub fn clear_branch_head_offline(&self, branch: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.offline_branches.remove(branch);
+    }
+
     /// Marks `branch` as rate limited: every subsequent `branch_head` probe
     /// against it returns `Err(RemoteError::RateLimited { reset })`,
     /// simulating GitHub throttling this machine. `reset` is the reported

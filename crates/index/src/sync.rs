@@ -2248,6 +2248,36 @@ fn rebuild_hold() -> Option<Duration> {
     })
 }
 
+/// The most files one sync names in its log when it could not read them;
+/// one more line counts the rest.
+pub const FAILED_LINES: usize = 20;
+
+impl SyncReport {
+    /// Logs every file this sync could not read, parse or index: one WARN
+    /// `engram could not be read` per file with `domain`, `path` and
+    /// `error`, at most 20 of them (`FAILED_LINES`) and one line with the
+    /// count of the rest. Such a file is left out of the index, so without
+    /// this line a hand-edited engram with broken YAML is gone in silence.
+    pub fn log_failed(&self) {
+        for (path, error) in self.failed.iter().take(FAILED_LINES) {
+            tracing::warn!(
+                domain = %self.domain,
+                path = %path,
+                error = %error,
+                "engram could not be read"
+            );
+        }
+        let rest = self.failed.len().saturating_sub(FAILED_LINES);
+        if rest > 0 {
+            tracing::warn!(
+                domain = %self.domain,
+                more = rest,
+                "{rest} more engram(s) could not be read"
+            );
+        }
+    }
+}
+
 /// Name the domain a multi-domain run failed in, keeping the failure itself as
 /// the source.
 fn in_domain(operation: &str, domain: &str, source: IndexError) -> IndexError {

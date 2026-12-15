@@ -218,7 +218,7 @@ fn cause_chain(error: &EngineError) -> String {
 /// request, a running share, a GitHub 4xx permission or policy answer, a
 /// missing connection.
 /// Every variant is named, so a new one has to be put on one side.
-fn is_fault(error: &EngineError) -> bool {
+pub(crate) fn is_fault(error: &EngineError) -> bool {
     match error {
         EngineError::Io { .. } | EngineError::Internal(_) | EngineError::ConfigMaybeStored(_) => {
             true

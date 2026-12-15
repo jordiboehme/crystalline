@@ -890,7 +890,7 @@ impl Engine {
         let Some(host) = host.filter(|host| self.foreign_holder(host)) else {
             return Ok(None);
         };
-        tracing::warn!("lost the host lock for domain '{domain}'; another instance took over");
+        super::log_lost_host_lock(domain, &host.label, &self.own_label());
         if self.hosted.write().unwrap().remove(domain).is_some() {
             self.announce_host_moved(domain);
         }

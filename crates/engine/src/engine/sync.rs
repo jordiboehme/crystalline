@@ -280,6 +280,7 @@ impl Engine {
                     )));
                 }
             };
+            report.log_failed();
             self.bump_after_apply(name, &report);
             self.after_host_move_resolved(name, &report);
             // Files changed under us, so the generated index files follow.
@@ -642,6 +643,7 @@ impl Engine {
                 )));
             }
         };
+        report.log_failed();
         self.bump_after_apply(name, &report);
         // An out-of-band edit the watcher caught changes what the folder's
         // generated index should say.

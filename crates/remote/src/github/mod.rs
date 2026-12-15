@@ -1145,6 +1145,28 @@ pub(crate) enum Expect {
     RefMaybeGone,
 }
 
+tokio::task_local! {
+    /// Set while a background job runs that keeps its own record of
+    /// failures (see [`answers_logged_quietly`]).
+    static ANSWERS_LOGGED_QUIETLY: ();
+}
+
+/// Runs `job` with its GitHub error answers logged at DEBUG instead of WARN.
+///
+/// For a background job that writes its own WARN when it starts failing,
+/// an hourly reminder and an INFO when it recovers (the origin poll and the
+/// Reflection backup): that line carries GitHub's status, message and
+/// request id, so a WARN for every answer of every poll would only repeat
+/// it. The scope is the job's own task: work it spawns logs as usual.
+pub async fn answers_logged_quietly<F: std::future::Future>(job: F) -> F::Output {
+    ANSWERS_LOGGED_QUIETLY.scope((), job).await
+}
+
+/// Whether the current task runs inside [`answers_logged_quietly`].
+fn answers_are_quiet() -> bool {
+    ANSWERS_LOGGED_QUIETLY.try_with(|_| ()).is_ok()
+}
+
 /// [`check_response`], with the caller saying whether a 404 is an expected
 /// answer. Every error answer is logged once, as `GitHub answered an error`
 /// with GitHub's status, message and request id, and the error carries the
@@ -1282,6 +1304,19 @@ impl AnswerFacts {
     /// `github_message`: `message` is the field a log line's own text is
     /// kept in, and a second one would replace it in the JSON log.
     pub(crate) fn log(&self, message: &str) {
+        if answers_are_quiet() {
+            tracing::debug!(
+                method = %self.method,
+                path = %self.path,
+                status = self.status,
+                github_message = %message,
+                github_request_id = self.request_id.as_deref().unwrap_or("-"),
+                ratelimit_remaining = self.ratelimit_remaining.as_deref().unwrap_or("-"),
+                ratelimit_resource = self.ratelimit_resource.as_deref().unwrap_or("-"),
+                "GitHub answered an error"
+            );
+            return;
+        }
         tracing::warn!(
             method = %self.method,
             path = %self.path,

@@ -158,20 +158,73 @@ pub(crate) fn open_row(
     };
     let key_id = key.key_id();
     if row.key_id != key_id {
-        tracing::warn!(
+        unreadable(
             name,
-            row_key_id = %row.key_id,
-            key_id = %key_id,
-            "a sealed secret was sealed with another key; it reads as absent and is kept"
+            &format!(
+                "it was sealed with key {} and this instance seals with key {key_id}; it reads as absent and is kept",
+                row.key_id
+            ),
         );
         return Ok(None);
     }
     match sealed::open(key, name, &row.sealed) {
-        Ok(plain) => Ok(Some(Zeroizing::new(plain))),
+        Ok(plain) => {
+            readable(name);
+            Ok(Some(Zeroizing::new(plain)))
+        }
         Err(e) => {
-            tracing::warn!(name, error = %e, "a sealed secret did not open; it reads as absent");
+            unreadable(name, &format!("it did not open: {e}; it reads as absent"));
             Ok(None)
         }
+    }
+}
+
+/// The job name of the lines about a sealed secret that does not open.
+const UNREADABLE_JOB: &str = "sealed secret read";
+
+/// The secrets that do not open now, by row name. A token is read on every
+/// request that needs it, so a row that does not open (the master key
+/// changed, or the row is damaged) would otherwise write a WARN at request
+/// rate.
+static UNREADABLE: std::sync::LazyLock<crystalline_core::log_limit::FailureTrack> =
+    std::sync::LazyLock::new(Default::default);
+
+/// Records that the row `name` did not open: WARN the first time and once
+/// an hour while it lasts, DEBUG in between.
+fn unreadable(name: &str, error: &str) {
+    use crystalline_core::log_limit::Failure;
+    let job = UNREADABLE_JOB;
+    match UNREADABLE.failed(
+        name,
+        std::time::Instant::now(),
+        crystalline_core::time::now(),
+    ) {
+        Failure::First => tracing::warn!(job, key = name, error, "{job} failing"),
+        Failure::StillFailing { since, failures } => tracing::warn!(
+            job,
+            key = name,
+            error,
+            since = %since.rfc3339_secs_z(),
+            failures,
+            "{job} still failing"
+        ),
+        Failure::Quiet { failures } => {
+            tracing::debug!(job, key = name, error, failures, "{job} failing again")
+        }
+    }
+}
+
+/// Records that the row `name` opened: INFO when it did not before.
+fn readable(name: &str) {
+    let job = UNREADABLE_JOB;
+    if let Some(run) = UNREADABLE.succeeded(name) {
+        tracing::info!(
+            job,
+            key = name,
+            failures = run.failures,
+            since = %run.since.rfc3339_secs_z(),
+            "{job} recovered"
+        );
     }
 }
 
@@ -241,7 +294,10 @@ pub(crate) fn save_text(name: &str, text: &str) -> Result<(), RemoteError> {
 pub(crate) fn delete_row(name: &str) -> Result<(), RemoteError> {
     let (vault, key) = installed()?;
     refuse_other_key(vault.as_ref(), name, &key.key_id())?;
-    vault.delete(name).map(|_| ())
+    vault.delete(name)?;
+    // A row that is gone no longer fails to open.
+    UNREADABLE.forget(name);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -400,6 +456,71 @@ mod tests {
         assert!(load_text("github").unwrap().is_none());
         assert!(vault.row("github").is_some());
         assert_eq!(vault.deletes.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// The lines a scoped subscriber wrote.
+    #[derive(Clone, Default)]
+    struct Lines(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Lines {
+        fn take(&self) -> Vec<String> {
+            let mut bytes = self.0.lock().unwrap();
+            let text = String::from_utf8(std::mem::take(&mut *bytes)).unwrap();
+            text.lines().map(str::to_string).collect()
+        }
+    }
+
+    /// A secret that does not open is named once at WARN while it lasts,
+    /// not on every read, and once at INFO when it opens again.
+    #[test]
+    fn an_unreadable_secret_warns_once_then_recovers() {
+        let _guard = guard();
+        let lines = Lines::default();
+        let sink = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || sink.clone())
+            .finish();
+        let _log = tracing::subscriber::set_default(subscriber);
+
+        let name = "vault-log-test-unreadable";
+        let vault = install_memory(key(1));
+        vault
+            .save(name, b"\x01not a sealed value at all", &key(1).key_id())
+            .unwrap();
+        for _ in 0..3 {
+            assert!(load_text(name).unwrap().is_none());
+        }
+        let warns: Vec<String> = lines
+            .take()
+            .into_iter()
+            .filter(|l| l.contains("WARN"))
+            .collect();
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].contains("sealed secret read failing"), "{warns:?}");
+        assert!(warns[0].contains(name), "{warns:?}");
+
+        vault.delete(name).unwrap();
+        save_text(name, "{}").unwrap();
+        assert!(load_text(name).unwrap().is_some());
+        let recovered: Vec<String> = lines
+            .take()
+            .into_iter()
+            .filter(|l| l.contains("INFO") && l.contains("sealed secret read recovered"))
+            .collect();
+        assert_eq!(recovered.len(), 1, "{recovered:?}");
+        assert!(recovered[0].contains("failures=3"), "{recovered:?}");
     }
 
     #[test]

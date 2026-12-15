@@ -72,6 +72,7 @@ use crate::changes::{
 };
 use crate::collab::session::AgentPeer;
 use crate::domain_view::{DomainView, shown};
+use crate::failure_watch::FailureWatch;
 use crate::origin;
 use crate::overlay::{self, EnvOverlay, LoadedConfig};
 use crate::params::*;
@@ -1339,6 +1340,12 @@ pub struct Engine {
     // before a due backup loses the mark, and the next change marks it again
     // and commits both (the backup diffs the whole folder).
     backup_marks: crate::reflection_backup::BackupMarks,
+    // The background jobs that fail for a while, by domain: one WARN when a
+    // domain starts failing, an hourly reminder, one INFO when it recovers.
+    origin_poll_failures: FailureWatch,
+    backup_failures: FailureWatch,
+    host_renew_failures: FailureWatch,
+    pub(crate) coedit_save_failures: FailureWatch,
     // Per domain, the pages its last backup held back because they cite a
     // domain fewer people may read (`Engine::reflection_backup_held_back`).
     backup_held: std::sync::Mutex<HashMap<String, Vec<String>>>,
@@ -2838,6 +2845,10 @@ impl Engine {
             #[cfg(any(test, feature = "testing"))]
             app_store_lookup: None,
             backup_marks: Default::default(),
+            origin_poll_failures: FailureWatch::new("origin poll"),
+            backup_failures: FailureWatch::new("reflection backup"),
+            host_renew_failures: FailureWatch::new("host lock renewal"),
+            coedit_save_failures: FailureWatch::new("co-editing save"),
             backup_held: Default::default(),
             backup_archived_logged: Default::default(),
             backup_full_logged: Default::default(),
@@ -5064,7 +5075,8 @@ impl Engine {
     /// on file (a debug line says so at most once an hour). A rate limit
     /// starts the shared pause and ends the pass. Any other failure keeps
     /// the mark and waits a minute, twice as long after each further failure
-    /// in a row (up to an hour); only the first of a row is logged at warn.
+    /// in a row (up to an hour); it is logged at warn when the domain starts
+    /// failing, once an hour while it lasts and at info when it recovers.
     pub async fn reflection_backup_tick(
         &self,
         now: std::time::Instant,
@@ -5123,6 +5135,7 @@ impl Engine {
             }
             if !self.backs_up_reflection_here(&domain).await {
                 self.backup_marks.clear(&domain);
+                self.backup_failures.forget(&domain);
                 continue;
             }
             // A page that cites a domain fewer people may read than this one
@@ -5131,7 +5144,10 @@ impl Engine {
             // by this domain's readers.
             let mut held_pages: Vec<String> = Vec::new();
             let mut sent_under_full: Vec<String> = Vec::new();
-            let attempt: Result<crystalline_remote::reflections_backup::BackupOutcome> = async {
+            // The backup writes its own WARN while a domain fails, with
+            // GitHub's answer in it, so each answer is logged at DEBUG.
+            let attempt: Result<crystalline_remote::reflections_backup::BackupOutcome> =
+                crystalline_remote::github::answers_logged_quietly(async {
                 let (spec, root, state_dir) = self.origin_spec_for_domain(&domain)?;
                 // Decided from the bytes that go out as well as from the
                 // index: a file edited on disk before the index read it is
@@ -5176,11 +5192,12 @@ impl Engine {
                     &held,
                 )
                 .await?)
-            }
+            })
             .await;
             let mut paused = false;
             match &attempt {
                 Ok(_) => {
+                    self.backup_failures.succeeded(&domain);
                     self.backup_marks.clear_if_unchanged(&domain, now);
                     for page in sent_under_full {
                         let new = self
@@ -5226,16 +5243,11 @@ impl Engine {
                     paused = true;
                 }
                 Err(e) => {
-                    if self.backup_marks.failed(&domain, now) == 1 {
-                        // At warn once, so an operator sees a backup that
-                        // fails; the retries that follow stay at debug.
-                        tracing::warn!(
-                            domain = %domain,
-                            "reflection backup failed, retrying with a growing wait: {e}"
-                        );
-                    } else {
-                        tracing::debug!(domain = %domain, "reflection backup failed again: {e}");
-                    }
+                    // Retried with a growing wait; logged at WARN when the
+                    // domain starts failing and once an hour while it lasts.
+                    self.backup_marks.failed(&domain, now);
+                    self.backup_failures
+                        .failed(&domain, &crate::failure_watch::job_error(e), now);
                 }
             }
             out.push((domain, attempt.map_err(|e| e.to_string())));
@@ -6234,11 +6246,19 @@ impl Engine {
             .await
         {
             Ok(label) => {
+                self.host_renew_failures.succeeded(LABEL_KEY);
                 *self.resolved_label.lock().unwrap() = Some(label.clone());
                 label
             }
             Err(e) => {
-                tracing::warn!("could not resolve this instance's label: {e}");
+                self.host_renew_failures.failed(
+                    LABEL_KEY,
+                    &format!(
+                        "could not resolve this instance's label: {}",
+                        crate::request_id::error_chain(&e)
+                    ),
+                    Instant::now(),
+                );
                 self.resolved_label
                     .lock()
                     .unwrap()
@@ -6246,22 +6266,45 @@ impl Engine {
                     .unwrap_or_default()
             }
         };
+        let beat = Instant::now();
         for (name, id) in hosted {
             match store
                 .renew_domain_host(id, &self.instance_id, &label, &now)
                 .await
             {
-                Ok(true) => {}
+                Ok(true) => self.host_renew_failures.succeeded(&name),
                 Ok(false) => {
-                    tracing::warn!(
-                        "lost the host lock for domain '{name}'; another instance took over"
-                    );
+                    let holder = match store.domain_host(id).await {
+                        Ok(Some(host)) => host.label,
+                        Ok(None) => "nobody".to_string(),
+                        Err(_) => "unknown".to_string(),
+                    };
+                    log_lost_host_lock(&name, &holder, &label);
+                    self.host_renew_failures.forget(&name);
                     self.hosted.write().unwrap().remove(&name);
                     self.announce_host_moved(&name);
                 }
-                Err(e) => tracing::warn!("failed to renew the host lock for '{name}': {e}"),
+                Err(e) => self.host_renew_failures.failed(
+                    &name,
+                    &crate::request_id::error_chain(&e),
+                    beat,
+                ),
             }
         }
+        // A domain this instance stopped hosting leaves no failure behind.
+        let hosted = self.hosted.read().unwrap();
+        self.host_renew_failures
+            .retain(|name| name == LABEL_KEY || hosted.contains_key(name));
+    }
+
+    /// The label this instance records with its host locks: the one its
+    /// latest claim or heartbeat resolved, else the name it was given.
+    pub(crate) fn own_label(&self) -> String {
+        self.resolved_label
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| self.label.clone())
     }
 
     /// Release every host lock this instance holds, for a graceful shutdown, so a
@@ -6581,9 +6624,7 @@ impl Engine {
         {
             drop(store);
             if self.hosted.write().unwrap().remove(name).is_some() {
-                tracing::warn!(
-                    "lost the host lock for domain '{name}'; another instance took over"
-                );
+                log_lost_host_lock(name, &host.label, &self.own_label());
                 self.announce_host_moved(name);
             }
             return Err(file_host_refusal(
@@ -10037,7 +10078,7 @@ mod reflect;
 pub use reflect::{REFLECT_GUIDANCE, STRUCTURE_HINT};
 mod reflection;
 mod reflection_assets;
-mod share_job;
+pub(crate) mod share_job;
 pub use fence::KEPT_HERE;
 pub use reflection::{
     ANONYMOUS_COMMENT, ANOTHER_INSTANCE, REFUSED_ELSEWHERE_START, REFUSED_HOMELESS,
@@ -11336,6 +11377,21 @@ fn yaml_number(value: Option<&YamlValue>) -> Option<f64> {
 
 /// Why an engine with no instance id walks no file domain of a shared
 /// database (see `Engine::walks_no_file_domain`).
+/// The key of the heartbeat's own label lookup in the host lock renewal's
+/// [`FailureWatch`], beside the domains it renews. No domain is named so.
+const LABEL_KEY: &str = "(this instance's label)";
+
+/// The WARN of a host lock this instance lost: `holder` is the instance
+/// that holds it now, `instance` this one.
+pub(crate) fn log_lost_host_lock(domain: &str, holder: &str, instance: &str) {
+    tracing::warn!(
+        domain = %domain,
+        holder = %holder,
+        instance = %instance,
+        "lost the host lock for domain '{domain}'; {holder} took it over"
+    );
+}
+
 pub const REFUSED_ANONYMOUS_WALK: &str = "this process does not sync file domains on a shared database: it has no instance id, so it cannot hold a domain's host lock. Start the daemon (crystalline serve), or run crystalline sync";
 
 /// A host lock a command without a daemon claimed, kept until the process
@@ -14317,6 +14373,82 @@ mod lock_tests {
         let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
         engine.sync(None).await.unwrap();
         engine
+    }
+
+    /// An engram the sync cannot read is not skipped in silence: a WARN
+    /// names the domain, the path and the cause.
+    #[tokio::test]
+    async fn an_unreadable_engram_is_logged_with_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(
+            root.join("notes/good.md"),
+            engram("Good", "notes/good", "Fine."),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("notes/broken.md"),
+            "---\ntitle: [unclosed\ntype: engram\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        let engine = file_engine(&root).await;
+        let synced = engine.sync(None).await.unwrap();
+        assert!(
+            synced.to_string().contains("notes/broken.md"),
+            "the broken file is a failed one: {synced}"
+        );
+        let warns: Vec<String> = lines
+            .take()
+            .into_iter()
+            .filter(|l| l.contains("WARN") && l.contains("engram could not be read"))
+            .collect();
+        // Two syncs, one line each.
+        assert_eq!(warns.len(), 2, "{warns:?}");
+        assert!(warns[0].contains("domain=eng"), "{warns:?}");
+        assert!(warns[0].contains("path=notes/broken.md"), "{warns:?}");
+        assert!(warns[0].contains("error="), "{warns:?}");
+    }
+
+    /// A heartbeat that finds its lock taken names who holds it now and
+    /// which instance lost it.
+    #[tokio::test]
+    async fn a_lost_host_lock_names_the_holder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.md"), engram("A", "a", "Body.")).unwrap();
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let mut config = GlobalConfig::default();
+        config
+            .domains
+            .insert("eng".to_string(), DomainEntry::file(&root));
+        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+            .with_instance_id("inst-a".to_string());
+        engine.sync(None).await.unwrap();
+        assert!(engine.hosted.read().unwrap().contains_key("eng"));
+        {
+            let store = engine.store.lock().await;
+            let id = store.domain_id("eng").await.unwrap().unwrap();
+            let beat = now_offset().rfc3339();
+            store
+                .claim_domain_host(id, "inst-b", "beta", &beat, &beat, true)
+                .await
+                .unwrap();
+        }
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        engine.renew_hosts().await;
+        let lost: Vec<String> = lines
+            .take()
+            .into_iter()
+            .filter(|l| l.contains("WARN") && l.contains("lost the host lock"))
+            .collect();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert!(lost[0].contains("domain=eng"), "{lost:?}");
+        assert!(lost[0].contains("holder=beta"), "{lost:?}");
+        assert!(lost[0].contains("instance=inst-a"), "{lost:?}");
+        assert!(!engine.hosted.read().unwrap().contains_key("eng"));
     }
 
     /// An engram renamed only by letter case keeps its text and ends up with
