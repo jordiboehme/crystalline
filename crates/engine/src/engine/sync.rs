@@ -1482,7 +1482,7 @@ impl Engine {
                 if activity.is_none() {
                     *activity = Some(ActivityState::begin(&self.activity, "embed", None));
                 }
-                for batch in jobs.chunks(EMBED_BATCH) {
+                for batch in jobs.chunks(provider.batch_size().max(1)) {
                     let texts: Vec<String> = batch.iter().map(|j| j.text.clone()).collect();
                     // A batch the provider cannot handle is logged and skipped: its
                     // chunks keep no embedding, so they stay in the backlog for a

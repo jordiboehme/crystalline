@@ -99,9 +99,6 @@ where
     Box::pin(make())
 }
 
-/// How many chunks are embedded per background batch.
-const EMBED_BATCH: usize = 16;
-
 /// How many seed ids one [`ReadStore::neighbors`] call takes during a consolidation
 /// sweep. The backends inline the seed list into an SQL `IN (...)`, so a whole
 /// domain in one call would build a statement proportional to its size. The

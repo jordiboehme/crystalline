@@ -835,7 +835,7 @@ impl Engine {
                 Some(provider) => {
                     let started = std::time::Instant::now();
                     let mut stored = 0usize;
-                    for batch in missing.chunks(EMBED_BATCH) {
+                    for batch in missing.chunks(provider.batch_size().max(1)) {
                         // Off, or another profile, ends the step at once.
                         if self.contradiction_model().map(|m| m.repo) != Some(model.repo) {
                             break;
