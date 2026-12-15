@@ -519,15 +519,26 @@ async fn close_new_domain(state: &RestState, report: &Value, owner: &str) -> Res
         Err(e) => e,
     };
     let rolled_back = state.engine.domain_remove(&name).await.is_ok();
-    Err(ApiError::internal(format!(
-        "domain '{name}' could not be made private: {e:#}{}",
+    Err(not_made_private(&name, format!("{e:#}"), rolled_back))
+}
+
+/// The 500 of a domain whose visibility record could not be written. The
+/// store's text goes to the log only; the caller reads what state the
+/// domain is in, and the request id to report.
+fn not_made_private(name: &str, cause: String, rolled_back: bool) -> ApiError {
+    let id = crystalline_engine::request_id::current_id()
+        .unwrap_or_else(crystalline_engine::request_id::mint);
+    let mut error = ApiError::internal(format!(
+        "domain '{name}' could not be made private{} Request id: {id}.",
         if rolled_back {
-            "; the registration was rolled back, so nothing was left shared"
+            "; the registration was rolled back, so nothing was left shared."
         } else {
             "; it is REGISTERED AND SHARED - unregister it or make it private \
-             from the `crystalline` CLI on the server"
+             from the `crystalline` CLI on the server."
         }
-    )))
+    ));
+    error.cause = Some(cause);
+    error
 }
 
 /// The 409 body for a private-domain record this write does not take over,
@@ -4244,6 +4255,22 @@ pub async fn github_domain_name(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A visibility write that fails keeps the store's text in the log
+    /// only: the caller reads the domain's state and the id to report.
+    #[test]
+    fn a_failed_private_write_names_the_state_and_not_the_store_text() {
+        let cause = "error returned from database: relation \"visibility\" does not exist";
+        for rolled_back in [true, false] {
+            let api = not_made_private("kb", cause.to_string(), rolled_back);
+            assert_eq!(api.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(!api.detail.contains("relation"), "{}", api.detail);
+            assert!(api.detail.contains("Request id:"), "{}", api.detail);
+            assert_eq!(api.cause.as_deref(), Some(cause));
+        }
+        let shared = not_made_private("kb", cause.to_string(), false);
+        assert!(shared.detail.contains("REGISTERED AND SHARED"), "{}", shared.detail);
+    }
 
     /// A person on a governed domain is pointed at what the write gate says,
     /// which is linking GitHub, never at an owner who cannot grant it.

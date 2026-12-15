@@ -915,9 +915,7 @@ fn remote_to_api_error(e: crystalline_remote::RemoteError, detail: String) -> Ap
         | RemoteError::AuthExpired { .. }
         | RemoteError::AuthPending
         | RemoteError::Api { .. }
-        | RemoteError::Io(_)
         | RemoteError::WorkingTree { .. }
-        | RemoteError::State(_)
         | RemoteError::Credential { .. }
         | RemoteError::ServerCredential { .. }
         | RemoteError::AppCredential(_)
@@ -925,6 +923,9 @@ fn remote_to_api_error(e: crystalline_remote::RemoteError, detail: String) -> Ap
         | RemoteError::VaultUnavailable
         | RemoteError::VaultKeyMismatch { .. }
         | RemoteError::BaseUnavailable => internal_error(detail),
+        // This server's own files (a state file, a disk error): the text
+        // names a server path, so it goes to the log only.
+        RemoteError::Io(_) | RemoteError::State(_) => ApiError::hidden(detail),
         RemoteError::RepoNotFound { .. }
         | RemoteError::NotADomain { .. }
         | RemoteError::ProposalNotFound { .. }
@@ -1081,6 +1082,30 @@ mod tests {
         assert_eq!(api.status, StatusCode::NOT_FOUND);
         assert_eq!(api.detail, detail);
         assert!(api.detail.contains("pass memory"), "{}", api.detail);
+    }
+
+    /// A failure of this server's own files (a state file, a disk error)
+    /// names a server path: it is a hidden 500, the text goes to the log.
+    #[test]
+    fn a_remote_state_or_io_failure_is_a_hidden_500() {
+        for e in [
+            crystalline_remote::RemoteError::State(
+                "/var/lib/crystalline/origins/kb.json: corrupt".to_string(),
+            ),
+            crystalline_remote::RemoteError::Io(std::io::Error::other(
+                "/var/lib/crystalline/x: denied",
+            )),
+        ] {
+            let api = ApiError::from(EngineError::Remote(e));
+            assert_eq!(api.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(!api.detail.contains("/var/lib"), "{}", api.detail);
+            assert!(api.detail.contains("Report this request id"), "{}", api.detail);
+            assert!(
+                api.cause.as_deref().is_some_and(|c| c.contains("/var/lib")),
+                "{:?}",
+                api.cause
+            );
+        }
     }
 
     /// An organization policy refusal is 422 on this surface, beside a

@@ -10060,7 +10060,7 @@ fn request_facts(
 ///
 /// `shown` is a sentence the caller keeps (a change that may not be stored),
 /// with the id appended; `None` answers the fixed sentence.
-fn internal_tool_error(e: &EngineError, shown: Option<&str>) -> ErrorData {
+fn internal_tool_error(e: &(dyn std::error::Error + 'static), shown: Option<&str>) -> ErrorData {
     let error = crystalline_engine::request_id::error_chain(e);
     let mut call = TOOL_CALL
         .try_with(|call| ToolCall::clone(call))
@@ -10121,7 +10121,9 @@ fn tool_stopped(e: tokio::task::JoinError, call: &ToolCall) -> ErrorData {
 /// are never the caller's mistake, so they map to the internal/server error
 /// class rather than `invalid_params`; the message (already actionable
 /// product copy, see `crystalline_remote::error`) is carried verbatim
-/// either way. Genuine input problems - collaboration turned off, no
+/// either way, except for a failure of this server's own files (`Io`,
+/// `State`), whose text names a server path: that one answers the fixed
+/// sentence with the id to report and logs the text. Genuine input problems - collaboration turned off, no
 /// connection yet, an unreachable repository, a repository or subpath with
 /// no domain, unresolved conflicts blocking a share, a forge that does not
 /// stack proposals, a teaching refusal (`Refused`: a proposal number that
@@ -10146,9 +10148,7 @@ fn remote_to_error(e: RemoteError) -> ErrorData {
         | RemoteError::AuthExpired { .. }
         | RemoteError::AuthPending
         | RemoteError::Api { .. }
-        | RemoteError::Io(_)
         | RemoteError::WorkingTree { .. }
-        | RemoteError::State(_)
         | RemoteError::Credential { .. }
         | RemoteError::ServerCredential { .. }
         | RemoteError::AppCredential(_)
@@ -10156,6 +10156,9 @@ fn remote_to_error(e: RemoteError) -> ErrorData {
         | RemoteError::VaultUnavailable
         | RemoteError::VaultKeyMismatch { .. }
         | RemoteError::BaseUnavailable => ErrorData::internal_error(message, None),
+        // This server's own files (a state file, a disk error): the text
+        // names a server path, so it goes to the log only.
+        RemoteError::Io(_) | RemoteError::State(_) => internal_tool_error(&e, None),
         RemoteError::NotEnabled
         | RemoteError::NotConnected
         | RemoteError::RepoNotFound { .. }
@@ -11212,7 +11215,6 @@ mod tests {
             RemoteError::auth_expired(),
             RemoteError::AuthPending,
             RemoteError::api(502, "bad gateway".to_string()),
-            RemoteError::State("corrupt".to_string()),
             RemoteError::Credential {
                 detail: "locked".to_string(),
             },
@@ -11227,6 +11229,26 @@ mod tests {
                 "{message} should not read as a client mistake"
             );
             assert_eq!(err.message, message, "the actionable message is verbatim");
+        }
+    }
+
+    /// A failure of this server's own files (a state file, a disk error)
+    /// names a server path: the caller reads the sentence with the id to
+    /// report, and the text goes to the log.
+    #[test]
+    fn a_remote_state_or_io_failure_answers_the_sentence_and_not_the_path() {
+        for e in [
+            RemoteError::State("/var/lib/crystalline/origins/kb.json: corrupt".to_string()),
+            RemoteError::Io(std::io::Error::other("/var/lib/crystalline/x: denied")),
+        ] {
+            let err = remote_to_error(e);
+            assert_eq!(err.code, ErrorCode::INTERNAL_ERROR);
+            assert!(!err.message.contains("/var/lib"), "{}", err.message);
+            assert!(
+                err.message.contains("Report this request id"),
+                "{}",
+                err.message
+            );
         }
     }
 
