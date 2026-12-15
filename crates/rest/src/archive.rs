@@ -218,8 +218,8 @@ pub async fn download(
     let files = state.engine.domain_files(&domain).await?;
     let bytes = tokio::task::spawn_blocking(move || build_zip(&files))
         .await
-        .map_err(|e| ApiError::internal(format!("archive build task failed: {e}")))?
-        .map_err(|e| ApiError::internal(format!("building the archive: {e}")))?;
+        .map_err(|e| ApiError::hidden(format!("archive build task failed: {e}")))?
+        .map_err(|e| ApiError::hidden(format!("building the archive: {e}")))?;
     Ok((
         StatusCode::OK,
         [
@@ -1004,7 +1004,7 @@ async fn run_archive(
     // the body.
     let (screened, mut loose) = tokio::task::spawn_blocking(move || read_archive(&bytes))
         .await
-        .map_err(|e| ApiError::internal(format!("archive screening task failed: {e}")))??;
+        .map_err(|e| ApiError::hidden(format!("archive screening task failed: {e}")))??;
     // What the domain already holds under `assets/`, by path and sha256, so
     // an attachment entry gets the same same-path treatment a markdown entry
     // does (reported as a collision by a preview, left alone by a skip-policy

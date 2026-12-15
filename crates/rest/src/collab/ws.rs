@@ -549,6 +549,7 @@ fn busy(detail: &str) -> ApiError {
         retry_after: None,
         home_url: None,
         reason: None,
+        cause: None,
     }
 }
 

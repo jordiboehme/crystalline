@@ -66,6 +66,11 @@ pub struct ApiError {
     /// [`ApiError::reason`]; `None` on every other failure, and the member
     /// is then absent from the body.
     pub reason: Option<LinkSetupReason>,
+    /// What went wrong on the server, for the log only: the internal text
+    /// (a path, SQL, a library's error) with its whole cause chain. Set on a
+    /// failure whose `detail` is the fixed sentence of
+    /// [`ApiError::hidden`]; the request's failure line logs it.
+    pub cause: Option<String>,
 }
 
 impl ApiError {
@@ -79,6 +84,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -93,6 +99,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -109,6 +116,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -127,6 +135,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -141,6 +150,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -155,6 +165,21 @@ impl ApiError {
         internal_error(detail.into())
     }
 
+    /// A 500 whose cause the caller is not told: `cause` (a path, SQL, a
+    /// library's error) goes only to the log, and the caller reads one fixed
+    /// sentence with the request id to report
+    /// (`crystalline_engine::request_id::sentence`).
+    ///
+    /// The id is the current request's, the one its response carries in
+    /// `x-request-id` and `request_id`; outside a request a new one.
+    pub fn hidden(cause: impl Into<String>) -> ApiError {
+        let id = crystalline_engine::request_id::current_id()
+            .unwrap_or_else(crystalline_engine::request_id::mint);
+        let mut error = internal_error(crystalline_engine::request_id::sentence(&id));
+        error.cause = Some(cause.into());
+        error
+    }
+
     /// A 428 for a write that arrived without its `If-Match`. The detail names
     /// the header and where its token comes from (the detail read's ETag).
     pub fn precondition_required(detail: impl Into<String>) -> ApiError {
@@ -166,6 +191,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -182,6 +208,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -198,6 +225,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -214,6 +242,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -227,6 +256,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -240,6 +270,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -253,6 +284,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -268,6 +300,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 
@@ -345,6 +378,7 @@ impl ApiError {
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         }
     }
 }
@@ -468,12 +502,31 @@ pub struct ProblemDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "no_client_secret")]
     pub reason: Option<&'static str>,
+    /// An RFC 9457 extension member, present on every failure with a status
+    /// of 500 or more: the id of the request, also sent as the
+    /// `x-request-id` header. A person reports it, and an operator finds
+    /// every log line of the request by it. Absent below 500.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "3f9a1c0b7d2e4a58")]
+    pub request_id: Option<String>,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         // Read before `self.detail` is moved into the body below.
         let retry_after = self.retry_after;
+        // A failure on the server's side names the request it failed, so a
+        // person can report it. One whose cause is hidden already says the
+        // fixed sentence with that id ([`ApiError::hidden`]), and its cause
+        // goes to the log through the request's failure line
+        // (`crate::request_id::tag`). A detail a handler set after the
+        // conversion is its own choice and is kept.
+        let server_side = self.status.is_server_error();
+        let request_id = server_side.then(|| {
+            crystalline_engine::request_id::current_id()
+                .unwrap_or_else(crystalline_engine::request_id::mint)
+        });
+        let cause = server_side.then(|| self.cause.unwrap_or_else(|| self.detail.clone()));
         let body = ProblemDetail {
             problem_type: "about:blank",
             status: self.status.as_u16(),
@@ -482,8 +535,13 @@ impl IntoResponse for ApiError {
             token_required: self.token_required,
             home_url: self.home_url,
             reason: self.reason.map(LinkSetupReason::as_str),
+            request_id,
         };
         let mut resp = (self.status, axum::Json(body)).into_response();
+        if let Some(cause) = cause {
+            resp.extensions_mut()
+                .insert(crate::request_id::FailureCause(cause));
+        }
         // `axum::Json` writes `application/json`; RFC 9457 requires the
         // problem media type, so the header is replaced rather than appended.
         resp.headers_mut().insert(
@@ -785,9 +843,13 @@ impl From<EngineError> for ApiError {
             | EngineError::Refused(_)
             | EngineError::EnvTokenConnect => unprocessable_error(detail),
             EngineError::Remote(remote) => remote_to_api_error(remote, detail),
+            // The internal text (a path, SQL, a library's error) goes to the
+            // log only; the caller reads the sentence with the request id.
             EngineError::Io { .. }
             | EngineError::Internal(_)
-            | EngineError::ConfigMaybeStored(_) => internal_error(detail),
+            | EngineError::ConfigMaybeStored(_) => {
+                ApiError::hidden(crystalline_engine::request_id::error_chain(&e))
+            }
         }
     }
 }
@@ -799,7 +861,7 @@ impl From<anyhow::Error> for ApiError {
     fn from(e: anyhow::Error) -> ApiError {
         match e.downcast::<EngineError>() {
             Ok(engine) => engine.into(),
-            Err(other) => internal_error(other.to_string()),
+            Err(other) => ApiError::hidden(format!("{other:#}")),
         }
     }
 }
@@ -861,6 +923,7 @@ fn unprocessable_error(detail: String) -> ApiError {
         retry_after: None,
         home_url: None,
         reason: None,
+        cause: None,
     }
 }
 
@@ -874,6 +937,7 @@ fn internal_error(detail: String) -> ApiError {
         retry_after: None,
         home_url: None,
         reason: None,
+        cause: None,
     }
 }
 

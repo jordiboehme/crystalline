@@ -8186,6 +8186,11 @@ impl ServerHandler for McpServer {
         // `github.agent_identity` on a domain GitHub governs.
         let scope = self.scope_of(&context);
         let may_change_instance = self.refuse_instance_change(&scope).is_none();
+        // What the log names this call by, should it fail: the tool, its
+        // domain, who called and the request id (the HTTP request's own when
+        // there is one, so both surfaces search the same).
+        let facts = request_facts(&context);
+        let logged = Arc::new(ToolCall::of(&request, &context, facts.as_deref()));
         // On a task of its own, so the call finishes when its caller goes
         // away: a handler future dropped halfway (a client that times out or
         // disconnects) would cut a write off between its steps. Every tool
@@ -8193,19 +8198,20 @@ impl ServerHandler for McpServer {
         // nothing. The task-locals the call needs are set inside the task.
         let server = self.clone();
         let call = tokio::spawn(tracing::Instrument::instrument(
-            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
-                limit,
-                async move { server.call_tool_limited(request, context).await },
-            )),
+            TOOL_CALL.scope(
+                logged.clone(),
+                crystalline_engine::request_id::within(
+                    facts,
+                    crystalline_engine::engine::as_mcp_call(
+                        crystalline_engine::read_limit::within(limit, async move {
+                            server.call_tool_limited(request, context).await
+                        }),
+                    ),
+                ),
+            ),
             tracing::Span::current(),
         ));
-        let response = call.await.unwrap_or_else(|e| {
-            tracing::error!("a tool call stopped unexpectedly: {e}");
-            Err(ErrorData::internal_error(
-                "the call stopped unexpectedly",
-                None,
-            ))
-        });
+        let response = call.await.unwrap_or_else(|e| Err(tool_stopped(e, &logged)));
         let response = reader_response(response, &scope, may_change_instance);
         match (note, response) {
             (Some(note), Ok(rmcp::model::CallToolResponse::Complete(mut result))) => {
@@ -9954,10 +9960,141 @@ fn to_error(e: EngineError) -> ErrorData {
         EngineError::Remote(remote) => remote_to_error(remote),
         EngineError::Io { .. }
         | EngineError::Internal(_)
-        | EngineError::ConfigMaybeStored(_) => {
-            ErrorData::internal_error(e.to_string(), None)
+        | EngineError::ConfigMaybeStored(_) => internal_tool_error(&e),
+    }
+}
+
+/// One tool call as its failure line names it. The client-supplied values
+/// (`tool`, `domain`, `client`) are logged Debug-formatted, so a newline in
+/// them cannot start a log line of its own.
+#[derive(Clone, Debug, Default)]
+struct ToolCall {
+    tool: String,
+    domain: String,
+    account: Option<String>,
+    client: Option<String>,
+    /// The HTTP request's id when the call came over HTTP, else a new one.
+    request_id: String,
+    /// The JSON-RPC id of the call, which only its own session tells apart.
+    rpc_id: String,
+}
+
+/// The longest JSON-RPC id a reported id carries, in characters.
+const REPORTED_RPC_CHARS: usize = 16;
+
+impl ToolCall {
+    /// The id a failed call tells its caller to report: the request id and
+    /// the call's own JSON-RPC id, as `<request id>-<rpc id>`. The JSON-RPC
+    /// id is the client's, so only `[A-Za-z0-9._-]` of it is kept, and at
+    /// most [`REPORTED_RPC_CHARS`] of that.
+    fn reported_id(&self) -> String {
+        let rpc: String = self
+            .rpc_id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+            .take(REPORTED_RPC_CHARS)
+            .collect();
+        if rpc.is_empty() {
+            self.request_id.clone()
+        } else {
+            format!("{}-{rpc}", self.request_id)
         }
     }
+}
+
+/// The longest client name a failure line carries, in characters.
+const LOGGED_CLIENT_CHARS: usize = 60;
+
+impl ToolCall {
+    fn of(
+        request: &rmcp::model::CallToolRequestParams,
+        context: &RequestContext<RoleServer>,
+        facts: Option<&crystalline_engine::request_id::RequestFacts>,
+    ) -> ToolCall {
+        ToolCall {
+            tool: request.name.to_string(),
+            domain: logged_domain(request.arguments.as_ref()),
+            account: mcp_account(context),
+            client: client_actor(context)
+                .map(|client| client.chars().take(LOGGED_CLIENT_CHARS).collect()),
+            request_id: facts.map_or_else(crystalline_engine::request_id::mint, |facts| {
+                facts.id().to_string()
+            }),
+            rpc_id: context.id.to_string(),
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The tool call the current task serves, set around every call.
+    static TOOL_CALL: Arc<ToolCall>;
+}
+
+/// The HTTP request a call came in, when it came over HTTP: the surface tags
+/// every request before the transport sees it (`rest::request_id`).
+fn request_facts(
+    context: &RequestContext<RoleServer>,
+) -> Option<Arc<crystalline_engine::request_id::RequestFacts>> {
+    context
+        .extensions
+        .get::<axum::http::request::Parts>()?
+        .extensions
+        .get::<Arc<crystalline_engine::request_id::RequestFacts>>()
+        .cloned()
+}
+
+/// An engine failure on the server's side, as a tool call answers it: one
+/// ERROR line with the tool, its domain, who called and the whole cause
+/// chain, and for the caller the fixed sentence with the id to report
+/// ([`ToolCall::reported_id`]). The internal text (a path, SQL, a library's
+/// error) is never in the answer.
+fn internal_tool_error(e: &EngineError) -> ErrorData {
+    let error = crystalline_engine::request_id::error_chain(e);
+    let mut call = TOOL_CALL
+        .try_with(|call| ToolCall::clone(call))
+        .unwrap_or_default();
+    if call.request_id.is_empty() {
+        call.request_id = crystalline_engine::request_id::current_id()
+            .unwrap_or_else(crystalline_engine::request_id::mint);
+    }
+    let reported_id = call.reported_id();
+    tracing::error!(
+        tool = ?call.tool,
+        domain = ?call.domain,
+        account = call.account.as_deref(),
+        client = ?call.client.as_deref().unwrap_or(""),
+        request_id = call.request_id,
+        rpc_id = ?call.rpc_id,
+        reported_id,
+        error,
+        "tool failed"
+    );
+    ErrorData::internal_error(crystalline_engine::request_id::sentence(&reported_id), None)
+}
+
+/// A tool call whose task ended without an answer (it panicked, or the
+/// runtime is stopping), as the caller is told it: one ERROR line with the
+/// tool, its domain, who called and what the panic said, and for the caller
+/// the fixed sentence with the id to report ([`ToolCall::reported_id`]).
+fn tool_stopped(e: tokio::task::JoinError, call: &ToolCall) -> ErrorData {
+    let payload = if e.is_panic() {
+        crystalline_engine::request_id::panic_payload(&*e.into_panic())
+    } else {
+        e.to_string()
+    };
+    let reported_id = call.reported_id();
+    tracing::error!(
+        tool = ?call.tool,
+        domain = ?call.domain,
+        account = call.account.as_deref(),
+        client = ?call.client.as_deref().unwrap_or(""),
+        request_id = call.request_id,
+        rpc_id = ?call.rpc_id,
+        reported_id,
+        payload,
+        "a tool call stopped unexpectedly"
+    );
+    ErrorData::internal_error(crystalline_engine::request_id::sentence(&reported_id), None)
 }
 
 /// Map a GitHub collaboration error to an rmcp tool error, splitting by
@@ -10049,6 +10186,126 @@ mod tests {
     use rmcp::model::ErrorCode;
 
     use super::*;
+
+    /// A log a test reads back: every line the scoped subscriber wrote.
+    #[derive(Clone, Default)]
+    struct Written(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Written {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(b);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Written {
+        /// Installs a scoped subscriber that writes here, for this thread.
+        fn capture() -> (Written, tracing::subscriber::DefaultGuard) {
+            let written = Written::default();
+            let sink = written.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || sink.clone())
+                .finish();
+            (written, tracing::subscriber::set_default(subscriber))
+        }
+
+        fn text(&self) -> String {
+            String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+        }
+    }
+
+    /// The call a failure line names, as an HTTP request by `ada` gives it.
+    fn ada_writes_into_eng() -> ToolCall {
+        ToolCall {
+            tool: "write_engram".to_string(),
+            domain: "eng".to_string(),
+            account: Some("ada".to_string()),
+            client: Some("claude-code/2.1".to_string()),
+            request_id: "3f9a1c0b7d2e4a58".to_string(),
+            rpc_id: "7".to_string(),
+        }
+    }
+
+    /// A failure on the server's side inside a tool call is one ERROR line
+    /// with the tool, its domain, who called and the whole cause, path
+    /// included; the caller reads the sentence with the request id, and no
+    /// path.
+    #[tokio::test]
+    async fn an_internal_tool_error_is_logged_with_tool_domain_account_and_hides_the_path() {
+        let (written, _guard) = Written::capture();
+        let error = TOOL_CALL
+            .scope(Arc::new(ada_writes_into_eng()), async {
+                to_error(EngineError::Io {
+                    path: "/srv/crystalline/eng/notes/a.md".to_string(),
+                    source: std::io::Error::other("disk full"),
+                })
+            })
+            .await;
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+        assert_eq!(
+            error.message,
+            "Something went wrong on the server. Report this request id to your \
+             administrator: 3f9a1c0b7d2e4a58-7."
+        );
+        assert!(!error.message.contains("/srv"), "{}", error.message);
+        let log = written.text();
+        let line = log
+            .lines()
+            .find(|line| line.contains("tool failed"))
+            .unwrap_or_else(|| panic!("no failure line: {log}"));
+        assert!(line.contains("ERROR"), "{line}");
+        for field in [
+            "tool=\"write_engram\"",
+            "domain=\"eng\"",
+            "account=\"ada\"",
+            "client=\"claude-code/2.1\"",
+            "request_id=\"3f9a1c0b7d2e4a58\"",
+            "rpc_id=\"7\"",
+            "reported_id=\"3f9a1c0b7d2e4a58-7\"",
+            "/srv/crystalline/eng/notes/a.md",
+            "disk full",
+        ] {
+            assert!(line.contains(field), "{field} in {line}");
+        }
+    }
+
+    /// A tool call that panics is logged with the tool, its domain, who
+    /// called and what the panic said; the caller reads the sentence with
+    /// the request id.
+    #[tokio::test]
+    async fn a_panicking_tool_call_names_the_tool() {
+        let (written, _guard) = Written::capture();
+        let stopped = tokio::spawn(async { panic!("the index went away") })
+            .await
+            .unwrap_err();
+        let error = tool_stopped(stopped, &ada_writes_into_eng());
+        assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+        assert!(
+            error.message.contains("3f9a1c0b7d2e4a58-7."),
+            "{}",
+            error.message
+        );
+        let log = written.text();
+        let line = log
+            .lines()
+            .find(|line| line.contains("a tool call stopped unexpectedly"))
+            .unwrap_or_else(|| panic!("no failure line: {log}"));
+        assert!(line.contains("ERROR"), "{line}");
+        for field in [
+            "tool=\"write_engram\"",
+            "domain=\"eng\"",
+            "account=\"ada\"",
+            "request_id=\"3f9a1c0b7d2e4a58\"",
+            "reported_id=\"3f9a1c0b7d2e4a58-7\"",
+            "the index went away",
+        ] {
+            assert!(line.contains(field), "{field} in {line}");
+        }
+    }
 
     /// The agent tool-call log names the one `domain`, or the `domains` list
     /// of `reflect` and `evolve_engrams` when there is no `domain`.

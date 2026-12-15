@@ -1543,8 +1543,16 @@ async fn a_broken_provider_is_not_re_probed_on_every_sign_in() {
         "the second sign-in must be refused from the negative cache"
     );
     // The refusal is the same sentence either way: nothing about the second
-    // answer says it came from memory.
-    assert_eq!(first.text().await.unwrap(), second.text().await.unwrap());
+    // answer says it came from memory. Only the request id differs, as it
+    // does for every request.
+    let body = |mut problem: serde_json::Value| {
+        problem.as_object_mut().unwrap().remove("request_id");
+        problem
+    };
+    assert_eq!(
+        body(first.json().await.unwrap()),
+        body(second.json().await.unwrap())
+    );
 }
 
 /// A discovery document whose `issuer` is the Entra `{tenantid}` template is

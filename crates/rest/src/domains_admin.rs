@@ -3679,7 +3679,7 @@ pub async fn set_visibility(
             .auth
             .set_domain_visibility(&domain, true, caller.name())
             .await
-            .map_err(|e| ApiError::internal(format!("setting the domain's visibility: {e:#}")))?;
+            .map_err(|e| ApiError::hidden(format!("setting the domain's visibility: {e:#}")))?;
         crate::readers_changed(&state);
         return Ok(StatusCode::NO_CONTENT);
     }
@@ -3697,9 +3697,7 @@ pub async fn set_visibility(
         .access
         .right(&identity.scope(), &domain)
         .await
-        .map_err(|e| {
-            ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
-        })?;
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
     if right < DomainRight::Own {
         crate::refuse_off_write_list(&state, &identity, &domain, Some(DomainRight::Own)).await?;
         return Err(ApiError::forbidden(format!(
@@ -3712,7 +3710,7 @@ pub async fn set_visibility(
         .auth
         .set_domain_visibility(&domain, false, caller.name.as_str())
         .await
-        .map_err(|e| ApiError::internal(format!("setting the domain's visibility: {e:#}")))?;
+        .map_err(|e| ApiError::hidden(format!("setting the domain's visibility: {e:#}")))?;
     crate::readers_changed(&state);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -3755,9 +3753,7 @@ async fn set_governed_visibility(
         .access
         .right(&identity.scope(), domain)
         .await
-        .map_err(|e| {
-            ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
-        })?;
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
     if right < DomainRight::Manage {
         crate::refuse_off_write_list(state, identity, domain, Some(DomainRight::Manage)).await?;
         return Err(ApiError::forbidden(format!(
@@ -3779,13 +3775,13 @@ async fn set_governed_visibility(
             .access
             .set_governed_private(domain, crate::scope::OWNER_IDENTITY_NAME)
             .await
-            .map_err(|e| ApiError::internal(format!("setting the domain's visibility: {e:#}")))?;
+            .map_err(|e| ApiError::hidden(format!("setting the domain's visibility: {e:#}")))?;
     } else {
         state
             .access
             .take_back_governed_private(domain)
             .await
-            .map_err(|e| ApiError::internal(format!("setting the domain's visibility: {e:#}")))?;
+            .map_err(|e| ApiError::hidden(format!("setting the domain's visibility: {e:#}")))?;
     }
     crate::readers_changed(state);
     Ok(StatusCode::NO_CONTENT)

@@ -1875,7 +1875,7 @@ fn store_error(e: anyhow::Error, subject: &str) -> ApiError {
     if detail.contains("cannot contain whitespace") {
         return ApiError::unprocessable(detail);
     }
-    ApiError::internal(detail)
+    ApiError::hidden(detail)
 }
 
 #[cfg(test)]

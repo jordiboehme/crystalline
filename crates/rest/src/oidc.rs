@@ -576,6 +576,7 @@ impl DiscoveryFailure {
                 retry_after: None,
                 home_url: None,
                 reason: None,
+                cause: None,
             },
             DiscoveryFailure::Unavailable => provider_unavailable("discovery"),
         }
@@ -983,6 +984,7 @@ fn provider_unavailable(what: &str) -> ApiError {
         retry_after: None,
         home_url: None,
         reason: None,
+        cause: None,
     }
 }
 
@@ -1473,6 +1475,7 @@ async fn start_sign_on(
             retry_after: None,
             home_url: None,
             reason: None,
+            cause: None,
         });
     }
     let cookie = Cookie::build((STATE_COOKIE, state_value))
@@ -2152,7 +2155,7 @@ async fn resolve_oidc_identity(
             // a 500.
             match StoreRefusal::kind_of(&err) {
                 Some(RefusalKind::CapReached) => Err(super::users_api::account_cap_refusal(&err)),
-                _ => Err(ApiError::internal(format!("{err:#}"))),
+                _ => Err(ApiError::hidden(format!("{err:#}"))),
             }
         }
     }
@@ -2342,7 +2345,7 @@ async fn link_the_started_account(
                 "this account already holds an identity at that provider - unlink it from your \
                  profile first, then link this one",
             )),
-            _ => Err(ApiError::internal(format!("{err:#}"))),
+            _ => Err(ApiError::hidden(format!("{err:#}"))),
         },
     }
 }

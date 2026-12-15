@@ -339,3 +339,59 @@ async fn a_share_that_panics_ends_failed_and_frees_the_domain() {
     };
     assert_eq!(next["outcome"], "committed", "{next}");
 }
+
+/// A share outlives the request that started it, so its span is no child of
+/// that request's; it copies the request id instead, and every line of the
+/// job is found by the id the person reports.
+#[tokio::test]
+async fn a_share_job_carries_the_request_id_that_started_it() {
+    use crystalline_engine::request_id::{RequestFacts, within};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let (eng, _root, _origins) = direct_team(&tmp, mock.clone()).await;
+    let eng = Arc::new(eng);
+    let written = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let facts = RequestFacts::new("ingress-4711".to_string(), "POST", tracing::Span::none());
+    within(
+        Some(facts),
+        eng.run_share(
+            "brand",
+            ShareRequest {
+                proposal: Some(12),
+                ..ShareRequest::default()
+            },
+            ShareActor::Owner,
+            None,
+        ),
+    )
+    .await
+    .unwrap_err();
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    let line = text
+        .lines()
+        .find(|line| line.contains("share refused"))
+        .unwrap_or_else(|| panic!("no share line: {text}"));
+    assert!(line.contains("share_job{"), "{line}");
+    assert!(line.contains("request_id=\"ingress-4711\""), "{line}");
+}
+
+/// A writer into a shared buffer, for a scoped `fmt` subscriber.
+struct SharedSink(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedSink {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}

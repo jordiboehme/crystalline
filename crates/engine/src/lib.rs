@@ -31,6 +31,7 @@ pub mod poller;
 pub mod read_limit;
 pub mod registration;
 mod rename;
+pub mod request_id;
 #[cfg(any(test, feature = "testing"))]
 pub use rename::RenameHold;
 /// A path spelled the one way both sides of a comparison spell it: canonical

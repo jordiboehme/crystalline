@@ -64,7 +64,7 @@ pub struct IdentityLinksResponse {
 fn store_error(e: anyhow::Error) -> ApiError {
     match StoreRefusal::kind_of(&e) {
         Some(RefusalKind::LastCredential) => ApiError::conflict(format!("{e:#}")),
-        _ => ApiError::internal(format!("{e:#}")),
+        _ => ApiError::hidden(format!("{e:#}")),
     }
 }
 
@@ -121,7 +121,7 @@ pub async fn list(
         links,
         has_password,
     })
-    .map_err(|e| ApiError::internal(format!("writing the identity links: {e}")))?;
+    .map_err(|e| ApiError::hidden(format!("writing the identity links: {e}")))?;
     super::display_names::enrich_fields(&state.auth, &mut answer, &["linked_by"]).await;
     Ok(Json(answer))
 }

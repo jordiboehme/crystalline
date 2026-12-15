@@ -18829,6 +18829,14 @@
             "description": "An RFC 9457 extension member, present only on a refusal to start a\nGitHub link (`POST /me/github-link/start`) because of how this\ninstance's GitHub App is set up: `no_app` (none is configured),\n`app_unusable` (one is configured and cannot be used), `keychain`\n(the keychain that holds it cannot be read), `no_client_secret` or\n`no_public_url` (`service.public_url` is not set). The profile says\nthe cause in plain words to a person who is not an admin and shows an\nadmin the detail, which names the fix. Absent from every other\nproblem document on this surface.",
             "example": "no_client_secret"
           },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An RFC 9457 extension member, present on every failure with a status\nof 500 or more: the id of the request, also sent as the\n`x-request-id` header. A person reports it, and an operator finds\nevery log line of the request by it. Absent below 500.",
+            "example": "3f9a1c0b7d2e4a58"
+          },
           "status": {
             "type": "integer",
             "format": "int32",

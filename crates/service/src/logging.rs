@@ -37,26 +37,34 @@ pub fn console_warning(line: &str) {
 }
 
 /// Logs a panic as an error event instead of the default hook's plain
-/// stderr text. The panic itself still unwinds or aborts as before.
-fn install_json_panic_hook() {
-    std::panic::set_hook(Box::new(|info| {
-        let message = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_owned())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "panic".to_owned());
-        match info.location() {
-            Some(at) => tracing::error!(
-                target: "crystalline",
-                "panic at {}:{}:{}: {message}",
-                at.file(),
-                at.line(),
-                at.column()
-            ),
-            None => tracing::error!(target: "crystalline", "panic: {message}"),
-        }
-    }));
+/// stderr text, in both formats, so a panic reaches the same log as every
+/// other line. The panic itself still unwinds or aborts as before.
+fn install_panic_hook() {
+    std::panic::set_hook(Box::new(log_panic));
+}
+
+/// One ERROR `panic` line: the thread, where it panicked, what it said, and
+/// a backtrace when `RUST_BACKTRACE` asks for one.
+fn log_panic(info: &std::panic::PanicHookInfo<'_>) {
+    let payload = crystalline_engine::request_id::panic_payload(info.payload());
+    let location = info
+        .location()
+        .map(|at| format!("{}:{}:{}", at.file(), at.line(), at.column()));
+    let thread = std::thread::current()
+        .name()
+        .unwrap_or("unnamed")
+        .to_string();
+    let backtrace = std::backtrace::Backtrace::capture();
+    let backtrace = (backtrace.status() == std::backtrace::BacktraceStatus::Captured)
+        .then(|| backtrace.to_string());
+    tracing::error!(
+        target: "crystalline",
+        thread,
+        location,
+        payload,
+        backtrace,
+        "panic"
+    );
 }
 
 /// Installs the global subscriber with the format from the environment.
@@ -87,7 +95,9 @@ where
     };
     if installed && format == LogFormat::Json {
         JSON_LOGS.store(true, Ordering::Relaxed);
-        install_json_panic_hook();
+    }
+    if installed {
+        install_panic_hook();
     }
     if installed && let Some(warning) = warning {
         tracing::warn!("{warning}");
@@ -329,6 +339,35 @@ mod tests {
         assert_eq!(line["level"], "INFO");
         assert_eq!(line["message"], "hello world");
         assert!(line["target"].is_string());
+    }
+
+    /// A panic is one ERROR `panic` line with its thread, its location and
+    /// what it said, in the JSON format as in text.
+    #[test]
+    fn a_panic_is_logged_with_thread_location_and_payload() {
+        let buf = Buf::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .flatten_event(true)
+            .with_writer(buf.clone())
+            .finish();
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(super::log_panic));
+        let caught = tracing::subscriber::with_default(subscriber, || {
+            std::panic::catch_unwind(|| panic!("the index is gone"))
+        });
+        std::panic::set_hook(previous);
+        assert!(caught.is_err());
+        let text = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        let line: serde_json::Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
+        assert_eq!(line["level"], "ERROR");
+        assert_eq!(line["message"], "panic");
+        assert_eq!(line["payload"], "the index is gone");
+        assert!(line["thread"].is_string(), "{line}");
+        assert!(
+            line["location"].as_str().unwrap().contains("logging.rs"),
+            "{line}"
+        );
     }
 
     fn cpus(available: usize, physical: usize) -> Cpus {

@@ -154,7 +154,7 @@ fn store_error(e: anyhow::Error) -> ApiError {
             )
         }
         Some(RefusalKind::InvalidInvite) => ApiError::unprocessable(words()),
-        _ => ApiError::internal(format!("{e:#}")),
+        _ => ApiError::hidden(format!("{e:#}")),
     }
 }
 
@@ -190,7 +190,7 @@ async fn refuse_link_to(
         .auth
         .domain_visibility(domain)
         .await
-        .map_err(|e| ApiError::internal(format!("reading this domain's visibility: {e:#}")))?
+        .map_err(|e| ApiError::hidden(format!("reading this domain's visibility: {e:#}")))?
         .is_none()
     {
         return Err(ApiError::conflict(
@@ -291,7 +291,7 @@ pub async fn list(
         invites,
         sign_in: offered_sign_in(&state),
     })
-    .map_err(|e| ApiError::internal(format!("writing the invite list: {e}")))?;
+    .map_err(|e| ApiError::hidden(format!("writing the invite list: {e}")))?;
     super::display_names::enrich_fields(&state.auth, &mut answer, &["created_by", "used_by"]).await;
     Ok(Json(answer))
 }
@@ -411,7 +411,7 @@ pub async fn create(
                 .right(&identity.scope(), domain)
                 .await
                 .map_err(|e| {
-                    ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
+                    ApiError::hidden(format!("this domain's membership is unreadable: {e:#}"))
                 })?;
             if let Some(level) = level
                 && right_of(level) > own

@@ -3524,8 +3524,10 @@ async fn a_write_refuses_when_the_write_list_is_unreadable() {
             }),
         )
         .await;
+    // A store that cannot be read is the server's failure: the caller reads
+    // the request id to report, and the store's text goes to the log only.
     assert!(
-        answer.contains("membership is unreadable"),
+        answer.contains("Report this request id to your administrator"),
         "the write gate refuses on the unreadable write list:\n{answer}"
     );
     assert!(

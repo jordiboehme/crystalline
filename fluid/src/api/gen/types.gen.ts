@@ -2712,6 +2712,13 @@ export type ProblemDetail = {
      */
     reason?: string | null;
     /**
+     * An RFC 9457 extension member, present on every failure with a status
+     * of 500 or more: the id of the request, also sent as the
+     * `x-request-id` header. A person reports it, and an operator finds
+     * every log line of the request by it. Absent below 500.
+     */
+    request_id?: string | null;
+    /**
      * The HTTP status, mirrored into the body so a client that only has the
      * parsed payload can still branch on it.
      */

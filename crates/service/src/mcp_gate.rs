@@ -90,6 +90,9 @@ use crate::rest::{
 };
 use crate::scope::Scope;
 
+/// The route an MCP request over HTTP is logged under.
+pub const MCP_ROUTE: &str = "mcp";
+
 /// The account a request authenticated as, inserted into the request
 /// extensions the transport hands on. rmcp copies the remaining
 /// [`http::request::Parts`] into every tool call's `ctx.extensions`, so a tool
@@ -550,6 +553,15 @@ where
         // particular inner service is a trap for the next one mounted here.
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
+        // A request the HTTP surface tagged is logged under the transport's
+        // name: its path is whatever the client points at.
+        let facts = request
+            .extensions()
+            .get::<Arc<crystalline_engine::request_id::RequestFacts>>()
+            .cloned();
+        if let Some(facts) = &facts {
+            facts.set_route(MCP_ROUTE);
+        }
         let Some(auth) = self.auth.clone() else {
             // The gate is off: the legacy open tier, untouched. An agent token
             // is told why it opens nothing, from its prefix alone: no store is
@@ -590,6 +602,9 @@ where
             }
             let terminating = request.method() == axum::http::Method::DELETE;
             let name = identity.name.clone();
+            if let Some(facts) = &facts {
+                facts.set_account(&name);
+            }
             request.extensions_mut().insert(identity);
             if let Some(agent) = agent {
                 request.extensions_mut().insert(agent);

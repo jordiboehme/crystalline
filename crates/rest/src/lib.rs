@@ -65,6 +65,7 @@ pub mod transport_security;
 use crystalline_engine::pending;
 mod reflection_pages;
 mod reflections;
+pub mod request_id;
 mod users_api;
 pub use users_api::live_agent_drafts;
 
@@ -900,9 +901,13 @@ pub fn router(state: RestState) -> Router {
             state,
             domain_path::localize_domain_path,
         ))
-        // Outermost, so a write whose client goes away finishes as a whole,
-        // guard and all; see [`detach`].
+        // Outside the routes, so a write whose client goes away finishes as
+        // a whole, guard and all; see [`detach`].
         .layer(axum::middleware::from_fn(detach::detached_writes))
+        // Outermost, so every answer carries its request id and every
+        // failure is logged once with it; see [`request_id`]. The daemon
+        // tags a request before it gets here, and then this does nothing.
+        .layer(axum::middleware::from_fn(request_id::tag))
 }
 
 /// The routes [`router`] serves, guarded; see there.
@@ -1668,9 +1673,8 @@ pub(crate) async fn refuse_off_write_list(
                 .await
         }
     };
-    let excluded = answer.map_err(|e| {
-        ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
-    })?;
+    let excluded = answer
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
     if let Some(account) = excluded {
         return Err(ApiError::forbidden(
             crate::engine::WriteBlock::WriteList { account }.sentence(domain),
@@ -1812,9 +1816,7 @@ async fn require_domain_write_for(
         .await
         // Never a fallback: a write that cannot learn what its caller may do
         // refuses rather than proceeding on an assumption.
-        .map_err(|e| {
-            ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
-        })?;
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
     if right < DomainRight::Write {
         refuse_off_write_list(state, identity, domain, None).await?;
         if let Caller::Account(user) = &caller

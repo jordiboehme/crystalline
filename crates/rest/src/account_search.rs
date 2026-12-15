@@ -210,31 +210,32 @@ pub async fn search(
         .admit(&caller.name, Instant::now())
         .map_err(|seconds| ApiError::too_many_requests(TOO_MANY_SEARCHES).retry_after(seconds))?;
 
-    let members: Vec<String> = match domain {
-        Some(domain) => {
-            let mut names: Vec<String> = state
-                .auth
-                .domain_members(domain)
-                .await
-                .map_err(|e| ApiError::internal(format!("listing this domain's members: {e:#}")))?
-                .into_iter()
-                .map(|m| m.principal)
-                .collect();
-            if let Some(acl) = state.auth.domain_visibility(domain).await.map_err(|e| {
-                ApiError::internal(format!("reading this domain's visibility: {e:#}"))
-            })? {
-                names.push(acl.owner);
+    let members: Vec<String> =
+        match domain {
+            Some(domain) => {
+                let mut names: Vec<String> = state
+                    .auth
+                    .domain_members(domain)
+                    .await
+                    .map_err(|e| ApiError::hidden(format!("listing this domain's members: {e:#}")))?
+                    .into_iter()
+                    .map(|m| m.principal)
+                    .collect();
+                if let Some(acl) = state.auth.domain_visibility(domain).await.map_err(|e| {
+                    ApiError::hidden(format!("reading this domain's visibility: {e:#}"))
+                })? {
+                    names.push(acl.owner);
+                }
+                names
             }
-            names
-        }
-        None => Vec::new(),
-    };
+            None => Vec::new(),
+        };
     let matcher = AccountMatcher::new(&query.q, is_admin);
     let mut users = state
         .auth
         .list_users()
         .await
-        .map_err(|e| ApiError::internal(format!("listing accounts: {e:#}")))?;
+        .map_err(|e| ApiError::hidden(format!("listing accounts: {e:#}")))?;
     // Agents are not people and never appear here, with no filter needed:
     // they live in their own `agents` table, and `list_users` reads `users`
     // alone. `an_agent_never_appears_in_the_account_search` pins it.

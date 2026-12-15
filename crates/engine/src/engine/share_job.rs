@@ -277,18 +277,22 @@ fn remote_is_fault(error: &RemoteError) -> bool {
 }
 
 /// The span a share job runs in. Every field the job is found by in the log
-/// is declared here, so a later one (the request id) is one more field.
+/// is declared here. `request_id` is the id of the request that started it,
+/// copied and not a parent span: the job outlives that request.
 fn job_span(domain: &str, actor: &ShareActor, id: &str) -> tracing::Span {
     let account = match actor {
         ShareActor::Account(name) => Some(name.as_str()),
         _ => None,
     };
+    let request_id = crate::request_id::current_id();
     tracing::info_span!(
+        parent: None,
         "share_job",
         job = id,
         domain,
         actor = %actor_words(actor),
         account,
+        request_id,
     )
 }
 

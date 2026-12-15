@@ -3091,11 +3091,17 @@ fn http_router_inner(
 /// over https (see `rest::transport_security`). Outermost, around the base
 /// path too, so the JSON API, the MCP transport, the app shell and the
 /// probes all answer the same way.
+///
+/// Around that, the request id (see `rest::request_id`): every answer of the
+/// JSON API, the MCP transport and the app shell carries one, and every
+/// failure is logged once with it.
 fn with_transport_security(router: axum::Router, public_url: Option<&str>) -> axum::Router {
-    router.layer(axum::middleware::from_fn_with_state(
-        crate::rest::transport_security::TransportSecurity::new(public_url),
-        crate::rest::transport_security::hsts,
-    ))
+    router
+        .layer(axum::middleware::from_fn_with_state(
+            crate::rest::transport_security::TransportSecurity::new(public_url),
+            crate::rest::transport_security::hsts,
+        ))
+        .layer(axum::middleware::from_fn(crate::rest::request_id::tag))
 }
 
 /// [`http_router`], told which embed to serve. The production call passes

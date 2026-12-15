@@ -340,7 +340,7 @@ pub(crate) fn redeem_error(e: anyhow::Error) -> ApiError {
             "this sign-in identity belongs to an account already: sign in with it, then open the \
              invite link again",
         ),
-        _ => ApiError::internal(format!("{e:#}")),
+        _ => ApiError::hidden(format!("{e:#}")),
     }
 }
 
@@ -419,7 +419,7 @@ pub async fn confirm(
             record_miss(&state, &key, &peer);
             return Err(ApiError::not_found(NOT_VALID));
         }
-        Err(e) => return Err(ApiError::internal(format!("{e:#}"))),
+        Err(e) => return Err(ApiError::hidden(format!("{e:#}"))),
     };
     if refuse_beyond_store(&state, &offer.invite).await.is_err() {
         return Err(ApiError::not_found(NOT_VALID));

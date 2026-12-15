@@ -556,6 +556,8 @@ pub async fn guard(
     mut req: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
+    // Routing is done here, so the request's log lines learn its route.
+    super::request_id::note(&req, None);
     // The GitHub App's webhook: no identity is resolved (a header mode
     // could otherwise provision an account) and no CSRF token is asked for.
     // GitHub carries neither; the handler's signature check is the gate,
@@ -574,6 +576,7 @@ pub async fn guard(
         Some(resolved) => resolved?,
         None => resolve(&state, req.headers()).await?,
     };
+    super::request_id::note(&req, identity.user.as_ref().map(|user| user.name.as_str()));
     check_csrf(&identity, &req)?;
     if !PUBLIC_PATHS.contains(&req.uri().path()) {
         identity.require_viewer()?;
@@ -644,7 +647,7 @@ pub(crate) async fn resolve(state: &RestState, headers: &HeaderMap) -> Result<Id
                     Some(RefusalKind::InvalidName | RefusalKind::NameTaken) => {
                         ApiError::forbidden(format!("{e:#}"))
                     }
-                    _ => ApiError::internal(format!("{e:#}")),
+                    _ => ApiError::hidden(format!("{e:#}")),
                 }
             })?;
         if user.disabled {
@@ -1027,7 +1030,7 @@ async fn provision_forwarded_user(
             // store sees them.
             match StoreRefusal::kind_of(&err) {
                 Some(RefusalKind::CapReached) => Err(super::users_api::account_cap_refusal(&err)),
-                _ => Err(ApiError::internal(format!("{err:#}"))),
+                _ => Err(ApiError::hidden(format!("{err:#}"))),
             }
         }
     }
@@ -2007,6 +2010,7 @@ fn gone() -> ApiError {
         retry_after: None,
         home_url: None,
         reason: None,
+        cause: None,
     }
 }
 

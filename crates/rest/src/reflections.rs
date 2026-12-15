@@ -274,7 +274,7 @@ pub async fn status(
             .auth
             .domain_members(&domain)
             .await
-            .map_err(|e| ApiError::internal(format!("listing this domain's members: {e:#}")))?
+            .map_err(|e| ApiError::hidden(format!("listing this domain's members: {e:#}")))?
             .iter()
             .any(|m| m.principal == user.name),
         None => false,
@@ -287,7 +287,7 @@ pub async fn status(
             .reflection_grant(&domain, &user.name)
             .await
             .map_err(|e| {
-                ApiError::internal(format!(
+                ApiError::hidden(format!(
                     "reading this domain's Reflection collaborators: {e:#}"
                 ))
             })?
@@ -302,7 +302,7 @@ pub async fn status(
         .auth
         .domain_visibility(&domain)
         .await
-        .map_err(|e| ApiError::internal(format!("reading this domain's visibility: {e:#}")))?
+        .map_err(|e| ApiError::hidden(format!("reading this domain's visibility: {e:#}")))?
         .is_some();
     answer["private"] = Value::Bool(private);
     Ok(Json(answer))
