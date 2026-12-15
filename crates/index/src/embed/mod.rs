@@ -42,7 +42,9 @@ pub const EMBED_BATCH_SIZE: usize = 16;
 /// How many outstanding chunks one backlog page pulls from the store. An embed
 /// pass loops pages instead of snapshotting the whole backlog, so a first index
 /// over a large corpus never holds every chunk's text at once. A multiple of
-/// [`EMBED_BATCH_SIZE`] so a full page splits into whole batches.
+/// [`EMBED_BATCH_SIZE`], so a page splits into whole batches for a provider that
+/// keeps the default. A provider with its own [`EmbeddingProvider::batch_size`]
+/// may leave a shorter batch at the end of a page.
 pub const EMBED_PAGE_SIZE: usize = 512;
 
 /// Turns text into unit-normalized embedding vectors.
@@ -66,6 +68,13 @@ pub trait EmbeddingProvider: Send + Sync {
 
     /// The maximum input length in tokens, used to size chunk packing.
     fn max_input_tokens(&self) -> usize;
+
+    /// How many chunks the embed pass sends in one [`Self::embed`] call. The
+    /// default is [`EMBED_BATCH_SIZE`]; a provider whose service takes larger
+    /// batches overrides it. The pass treats `0` as `1`.
+    fn batch_size(&self) -> usize {
+        EMBED_BATCH_SIZE
+    }
 
     /// Embed search-query texts. The default falls back to [`Self::embed`]; a
     /// provider whose model carries a query instruction prefix overrides it to
@@ -266,7 +275,7 @@ pub async fn run_embedding_pass_with_page(
             order_jobs_for_batching(&mut jobs);
             let total = done + jobs.len();
 
-            for batch in jobs.chunks(EMBED_BATCH_SIZE) {
+            for batch in jobs.chunks(provider.batch_size().max(1)) {
                 let texts: Vec<String> = batch.iter().map(|j| j.text.clone()).collect();
                 // A batch the provider cannot handle is logged and skipped, never
                 // fatal: its chunks keep no embedding, so they stay in the backlog

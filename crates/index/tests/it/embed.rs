@@ -892,3 +892,108 @@ async fn a_rejected_batch_is_skipped_and_the_pass_continues() {
     assert_eq!(pending.len(), 1, "exactly the poisoned chunk is left");
     assert!(pending[0].text.contains("POISON"));
 }
+
+/// A provider with its own batch size that records the size of every `embed`
+/// call and fails the call numbered `fail_call` (zero based), if one is set.
+struct SizedProvider {
+    size: usize,
+    fail_call: Option<usize>,
+    sizes: Mutex<Vec<usize>>,
+}
+
+impl SizedProvider {
+    fn new(size: usize, fail_call: Option<usize>) -> SizedProvider {
+        SizedProvider {
+            size,
+            fail_call,
+            sizes: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl EmbeddingProvider for SizedProvider {
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let call = {
+            let mut sizes = self.sizes.lock().unwrap();
+            sizes.push(texts.len());
+            sizes.len() - 1
+        };
+        if self.fail_call == Some(call) {
+            return Err(IndexError::Embedding("this batch is refused".into()));
+        }
+        Ok(texts.iter().map(|t| embed_one(t)).collect())
+    }
+    fn model_id(&self) -> &str {
+        "sized-8"
+    }
+    fn dims(&self) -> usize {
+        8
+    }
+    fn max_input_tokens(&self) -> usize {
+        512
+    }
+    fn batch_size(&self) -> usize {
+        self.size
+    }
+}
+
+/// Write 200 one-chunk engrams and sync them, ready for an embed pass.
+async fn two_hundred_chunks(root: &Path) -> TursoStore {
+    for i in 0..200 {
+        write(
+            root,
+            &format!("e{i:03}.md"),
+            &engram(
+                &format!("E{i:03}"),
+                &format!("e{i:03}"),
+                "",
+                &format!("body of engram number {i:03}"),
+            ),
+        );
+    }
+    let store = open().await;
+    let params = ChunkParams::for_model("sized-8");
+    sync_domain_with(&store, "d", root, &params).await.unwrap();
+    store
+}
+
+/// A provider that says 96 gets batches of 96 from a 200-chunk backlog:
+/// 96, 96, 8 (within one 512 page), in that order.
+#[tokio::test]
+async fn the_pass_sends_batches_of_the_providers_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = two_hundred_chunks(dir.path()).await;
+    let provider = SizedProvider::new(96, None);
+
+    let report = run_embedding_pass(&store, &provider, |_, _| {})
+        .await
+        .unwrap();
+
+    assert_eq!(report.chunks, 200);
+    assert_eq!(*provider.sizes.lock().unwrap(), vec![96, 96, 8]);
+}
+
+/// A batch that fails (the provider returns Err) is skipped and the next one
+/// still runs; the failed chunks stay in the backlog for the next pass.
+#[tokio::test]
+async fn a_failed_large_batch_leaves_its_chunks_for_the_next_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = two_hundred_chunks(dir.path()).await;
+    let provider = SizedProvider::new(96, Some(1));
+
+    let report = run_embedding_pass(&store, &provider, |_, _| {})
+        .await
+        .unwrap();
+
+    assert_eq!(*provider.sizes.lock().unwrap(), vec![96, 96, 8]);
+    assert_eq!(
+        report.chunks, 104,
+        "the first and third batches were stored"
+    );
+    let pending = store
+        .chunks_needing_embedding("sized-8", None, EMBED_PAGE_SIZE, None)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 96, "the failed batch stays in the backlog");
+}
