@@ -583,6 +583,7 @@ async fn a_run_retags_only_the_domain_it_works_on() {
         hidden: Default::default(),
         writes: Some(vec!["harbor".to_string()]),
         unattended: true,
+        mounts: None,
     };
     within(
         Some(on_harbor),
@@ -600,6 +601,7 @@ async fn a_run_retags_only_the_domain_it_works_on() {
         hidden: Default::default(),
         writes: Some(Vec::new()),
         unattended: true,
+        mounts: None,
     };
     let err = within(
         Some(nowhere),

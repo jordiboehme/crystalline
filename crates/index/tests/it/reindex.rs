@@ -760,20 +760,14 @@ async fn a_failed_apply_leaves_the_marker_standing(store: Arc<Mutex<dyn Store>>)
     // The injection: the apply cannot open its transaction.
     {
         let store = store.lock().await;
-        store.begin().await.unwrap();
-    }
-    let err = {
-        let store = store.lock().await;
-        apply_scan(&*store, domain, scan)
+        let tx = store.begin().await.unwrap();
+        let err = apply_scan(&*store, domain, scan)
             .await
-            .expect_err("the apply fails with a transaction already open")
-    };
-    assert!(!err.to_string().is_empty());
-    {
+            .expect_err("the apply fails with a transaction already open");
+        assert!(!err.to_string().is_empty());
         // Commit, not roll back: a rollback would revert a misplaced
         // `end_rebuild` too and the assertion below could never fail.
-        let store = store.lock().await;
-        store.commit().await.unwrap();
+        tx.commit().await.unwrap();
     }
 
     assert_eq!(
@@ -831,13 +825,13 @@ fn end_rebuild_is_called_inside_the_applys_transaction() {
     let body = &body[..end];
 
     let begin = body
-        .find("store.begin().await?")
+        .find("let tx = store.begin().await?")
         .expect("the apply opens its transaction");
     let clear = body
         .find("store.end_rebuild(domain)")
         .expect("the apply clears the rebuild marker");
     let commit = body
-        .find("store.commit().await?")
+        .find("tx.commit().await?")
         .expect("the apply commits its transaction");
 
     assert!(

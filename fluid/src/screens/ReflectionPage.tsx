@@ -876,6 +876,16 @@ function PageBody({
               {`${page.livePresent.join(", ")} editing now`}
             </p>
           )}
+          {/*
+            A connected server that could not be asked, one plain line each:
+            the page is drawn anyway, and its sources there show as not
+            checked until the server answers.
+          */}
+          {page.notes.map((note) => (
+            <p key={note} role="status" className="text-sm text-ink-3">
+              {note}
+            </p>
+          ))}
         </header>
         {page.page !== null && (
           <RetiredBanner

@@ -607,6 +607,22 @@ describe("the reflection page", () => {
     expect(control).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("says in one line each which connected server could not be asked, and still draws the page", async () => {
+    const note =
+      "team cannot be reached right now; its sources show as unavailable until it answers.";
+    serve("curate", true, {
+      "/domains/eng/reflections/guides/deploying.md": () =>
+        doc({ notes: [note] }),
+    });
+    renderApp("/d/eng/reflection/guides/deploying.md");
+    expect(await screen.findByText(note)).toBeVisible();
+    expect(
+      await screen.findByRole("button", {
+        name: "1 source for Night deploys",
+      }),
+    ).toBeVisible();
+  });
+
   it("draws no dot when every source is current, and nothing for a section without sources", async () => {
     serve("curate", true, {
       "/domains/eng/reflections/guides/deploying.md": () =>

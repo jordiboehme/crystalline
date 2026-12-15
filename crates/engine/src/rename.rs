@@ -694,6 +694,47 @@ impl RenameHold {
     }
 }
 
+/// A test seam: the next share-link join stops right before it is opened, says
+/// so, goes on only when released, and says again once the join is open. See
+/// `Engine::hold_next_join`.
+#[cfg(any(test, feature = "testing"))]
+#[derive(Default)]
+pub struct JoinHold {
+    reached: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    opened: tokio::sync::Notify,
+}
+
+#[cfg(any(test, feature = "testing"))]
+impl JoinHold {
+    /// Resolves once the join is about to be opened.
+    pub async fn reached(&self) {
+        self.reached.notified().await;
+    }
+
+    /// Let the held join go on.
+    pub fn release(&self) {
+        self.release.notify_one();
+    }
+
+    /// Resolves once the held join was opened in the registry, so a test can
+    /// tell an open that happened from one that never ran.
+    pub async fn opened(&self) {
+        self.opened.notified().await;
+    }
+
+    /// The join's side, before the open: say so, then wait for the release.
+    pub(crate) async fn hold(&self) {
+        self.reached.notify_one();
+        self.release.notified().await;
+    }
+
+    /// The join's side, after the open.
+    pub(crate) fn done(&self) {
+        self.opened.notify_one();
+    }
+}
+
 /// Move the per-domain state folder `<parent>/<old>` to `<parent>/<new>`, for
 /// the `origins/` and `overlays/` folders a domain keeps under its name.
 ///

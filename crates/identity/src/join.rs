@@ -19,8 +19,8 @@
 //! never opens a room in the person's browser, and [`Holder`] is what makes
 //! both true.
 //!
-//! **[`Holder`] is the thing whose ending ends the join**, and there are four
-//! kinds because there are four ways of being one caller over time:
+//! **[`Holder`] is the thing whose ending ends the join**, and there are five
+//! kinds because there are five ways of being one caller over time:
 //!
 //! - a **browser session**, which ends when the person signs out or the window
 //!   goes (Fluid keeps its join key in session storage, never local, for
@@ -33,16 +33,20 @@
 //!   has instead of a session: it is routed statelessly, so every request of
 //!   its is a fresh server object and nothing on that path can be the end of
 //!   anything. It is the one kind [`Joins::end_holder`] must never be asked to
-//!   end for somebody, because there is no ending to report.
+//!   end for somebody, because there is no ending to report;
+//! - a **forwarded session**, an agent session on a connected machine whose
+//!   calls reach this server through the account's token: every request of
+//!   its is a fresh server object too, so none of them ends it, but the
+//!   machine reports the session's end with a command of its own.
 //!
 //! **Every join ends by IDLENESS too** ([`IDLE_JOIN_LIMIT`], refreshed by
 //! every use), and the holder's own ending is the FAST PATH rather than the
-//! only one. Three of the four kinds do end, and when they do the sweep is
+//! only one. Four of the five kinds do end, and when they do the sweep is
 //! immediate - but nothing in this process can assert that the ending was
 //! reported: a legacy session whose transport never called back, a browser
 //! whose sign-out never reached us, a connection dropped mid-flight would each
 //! leave a join standing for as long as the daemon does. With the window over
-//! all four, the worst of that is half an hour of an author's draft holding
+//! all five, the worst of that is half an hour of an author's draft holding
 //! somebody who is not there, and the one holder that has no ending at all is
 //! no longer a special case but the case the rule was written for.
 //!
@@ -149,6 +153,19 @@ pub enum Holder {
     /// nothing else, because it has no ending of its own to be swept on: see
     /// [`Holder::ends_with_its_holder`].
     Token(String),
+    /// One agent session on a connected machine, whose calls reach this
+    /// server through the account's token (0.39.0). `session` is the digest
+    /// that machine sends for the session, salted per server, never the
+    /// session's own id; `account` is the token's, so a digest named by
+    /// another account ends nothing. Ended when that machine reports the
+    /// session closed (the remote `session_end` command, best effort) and
+    /// by idleness ([`IDLE_JOIN_LIMIT`]) when it cannot.
+    Forwarded {
+        /// The account of the token the calls came with.
+        account: String,
+        /// The connected machine's digest for the session.
+        session: String,
+    },
 }
 
 impl Holder {
@@ -169,6 +186,15 @@ impl Holder {
     /// from inside their agent's request.
     pub fn ends_with_its_holder(&self) -> bool {
         !matches!(self, Holder::Token(_))
+    }
+
+    /// Whether the server object that served the call ends this holder when
+    /// it goes. False for [`Holder::Token`] (see above) and for
+    /// [`Holder::Forwarded`]: a forwarded call is answered by a server object
+    /// built for that one request, and the session it serves ends only when
+    /// its machine says so ([`Joins::end_holder`] on the release).
+    pub fn ends_with_its_server_object(&self) -> bool {
+        self.ends_with_its_holder() && !matches!(self, Holder::Forwarded { .. })
     }
 }
 
@@ -757,7 +783,7 @@ mod tests {
     /// The window is the same for a holder that HAS an ending of its own - the
     /// browser join here goes with it - which is the rule stated from the
     /// other side in `a_session_holders_join_ends_when_nothing_uses_it_either`:
-    /// the ending is the fast path, and idleness is the floor under all four
+    /// the ending is the fast path, and idleness is the floor under all five
     /// kinds.
     #[test]
     fn a_token_identitys_join_expires_when_nothing_uses_it() {

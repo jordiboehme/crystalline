@@ -106,7 +106,7 @@ pub use search::{
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -132,11 +132,11 @@ use crate::store::{
     OBSERVATION_VECTOR_CHUNK, ObservationVector, OutboundRef, Page, RebuildKind, RecentFilter,
     ReferenceCandidates, ReflectionCovered, ReflectionDismissal, ReflectionReconcile,
     ReflectionRow, ReflectionStamp, ScoredPair, SearchHit, SearchMode, SearchQuery, SectionVector,
-    SpellingPlan, Store, StoreInfo, StoredEngram, Vocabulary, build_vocabulary, changed_spellings,
-    count_references_to_sql, domain_url_needles, folder_slash, in_transaction, names_a_domain_url,
-    page_window, reference_match, referencing_domains_sql, rename_onto_taken_row,
-    reset_spelled_references_sql, resolve_references_to_sql, resolve_spelled_references_sql,
-    spelled_references_sql, spelling_plan,
+    SpellingPlan, Store, StoreInfo, StoredEngram, Tx, TxKey, Vocabulary, build_vocabulary,
+    changed_spellings, count_references_to_sql, domain_url_needles, folder_slash, in_transaction,
+    names_a_domain_url, page_window, reference_match, referencing_domains_sql,
+    rename_onto_taken_row, reset_spelled_references_sql, resolve_references_to_sql,
+    resolve_spelled_references_sql, spelled_references_sql, spelling_plan,
 };
 use crate::store::{AutomationLease, AutomationRun, LeaseClaim, LeaseHolder};
 use crate::sweep::{SpelledRef, UnresolvedRef};
@@ -223,6 +223,11 @@ pub struct PostgresStore {
     // `commit()`/`rollback()`. Every statement routes to it while it is present;
     // the engine mutex serializes access so there is never contention.
     tx: TokioMutex<Option<PoolConnection<Postgres>>>,
+    // Set when a `Tx` was dropped unsettled while `tx` was locked, so its
+    // transaction could not be taken out there and then: whatever `tx` holds
+    // is that dead transaction, rolled back by the next `begin` or statement
+    // (`settle_abandoned`).
+    abandoned: AtomicBool,
     // A sanitized `host:port/dbname`, never the credentials. `None` when the
     // url is not clean enough to show any part of it.
     db_path: Option<String>,
@@ -468,6 +473,7 @@ impl PostgresStore {
         let mut store = PostgresStore {
             pool,
             tx: TokioMutex::new(None),
+            abandoned: AtomicBool::new(false),
             db_path,
             db_key,
             schema_version,
@@ -508,6 +514,7 @@ impl PostgresStore {
             .map(|_| PostgresStore {
                 pool: pool.clone(),
                 tx: TokioMutex::new(None),
+                abandoned: AtomicBool::new(false),
                 db_path: self.db_path.clone(),
                 db_key: self.db_key.clone(),
                 schema_version: self.schema_version,
@@ -687,7 +694,8 @@ impl PostgresStore {
     /// Acquire the connection this method runs on: the pinned transaction
     /// connection when a transaction is open, else one borrowed from the pool.
     async fn acquire(&self) -> Result<Conn<'_>> {
-        let guard = self.tx.lock().await;
+        let mut guard = self.tx.lock().await;
+        settle_abandoned(&self.abandoned, &mut guard).await;
         if guard.is_some() {
             Ok(Conn::Pinned(guard))
         } else {
@@ -5929,8 +5937,9 @@ impl Store for PostgresStore {
         Ok(())
     }
 
-    async fn begin(&self) -> Result<()> {
+    async fn begin(&self) -> Result<Tx<'_>> {
         let mut guard = self.tx.lock().await;
+        settle_abandoned(&self.abandoned, &mut guard).await;
         if guard.is_some() {
             return Err(IndexError::Db("a transaction is already open".into()));
         }
@@ -5942,10 +5951,10 @@ impl Store for PostgresStore {
         *guard = Some(c);
         self.coverage.began();
         crate::reader::txn::opened();
-        Ok(())
+        Ok(Tx::new(self))
     }
 
-    async fn commit(&self) -> Result<()> {
+    async fn commit_open(&self, _: TxKey) -> Result<()> {
         let mut guard = self.tx.lock().await;
         if let Some(mut c) = guard.take() {
             let committed = sqlx::query("COMMIT").execute(&mut *c).await;
@@ -5958,7 +5967,7 @@ impl Store for PostgresStore {
         Ok(())
     }
 
-    async fn rollback(&self) -> Result<()> {
+    async fn rollback_open(&self, _: TxKey) -> Result<()> {
         let mut guard = self.tx.lock().await;
         if let Some(mut c) = guard.take() {
             let _ = sqlx::query("ROLLBACK").execute(&mut *c).await;
@@ -5973,10 +5982,74 @@ impl Store for PostgresStore {
         Ok(())
     }
 
+    fn abandon(&self, _: TxKey) {
+        // The transaction's connection, when no statement holds the slot
+        // right now: rolled back on a task of its own, so its row locks go
+        // at once and it returns to the pool clean. A slot a statement still
+        // holds is marked instead, and the next `begin` or statement rolls it
+        // back.
+        match self.tx.try_lock() {
+            Ok(mut guard) => {
+                if let Some(c) = guard.take() {
+                    roll_back_in_background(c);
+                }
+                self.abandoned.store(false, Ordering::Release);
+            }
+            // A statement holds the slot: only the mark can be set here, so
+            // the dead connection and its row locks stay until the next
+            // `begin` or `acquire` on this store settles them. Rare, because
+            // a statement holds the slot only while it runs, and the future
+            // that dropped this Tx is usually the one that ran it, so its
+            // guard is gone before the Tx drops.
+            Err(_) => self.abandoned.store(true, Ordering::Release),
+        }
+        // `unwrap_or_else`, not `unwrap`: this runs inside `Drop`, maybe
+        // during a panic's unwind, where a second panic aborts the process.
+        self.tag_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
+        self.coverage.ended(true);
+        crate::reader::txn::closed();
+    }
+
     fn read_pool(&self) -> Option<Arc<dyn ReadStore>> {
         self.readers
             .clone()
             .map(|readers| readers as Arc<dyn ReadStore>)
+    }
+}
+
+/// Roll back the transaction a dropped `Tx` left on `c`, on a task of its own
+/// (a `Drop` cannot await). sqlx does not track a `BEGIN` sent as plain SQL,
+/// so a connection whose `ROLLBACK` failed, or that cannot get a task (no
+/// runtime), is closed rather than given back: closing the session ends the
+/// transaction on the server.
+fn roll_back_in_background(c: PoolConnection<Postgres>) {
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        drop(c.detach());
+        return;
+    };
+    runtime.spawn(roll_back_abandoned(c));
+}
+
+/// Roll back an abandoned transaction's connection and give it back to the
+/// pool, or close it when the rollback fails.
+async fn roll_back_abandoned(mut c: PoolConnection<Postgres>) {
+    if let Err(e) = sqlx::query("ROLLBACK").execute(&mut *c).await {
+        tracing::warn!("an abandoned transaction did not roll back, closing its session: {e}");
+        drop(c.detach());
+    }
+}
+
+/// Roll back the transaction in `slot` when `abandoned` says a dropped `Tx`
+/// left it there (see `PostgresStore::abandon`). Its bookkeeping already ran
+/// at the drop.
+async fn settle_abandoned(abandoned: &AtomicBool, slot: &mut Option<PoolConnection<Postgres>>) {
+    if abandoned.swap(false, Ordering::AcqRel)
+        && let Some(c) = slot.take()
+    {
+        roll_back_abandoned(c).await;
     }
 }
 

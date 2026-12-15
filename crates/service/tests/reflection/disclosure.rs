@@ -1143,6 +1143,7 @@ async fn an_unattended_request_ignores_a_stored_confirmation() {
         hidden: Default::default(),
         writes: None,
         unattended: true,
+        mounts: None,
     };
     let err = within(
         Some(sees_harbor),

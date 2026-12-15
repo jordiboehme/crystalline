@@ -119,9 +119,52 @@ pub fn engram_url(base: &str, domain: &str, permalink: &str) -> String {
     )
 }
 
+/// An engram's page address from a server's address template
+/// (`<base>/d/{domain}/e/{permalink}`, as [`url_template`] makes it), with
+/// the domain and permalink encoded as [`engram_url`] encodes them.
+pub fn fill_engram_template(template: &str, domain: &str, permalink: &str) -> String {
+    template
+        .replace("{domain}", &encode_segment(domain))
+        .replace("{permalink}", &encode_permalink(permalink))
+}
+
 /// The page a domain opens at on the Fluid served at `base`.
 pub fn domain_url(base: &str, domain: &str) -> String {
     format!("{base}/d/{}", encode_segment(domain))
+}
+
+/// What a listing may say of a source's address: the address without any
+/// userinfo, query or fragment, and the remote domain's page on it. A
+/// `sources.json` that was edited by hand can carry credentials or a scheme
+/// that is not http or https; those never reach an answer, so an address
+/// that cannot be made safe comes back empty with no page.
+pub fn public_source_address(raw: &str, remote: &str) -> (String, Option<String>) {
+    let Ok(mut parsed) = url::Url::parse(raw) else {
+        return (String::new(), None);
+    };
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return (String::new(), None);
+    }
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let base = parsed.as_str().trim_end_matches('/').to_string();
+    let page = domain_url(&base, remote);
+    (base, Some(page))
+}
+
+/// The domain page of `remote` on a connected server, from the page address
+/// template its facts answer gave (`<base>/d/{domain}/e/{permalink}`, as
+/// [`url_template`] makes it). `None` for a template of any other shape, or
+/// one whose base is not a plain http or https address: the caller then
+/// falls back to the server address it holds.
+pub fn domain_page_from_template(template: &str, remote: &str) -> Option<String> {
+    let base = template.strip_suffix("/d/{domain}/e/{permalink}")?;
+    if base.contains('{') {
+        return None;
+    }
+    public_source_address(base, remote).1
 }
 
 /// The one shape a list result carries instead of a URL per row, for an agent
@@ -179,6 +222,20 @@ mod tests {
 
     fn bound(addr: &str) -> HttpBinding {
         HttpBinding::Bound(addr.to_string())
+    }
+
+    /// Final review, Minor 4: a connected source's page address encodes
+    /// its domain and permalink as the sidebar link does.
+    #[test]
+    fn a_filled_template_encodes_the_domain_and_permalink() {
+        assert_eq!(
+            fill_engram_template(
+                "https://team.example/d/{domain}/e/{permalink}",
+                "hand book",
+                "guides/on boarding#1"
+            ),
+            "https://team.example/d/hand%20book/e/guides/on%20boarding%231"
+        );
     }
 
     #[test]

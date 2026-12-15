@@ -183,8 +183,8 @@ pub struct ReadParams {
     /// Also return the pictures the engram links to (png, jpeg, gif, webp) as
     /// image content, so you can look at them. At most 8 pictures and 5 MiB
     /// in all; the rest stay resource links. Pass it when a picture is marked
-    /// as needing vision. Pictures an engram links to come back only for a
-    /// domain on this machine. For an
+    /// as needing vision. A domain from a connected server returns them
+    /// too, read from that server. For an
     /// identifier under assets/ it decides how a picture comes back: left
     /// out or true, as an image block with no base64; false, as base64 in
     /// the JSON with no image block. To copy a picture, read it with false,
@@ -856,6 +856,20 @@ pub struct PageSettingsChange {
     pub status: Option<String>,
 }
 
+/// Arguments of the remote `engram_facts` tool: the engrams of `domain` a
+/// connected machine asks the facts of, by permalink and by folder glob.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct FactsParams {
+    /// The domain, in any spelling the caller knows it by.
+    pub domain: String,
+    /// Permalinks of cited engrams.
+    #[serde(default)]
+    pub permalinks: Vec<String>,
+    /// Folder globs of covered engrams (`*` stays in one folder, `**` crosses).
+    #[serde(default)]
+    pub folders: Vec<String>,
+}
+
 /// Parameters for `discuss`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DiscussParams {
@@ -1008,6 +1022,17 @@ pub struct ConfigureParams {
     /// code.
     #[serde(default)]
     pub restart: bool,
+    /// A connected server by the name `crystalline connect` gave it (for
+    /// example pi): see and change that server's instance settings instead
+    /// of this machine's, or with connect: github link your own GitHub
+    /// account there, under the connected account's rights on that server.
+    /// Only a local session on this machine reaches a connected server.
+    /// Omit it for this machine. A call that names a domain already goes
+    /// where that domain lives; when the name stands for a connected
+    /// server's domain and this machine's own domain it hides, `local` picks
+    /// this machine's copy and the server's name picks the server's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 /// Parameters for `add_domain`. The mode follows the parameters: `repo` makes
@@ -1054,6 +1079,14 @@ pub struct AddDomainParams {
     /// with a note without an App. Only with `repo`.
     #[serde(default)]
     pub readers: Option<Readers>,
+    /// A connected server by the name `crystalline connect` gave it (for
+    /// example pi): create the virtual or team domain there instead of on
+    /// this machine, under the connected account's rights on that server,
+    /// and mount it here right away. A folder domain lives on this
+    /// machine's disk and never takes it. Only a local session on this
+    /// machine reaches a connected server. Omit it for this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 /// Who may read a domain connected to GitHub on an instance with a GitHub
@@ -1108,6 +1141,12 @@ pub struct RemoveDomainParams {
     /// refusal reports can be sent back as it stands.
     #[serde(default)]
     pub end_drafts: Vec<String>,
+    /// Which place the name means, when this machine's own domain and a
+    /// connected server's domain have it: `local` for this machine's copy,
+    /// or the server's name (as `crystalline connect` gave it). Leave it out
+    /// otherwise; an ambiguous name without it asks which one is meant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
 }
 
 /// Parameters for `share_changes`.
@@ -1361,6 +1400,7 @@ domain_args!(ReflectParams { all domains });
 domain_args!(ReadReflectionParams { one domain });
 domain_args!(WriteReflectionParams { one domain });
 domain_args!(DiscussParams { one domain });
+domain_args!(FactsParams { one domain });
 
 // Every text a tool parameter carries may arrive with CRLF line endings, and is
 // taken as the LF text it means: what Crystalline stores is LF only, and a

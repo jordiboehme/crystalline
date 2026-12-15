@@ -155,8 +155,11 @@ export interface MountedDomain {
   webUrl: string | null;
 }
 
-/** Whether a link is plain http or https, the only kind this screen opens. */
-function isWebLink(value: string): boolean {
+/**
+ * Whether a link is plain http or https with no credentials in it, the only
+ * kind Fluid opens from an address a server sent.
+ */
+export function isWebLink(value: string): boolean {
   try {
     const { protocol, username, password } = new URL(value);
     return (

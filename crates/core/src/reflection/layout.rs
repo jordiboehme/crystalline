@@ -294,6 +294,12 @@ struct StructureBullet<'a> {
 /// Every `- ` bullet of the pact's `## Structure` section outside a fence,
 /// in page order.
 fn structure_bullets(pact_source: &str) -> Vec<StructureBullet<'_>> {
+    section_bullets(pact_source, "structure")
+}
+
+/// Every `- ` bullet of the pact's `## <heading>` section (compared without
+/// case) outside a fence, in page order.
+fn section_bullets<'a>(pact_source: &'a str, heading: &str) -> Vec<StructureBullet<'a>> {
     let body = crate::frontmatter::split_frontmatter(pact_source)
         .map(|parts| parts.body)
         .unwrap_or(pact_source);
@@ -305,7 +311,7 @@ fn structure_bullets(pact_source: &str) -> Vec<StructureBullet<'_>> {
         }
         if let Some((level, text)) = parse_heading(line.text) {
             if level <= 2 {
-                inside = level == 2 && text.trim().eq_ignore_ascii_case("structure");
+                inside = level == 2 && text.trim().eq_ignore_ascii_case(heading);
             }
             continue;
         }
@@ -322,6 +328,92 @@ fn structure_bullets(pact_source: &str) -> Vec<StructureBullet<'_>> {
         }
     }
     bullets
+}
+
+/// One domain-prefixed glob of a pact's `## Covers` section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverGlob {
+    /// The domain the glob is read in, as the pact spells it.
+    pub domain: String,
+    /// The folder glob inside that domain's engrams.
+    pub glob: String,
+}
+
+/// The globs a pact's `## Covers` section lists: every zero-indent bullet
+/// of the form `<domain>/<glob>`, split at the first `/`. A bullet without
+/// a `/`, or whose glob does not compile (`*` and `?` stay inside one
+/// folder, `**` crosses folders), is skipped.
+pub fn covers_globs(pact_source: &str) -> Vec<CoverGlob> {
+    section_bullets(pact_source, "covers")
+        .into_iter()
+        .filter(|b| b.top_level)
+        .filter_map(|b| {
+            let (domain, glob) = b.text.split_once('/')?;
+            if domain.is_empty() || glob.is_empty() {
+                return None;
+            }
+            GlobBuilder::new(glob)
+                .literal_separator(true)
+                .build()
+                .ok()?;
+            Some(CoverGlob {
+                domain: domain.to_string(),
+                glob: glob.to_string(),
+            })
+        })
+        .collect()
+}
+
+/// A `## Covers` bullet with no `/`: no domain to read the glob in.
+pub const NO_DOMAIN: &str = "names no domain: write <domain>/<folder glob>";
+
+/// The pact's `## Covers` bullets that [`covers_globs`] does not read, each
+/// with one finding: a nested bullet that holds a path, a top-level bullet
+/// with no domain, one that reads as a sentence, or a glob that does not
+/// compile.
+pub fn covers_findings(pact: &str) -> Vec<StructureFinding> {
+    let finding = |bullet: &str, reason| StructureFinding {
+        bullet: bullet.to_string(),
+        reason,
+    };
+    let mut findings = Vec::new();
+    for bullet in section_bullets(pact, "covers") {
+        let text = bullet.text;
+        if !bullet.top_level {
+            let path_like = text.split_whitespace().any(|token| {
+                let token = token.trim_matches('`');
+                token.contains(['/', '*']) || token.ends_with(".md")
+            });
+            if path_like {
+                findings.push(finding(text, NESTED_NOT_READ));
+            }
+            continue;
+        }
+        let Some((domain, glob)) = text.split_once('/') else {
+            findings.push(finding(text, NO_DOMAIN));
+            continue;
+        };
+        if domain.is_empty() {
+            findings.push(finding(text, NO_DOMAIN));
+            continue;
+        }
+        if glob.is_empty() {
+            findings.push(finding(text, NOT_A_VALID_GLOB));
+            continue;
+        }
+        if text.contains(' ') && !text.contains(['*', '?', '[']) {
+            findings.push(finding(text, READS_AS_A_SENTENCE));
+            continue;
+        }
+        if GlobBuilder::new(glob)
+            .literal_separator(true)
+            .build()
+            .is_err()
+        {
+            findings.push(finding(text, NOT_A_VALID_GLOB));
+        }
+    }
+    findings
 }
 
 /// The globs a pact's `## Structure` section lists: every zero-indent
@@ -341,7 +433,8 @@ pub struct StructureFinding {
     /// The bullet's text, backticks stripped.
     pub bullet: String,
     /// Why: [`READS_AS_A_SENTENCE`], [`NOT_A_VALID_GLOB`],
-    /// [`MATCHES_NO_PAGE`] or [`NESTED_NOT_READ`].
+    /// [`MATCHES_NO_PAGE`], [`NESTED_NOT_READ`], [`NO_DOMAIN`] or
+    /// [`COVERS_NOT_PERSONAL`].
     pub reason: &'static str,
 }
 
@@ -353,6 +446,10 @@ pub const NOT_A_VALID_GLOB: &str = "is not a valid glob";
 pub const MATCHES_NO_PAGE: &str = "matches no page";
 /// An indented bullet that holds a path: only top-level bullets are read.
 pub const NESTED_NOT_READ: &str = "nested bullets are not read";
+/// A `## Covers` section on a domain that is not owner-private: it is read
+/// only where nobody but the owner reads the pages, so it reaches nothing.
+/// The PACT.md write receipt follows it with the condition the domain fails.
+pub const COVERS_NOT_PERSONAL: &str = "read only on a domain only you read";
 
 /// The pact's `## Structure` bullets that are not read as the writer likely
 /// meant, checked against `pages` (domain-relative reflection paths, the
@@ -432,6 +529,80 @@ pub fn fits_structure(path: &str, globs: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const COVERS_PACT: &str =
+        "## Covers\n\n- team-handbook/guides/**\n- notes/*.md\n- just words\n  - nested/x\n";
+
+    #[test]
+    fn covers_globs_reads_domain_and_glob() {
+        assert_eq!(
+            covers_globs(COVERS_PACT),
+            vec![
+                CoverGlob {
+                    domain: "team-handbook".into(),
+                    glob: "guides/**".into()
+                },
+                CoverGlob {
+                    domain: "notes".into(),
+                    glob: "*.md".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn covers_with_an_empty_part_is_skipped_and_flagged() {
+        let pact = "## Covers\n\n- /guides/**\n- notes/\n- ok/*.md\n";
+        assert_eq!(
+            covers_globs(pact),
+            vec![CoverGlob {
+                domain: "ok".into(),
+                glob: "*.md".into()
+            }]
+        );
+        let finding = |bullet: &str, reason| StructureFinding {
+            bullet: bullet.to_string(),
+            reason,
+        };
+        assert_eq!(
+            covers_findings(pact),
+            vec![
+                finding("/guides/**", NO_DOMAIN),
+                finding("notes/", NOT_A_VALID_GLOB),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_bad_glob_is_flagged_and_an_absent_section_is_empty() {
+        let pact = "## Covers\n\n- notes/[a\n";
+        assert!(covers_globs(pact).is_empty());
+        assert_eq!(
+            covers_findings(pact),
+            vec![StructureFinding {
+                bullet: "notes/[a".into(),
+                reason: NOT_A_VALID_GLOB
+            }]
+        );
+        let none = "## Structure\n\n- guides/**\n";
+        assert!(covers_globs(none).is_empty());
+        assert!(covers_findings(none).is_empty());
+    }
+
+    #[test]
+    fn covers_findings_name_the_bad_bullets() {
+        let finding = |bullet: &str, reason| StructureFinding {
+            bullet: bullet.to_string(),
+            reason,
+        };
+        assert_eq!(
+            covers_findings(COVERS_PACT),
+            vec![
+                finding("just words", NO_DOMAIN),
+                finding("nested/x", NESTED_NOT_READ),
+            ]
+        );
+    }
 
     /// An agent that spells the folder as part of the path would put the
     /// page at reflections/reflections/, outside the pact's structure. A new

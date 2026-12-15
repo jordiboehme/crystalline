@@ -66,10 +66,14 @@ pub use store::{
     OnlyElsewhere, OutboundRef, Page, PathChecksum, RETIRED_STATUSES, ReadStore, RebuildKind,
     RecentFilter, ReflectionCovered, ReflectionDismissal, ReflectionReconcile, ReflectionRow,
     ReflectionStamp, ScoredPair, SearchHit, SearchMode, SearchOrder, SearchQuery, SectionVector,
-    Store, StoreInfo, StoredEngram, TagAlias, TagCount, Vocabulary, WorkClaim, is_current_status,
-    is_retired_status, lookup_in_domain, merge_vocabularies, parse_metadata_filters,
-    retired_factor, salience_prior,
+    Store, StoreInfo, StoredEngram, TagAlias, TagCount, Tx, Vocabulary, WorkClaim,
+    is_current_status, is_retired_status, lookup_in_domain, merge_vocabularies,
+    parse_metadata_filters, retired_factor, salience_prior,
 };
+/// The raw transaction verbs' key and the test escape hatch beside
+/// [`Tx::leave_open`]; nothing outside this crate can make a key.
+#[doc(hidden)]
+pub use store::{TxKey, roll_back_left_open};
 /// The shared statement builders, reachable from `tests/it/plans.rs` and from
 /// nothing else.
 ///

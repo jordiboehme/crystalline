@@ -953,14 +953,14 @@ async fn in_one_transaction<T>(
     store: &dyn Store,
     pass: impl std::future::Future<Output = crystalline_index::Result<T>>,
 ) -> crystalline_index::Result<T> {
-    store.begin().await?;
+    let tx = store.begin().await?;
     match pass.await {
         Ok(value) => {
-            store.commit().await?;
+            tx.commit().await?;
             Ok(value)
         }
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             Err(e)
         }
     }

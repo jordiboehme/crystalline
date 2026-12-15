@@ -40,6 +40,14 @@ pub struct Limit {
     /// interactive session that looks like its owner's run: a person is
     /// still behind it, and may do what only a person does (delete a page).
     pub unattended: bool,
+    /// The mounted domains (this machine's names for them) it may still
+    /// read on their connected servers. `None` when it may read none: only
+    /// a run whose every domain is owner-private gets `Some`, holding the
+    /// mounted domains its pact's `## Covers` names and its pages cite
+    /// ([`crate::engine::Engine::read_limit_for`]). A call it makes to one
+    /// of them carries the limit to the server, which narrows its answer
+    /// to these domains as well.
+    pub mounts: Option<HashSet<String>>,
 }
 
 tokio::task_local! {
@@ -85,4 +93,26 @@ pub fn hidden() -> Option<HashSet<String>> {
 /// Whether the current request may not read `domain`.
 pub fn hides(domain: &str) -> bool {
     current().is_some_and(|limit| limit.hidden.contains(domain))
+}
+
+impl Limit {
+    /// Whether this limit is a run's: one that works on domains (`writes`)
+    /// or that is marked unattended. The empty limit [`lifted`] sets for an
+    /// announcement is not.
+    pub fn is_run(&self) -> bool {
+        self.writes.is_some() || self.unattended
+    }
+}
+
+/// Whether the current request may read the mounted domain this machine
+/// calls `local` on its connected server: always without a limit, and
+/// under one only when the limit admits it ([`Limit::mounts`]).
+pub fn admits_mount(local: &str) -> bool {
+    current().is_none_or(|limit| limit.mounts.as_ref().is_some_and(|m| m.contains(local)))
+}
+
+/// Whether the current request may read any mounted domain at all: always
+/// without a limit, and under one only when the limit admits some.
+pub fn admits_mounts() -> bool {
+    current().is_none_or(|limit| limit.mounts.as_ref().is_some_and(|m| !m.is_empty()))
 }

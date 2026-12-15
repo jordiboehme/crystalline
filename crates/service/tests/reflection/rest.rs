@@ -2270,3 +2270,190 @@ async fn a_source_in_another_domain_reaches_only_its_readers() {
     assert!(stored.contains("domain: harbor"), "kept: {stored}");
     assert!(stored.contains("Six people"), "{stored}");
 }
+
+// ---------------------------------------------------------------------------
+// Connected sources over the JSON API: an instance admin in the local Fluid
+// is the machine owner here, so an owner-private page shows its connected
+// sources with their server links, and the listing shows the mounted rows.
+// ---------------------------------------------------------------------------
+
+/// `eng` private to `boss` (an instance admin), so owner-private; `ann` an
+/// instance editor who reads none of it. The fake server `team` is
+/// connected with its `handbook` mounted as `corp`, and `overview.md` cites
+/// one of its engrams. The call count starts at zero.
+async fn serve_connected() -> (Served, crate::personal::Team) {
+    use crate::personal::{DEADLINE, Team, citing, connect_team};
+    let fx = fixture_with(
+        &[("MANIFEST.md", &manifest("reflection: on\n"))],
+        |cfg, _| {
+            cfg.auth = Some(AuthConfig::default());
+            cfg.remote = Some(crystalline_core::config::RemoteConfig {
+                deadline_ms: Some(DEADLINE.as_millis() as u64),
+            });
+        },
+    )
+    .await;
+    let auth = Arc::new(
+        AuthStore::open(&fx.tmp.path().join("web-auth.db"))
+            .await
+            .unwrap(),
+    );
+    auth.add_user("boss", "boss", None, Role::Admin, "pw12345678")
+        .await
+        .unwrap();
+    auth.add_user("ann", "ann", None, Role::Editor, "pw12345678")
+        .await
+        .unwrap();
+    fx.engine
+        .set_domain_access(Arc::new(crystalline_service::DomainAccess::new(
+            auth.clone(),
+        )));
+    auth.set_domain_visibility("eng", true, "boss")
+        .await
+        .unwrap();
+    let team = Team::new();
+    connect_team(&fx, team.app()).await;
+    let admin = crystalline_service::Scope::User {
+        account: "boss".into(),
+        admin: true,
+    };
+    fx.engine
+        .write_reflection(
+            &citing(&["crystalline://corp/guides/onboarding"]),
+            &crystalline_service::ReflectionCaller::person(admin, "boss"),
+        )
+        .await
+        .unwrap();
+    team.calls.store(0, std::sync::atomic::Ordering::SeqCst);
+    let router = http_router(
+        fx.engine.clone(),
+        Arc::new(AtomicUsize::new(0)),
+        &[],
+        auth.clone(),
+        None,
+    )
+    .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(
+            listener,
+            router.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    (Served { addr, fx, auth }, team)
+}
+
+/// The sources `GET` answers for the `Onboarding` section.
+fn onboarding_sources(doc: &Value) -> Value {
+    doc["sections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["heading"] == "Onboarding")
+        .unwrap()["sources"]
+        .clone()
+}
+
+#[tokio::test]
+async fn get_reflection_gives_an_admin_connected_source_links() {
+    let (s, team) = serve_connected().await;
+    let boss = Session::login(s.addr, "boss").await;
+
+    let (status, doc) = boss
+        .get("/api/v1/domains/eng/reflections/overview.md")
+        .await;
+    assert_eq!(status, 200, "{doc}");
+    let sources = onboarding_sources(&doc);
+    assert_eq!(
+        sources[0]["web_url"], "https://team.example/d/handbook/e/guides/onboarding",
+        "{doc}"
+    );
+    assert_eq!(sources[0]["domain"], "corp", "{doc}");
+    assert_eq!(sources[0]["state"], "current", "{doc}");
+    assert!(doc.get("notes").is_none(), "{doc}");
+    assert_eq!(team.calls(), 1, "one call for the read");
+
+    // The listing links the mounted domain to its page on the server, from
+    // the address the server's last answer gave, and asks no server.
+    let (status, listing) = boss.get("/api/v1/domains").await;
+    assert_eq!(status, 200, "{listing}");
+    let mounted = listing["mounted"].as_array().unwrap();
+    assert_eq!(mounted.len(), 1, "{listing}");
+    assert_eq!(mounted[0]["name"], "corp", "{listing}");
+    assert_eq!(mounted[0]["source"], "team", "{listing}");
+    assert_eq!(mounted[0]["remote_name"], "handbook", "{listing}");
+    assert_eq!(
+        mounted[0]["web_url"], "https://team.example/d/handbook",
+        "{listing}"
+    );
+    assert_eq!(team.calls(), 1, "the listing asks no server");
+}
+
+#[tokio::test]
+async fn an_unreachable_server_gives_an_admin_one_note_and_the_page() {
+    let (s, team) = serve_connected().await;
+    team.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    let boss = Session::login(s.addr, "boss").await;
+
+    let started = std::time::Instant::now();
+    let (status, doc) = boss
+        .get("/api/v1/domains/eng/reflections/overview.md")
+        .await;
+    assert_eq!(status, 200, "{doc}");
+    assert!(
+        started.elapsed() < crate::personal::DEADLINE + std::time::Duration::from_secs(1),
+        "within the deadline: {:?}",
+        started.elapsed()
+    );
+    let notes = doc["notes"].as_array().expect("one note");
+    assert_eq!(notes.len(), 1, "{doc}");
+    assert!(
+        notes[0]
+            .as_str()
+            .unwrap()
+            .ends_with("; its sources show as unavailable until it answers."),
+        "{doc}"
+    );
+    let sources = onboarding_sources(&doc);
+    assert_eq!(sources[0]["state"], "unavailable", "{doc}");
+    // The server's page is still where it was: the link is kept.
+    assert_eq!(
+        sources[0]["web_url"], "https://team.example/d/handbook/e/guides/onboarding",
+        "{doc}"
+    );
+
+    // The sidebar's listing does not wait on the server.
+    let started = std::time::Instant::now();
+    let (status, listing) = boss.get("/api/v1/domains").await;
+    assert_eq!(status, 200, "{listing}");
+    assert!(
+        started.elapsed() < crate::personal::DEADLINE,
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(
+        listing["mounted"][0]["web_url"], "https://team.example/d/handbook",
+        "{listing}"
+    );
+}
+
+/// Review Focus 5, the REST half: an account that is no instance admin sees
+/// no mounted rows, and nothing it does asks a connected server.
+#[tokio::test]
+async fn a_non_admin_gets_no_mounted_rows() {
+    let (s, team) = serve_connected().await;
+    let ann = Session::login(s.addr, "ann").await;
+
+    let (status, listing) = ann.get("/api/v1/domains").await;
+    assert_eq!(status, 200, "{listing}");
+    assert!(listing.get("mounted").is_none(), "{listing}");
+    assert!(!listing.to_string().contains("team.example"), "{listing}");
+
+    let (status, doc) = ann.get("/api/v1/domains/eng/reflections/overview.md").await;
+    assert_eq!(status, 404, "{doc}");
+    assert!(!doc.to_string().contains(crate::personal::HELD), "{doc}");
+    assert_eq!(team.calls(), 0, "no server call");
+}

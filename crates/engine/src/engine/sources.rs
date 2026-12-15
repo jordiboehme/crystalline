@@ -13,6 +13,7 @@ use crystalline_core::reflection as r;
 
 use crystalline_core::config::{BackupSources, CiteShared};
 
+use super::personal::{MountedKey, RemoteFacts};
 use super::reflection::EngramFact;
 use super::*;
 use crate::scope::Scope;
@@ -102,8 +103,10 @@ pub(crate) fn unavailable_note(domain: &str) -> String {
 }
 
 /// The facts a set of sources is held against: the page's own domain's,
-/// and per other domain (by the name a source stores) its cited engrams'
-/// facts, or `None` when that domain cannot be checked here.
+/// per other domain (by the name a source stores) its cited engrams'
+/// facts, or `None` when that domain cannot be checked here, and per
+/// domain a connected server serves ([`MountedKey`]) what that server
+/// answered, or `None` when it was not asked or did not answer.
 #[derive(Debug, Default)]
 pub(crate) struct SourceFacts {
     /// The page's own domain, by permalink.
@@ -114,11 +117,36 @@ pub(crate) struct SourceFacts {
     /// Each stored domain name by the local name this instance registers it
     /// under, for every name that resolves here.
     local: HashMap<String, String>,
+    /// Per mounted domain a source names, the facts its server answered.
+    mounted: HashMap<MountedKey, Option<HashMap<String, EngramFact>>>,
+    /// The mounted domains whose answer was cut: an engram missing from it
+    /// may be there all the same.
+    cut: HashSet<MountedKey>,
+    /// Per mounted domain, the name a reader sees it by here.
+    mounted_shown: HashMap<MountedKey, String>,
+    /// The page address template of each server (by key) that has one.
+    templates: HashMap<String, String>,
+}
+
+/// The mounted domain `src` names, for a source a connected server serves.
+fn mounted_key_of(src: &r::SourceRef) -> Option<MountedKey> {
+    Some(MountedKey {
+        server: src.server.clone()?,
+        remote: src.domain.clone()?,
+    })
 }
 
 impl SourceFacts {
-    /// The engram `src` names, when its domain was read and holds it.
+    /// The engram `src` names, when its domain was read (or its server
+    /// answered) and holds it.
     pub(crate) fn fact(&self, src: &r::SourceRef) -> Option<&EngramFact> {
+        if let Some(key) = mounted_key_of(src) {
+            return self.mounted.get(&key)?.as_ref()?.get(&src.engram);
+        }
+        // A connected source without a domain is no source of this page's.
+        if src.server.is_some() {
+            return None;
+        }
         match src.domain.as_deref() {
             None => self.own.get(&src.engram),
             Some(domain) => self.foreign.get(domain)?.as_ref()?.get(&src.engram),
@@ -130,9 +158,14 @@ impl SourceFacts {
     /// name resolves to, or the stored name when it resolves to nothing
     /// here. `None` for a source of the page's own domain. What every
     /// answer shows and links by, since routes and every domain verb take
-    /// the local name; the canonical one stays in the stored record.
+    /// the local name; the canonical one stays in the stored record. A
+    /// connected source shows by the name its mount has here now, or, when
+    /// nothing mounts it any more, as "<remote> on <server>".
     pub(crate) fn shown_domain<'a>(&'a self, src: &'a r::SourceRef) -> Option<&'a str> {
         let stored = src.domain.as_deref()?;
+        if let Some(key) = mounted_key_of(src) {
+            return Some(self.mounted_shown.get(&key).map_or(stored, String::as_str));
+        }
         let shown = self.local.get(stored).map_or(stored, String::as_str);
         (shown != self.own_domain).then_some(shown)
     }
@@ -140,40 +173,82 @@ impl SourceFacts {
     /// The local name of `src`'s domain when it is another domain than the
     /// page's and can be checked here: the domain whose readers
     /// [`Engine::readers_cover`] is asked about. `None` for a source of the
-    /// page's own domain and for one whose domain cannot be checked here,
-    /// whose readers nobody here knows.
+    /// page's own domain, for one whose domain cannot be checked here,
+    /// whose readers nobody here knows, and for a connected source, whose
+    /// domain is no local one whatever its name.
     pub(crate) fn checked_domain(&self, src: &r::SourceRef) -> Option<&str> {
         let stored = src.domain.as_deref()?;
-        if !matches!(self.foreign.get(stored), Some(Some(_))) {
+        if src.server.is_some() || !matches!(self.foreign.get(stored), Some(Some(_))) {
             return None;
         }
         let local = self.local.get(stored)?;
         (*local != self.own_domain).then_some(local.as_str())
     }
 
-    /// Whether `src` is in a domain that cannot be checked here.
+    /// Whether `src` is in a domain that cannot be checked here: a local
+    /// one that is not registered, or a connected one whose server was not
+    /// asked or did not answer. An engram a cut answer leaves out is
+    /// unavailable too, never missing.
     pub(crate) fn unavailable(&self, src: &r::SourceRef) -> bool {
+        if src.server.is_some() {
+            let Some(key) = mounted_key_of(src) else {
+                return true;
+            };
+            return match self.mounted.get(&key) {
+                Some(Some(facts)) => self.cut.contains(&key) && !facts.contains_key(&src.engram),
+                _ => true,
+            };
+        }
         src.domain
             .as_deref()
             .is_some_and(|domain| !matches!(self.foreign.get(domain), Some(Some(_))))
+    }
+
+    /// The page address of a connected source on its server, when the
+    /// server's address template is known here.
+    pub(crate) fn web_url(&self, src: &r::SourceRef) -> Option<String> {
+        let key = mounted_key_of(src)?;
+        let template = self.templates.get(&key.server)?;
+        Some(crate::web_url::fill_engram_template(
+            template,
+            &key.remote,
+            &src.engram,
+        ))
     }
 }
 
 /// What one reader may see of the sources of another domain: the sources
 /// of a domain the reader may read engrams in (knowledge Read, the
 /// `hidden_for` rule), and for a reader with no restriction every source.
-/// The page's own sources are the caller's `engrams_visible` to decide.
+/// The page's own sources are the caller's `engrams_visible` to decide. A
+/// connected source is seen only by the machine owner through a door that
+/// reaches the connected servers (`mounted_visible`).
 pub(crate) struct SourceSight {
     /// `None`: the reader sees every domain, also one not registered here.
     hidden: Option<HashSet<String>>,
     table: Arc<NameTable>,
+    /// Whether the reader sees the sources a connected server serves.
+    mounted_visible: bool,
+    /// Under a read limit, the mounted domains it admits, as (server key,
+    /// the server's name for the domain): a connected source of any other
+    /// is not seen. `None` without a limit.
+    admitted: Option<HashSet<(String, String)>>,
 }
 
 impl SourceSight {
     /// Whether the reader may see `src`. A domain name that resolves to no
     /// registered domain is seen only by a reader with no restriction, so a
-    /// name no rights decision covers is never shown to anyone else.
+    /// name no rights decision covers is never shown to anyone else. A
+    /// connected source is never matched against a local domain's name.
     pub(crate) fn sees(&self, src: &r::SourceRef) -> bool {
+        if let Some(server) = &src.server {
+            return self.mounted_visible
+                && self.admitted.as_ref().is_none_or(|admitted| {
+                    src.domain
+                        .as_ref()
+                        .is_some_and(|remote| admitted.contains(&(server.clone(), remote.clone())))
+                });
+        }
         let Some(domain) = src.domain.as_deref() else {
             return true;
         };
@@ -218,12 +293,20 @@ pub(crate) struct NamedSource {
     /// people may read, or (under `reflection.backup_sources: refuse`) one
     /// not shared through GitHub while the page is backed up there.
     pub disclose: bool,
+    /// The connected server the engram lives on ([`super::personal::MountedKey`]),
+    /// for a source in a domain that server serves; then `domain` is the
+    /// server's own name for it.
+    pub server: Option<String>,
+    /// The local name the writer named a connected source's domain by: how
+    /// a refusal names it.
+    pub mount: Option<String>,
 }
 
 impl NamedSource {
-    /// How a refusal names the source: the permalink, or the address.
+    /// How a refusal names the source: the permalink, or the address (a
+    /// connected source's by the local name the writer used).
     pub(crate) fn said(&self) -> String {
-        match &self.domain {
+        match self.mount.as_ref().or(self.domain.as_ref()) {
             None => self.permalink.clone(),
             Some(domain) => format!(
                 "{}{domain}/{}",
@@ -233,10 +316,19 @@ impl NamedSource {
         }
     }
 
+    /// The mounted domain a connected source names.
+    pub(crate) fn mounted_key(&self) -> Option<super::personal::MountedKey> {
+        Some(super::personal::MountedKey {
+            server: self.server.clone()?,
+            remote: self.domain.clone()?,
+        })
+    }
+
     /// The record this source becomes, with `checksum`.
     pub(crate) fn source_ref(&self, checksum: &str) -> r::SourceRef {
         r::SourceRef {
             domain: self.domain.clone(),
+            server: self.server.clone(),
             engram: self.permalink.clone(),
             checksum: checksum.to_string(),
         }
@@ -244,8 +336,16 @@ impl NamedSource {
 }
 
 impl Engine {
-    /// What `scope` may see of other domains' sources.
-    pub(crate) async fn source_sight(&self, scope: &Scope) -> Result<SourceSight> {
+    /// What `scope` may see of other domains' sources, through a door that
+    /// `reaches_mounts` or not ([`crate::scope::ReflectionCaller::reaches_mounts`]):
+    /// a connected source only the machine owner sees, and only through
+    /// such a door, so an instance admin over MCP on HTTP or a connected
+    /// machine's call sees none.
+    pub(crate) async fn source_sight(
+        &self,
+        scope: &Scope,
+        reaches_mounts: bool,
+    ) -> Result<SourceSight> {
         let hidden = self.hidden_domains(scope).await?.map(|mut hidden| {
             hidden.extend(self.shadowed_domains());
             hidden
@@ -253,6 +353,16 @@ impl Engine {
         Ok(SourceSight {
             hidden,
             table: self.name_table_now().await,
+            mounted_visible: reaches_mounts && super::personal::caller_is_owner(scope),
+            admitted: crate::read_limit::current().map(|limit| {
+                limit
+                    .mounts
+                    .iter()
+                    .flatten()
+                    .filter_map(|local| self.mounted_key(local))
+                    .map(|key| (key.server, key.remote))
+                    .collect()
+            }),
         })
     }
 
@@ -432,8 +542,8 @@ impl Engine {
     /// is the page's own, and so is an address whose domain (in any
     /// spelling) is the page's. Another domain must be one `scope` may read
     /// engrams in; one it may not see, one nobody registered here and one a
-    /// connected server serves are refused with the bytes an unknown domain
-    /// gets, naming the spelling the writer used, so a private domain's
+    /// connected server serves (but see below) are refused with the bytes an
+    /// unknown domain gets, naming the spelling the writer used, so a private domain's
     /// existence never shows. Then it must be one every reader of the page
     /// may read ([`Engine::readers_cover`]), whoever writes: a page never
     /// carries text drawn from a domain fewer people may read. That check
@@ -446,6 +556,14 @@ impl Engine {
     /// (local names the writer shared on this page already) passes it. A stack that does not
     /// know who reads which domain refuses either way: nobody can confirm
     /// what nobody can see.
+    ///
+    /// A domain a connected server serves, named by its local mount name, is
+    /// resolved to that server's domain when the door reaches mounts
+    /// (`reaches_mounts`, [`crate::scope::ReflectionCaller::reaches_mounts`])
+    /// and the page may draw on them ([`Engine::may_reach_mounts`]); the
+    /// reach checks are skipped, since only the owner reads such a page.
+    /// Otherwise it gets the unknown-domain refusal, as before.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn resolve_source_names<'a>(
         &self,
         own: &str,
@@ -453,9 +571,12 @@ impl Engine {
         names: impl Iterator<Item = &'a String>,
         may_disclose: bool,
         shared: &HashSet<String>,
+        reaches_mounts: bool,
     ) -> Result<HashMap<String, NamedSource>> {
         let mut out = HashMap::new();
         let mut context: Option<(Arc<NameTable>, HashSet<String>)> = None;
+        // Worked out once, and only for a name a connected server serves.
+        let mut mounts_open: Option<bool> = None;
         for name in names {
             if out.contains_key(name) {
                 continue;
@@ -469,6 +590,8 @@ impl Engine {
                                 domain: None,
                                 permalink,
                                 disclose: false,
+                                server: None,
+                                mount: None,
                             },
                         );
                         continue;
@@ -483,6 +606,41 @@ impl Engine {
                 .resolve(&spelled)
                 .filter(|local| self.knows_domain(local) && !hidden.contains(*local))
             else {
+                if let Some(key) = reaches_mounts
+                    .then(|| self.mounted_key(&spelled))
+                    .flatten()
+                    .filter(|key| self.mount_admitted(key))
+                {
+                    let open = match mounts_open {
+                        Some(open) => open,
+                        None => *mounts_open.insert(self.may_reach_mounts(own, scope).await?),
+                    };
+                    if open {
+                        out.insert(
+                            name.clone(),
+                            NamedSource {
+                                domain: Some(key.remote),
+                                permalink,
+                                disclose: false,
+                                server: Some(key.server),
+                                mount: Some(spelled),
+                            },
+                        );
+                        continue;
+                    }
+                    // The machine owner sees this domain in the list anyway:
+                    // tell them why their page may not cite it. Everyone
+                    // else gets the unknown-domain answer below.
+                    if super::personal::caller_is_owner(scope)
+                        && crate::read_limit::admits_mounts()
+                        && let Some(why) = self.not_owner_private(own).await?
+                    {
+                        return Err(EngineError::Invalid(format!(
+                            "'{name}': '{spelled}' comes from a connected server, and only a page in a domain only you read may cite it. {}.",
+                            why.sentence(own, super::personal::owner_account(scope))
+                        )));
+                    }
+                }
                 return Err(self.unknown_domain(&spelled, hidden));
             };
             let mut disclose = false;
@@ -526,6 +684,8 @@ impl Engine {
                     domain,
                     permalink,
                     disclose,
+                    server: None,
+                    mount: None,
                 },
             );
         }
@@ -538,20 +698,34 @@ impl Engine {
     /// each. Every other domain is read one seek per cited permalink, under
     /// one store lock per domain, and a domain that cannot be checked here
     /// is recorded as such.
+    ///
+    /// A connected source (one with a `server`) is never read from a local
+    /// domain that shares its domain's name: its facts are what `remote`,
+    /// the servers' answer the caller asked for, holds for it. Without
+    /// `remote`, or with no answer for its domain, it is unavailable. A
+    /// caller passes `remote` only when the page may reach the connected
+    /// servers ([`Engine::asks_mounts`]).
     pub(crate) async fn source_facts<'a>(
         &self,
         own_domain: &str,
         own_id: DomainId,
         own: Option<HashMap<String, EngramFact>>,
         sources: impl Iterator<Item = &'a r::SourceRef>,
+        remote: Option<&RemoteFacts>,
     ) -> Result<SourceFacts> {
         let mut own_wanted: BTreeSet<String> = BTreeSet::new();
         let mut foreign_wanted: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut mounted_wanted: BTreeSet<MountedKey> = BTreeSet::new();
         for src in sources {
+            if let Some(key) = mounted_key_of(src) {
+                mounted_wanted.insert(key);
+                continue;
+            }
             match &src.domain {
                 None => {
                     own_wanted.insert(src.engram.clone());
                 }
+                Some(_) if src.server.is_some() => {}
                 Some(domain) => {
                     foreign_wanted
                         .entry(domain.clone())
@@ -589,11 +763,38 @@ impl Engine {
                 foreign.insert(name, facts);
             }
         }
+        let mut mounted = HashMap::new();
+        let mut cut = HashSet::new();
+        let mut mounted_shown = HashMap::new();
+        let mut templates: HashMap<String, String> = HashMap::new();
+        for key in mounted_wanted {
+            let answered = remote.and_then(|remote| remote.facts.get(&key).cloned().flatten());
+            if remote.is_some_and(|remote| remote.truncated.contains_key(&key)) {
+                cut.insert(key.clone());
+            }
+            if !templates.contains_key(&key.server) {
+                let template = remote
+                    .and_then(|remote| remote.templates.get(&key.server).cloned())
+                    .or_else(|| self.kept_web_template(&key.server));
+                if let Some(template) = template {
+                    templates.insert(key.server.clone(), template);
+                }
+            }
+            let shown = self
+                .mounted_local(&key)
+                .unwrap_or_else(|| format!("{} on {}", key.remote, key.server));
+            mounted_shown.insert(key.clone(), shown);
+            mounted.insert(key, answered);
+        }
         Ok(SourceFacts {
             own,
             foreign,
             own_domain: own_domain.to_string(),
             local,
+            mounted,
+            cut,
+            mounted_shown,
+            templates,
         })
     }
 }

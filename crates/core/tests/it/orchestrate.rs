@@ -1769,6 +1769,10 @@ mod select;
 
 mod skill_clash;
 
+// --- a domain held as installed (a connected source's) -------------------------
+
+mod held;
+
 // --- skill engrams as files ------------------------------------------------------
 
 use crystalline_core::served_skill::{

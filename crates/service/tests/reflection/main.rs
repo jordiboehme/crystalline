@@ -24,6 +24,7 @@ mod own_writes;
 mod page_lifecycle;
 mod page_rights;
 mod page_view;
+mod personal;
 mod queue;
 mod reach;
 mod read_limit;

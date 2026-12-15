@@ -11,6 +11,7 @@ pub mod draft_merge;
 pub mod draft_start;
 pub mod engine;
 pub mod harness_cli;
+pub mod hidden_pick;
 #[doc(hidden)]
 pub mod index_files;
 pub mod maintenance;

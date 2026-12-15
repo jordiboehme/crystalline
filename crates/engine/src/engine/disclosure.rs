@@ -738,7 +738,13 @@ impl Engine {
         let before = list.clone();
         let cited: HashSet<String> = r::read_provenance(text)
             .into_values()
-            .flat_map(|record| record.sources.into_iter().filter_map(|src| src.domain))
+            .flat_map(|record| {
+                record
+                    .sources
+                    .into_iter()
+                    .filter(|src| src.server.is_none())
+                    .filter_map(|src| src.domain)
+            })
             .collect();
         list.retain(|d| cited.contains(&d.source));
         if let (Some(by), false) = (by, confirmed.is_empty()) {
@@ -839,6 +845,11 @@ impl Engine {
         let mut wide: Vec<String> = Vec::new();
         let mut wide_local: Vec<String> = Vec::new();
         for src in &record.sources {
+            // A connected source is no local domain's, whatever its name,
+            // and is never shared on purpose.
+            if src.server.is_some() {
+                continue;
+            }
             let Some(stored) = src.domain.as_deref() else {
                 continue;
             };
@@ -901,6 +912,7 @@ impl Engine {
         let cited: Vec<&str> = record
             .sources
             .iter()
+            .filter(|src| src.server.is_none())
             .filter_map(|src| src.domain.as_deref())
             .collect();
         let newest = recorded.newest(path, &cited);

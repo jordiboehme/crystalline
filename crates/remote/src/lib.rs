@@ -25,6 +25,7 @@ pub mod merge;
 pub mod mounts;
 pub mod ops;
 pub mod provider;
+pub mod provision_bundle;
 pub mod reflections_backup;
 pub mod sealed;
 pub mod server_client;
@@ -55,9 +56,9 @@ pub use github::app_store::{AppCredentials, AppLookup, AppStore, AppStoreLock, r
 pub use github::auth::{DeviceFlowStart, DevicePoll, GITHUB_CLIENT_ID, GithubUser, UserTokenGrant};
 pub use github::{validate_repo, validate_repo_path};
 pub use mounts::{
-    Announcement, Hidden, HiddenReason, LocalDomain, Mount, MountTable, NameMap, OriginIdentity,
-    RemoteDomain, Route, SkipReason, Skipped, ToolShape, Unoffered, assign, translate_address_to,
-    translate_answer,
+    Announcement, Hidden, HiddenReason, LOCAL_PLACE, LocalDomain, Mount, MountTable, NameMap,
+    OriginIdentity, RemoteDomain, Route, SERVER_NOT_ROUTED, SkipReason, Skipped, ToolShape,
+    Unoffered, assign, no_server_sentence, translate_address_to, translate_answer,
 };
 pub use ops::{
     ChangeSides, CommitReport, DIRECT_NO_AMEND, DiscardBase, DiscardRefusal, DiscardReport,
@@ -71,12 +72,19 @@ pub use provider::{
     ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
     ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeWrite, UpstreamChange,
 };
+pub use provision_bundle::{
+    BUNDLE_CAP, BUNDLE_COMMAND, BUNDLE_FAILURE_FILE, BundleLimits, BundleMeta, BundleRefresh,
+    ConnectedProvision, bundle_failures, connected_provision, connected_provision_for,
+    refresh_bundles, safe_relative, store_bundle, verified_bundle,
+};
 pub use server_client::{
-    AGENT_FILES_CAPABILITY, AGENT_FILES_RELEASE, Budget, CONNECT_TIMEOUT, CTL_TIMEOUT, Connection,
-    CtlAnswer, DOWN_WINDOW, FILE_ANSWER_CAP, FILE_COMMAND, ForwardedAgent, Health, INVALID_KIND,
-    ONE_DOMAIN_LIMIT, RemoteFailure, Silence, UnansweredWrite, WRITE_CHECKSUM_RELEASE, form_body,
-    http_client, seconds, settle_refreshes, version_at_least, warm_http_client,
-    warm_http_client_within,
+    AGENT_FILES_CAPABILITY, AGENT_FILES_RELEASE, Budget, CONNECT_TIMEOUT, CTL_TIMEOUT,
+    Confirmation, Connection, CtlAnswer, DEFAULT_CONNECT_LIMIT, DOWN_WINDOW, FILE_ANSWER_CAP,
+    FILE_COMMAND, ForwardedAgent, Health, INVALID_KIND, Limits, NOT_REMOTE, ONE_DOMAIN_LIMIT,
+    PROGRESS_EVERY, Question, RUN_LIMIT_APPLIED_KEY, RUN_LIMIT_KEY, RUN_LIMIT_NOT_APPLIED,
+    RemoteFailure, SESSION_END_COMMAND, Silence, UnansweredWrite, WRITE_CHECKSUM_RELEASE,
+    form_body, http_client, run_limit_member, seconds, settle_refreshes, version_at_least,
+    warm_http_client, warm_http_client_within,
 };
 pub use server_token::{
     CredentialKind, ServerCredential, ServerCredentialStore, server_folder, server_key,
@@ -88,8 +96,9 @@ pub use sign_in::{
     normalize_server_url,
 };
 pub use source_cache::{
-    Cached, Fetched, HOOK_STATUS_FILE, ROUTING_FILE, STALE_AFTER, cached_offers, fetch_cached,
-    read_cached, remote_domains, stale_line, unchecked_line, write_cached,
+    Cached, Fetched, HOOK_STATUS_FILE, ROUTING_FILE, STALE_AFTER, WEB_FILE, cached_offers,
+    fetch_cached, read_cached, read_web_template, remote_domains, stale_line, unchecked_line,
+    write_cached, write_web_template,
 };
 pub use source_set::{
     BackgroundRefresh, ConfigStamp, MountNote, MountedRouting, SourceSet, hidden_sentence,

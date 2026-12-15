@@ -21,7 +21,9 @@ use crate::mounts::{
     Announcement, Hidden, HiddenReason, LocalDomain, Mount, MountTable, RemoteDomain, assign,
     hidden_local_sentence,
 };
-use crate::server_client::{Budget, Connection, ForwardedAgent, RemoteFailure};
+use crate::server_client::{
+    Budget, Connection, CtlAnswer, ForwardedAgent, Health, Limits, RemoteFailure,
+};
 use crate::source_cache::{
     Fetched, HOOK_STATUS_FILE, ROUTING_FILE, STALE_AFTER, cached_offers, fetch_cached, read_cached,
     stale_line, stale_or_missing, unchecked_line,
@@ -102,6 +104,8 @@ async fn open_connection(
     token: Option<String>,
     limit: Duration,
     ready: ClientReady,
+    limits: Limits,
+    health: Health,
 ) -> Result<Arc<Connection>, RemoteFailure> {
     let name = record.name.clone();
     let started = std::time::Instant::now();
@@ -117,7 +121,15 @@ async fn open_connection(
         })
     });
     match tokio::time::timeout(limit, opening).await {
-        Ok(Ok(opened)) => opened.map(Arc::new),
+        // A call that waits longer than one domain's limit goes out on a
+        // connection of its own (`Connection::post_ctl`).
+        Ok(Ok(opened)) => opened.map(|c| {
+            Arc::new(
+                c.with_connect_limit(limits.connect)
+                    .with_limit(limits.one_domain)
+                    .with_health(health),
+            )
+        }),
         Ok(Err(e)) => Err(RemoteFailure::Credential(e.to_string())),
         Err(_) => Err(RemoteFailure::Credential(format!(
             "reading the sign-in for {name} on this machine did not finish in time"
@@ -243,6 +255,15 @@ pub struct SourceSet {
     background: std::sync::Mutex<Option<BackgroundRefresh>>,
     /// What says this process's HTTP client is ready.
     client_ready: ClientReady,
+    /// The limits a forwarded call runs within.
+    limits: Limits,
+    /// Where its connections keep their down windows: this process's
+    /// shared record, or a test's own.
+    health: Health,
+    /// Every local session a call was forwarded for, with the sources it
+    /// reached: who [`SourceSet::end_session`] tells. Never held across an
+    /// await.
+    sessions: std::sync::Mutex<BTreeMap<String, BTreeSet<String>>>,
 }
 
 /// A routing refresh running in the background: when it began, and where its
@@ -302,6 +323,9 @@ impl SourceSet {
             local_stamp: std::sync::Mutex::new(None),
             background: std::sync::Mutex::new(None),
             client_ready: ClientReady::Process,
+            limits: Limits::default(),
+            health: Health::shared(),
+            sessions: std::sync::Mutex::new(BTreeMap::new()),
         };
         set.rebuild();
         set
@@ -328,6 +352,9 @@ impl SourceSet {
             local_stamp: std::sync::Mutex::new(None),
             background: std::sync::Mutex::new(None),
             client_ready: ClientReady::Process,
+            limits: Limits::default(),
+            health: Health::shared(),
+            sessions: std::sync::Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -339,6 +366,38 @@ impl SourceSet {
     pub fn with_client_gate(mut self, gate: tokio::sync::watch::Receiver<bool>) -> SourceSet {
         self.client_ready = ClientReady::Gate(gate);
         self
+    }
+
+    /// The same set with `limits` for its forwarded calls instead of the
+    /// defaults. Tests use short ones, so a slow server takes a second rather
+    /// than ten. A test seam only; a daemon sets the connect limit alone
+    /// ([`SourceSet::with_connect_limit`]).
+    #[doc(hidden)]
+    pub fn with_limits(mut self, limits: Limits) -> SourceSet {
+        self.limits = limits;
+        self
+    }
+
+    /// The same set keeping its connections' down windows in `health`
+    /// instead of this process's shared record. Tests use one with a short
+    /// window, so a server back up is asked again at once. A test seam only.
+    #[doc(hidden)]
+    pub fn with_health(mut self, health: Health) -> SourceSet {
+        self.health = health;
+        self
+    }
+
+    /// The same set whose connects may take at most `limit`
+    /// (`remote.deadline_ms`), so a server that cannot be reached fails
+    /// within it on every call, a long one included.
+    pub fn with_connect_limit(mut self, limit: Duration) -> SourceSet {
+        self.limits.connect = limit;
+        self
+    }
+
+    /// The limits a forwarded call runs within.
+    pub fn limits(&self) -> Limits {
+        self.limits
     }
 
     /// `<state_dir>/remote`, or what the test gave.
@@ -664,6 +723,8 @@ impl SourceSet {
             self.env_token.clone(),
             limit,
             self.client_ready.clone(),
+            self.limits,
+            self.health.clone(),
         )
         .await?;
         self.keep(&opened);
@@ -678,21 +739,47 @@ impl SourceSet {
         file: &'static str,
         deadline: Duration,
     ) -> Vec<(String, Fetched)> {
+        self.fetch_some(cmd, file, deadline, None).await
+    }
+
+    /// [`SourceSet::fetch_all`], for one source only when `only` names it.
+    async fn fetch_some(
+        &self,
+        cmd: &'static str,
+        file: &'static str,
+        deadline: Duration,
+        only: Option<&str>,
+    ) -> Vec<(String, Fetched)> {
         let mut tasks = tokio::task::JoinSet::new();
         let mut names = BTreeMap::new();
-        let records = self.records();
+        let records: Vec<SourceRecord> = self
+            .records()
+            .into_iter()
+            .filter(|r| only.is_none_or(|name| r.name == name))
+            .collect();
         for record in records.clone() {
             let open = self.open_for(&record);
             let dir = self.remote_dir.clone();
             let token = self.env_token.clone();
             let name = record.name.clone();
             let ready = self.client_ready.clone();
+            let connect = self.limits;
+            let health = self.health.clone();
             let handle = tasks.spawn(async move {
                 let started = std::time::Instant::now();
                 let (opened, fresh) = match open {
                     Some(open) => (Ok(open), false),
                     None => (
-                        open_connection(record.clone(), dir.clone(), token, deadline, ready).await,
+                        open_connection(
+                            record.clone(),
+                            dir.clone(),
+                            token,
+                            deadline,
+                            ready,
+                            connect,
+                            health,
+                        )
+                        .await,
                         true,
                     ),
                 };
@@ -754,8 +841,53 @@ impl SourceSet {
     /// answers decide into `sources.json`; rebuild the table. Answers what
     /// each source came back with.
     pub async fn refresh(&self, deadline: Duration) -> Vec<(String, Fetched)> {
+        self.refresh_some(deadline, None).await
+    }
+
+    /// [`SourceSet::refresh`] for one source: what a domain created or
+    /// removed on it from this machine needs, so the new mount or the gone
+    /// one shows at once rather than at the next poll. Every other source
+    /// keeps what it had. `None` when no source has that name.
+    pub async fn refresh_source(&self, name: &str, deadline: Duration) -> Option<Fetched> {
+        self.refresh_some(deadline, Some(name))
+            .await
+            .into_iter()
+            .find(|(source, _)| source == name)
+            .map(|(_, fetched)| fetched)
+    }
+
+    /// Take `remote` from `source` too, when the source takes only the
+    /// domains `connect --domains` chose: a domain created there from this
+    /// machine is one the person wants here. A source that takes every
+    /// domain is left as it is. Written to `sources.json` before the next
+    /// refresh reads it.
+    pub fn take_domain(&self, source: &str, remote: &str) -> Result<(), String> {
+        let chose = self.record(source).is_some_and(|r| {
+            r.domains
+                .as_ref()
+                .is_some_and(|d| !d.iter().any(|n| n == remote))
+        });
+        if !chose {
+            return Ok(());
+        }
+        update_sources(&self.remote_dir, |file| {
+            if let Some(record) = file.find_mut(source)
+                && let Some(list) = record.domains.as_mut()
+                && !list.iter().any(|n| n == remote)
+            {
+                list.push(remote.to_string());
+                list.sort();
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+        self.reload();
+        Ok(())
+    }
+
+    async fn refresh_some(&self, deadline: Duration, only: Option<&str>) -> Vec<(String, Fetched)> {
         let fetched = self
-            .fetch_all("routing_bullets", ROUTING_FILE, deadline)
+            .fetch_some("routing_bullets", ROUTING_FILE, deadline, only)
             .await;
         let generation = {
             let mut inner = self.write();
@@ -904,10 +1036,73 @@ impl SourceSet {
     ) -> Result<Value, RemoteFailure> {
         let started = std::time::Instant::now();
         let connection = self.connection(source, deadline).await?;
+        if let Some(session) = &agent.session {
+            self.sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(session.clone())
+                .or_default()
+                .insert(source.to_string());
+        }
         let left = deadline.saturating_sub(started.elapsed());
         connection
             .tool_within_as(tool, args, agent, left, budget)
             .await
+    }
+
+    /// One ctl command (not a tool call) sent to `source` as it stands, in
+    /// the source's own names, within `deadline` overall and as `budget`:
+    /// its `data`. A source inside its down window answers its failure at
+    /// once.
+    pub async fn command(
+        &self,
+        source: &str,
+        request: Value,
+        deadline: Duration,
+        budget: Budget,
+    ) -> Result<Value, RemoteFailure> {
+        let started = std::time::Instant::now();
+        let connection = self.connection(source, deadline).await?;
+        let left = deadline.saturating_sub(started.elapsed());
+        connection.ctl_data_within(request, left, budget).await
+    }
+
+    /// [`SourceSet::command`] with the whole answer: the data and its etag,
+    /// or `not_modified` for a request that held the etag it still has.
+    pub async fn command_answer(
+        &self,
+        source: &str,
+        request: Value,
+        deadline: Duration,
+        budget: Budget,
+    ) -> Result<CtlAnswer, RemoteFailure> {
+        let started = std::time::Instant::now();
+        let connection = self.connection(source, deadline).await?;
+        let left = deadline.saturating_sub(started.elapsed());
+        connection.ctl_within_as(request, left, budget).await
+    }
+
+    /// Tell every source a call of `session` reached that the session
+    /// ended ([`Connection::end_session`]), each within `limit`, so the
+    /// server ends the draft joins it held for the session at once. Best
+    /// effort and silent: a source that cannot be reached, or an older
+    /// server that refuses the command, ends them by idleness instead, and
+    /// nothing is marked down for it.
+    pub async fn end_session(&self, session: &str, limit: Duration) {
+        let reached = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session)
+            .unwrap_or_default();
+        for source in reached {
+            let Ok(connection) = self.connection(&source, limit).await else {
+                continue;
+            };
+            if let Err(e) = connection.end_session(session, limit).await {
+                tracing::debug!("{source} was not told a session ended: {e}");
+            }
+        }
     }
 
     /// Whether `source`'s server takes files from agents
@@ -943,17 +1138,21 @@ impl SourceSet {
     /// path, from `source`, within `deadline` overall: the server's
     /// `{mime, size, base64}`. A source inside its down window answers its
     /// failure at once. See [`crate::Connection::file_within`].
+    ///
+    /// `run_limit` is the read limit of the run the read is for
+    /// ([`crate::ForwardedAgent::run_limit`]).
     pub async fn fetch_file(
         &self,
         source: &str,
         domain: &str,
         path: &str,
         deadline: Duration,
+        run_limit: Option<&[String]>,
     ) -> Result<Value, RemoteFailure> {
         let started = std::time::Instant::now();
         let connection = self.connection(source, deadline).await?;
         let left = deadline.saturating_sub(started.elapsed());
-        connection.file_within(domain, path, left).await
+        connection.file_within(domain, path, left, run_limit).await
     }
 
     /// The mounted part of the routing block from the caches alone, for a

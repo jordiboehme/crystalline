@@ -23,6 +23,7 @@ use crate::support::McpTestSession;
 fn agent() -> ForwardedAgent {
     ForwardedAgent {
         client: Some("claude-code/2.1.290".to_string()),
+        ..Default::default()
     }
 }
 
@@ -52,7 +53,7 @@ async fn connect_slow(machine: &LocalMachine) {
 /// with `domain` in its cached routing model and a pasted token on file.
 /// Builds this process's first HTTP client before it returns. Answers the
 /// server's address.
-async fn connect_fake(
+pub(crate) async fn connect_fake(
     machine: &LocalMachine,
     name: &str,
     domain: &str,
@@ -1182,26 +1183,26 @@ async fn a_name_kept_by_a_source_with_no_cache_routes_to_that_source() {
     );
 }
 
-/// Ruling (4): a sweep over all domains keeps the fan-out deadline, and a
-/// source too slow for it is named with the call that gives it longer.
+/// A sweep over all domains waits the long limit for a server (Task 16),
+/// and one still too slow for it is named with the call for one of its
+/// domains, since its sweep goes on there. The limits are short here: one
+/// domain 300 ms, the long limit 500 ms.
 #[tokio::test]
 async fn a_sweep_too_slow_for_the_fan_out_points_to_the_single_server_call() {
     let machine = LocalMachine::start(false).await;
     connect_slow(&machine).await;
-    machine.mount();
-    let answer = run_tool_routed(
-        &machine.engine,
-        "evolve_engrams",
-        json!({}),
-        &agent(),
-        Some(Duration::from_millis(500)),
-    )
-    .await
-    .unwrap();
+    machine.mount_with_limits(crystalline_remote::Limits {
+        one_domain: Duration::from_millis(300),
+        long: Duration::from_millis(500),
+        ..crystalline_remote::Limits::default()
+    });
+    let answer = run_tool_routed(&machine.engine, "evolve_engrams", json!({}), &agent(), None)
+        .await
+        .unwrap();
     let note = answer["note"].as_str().unwrap();
     assert!(
         note.contains(
-            "slow did not finish its sweep within 0.5 s (run evolve_engrams with domains [\"drafts\"] to give it longer)"
+            "slow did not finish its sweep within 0.5 s (the sweep goes on there; run evolve_engrams with domains [\"drafts\"] again later)"
         ),
         "{note}"
     );
@@ -1835,4 +1836,629 @@ async fn a_gateway_timeout_on_a_forwarded_write_says_it_may_have_happened() {
     .to_string();
     assert!(read.contains("cannot be reached right now"), "{read}");
     assert!(read.contains("gateway answered 504"), "{read}");
+}
+
+// ---------------------------------------------------------------------------
+// Task 8: a run on owner-private domains reads the connected domains its
+// pages cite or its pact covers, and nothing else, and the server narrows
+// its answer to them too.
+// ---------------------------------------------------------------------------
+
+mod runs {
+    use std::collections::BTreeMap;
+    use std::time::{Duration, Instant};
+
+    use crystalline_core::automation::Loop;
+    use crystalline_service::mcp::McpServer;
+    use crystalline_service::params::WriteReflectionParams;
+    use crystalline_service::{ReflectionCaller, Scope};
+    use rmcp::model::CallToolRequestParams;
+    use rmcp::service::{Peer, RunningService};
+    use rmcp::{RoleClient, RoleServer};
+    use serde_json::{Value, json};
+
+    use crate::fixture::{Options, Play, RemoteServer};
+    use crate::local::LocalMachine;
+
+    const WRITES_ONLY: &str = "a run writes only into the domains it works on";
+    const SERVER_REFUSAL: &str =
+        "a run only reads the connected domains it may reach; it cannot act on a connected server";
+
+    async fn connect(
+        server: McpServer,
+    ) -> (
+        RunningService<RoleClient, ()>,
+        RunningService<RoleServer, McpServer>,
+    ) {
+        let (client_io, server_io) = tokio::io::duplex(1 << 16);
+        let task = tokio::spawn(async move { rmcp::serve_server(server, server_io).await });
+        let client = rmcp::serve_client((), client_io).await.unwrap();
+        (client, task.await.unwrap().unwrap())
+    }
+
+    /// One tool call: the first text block, or the error text.
+    async fn call_text(peer: &Peer<RoleClient>, tool: &str, args: Value) -> Result<String, String> {
+        let mut params = CallToolRequestParams::new(tool.to_string());
+        if let Value::Object(map) = args {
+            params = params.with_arguments(map);
+        }
+        let result = peer.call_tool(params).await.map_err(|e| e.to_string())?;
+        let v = serde_json::to_value(&result).unwrap();
+        let text = v
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string();
+        if v["isError"] == true {
+            return Err(text);
+        }
+        Ok(text)
+    }
+
+    /// The ctl `tool` requests for `tool` the server received.
+    fn tool_requests(server: &RemoteServer, tool: &str) -> Vec<Value> {
+        server
+            .ctl_requests()
+            .into_iter()
+            .filter(|r| r["cmd"] == "tool" && r["tool"] == tool)
+            .collect()
+    }
+
+    /// A machine whose own `notes` is owner-private (no accounts store, no
+    /// origin) with its Reflection on, connected to a server as `acme`
+    /// (`keeper`, every offered domain mounted). Its pact covers `covers`
+    /// and its page `overview.md` cites `cites`, both written by the owner;
+    /// then the owner's reflect run on `notes` holds its lease. The server's
+    /// ctl log starts empty.
+    async fn owner_private_run(
+        machine: LocalMachine,
+        covers: &[&str],
+        cites: &[&str],
+    ) -> (RemoteServer, LocalMachine) {
+        let server = RemoteServer::start(Options::TOKENS).await;
+        let manifest = machine.tmp.path().join("notes").join("MANIFEST.md");
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        std::fs::write(
+            &manifest,
+            text.replace("status: stable\n", "status: stable\nreflection: on\n"),
+        )
+        .unwrap();
+        machine.engine.sync(None).await.unwrap();
+        machine.connect(&server, "acme", "keeper").await;
+        machine.mount();
+        let owner = ReflectionCaller::owner();
+        if !covers.is_empty() {
+            let bullets: String = covers.iter().map(|c| format!("- {c}\n")).collect();
+            machine
+                .engine
+                .write_reflection(
+                    &WriteReflectionParams {
+                        domain: "notes".into(),
+                        path: "PACT.md".into(),
+                        markdown: Some(format!(
+                            "# Pact\n\n## Audience\n\n- me\n\n## Covers\n\n{bullets}"
+                        )),
+                        ..Default::default()
+                    },
+                    &owner,
+                )
+                .await
+                .unwrap();
+        }
+        if !cites.is_empty() {
+            machine
+                .engine
+                .write_reflection(
+                    &WriteReflectionParams {
+                        domain: "notes".into(),
+                        path: "overview.md".into(),
+                        markdown: Some("# Overview\n\nFor me.\n\n## Work\n\nWhat I read.\n".into()),
+                        sources: BTreeMap::from([(
+                            "Work".to_string(),
+                            cites.iter().map(|s| s.to_string()).collect(),
+                        )]),
+                        ..Default::default()
+                    },
+                    &owner,
+                )
+                .await
+                .unwrap();
+        }
+        machine
+            .engine
+            .automation_lease_take_forced(Loop::Reflect, "notes", "cli", &Scope::Unrestricted, true)
+            .await
+            .unwrap();
+        server.clear_ctl_log();
+        (server, machine)
+    }
+
+    /// The run's own session: unattended, as a headless run's MCP config
+    /// starts it.
+    fn run_session(machine: &LocalMachine) -> McpServer {
+        McpServer::new(machine.engine.clone()).with_unattended(true)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_owner_private_run_reads_a_covered_connected_domain() {
+        let (server, machine) =
+            owner_private_run(LocalMachine::start(false).await, &["open/**"], &[]).await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let found = call_text(client.peer(), "search_engrams", json!({ "query": "vent" }))
+            .await
+            .unwrap();
+        assert!(found.contains("open-note"), "the covered domain: {found}");
+        assert!(found.contains("local-note"), "its own domain: {found}");
+        assert!(
+            !found.contains("lab-note"),
+            "never an uncovered one: {found}"
+        );
+        let asked = tool_requests(&server, "search_engrams");
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert_eq!(asked[0]["args"]["domains"], json!(["open"]), "{asked:?}");
+        assert_eq!(
+            asked[0]["run_limit"],
+            json!({ "v": 1, "domains": ["open"] }),
+            "the run's limit goes with the call"
+        );
+        let read = call_text(
+            client.peer(),
+            "read_engram",
+            json!({ "identifier": "crystalline://open/open-note" }),
+        )
+        .await
+        .unwrap();
+        assert!(read.contains("retries a write"), "{read}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_owner_private_run_may_not_read_an_uncovered_connected_domain() {
+        let (server, machine) =
+            owner_private_run(LocalMachine::start(false).await, &["open/**"], &[]).await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let sentence = "'lab' comes from acme; this run may not reach it";
+        let read = call_text(
+            client.peer(),
+            "read_engram",
+            json!({ "identifier": "crystalline://lab/lab-note" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(read.starts_with(sentence), "{read}");
+        let searched = call_text(
+            client.peer(),
+            "search_engrams",
+            json!({ "query": "vent", "domains": ["lab"] }),
+        )
+        .await
+        .unwrap_err();
+        assert!(searched.starts_with(sentence), "{searched}");
+        assert!(
+            !server.ctl_requests().iter().any(|r| r["cmd"] == "tool"),
+            "nothing reached the server: {:?}",
+            server.ctl_requests()
+        );
+    }
+
+    /// Review Focus 4: a run that works on a shared domain too reaches no
+    /// connected domain at all, whatever its pages cite.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_on_two_domains_one_shared_admits_no_connected_domain() {
+        let (_server, machine) =
+            owner_private_run(LocalMachine::start(true).await, &["open/**"], &[]).await;
+        let alone = [(Loop::Reflect, "notes".to_string())];
+        let limit = machine
+            .engine
+            .read_limit_from_leases(Some(&alone), true, None, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            limit.mounts,
+            Some(["open".to_string()].into()),
+            "notes alone admits what its pact covers"
+        );
+        let both = [
+            (Loop::Reflect, "notes".to_string()),
+            (Loop::Reflect, "platform".to_string()),
+        ];
+        let limit = machine
+            .engine
+            .read_limit_from_leases(Some(&both), true, None, None)
+            .await
+            .unwrap();
+        assert_eq!(limit.mounts, None, "platform has an origin");
+        let refused = crystalline_service::read_limit::within(
+            Some(limit),
+            crystalline_service::route::run_tool_routed(
+                &machine.engine,
+                "read_engram",
+                json!({ "identifier": "crystalline://open/open-note" }),
+                &crystalline_remote::ForwardedAgent::default(),
+                None,
+            ),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert_eq!(refused, "'open' comes from acme; this run may not reach it");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_may_not_write_a_connected_domain() {
+        let (server, machine) =
+            owner_private_run(LocalMachine::start(false).await, &["open/**"], &[]).await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let write = call_text(
+            client.peer(),
+            "write_engram",
+            json!({ "domain": "open", "title": "From a run", "content": "- [fact] x" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(write.starts_with(WRITES_ONLY), "{write}");
+        let shared = call_text(client.peer(), "share_changes", json!({ "domain": "open" }))
+            .await
+            .unwrap_err();
+        assert!(shared.starts_with(SERVER_REFUSAL), "{shared}");
+        let configured = call_text(client.peer(), "configure", json!({ "server": "acme" }))
+            .await
+            .unwrap_err();
+        assert!(configured.starts_with(SERVER_REFUSAL), "{configured}");
+        let added = call_text(
+            client.peer(),
+            "add_domain",
+            json!({ "name": "fresh", "virtual": true, "server": "acme" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(added.starts_with(SERVER_REFUSAL), "{added}");
+        assert!(
+            !server.ctl_requests().iter().any(|r| r["cmd"] == "tool"),
+            "nothing reached the server: {:?}",
+            server.ctl_requests()
+        );
+        // Its own domain it still writes.
+        let own = call_text(
+            client.peer(),
+            "write_engram",
+            json!({ "domain": "notes", "title": "From a run", "content": "- [fact] x" }),
+        )
+        .await;
+        assert!(own.is_ok(), "{own:?}");
+    }
+
+    /// Parity rank 9: a session limited by its owner's run, with nothing
+    /// covered or cited, is told why a mounted domain is out of reach rather
+    /// than that the domain does not exist.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lease_limited_run_names_why_a_mounted_domain_is_out_of_reach() {
+        let (server, machine) = owner_private_run(LocalMachine::start(false).await, &[], &[]).await;
+        let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
+        let read = call_text(
+            client.peer(),
+            "read_engram",
+            json!({ "identifier": "crystalline://open/open-note" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            read.starts_with("'open' comes from acme; this run may not reach it"),
+            "{read}"
+        );
+        let found = call_text(client.peer(), "search_engrams", json!({ "query": "vent" }))
+            .await
+            .unwrap();
+        assert!(!found.contains("open-note"), "{found}");
+        assert!(
+            !server.ctl_requests().iter().any(|r| r["cmd"] == "tool"),
+            "{:?}",
+            server.ctl_requests()
+        );
+    }
+
+    /// The server applies the limit a run forwards, on top of the
+    /// account's rights: a forwarded call reads no domain outside it, not
+    /// even through the links `build_context` follows. A limit it cannot
+    /// read, or one on a command that is no verb, is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_server_applies_the_forwarded_run_limit() {
+        let (server, machine) = owner_private_run(
+            LocalMachine::start(false).await,
+            &[],
+            &["crystalline://platform/deploy"],
+        )
+        .await;
+        let keeper = server.token_for("keeper").await;
+        let anchor = json!({ "anchor": "crystalline://platform/deploy", "depth": 2 });
+        let (_, open) = server
+            .ctl(
+                Some(&keeper),
+                json!({ "v": 1, "cmd": "tool", "tool": "build_context", "args": anchor }),
+            )
+            .await;
+        assert!(
+            open.to_string().contains("open-note"),
+            "without a limit the link is followed: {open}"
+        );
+        server.clear_ctl_log();
+
+        let (client, _s) = connect(run_session(&machine)).await;
+        let context = call_text(client.peer(), "build_context", anchor.clone())
+            .await
+            .unwrap();
+        assert!(context.contains("deploy"), "{context}");
+        assert!(!context.contains("open-note"), "{context}");
+        let asked = tool_requests(&server, "build_context");
+        assert_eq!(
+            asked[0]["run_limit"],
+            json!({ "v": 1, "domains": ["platform"] }),
+            "{asked:?}"
+        );
+
+        let (_, limited) = server
+            .ctl(
+                Some(&keeper),
+                json!({
+                    "v": 1, "cmd": "tool", "tool": "search_engrams",
+                    "args": { "query": "vent" },
+                    "run_limit": { "v": 1, "domains": ["open"] },
+                }),
+            )
+            .await;
+        assert_eq!(limited["ok"], true, "{limited}");
+        assert_eq!(limited["run_limit_applied"], true, "{limited}");
+        assert!(limited.to_string().contains("open-note"), "{limited}");
+        assert!(!limited.to_string().contains("lab-note"), "{limited}");
+        for bad in [
+            json!("open"),
+            json!({ "v": 2, "domains": ["open"] }),
+            json!({ "v": 1, "domains": [1] }),
+            json!({ "v": 1, "domains": ["open"], "more": true }),
+        ] {
+            let (_, refused) = server
+                .ctl(
+                    Some(&keeper),
+                    json!({
+                        "v": 1, "cmd": "tool", "tool": "search_engrams",
+                        "args": { "query": "vent" }, "run_limit": bad,
+                    }),
+                )
+                .await;
+            assert_eq!(refused["ok"], false, "{refused}");
+            assert!(refused.get("data").is_none(), "{refused}");
+        }
+        let (_, status) = server
+            .ctl(
+                Some(&keeper),
+                json!({ "v": 1, "cmd": "status", "run_limit": { "v": 1, "domains": ["open"] } }),
+            )
+            .await;
+        assert_eq!(status["ok"], false, "{status}");
+    }
+
+    /// A server older than 0.39.0 would answer a run's call from every
+    /// domain the account reads: its answer is not taken.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_server_is_not_trusted_with_a_runs_limit() {
+        let (server, machine) =
+            owner_private_run(LocalMachine::start(false).await, &["open/**"], &[]).await;
+        server.play(Play::Before039);
+        let (client, _s) = connect(run_session(&machine)).await;
+        let read = call_text(
+            client.peer(),
+            "read_engram",
+            json!({ "identifier": "crystalline://open/open-note" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            read.starts_with(
+                "'open' comes from acme, which runs an older Crystalline; this run may not reach it until it runs 0.39.0"
+            ),
+            "{read}"
+        );
+        let found = call_text(client.peer(), "search_engrams", json!({ "query": "vent" }))
+            .await
+            .unwrap();
+        assert!(!found.contains("open-note"), "{found}");
+        assert!(
+            found.contains("local-note"),
+            "its own work goes on: {found}"
+        );
+        assert!(
+            found.contains(
+                "acme runs an older Crystalline; this run may not reach its domains until it runs 0.39.0"
+            ),
+            "{found}"
+        );
+    }
+
+    /// Offline: an admitted domain whose server is down gets one sentence
+    /// within the deadline, and the run's local work goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_admitted_domain_on_a_stopped_server_gets_one_sentence_in_time() {
+        let (server, machine) = owner_private_run(
+            LocalMachine::start_with_deadline(400).await,
+            &["open/**"],
+            &[],
+        )
+        .await;
+        server.stop().await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let started = Instant::now();
+        let read = call_text(
+            client.peer(),
+            "read_engram",
+            json!({ "identifier": "crystalline://open/open-note" }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(read.contains("cannot be reached right now"), "{read}");
+        let found = call_text(client.peer(), "search_engrams", json!({ "query": "vent" }))
+            .await
+            .unwrap();
+        assert!(found.contains("local-note"), "{found}");
+        let own = call_text(
+            client.peer(),
+            "read_engram",
+            json!({ "identifier": "local-note", "domain": "notes" }),
+        )
+        .await
+        .unwrap();
+        assert!(own.contains("green"), "{own}");
+    }
+
+    /// The bytes of one `resources/read` answer, base64 decoded, or the
+    /// error text.
+    async fn read_file(peer: &Peer<RoleClient>, uri: &str) -> Result<Vec<u8>, String> {
+        use base64::Engine as _;
+        let read = peer
+            .read_resource(rmcp::model::ReadResourceRequestParams::new(uri))
+            .await
+            .map_err(|e| e.to_string())?;
+        let contents = serde_json::to_value(&read.contents[0]).unwrap();
+        Ok(base64::engine::general_purpose::STANDARD
+            .decode(contents["blob"].as_str().unwrap())
+            .unwrap())
+    }
+
+    /// The ctl `file` requests the server received.
+    fn file_requests(server: &RemoteServer) -> Vec<Value> {
+        server
+            .ctl_requests()
+            .into_iter()
+            .filter(|r| r["cmd"] == crystalline_remote::FILE_COMMAND)
+            .collect()
+    }
+
+    /// [`owner_private_run`] with `open` given an engram attachment on the
+    /// server.
+    async fn run_with_files(covers: &[&str]) -> (RemoteServer, LocalMachine) {
+        let (server, machine) =
+            owner_private_run(LocalMachine::start(false).await, covers, &[]).await;
+        server.with_files_in_open().await;
+        server.clear_ctl_log();
+        (server, machine)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_reads_a_file_of_an_admitted_mount_with_its_limit() {
+        let (server, machine) = run_with_files(&["open/**"]).await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let bytes = read_file(client.peer(), "crystalline://open/assets/shot.png")
+            .await
+            .unwrap();
+        assert_eq!(bytes, crate::fixture::SHOT);
+        let asked = file_requests(&server);
+        assert_eq!(asked.len(), 1, "{:?}", server.ctl_requests());
+        assert_eq!(
+            asked[0]["run_limit"],
+            json!({ "v": 1, "domains": ["open"] }),
+            "{asked:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_may_not_read_a_file_of_a_mount_it_does_not_reach() {
+        let (server, machine) = run_with_files(&["lab/**"]).await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let refused = read_file(client.peer(), "crystalline://open/assets/shot.png")
+            .await
+            .unwrap_err();
+        assert!(
+            refused.contains("'open' comes from acme; this run may not reach it"),
+            "{refused}"
+        );
+        assert!(
+            file_requests(&server).is_empty(),
+            "{:?}",
+            server.ctl_requests()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_server_is_not_trusted_with_a_runs_file_read() {
+        let (server, machine) = run_with_files(&["open/**"]).await;
+        server.play(Play::Before039);
+        let (client, _s) = connect(run_session(&machine)).await;
+        let refused = read_file(client.peer(), "crystalline://open/assets/shot.png")
+            .await
+            .unwrap_err();
+        assert!(
+            refused.contains(
+                "'open' comes from acme, which runs an older Crystalline; this run may not reach it until it runs 0.39.0"
+            ),
+            "{refused}"
+        );
+    }
+
+    /// A forwarded limit only narrows: a domain it names that the account
+    /// may not read stays out of the answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forwarded_limit_never_widens_what_the_account_reads() {
+        let server = RemoteServer::start(Options::TOKENS).await;
+        let looker = server.token_for("looker").await;
+        for domains in [json!(["lab"]), json!(["lab", "open"])] {
+            let (_, answer) = server
+                .ctl(
+                    Some(&looker),
+                    json!({
+                        "v": 1, "cmd": "tool", "tool": "search_engrams",
+                        "args": { "query": "vent" },
+                        "run_limit": { "v": 1, "domains": domains.clone() },
+                    }),
+                )
+                .await;
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert_eq!(answer["run_limit_applied"], true, "{answer}");
+            assert!(
+                !answer.to_string().contains("lab-note"),
+                "{domains}: {answer}"
+            );
+            assert_eq!(
+                answer.to_string().contains("open-note"),
+                domains.as_array().unwrap().len() == 2,
+                "{domains}: {answer}"
+            );
+        }
+        let (_, read) = server
+            .ctl(
+                Some(&looker),
+                json!({
+                    "v": 1, "cmd": "tool", "tool": "read_engram",
+                    "args": { "identifier": "lab-note", "domain": "lab" },
+                    "run_limit": { "v": 1, "domains": ["lab"] },
+                }),
+            )
+            .await;
+        assert!(!read.to_string().contains("three bar"), "{read}");
+    }
+
+    /// A sweep that names a mounted domain the run reads is told the truth:
+    /// the run reads it, but works only on its own domains.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_runs_sweep_of_an_admitted_mount_says_it_only_reads_it() {
+        let (server, machine) =
+            owner_private_run(LocalMachine::start(false).await, &["open/**"], &[]).await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let refused = call_text(client.peer(), "reflect", json!({ "domains": ["open"] }))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.starts_with(
+                "'open' comes from acme; a run reads it but does not reflect or evolve it"
+            ),
+            "{refused}"
+        );
+        assert!(
+            !server.ctl_requests().iter().any(|r| r["cmd"] == "tool"),
+            "{:?}",
+            server.ctl_requests()
+        );
+    }
 }

@@ -21,7 +21,8 @@ use std::sync::atomic::AtomicUsize;
 
 use axum::response::IntoResponse;
 use crystalline_core::config::{
-    AuthConfig, DomainEntry, GlobalConfig, OriginConfig, ResponseFormat, ReviewMode, ServiceConfig,
+    AuthConfig, DomainEntry, GitHubConfig, GlobalConfig, OriginConfig, ResponseFormat, ReviewMode,
+    ServiceConfig,
 };
 use crystalline_index::TursoStore;
 use crystalline_service::Engine;
@@ -34,9 +35,16 @@ use yrs::updates::decoder::{Decode, DecoderV1};
 use yrs::updates::encoder::Encode;
 use yrs::{Doc, GetString, Options as DocOptions, ReadTxn, Text, Transact, Update};
 
-use crate::support::ScratchStateDir;
+use crate::support::{MockProvider, ScratchStateDir};
+
+/// The MANIFEST of the team domain `common` on the forge: a team domain
+/// that opens proposals.
+pub const COMMON_MANIFEST: &str = "---\ntype: manifest\ntitle: Common\nteam: github\npermalink: manifest\ntags:\n  - manifest\nstatus: current\nrecorded_at: 2026-01-01\n---\n\n# Common\n\n## Scope\n\n- common team knowledge\n\n## When to Use\n\n- Route here for common team questions\n";
 
 pub const PASSWORD: &str = "pw12345678";
+
+/// The private key [`Options::with_github_app`] gives the App.
+const GITHUB_APP_PEM: &str = include_str!("../../../remote/tests/fixtures/app-key-pkcs1.pem");
 
 /// The bytes of `open`'s engram attachment `assets/shot.png`: not UTF-8, so
 /// they travel as base64.
@@ -86,6 +94,14 @@ pub struct Options {
     /// everything" before the engine is built, in config.yaml and in every
     /// non-admin account's own rows.
     pub open_skill: bool,
+    /// `github.enabled` with an in-memory forge ([`MockProvider`]) and the
+    /// shared team domain `common`, connected to `acme/common`: a domain
+    /// the collaboration tools act on.
+    pub forge: bool,
+    /// A GitHub App (from the environment overlay, with the test key) and
+    /// `service.public_url` at the server's own address, so `configure`
+    /// with `connect: github` answers a single-use link.
+    pub github_app: bool,
 }
 
 impl Options {
@@ -96,6 +112,8 @@ impl Options {
         prefix: None,
         proxy: Proxy::PassesThrough,
         open_skill: false,
+        forge: false,
+        github_app: false,
     };
     /// Agents authenticate, and OAuth is served.
     pub const OAUTH: Options = Options {
@@ -104,6 +122,8 @@ impl Options {
         prefix: None,
         proxy: Proxy::PassesThrough,
         open_skill: false,
+        forge: false,
+        github_app: false,
     };
     /// The legacy open tier.
     pub const OPEN: Options = Options {
@@ -112,6 +132,8 @@ impl Options {
         prefix: None,
         proxy: Proxy::PassesThrough,
         open_skill: false,
+        forge: false,
+        github_app: false,
     };
 
     /// The same doors, under `prefix`, behind a front that forwards `proxy`.
@@ -128,6 +150,24 @@ impl Options {
     pub const fn with_open_skill(self) -> Options {
         Options {
             open_skill: true,
+            ..self
+        }
+    }
+
+    /// The same doors, with GitHub collaboration on and the team domain
+    /// `common` connected to `acme/common` on an in-memory forge.
+    pub const fn with_forge(self) -> Options {
+        Options {
+            forge: true,
+            ..self
+        }
+    }
+
+    /// The same doors, with a GitHub App and a public address: `configure`
+    /// with `connect: github` answers the account's single-use link.
+    pub const fn with_github_app(self) -> Options {
+        Options {
+            github_app: true,
             ..self
         }
     }
@@ -214,7 +254,27 @@ pub enum Play {
     SlowTool(std::time::Duration),
     /// An honest server that takes this long before it answers `status`.
     SlowStatus(std::time::Duration),
+    /// A server older than 0.39.0: a `tool` request for a collaboration
+    /// tool, `configure` or `engram_facts` is refused as off its allow-list,
+    /// and a run's read limit (`run_limit`) is ignored: the request reaches
+    /// the server without it, so the answer does not say it was applied.
+    Before039,
 }
+
+/// The tools a server learned to take from a connected machine in 0.39.0.
+pub const COLLAB_TOOLS_039: &[&str] = &[
+    "share_changes",
+    "update_domain",
+    "origin_status",
+    "resolve_conflict",
+    "withdraw_proposal",
+    "discard_changes",
+    "configure",
+    "skills",
+    "provision",
+    "add_domain",
+    "remove_domain",
+];
 
 /// The argument error [`Play::InvalidFile`] answers.
 pub const INVALID_FILE: &str = "'assets/odd' is not a file of this domain";
@@ -267,6 +327,23 @@ async fn record_ctl(
         .to_string();
     let refused =
         |error: &str| axum::Json(json!({ "v": 1, "ok": false, "error": error })).into_response();
+    if play == Play::Before039 && cmd == crystalline_remote::BUNDLE_COMMAND {
+        return refused(&format!(
+            "'{cmd}' is not available over a remote connection"
+        ));
+    }
+    if play == Play::Before039 && cmd == "tool" {
+        let tool = parsed
+            .as_ref()
+            .and_then(|v| v.get("tool"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if COLLAB_TOOLS_039.contains(&tool) || tool == "engram_facts" {
+            return refused(&format!(
+                "the tool '{tool}' is not available over a remote connection"
+            ));
+        }
+    }
     match (play, cmd.as_str()) {
         (Play::As026, "file") => {
             return refused("'file' is not available over a remote connection");
@@ -283,6 +360,18 @@ async fn record_ctl(
         }
         _ => {}
     }
+    // A server before 0.39.0 does not know a run's limit and reads the
+    // request as if it were not there.
+    let bytes = match (&play, &parsed) {
+        (Play::Before039, Some(value)) if value.get("run_limit").is_some() => {
+            let mut value = value.clone();
+            value.as_object_mut().unwrap().remove("run_limit");
+            axum::body::Bytes::from(value.to_string())
+        }
+        _ => bytes,
+    };
+    let mut parts = parts;
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     let response = next
         .run(axum::extract::Request::from_parts(
             parts,
@@ -292,6 +381,7 @@ async fn record_ctl(
     if matches!(
         play,
         Play::Honest
+            | Play::Before039
             | Play::HostedElsewhere
             | Play::InvalidFile
             | Play::SlowTool(_)
@@ -387,6 +477,8 @@ pub struct RemoteServer {
     ctl_tap: Arc<CtlTap>,
     /// The path the instance is served under, empty at the root.
     prefix: &'static str,
+    /// The in-memory forge behind `common`, with [`Options::with_forge`].
+    pub forge: Option<Arc<MockProvider>>,
     _scratch: ScratchStateDir,
 }
 
@@ -449,6 +541,12 @@ impl RemoteServer {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().to_path_buf();
         let mut cfg = GlobalConfig::default();
+        if options.forge {
+            cfg.github = Some(GitHubConfig {
+                enabled: Some(true),
+                ..GitHubConfig::default()
+            });
+        }
         let mut domains: Vec<(String, String, Option<OriginConfig>, bool)> = vec![
             ("open".into(), "shared questions".into(), None, false),
             (
@@ -540,9 +638,11 @@ impl RemoteServer {
         }
         cfg.service = Some(ServiceConfig {
             response_format: Some(ResponseFormat::Json),
-            public_url: options
-                .prefix
-                .map(|prefix| format!("http://{addr}{prefix}")),
+            public_url: match (options.prefix, options.github_app) {
+                (Some(prefix), _) => Some(format!("http://{addr}{prefix}")),
+                (None, true) => Some(format!("http://{addr}")),
+                (None, false) => None,
+            },
             ..ServiceConfig::default()
         });
         cfg.auth = Some(AuthConfig {
@@ -553,17 +653,79 @@ impl RemoteServer {
         let config_path = root.join("config.yaml");
         crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();
         let store = TursoStore::open_in_memory().await.unwrap();
-        let engine = Arc::new(
-            Engine::new(
-                Arc::new(tokio::sync::Mutex::new(store)),
-                cfg,
-                None,
-                Some(config_path),
+        let forge = options.forge.then(|| Arc::new(MockProvider::new()));
+        let mut engine = Engine::new(
+            Arc::new(tokio::sync::Mutex::new(store)),
+            cfg,
+            None,
+            Some(config_path),
+        )
+        .with_token_store_dir(root.join("tokens"))
+        .with_state_dir(root.join("state"));
+        if options.github_app {
+            let overlay = crystalline_service::EnvOverlay::from_vars(
+                [
+                    ("CRYSTALLINE_GITHUB_APP_ID", "7"),
+                    ("CRYSTALLINE_GITHUB_APP_CLIENT_ID", "Iv23.places"),
+                    ("CRYSTALLINE_GITHUB_APP_PRIVATE_KEY", GITHUB_APP_PEM),
+                    ("CRYSTALLINE_GITHUB_APP_CLIENT_SECRET", "places-app-secret"),
+                ]
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect::<Vec<_>>(),
             )
-            .with_token_store_dir(root.join("tokens"))
-            .with_state_dir(root.join("state")),
-        );
+            .unwrap();
+            engine = engine.with_env_overlay(overlay);
+        }
+        if let Some(forge) = &forge {
+            engine = engine
+                .with_origin_provider(forge.clone())
+                .with_origins_dir(root.join("origins"));
+            // The instance's own GitHub connection, which its shares use.
+            crystalline_remote::TokenStore::File {
+                path: root.join("tokens").join("github-token.json"),
+            }
+            .save(&crystalline_remote::StoredToken {
+                access_token: "test-token".to_string(),
+                host: "github.com".to_string(),
+                user: "mock-user".to_string(),
+                created_at: crystalline_core::time::now(),
+                refresh_token: None,
+                expires_at: None,
+                refresh_expires_at: None,
+            })
+            .unwrap();
+        }
+        let engine = Arc::new(engine);
         engine.sync(None).await.unwrap();
+        if let Some(forge) = &forge {
+            let commit = forge.add_commit(
+                [
+                    (
+                        "MANIFEST.md".to_string(),
+                        COMMON_MANIFEST.as_bytes().to_vec(),
+                    ),
+                    (
+                        "team-note.md".to_string(),
+                        engram("Team Note", "team-note", "the team vent is grey").into_bytes(),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+            );
+            forge.set_branch("main", &commit);
+            engine
+                .origin_add(
+                    "acme/common",
+                    Some("common"),
+                    None,
+                    None,
+                    Some(root.join("common").to_str().unwrap()),
+                    None,
+                )
+                .await
+                .unwrap();
+        }
         // Installed before the router is built: the router's own registry
         // then finds the engine's handle taken (a no-op second `set`), and the
         // engine answers reads and edits through this one, which a test can
@@ -624,6 +786,7 @@ impl RemoteServer {
             serving: tokio::sync::Mutex::new(None),
             ctl_tap,
             prefix: options.prefix.unwrap_or(""),
+            forge,
             _scratch: scratch,
         };
         (server, router)

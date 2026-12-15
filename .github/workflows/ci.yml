@@ -399,7 +399,7 @@ jobs:
             -e POSTGRES_PASSWORD=crystalline \
             -e POSTGRES_DB=crystalline_test \
             -p 5432:5432 \
-            pgvector/pgvector:0.8.7-pg17-bookworm
+            pgvector/pgvector:1.0.0-pg17-bookworm
           for _ in $(seq 1 60); do
             if docker exec pg pg_isready -h 127.0.0.1 -U postgres -d crystalline_test >/dev/null 2>&1; then
               break
@@ -1353,7 +1353,7 @@ jobs:
             respond "{http.request.uri.path}"
           }
           CADDY
-          docker run -d --name caddy-check --network host -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f
+          docker run -d --name caddy-check --network host -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
           trap 'docker rm -f caddy-check >/dev/null 2>&1 || true' EXIT
           for _ in $(seq 1 30); do
             curl -fsS http://127.0.0.1:8080/crystalline/health >/dev/null 2>&1 && break
@@ -1426,7 +1426,7 @@ jobs:
       - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
-          version: 1.32.0
+          version: 1.33.1
           advanced-security: false
           annotations: true
 

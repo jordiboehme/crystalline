@@ -201,7 +201,9 @@ fn the_remote_allow_lists_are_pinned() {
             "automation_run_record",
             "automation_share",
             "automation_runs",
-            "reflect_mark_stale"
+            "reflect_mark_stale",
+            "session_end",
+            "provision_bundle"
         ]
     );
     assert_eq!(
@@ -226,6 +228,18 @@ fn the_remote_allow_lists_are_pinned() {
             "read_reflection",
             "write_reflection",
             "discuss",
+            "engram_facts",
+            "share_changes",
+            "update_domain",
+            "origin_status",
+            "resolve_conflict",
+            "withdraw_proposal",
+            "discard_changes",
+            "configure",
+            "skills",
+            "provision",
+            "add_domain",
+            "remove_domain",
         ]
     );
 }

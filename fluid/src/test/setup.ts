@@ -49,10 +49,12 @@ if (jsdomWindow) {
   });
 }
 
-// jsdom implements neither the Pointer Events capture API nor
-// `scrollIntoView`, and a Radix menu calls both while opening. They are
-// no-ops here: the tests assert on what is in the document, never on where it
-// scrolled to.
+// A Radix menu calls the Pointer Events capture API and `scrollIntoView`
+// while opening. jsdom 31.1 and newer implement the capture API itself (its
+// `setPointerCapture` throws for a pointer id other than 1), and the guard
+// below keeps jsdom's own; the shims only fill in what jsdom lacks, which
+// today is `scrollIntoView`. They are no-ops: the tests assert on what is in
+// the document, never on where it scrolled to.
 for (const name of [
   "hasPointerCapture",
   "setPointerCapture",
@@ -65,6 +67,11 @@ for (const name of [
     });
   }
 }
+// jsdom 31.1 added `window.matchMedia`, and it matches no query at all, so
+// every component would draw its narrow frame. The components read a missing
+// `matchMedia` as the desktop frame, and the tests that need a query answered
+// stub it themselves, so the suite keeps it missing.
+Reflect.deleteProperty(window, "matchMedia");
 if (!("scrollIntoView" in Element.prototype)) {
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: () => undefined,

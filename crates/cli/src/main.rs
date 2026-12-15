@@ -1148,6 +1148,18 @@ struct DomainAddArgs {
     /// note, on an instance without an App. Only with --origin.
     #[arg(long, value_enum, requires = "origin", conflicts_with = "private")]
     readers: Option<ReadersArg>,
+    /// Create the domain on a connected server instead of on this machine,
+    /// by the name `crystalline connect` gave it (for example pi): a
+    /// virtual domain (--virtual) or a team domain (--origin), under your
+    /// account's rights there, mounted here right away. A folder domain
+    /// lives on this machine's disk and refuses it. Needs the running
+    /// daemon, which reaches the server.
+    #[arg(
+        long,
+        value_name = "NAME",
+        conflicts_with_all = ["no_sync", "private", "owner"]
+    )]
+    server: Option<String>,
     /// Load the global config from this file instead of the default path.
     #[arg(long)]
     config: Option<PathBuf>,
@@ -1718,6 +1730,20 @@ enum DomainCommand {
         /// refusal says who, and how many drafts each of them holds.
         #[arg(long = "end-drafts", value_name = "ACTOR")]
         end_drafts: Vec<String>,
+        /// For a domain from a connected server: remove it there without
+        /// asking. Without it the command shows the server's question and
+        /// asks on the terminal.
+        #[arg(long)]
+        yes: bool,
+        /// Remove this machine's own domain of this name, also one a
+        /// connected server's domain of the same name hides. Nothing on the
+        /// server is touched.
+        #[arg(long, conflicts_with = "server")]
+        local: bool,
+        /// Remove the domain of this name that this connected server
+        /// offers, by the name `crystalline connect` gave the server.
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         /// Load the global config from this file instead of the default path.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -2262,6 +2288,11 @@ enum KeepSide {
 enum ConfigCommand {
     /// Show every setting's effective value.
     Show {
+        /// Show a connected server's instance settings instead, by the name
+        /// `crystalline connect` gave it (for example pi), as your account
+        /// there sees them. Needs the running daemon.
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         /// Load the global config from this file instead of the default path.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -2272,6 +2303,11 @@ enum ConfigCommand {
         key: String,
         /// The value to set.
         value: String,
+        /// Set it on a connected server instead, by the name `crystalline
+        /// connect` gave it; that server's admin rule decides. Needs the
+        /// running daemon.
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         /// Load the global config from this file instead of the default path.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -2280,6 +2316,11 @@ enum ConfigCommand {
     Unset {
         /// The setting key, for example github.enabled.
         key: String,
+        /// Reset it on a connected server instead, by the name `crystalline
+        /// connect` gave it; that server's admin rule decides. Needs the
+        /// running daemon.
+        #[arg(long, value_name = "NAME")]
+        server: Option<String>,
         /// Load the global config from this file instead of the default path.
         #[arg(long)]
         config: Option<PathBuf>,
@@ -3964,8 +4005,43 @@ async fn reindex_dispatch(
 /// database's configuration document instead (see
 /// [`crystalline_service::configure`]).
 async fn config_dispatch(command: ConfigCommand, json: bool) -> anyhow::Result<()> {
+    // `--server`: the `configure` tool with `server`, through the running
+    // daemon, which reaches the connected server (Task 15).
+    let on_server = match &command {
+        ConfigCommand::Show {
+            server: Some(server),
+            config,
+        } => Some((server.clone(), serde_json::json!({}), config.clone())),
+        ConfigCommand::Set {
+            key,
+            value,
+            server: Some(server),
+            config,
+        } => Some((
+            server.clone(),
+            serde_json::json!({ "set": { key: value } }),
+            config.clone(),
+        )),
+        ConfigCommand::Unset {
+            key,
+            server: Some(server),
+            config,
+        } => Some((
+            server.clone(),
+            serde_json::json!({ "unset": [key] }),
+            config.clone(),
+        )),
+        _ => None,
+    };
+    if let Some((server, mut args, config)) = on_server {
+        args["server"] = serde_json::json!(server);
+        let data =
+            crystalline_service::run_tool("configure", args, None, config.as_deref()).await?;
+        print_value(&data, json);
+        return Ok(());
+    }
     match command {
-        ConfigCommand::Show { config } => {
+        ConfigCommand::Show { config, .. } => {
             let data =
                 crystalline_service::configure("show", None, None, config.as_deref()).await?;
             if json {
@@ -3977,14 +4053,16 @@ async fn config_dispatch(command: ConfigCommand, json: bool) -> anyhow::Result<(
             render_settings_table(&views);
             Ok(())
         }
-        ConfigCommand::Set { key, value, config } => {
+        ConfigCommand::Set {
+            key, value, config, ..
+        } => {
             let data =
                 crystalline_service::configure("set", Some(&key), Some(&value), config.as_deref())
                     .await?;
             print_setting_result(&data, json);
             Ok(())
         }
-        ConfigCommand::Unset { key, config } => {
+        ConfigCommand::Unset { key, config, .. } => {
             let data = crystalline_service::configure("unset", Some(&key), None, config.as_deref())
                 .await?;
             print_setting_result(&data, json);
@@ -4682,13 +4760,55 @@ fn unshared_file_lines(d: &serde_json::Value) -> Vec<String> {
     lines
 }
 
+/// How many review comments a proposal has: the local status lists them
+/// (`feedback`), a server's lean status counts them (`feedback_count`).
+fn feedback_of(proposal: &serde_json::Value) -> usize {
+    proposal["feedback"]
+        .as_array()
+        .map(Vec::len)
+        .or_else(|| {
+            proposal["feedback_count"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+        })
+        .unwrap_or(0)
+}
+
+/// The GitHub line of a mounted domain's status: the sign-in is the
+/// server's (`source`), so nothing here tells this machine to connect.
+fn server_connection_lines(source: &str, connection: &serde_json::Value) -> Vec<String> {
+    let mut lines = Vec::new();
+    if connection["connected"].as_bool().unwrap_or(false) {
+        lines.push(format!(
+            "GitHub (on {source}): connected as {}",
+            connection["user"].as_str().unwrap_or("?")
+        ));
+    } else {
+        lines.push(format!(
+            "GitHub (on {source}): not connected there. An admin of {source} connects it."
+        ));
+    }
+    if connection["share_identity"].as_str() == Some("personal") {
+        lines.push(format!(
+            "  {source} shares with personal identities: connect yours in {source}'s Fluid (profile > GitHub identity)"
+        ));
+    }
+    lines
+}
+
 fn print_origin_status(data: &serde_json::Value, files: bool, json: bool) {
     if json {
         print_value(data, true);
         return;
     }
     let connection = &data["connection"];
-    if connection["connected"].as_bool().unwrap_or(false) {
+    // A mounted domain's status comes from its server (`source` names it):
+    // the connection is that server's, which this machine cannot change.
+    if let Some(source) = data["source"].as_str() {
+        for line in server_connection_lines(source, connection) {
+            println!("{line}");
+        }
+    } else if connection["connected"].as_bool().unwrap_or(false) {
         if connection["token_store"].as_str() == Some("environment") {
             println!("GitHub: connected via CRYSTALLINE_GITHUB_TOKEN (environment token store)");
         } else {
@@ -4706,7 +4826,7 @@ fn print_origin_status(data: &serde_json::Value, files: bool, json: bool) {
     // their personal identity. Absent keys mean instance mode (or a daemon from
     // before this existed), which says nothing extra and reads as it always
     // did.
-    if connection["share_identity"].as_str() == Some("personal") {
+    if data["source"].is_null() && connection["share_identity"].as_str() == Some("personal") {
         let owner = &connection["owner_identity"];
         if owner["connected"].as_bool().unwrap_or(false) {
             println!(
@@ -4778,7 +4898,7 @@ fn print_origin_status(data: &serde_json::Value, files: bool, json: bool) {
             // none of these and prints exactly as it used to.
             let review = p["review_state"].as_str().map(|s| s.replace('_', " "));
             let amended = p["amended_upstream"].as_bool().unwrap_or(false);
-            let feedback = p["feedback"].as_array().map(Vec::len).unwrap_or(0);
+            let feedback = feedback_of(p);
             let mut notes: Vec<String> = Vec::new();
             if let Some(review) = review {
                 notes.push(review);
@@ -5345,12 +5465,19 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             private,
             owner,
             readers,
+            server,
             config,
         }) => on_runtime(move || async move {
             // The positional path and `--path` are two spellings of the same
             // value, mutually exclusive at the clap level (`conflicts_with`),
             // so at most one is ever set here.
             let path = path.or(path_flag);
+            if let Some(server) = server {
+                return domain_add_on_server(
+                    server, name, path, is_virtual, origin, branch, readers, config, db, json,
+                )
+                .await;
+            }
             // The owner is resolved BEFORE anything is registered, so a name
             // nobody has an account for cannot leave a registered domain
             // standing shared - which is the opposite of what was asked for.
@@ -5439,8 +5566,18 @@ fn run_domain(command: DomainCommand, db: Option<PathBuf>, json: bool) -> anyhow
             name,
             purge,
             end_drafts,
+            yes,
+            local,
+            server,
             config,
-        } => on_runtime(move || domain_remove_dispatch(name, purge, end_drafts, config, db, json)),
+        } => on_runtime(move || {
+            let picked = if local {
+                Some(crystalline_remote::LOCAL_PLACE.to_string())
+            } else {
+                server
+            };
+            domain_remove_dispatch(name, purge, end_drafts, yes, picked, config, db, json)
+        }),
         DomainCommand::Rename {
             domain,
             new,
@@ -6279,23 +6416,179 @@ async fn domain_review_dispatch(
     Ok(())
 }
 
-async fn domain_remove_dispatch(
-    name: String,
-    purge: bool,
-    end_drafts: Vec<String>,
+/// `domain add --server`: the `add_domain` tool with `server`, sent through
+/// the running daemon, which reaches the connected server and mounts the
+/// new domain (Task 15). Nothing is registered on this machine.
+#[allow(clippy::too_many_arguments)]
+async fn domain_add_on_server(
+    server: String,
+    name: Option<String>,
+    path: Option<PathBuf>,
+    is_virtual: bool,
+    origin: Option<String>,
+    branch: Option<String>,
+    readers: Option<ReadersArg>,
     config: Option<PathBuf>,
     db: Option<PathBuf>,
     json: bool,
 ) -> anyhow::Result<()> {
-    let report = crystalline_service::domain_remove(
-        &name,
-        purge,
-        &end_drafts,
-        db.as_deref(),
-        config.as_deref(),
-    )
-    .await?;
-    cmd::print_domain_remove(&name, &report, json);
+    let mut args = serde_json::json!({ "domain": name, "server": server });
+    if is_virtual {
+        args["virtual"] = serde_json::json!(true);
+    }
+    if let Some(origin) = origin {
+        let (repo, subpath) = cmd::parse_origin_spec(&origin)?;
+        args["repo"] = serde_json::json!(repo);
+        args["path"] = serde_json::json!(subpath);
+        args["branch"] = serde_json::json!(branch);
+        args["readers"] = serde_json::json!(
+            readers.map(|r| crystalline_service::params::Readers::from(r).as_str())
+        );
+    }
+    // A folder: refused by the router in its own words.
+    if let Some(path) = path {
+        args["folder"] = serde_json::json!(path.display().to_string());
+    }
+    let data =
+        crystalline_service::run_tool("add_domain", args, db.as_deref(), config.as_deref()).await?;
+    if json {
+        print_value(&data, true);
+        return Ok(());
+    }
+    println!("{}", added_on_server_line(&server, &data));
+    Ok(())
+}
+
+/// What `domain add --server` prints: the domain by its name on the server
+/// and, when this machine mounts it under another name, that name too.
+fn added_on_server_line(server: &str, data: &serde_json::Value) -> String {
+    if let Some(note) = data["note"].as_str() {
+        return note.to_string();
+    }
+    let local = data["domain"].as_str().unwrap_or_default();
+    match data["remote_domain"].as_str() {
+        Some(remote) => {
+            format!("created '{remote}' on {server}; it is mounted on this machine as '{local}'")
+        }
+        None => format!("created '{local}' on {server}; it is mounted on this machine"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn domain_remove_dispatch(
+    name: String,
+    purge: bool,
+    end_drafts: Vec<String>,
+    yes: bool,
+    picked: Option<String>,
+    config: Option<PathBuf>,
+    db: Option<PathBuf>,
+    json: bool,
+) -> anyhow::Result<()> {
+    // A domain from a connected server is removed there, for everyone who
+    // uses it: the server's question is shown and answered first, as
+    // `origin discard` asks before it discards. A name that also stands for
+    // this machine's own domain asks which one is meant.
+    let place = match sources::removal_place(&name, config.as_deref(), picked.as_deref())? {
+        sources::RemovalPlace::Here => picked,
+        sources::RemovalPlace::Server(source) => Some(source),
+        sources::RemovalPlace::Ambiguous {
+            source,
+            remote,
+            local,
+        } => {
+            let called = if remote == name {
+                String::new()
+            } else {
+                format!(" (called '{remote}' there)")
+            };
+            let options = format!(
+                "'{name}' names two domains:\n  1) {local}\n  2) the one on {source}{called}; this removes it on {source} for everyone who uses it\n  3) cancel: change nothing"
+            );
+            if json || !std::io::stdin().is_terminal() {
+                anyhow::bail!(
+                    "{options}\nSay which one with --local for this machine's copy or --server {source} for the one on {source}"
+                );
+            }
+            println!("{options}");
+            print!("Which one? [1/2/3] ");
+            std::io::stdout().flush()?;
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer)?;
+            match answer.trim() {
+                "1" => Some(crystalline_remote::LOCAL_PLACE.to_string()),
+                "2" => Some(source),
+                _ => {
+                    println!("cancelled: nothing changed");
+                    return Ok(());
+                }
+            }
+        }
+    };
+    let on_server = place
+        .as_deref()
+        .is_some_and(|p| p != crystalline_remote::LOCAL_PLACE);
+    if on_server && json && !yes {
+        anyhow::bail!("--json requires --yes");
+    }
+    let remove = |confirm: Option<crystalline_remote::Confirmation>| {
+        let (name, end_drafts, db, config, place) = (&name, &end_drafts, &db, &config, &place);
+        async move {
+            crystalline_service::domain_remove(
+                name,
+                purge,
+                end_drafts,
+                place.as_deref(),
+                confirm.as_ref(),
+                db.as_deref(),
+                config.as_deref(),
+            )
+            .await
+        }
+    };
+    let mut report = remove(None).await?;
+    if let Some(asked) = report.get("confirm").filter(|c| c.is_object()).cloned() {
+        let source = report["source"]
+            .as_str()
+            .unwrap_or("the server")
+            .to_string();
+        if !json {
+            println!("{}", asked["question"].as_str().unwrap_or_default());
+        }
+        if !yes {
+            if std::io::stdin().is_terminal() {
+                print!("Remove '{name}' on {source}? [y/N] ");
+                std::io::stdout().flush()?;
+                let mut answer = String::new();
+                std::io::stdin().read_line(&mut answer)?;
+                if !matches!(answer.trim(), "y" | "Y") {
+                    println!("aborted");
+                    return Ok(());
+                }
+            } else {
+                anyhow::bail!("not a terminal; pass --yes");
+            }
+        }
+        let confirm: crystalline_remote::Confirmation = serde_json::from_value(asked)?;
+        report = remove(Some(confirm)).await?;
+        if report
+            .get("confirm")
+            .is_some_and(serde_json::Value::is_object)
+        {
+            anyhow::bail!(
+                "{source} asked again: what it asked about changed in the meantime, so nothing was removed; run the command again"
+            );
+        }
+    }
+    match report["source"].as_str() {
+        Some(source) if !json => {
+            println!("removed '{name}' on {source}; it is no longer mounted on this machine");
+            if let Some(note) = report["note"].as_str() {
+                println!("note: {note}");
+            }
+        }
+        _ => cmd::print_domain_remove(&name, &report, json),
+    }
     Ok(())
 }
 
@@ -6766,17 +7059,45 @@ fn run_prompt(
             } else {
                 crystalline_core::provision::EngramSkills::Unknown
             };
-            crystalline_core::provision::session_notices(
-                &global,
+            // The domains of connected servers install from their cached
+            // bundles, and one without a usable bundle keeps what it
+            // installed: without them this reconcile would retire what a
+            // connected domain installed. Only the cache is read.
+            let mut provisioned = global.clone();
+            let connected = crystalline_remote::remote_dir()
+                .map(|dir| crystalline_remote::connected_provision_for(dir, &global))
+                .unwrap_or_default();
+            for (name, entry) in connected.entries {
+                provisioned.domains.entry(name).or_insert(entry);
+            }
+            crystalline_core::provision::session_notices_holding(
+                &provisioned,
                 &receipt,
                 &harnesses,
                 &skills_over_mcp,
                 &engram_skills,
                 &env_domains,
+                &connected.held,
             )
         })
         .unwrap_or_default();
     reconcile_notices.extend(session_notices);
+    // A connected domain the account has not decided on is named the same
+    // way, from the server's cached hook status: session start never waits
+    // on a server.
+    if config_path.is_none()
+        && db.is_none()
+        && let Ok(dir) = crystalline_remote::remote_dir()
+    {
+        let set = crystalline_remote::SourceSet::load(
+            dir,
+            sources::local_domains_of(&global),
+            crystalline_core::secret_env::process_var,
+        );
+        if !set.is_empty() {
+            reconcile_notices.extend(hook::remote_undecided_lines(&set));
+        }
+    }
 
     // Virtual domains have no MANIFEST on disk; their routing bullets come from
     // the daemon (warm) or a direct store read. The all-file common case opens
@@ -7419,6 +7740,39 @@ fn to_core_format(f: OutputFormat) -> verify::Format {
 mod tests {
     use super::*;
 
+    /// Task 13 fix round 1: a server's lean status counts its feedback
+    /// (`feedback_count`), a local one lists it (`feedback`).
+    #[test]
+    fn feedback_is_counted_from_either_status_shape() {
+        let local = serde_json::json!({ "feedback": [{}, {}] });
+        let lean = serde_json::json!({ "feedback_count": 3 });
+        assert_eq!(feedback_of(&local), 2);
+        assert_eq!(feedback_of(&lean), 3);
+        assert_eq!(feedback_of(&serde_json::json!({})), 0);
+    }
+
+    /// Task 13 fix round 1: a mounted domain's GitHub line is the server's
+    /// sign-in and never tells this machine to connect.
+    #[test]
+    fn a_mounted_status_names_the_servers_github_connection() {
+        let connected = serde_json::json!({ "connected": true, "user": "acme-bot" });
+        assert_eq!(
+            server_connection_lines("acme", &connected),
+            vec!["GitHub (on acme): connected as acme-bot".to_string()]
+        );
+        let off = serde_json::json!({ "connected": false, "share_identity": "personal" });
+        let lines = server_connection_lines("acme", &off);
+        assert_eq!(
+            lines[0],
+            "GitHub (on acme): not connected there. An admin of acme connects it."
+        );
+        assert!(lines[1].contains("acme's Fluid"), "{lines:?}");
+        assert!(
+            lines.iter().all(|l| !l.contains("crystalline connect")),
+            "{lines:?}"
+        );
+    }
+
     /// A digest-only listing of one skill engram, `release-checks` in
     /// `harbor`, or the same with its bytes.
     fn release_checks(with_bytes: bool) -> crystalline_core::served_skill::ServedSkill {
@@ -7794,6 +8148,7 @@ mod tests {
             read_only: false,
             skills_tool: true,
             reserved_bytes: 0,
+            places: Vec::new(),
         };
         let plain = crystalline_core::render_json(&output);
         let stale = vec!["Note: a".to_string(), "Note: b".to_string()];
@@ -7817,6 +8172,7 @@ mod tests {
             read_only: false,
             skills_tool: true,
             reserved_bytes: 0,
+            places: Vec::new(),
         };
         let plain = crystalline_core::render_json(&output);
         let head = plain.trim_end().strip_suffix('}').unwrap().trim_end();
@@ -8120,6 +8476,98 @@ mod tests {
         assert_eq!(name.as_deref(), Some("eng"));
         assert_eq!(path, None);
         assert_eq!(path_flag, None);
+    }
+
+    /// Task 15: `domain add --server` names a connected server, and refuses
+    /// the flags that only mean something for a domain on this machine.
+    #[test]
+    fn domain_add_parses_server() {
+        let cli = Cli::try_parse_from([
+            "crystalline",
+            "domain",
+            "add",
+            "specs",
+            "--virtual",
+            "--server",
+            "pi",
+        ])
+        .unwrap();
+        let Some(Command::Domain {
+            command:
+                DomainCommand::Add(DomainAddArgs {
+                    name,
+                    is_virtual,
+                    server,
+                    ..
+                }),
+        }) = cli.command
+        else {
+            panic!("expected `domain add`");
+        };
+        assert_eq!(name.as_deref(), Some("specs"));
+        assert!(is_virtual);
+        assert_eq!(server.as_deref(), Some("pi"));
+        assert!(
+            Cli::try_parse_from([
+                "crystalline",
+                "domain",
+                "add",
+                "specs",
+                "--server",
+                "pi",
+                "--no-sync"
+            ])
+            .is_err()
+        );
+    }
+
+    /// Task 15: `domain add --server` names the domain by its name on the
+    /// server, and the local name only when it differs.
+    #[test]
+    fn domain_add_on_a_server_names_both_names_only_when_they_differ() {
+        assert_eq!(
+            added_on_server_line("pi", &json!({ "domain": "specs", "source": "pi" })),
+            "created 'specs' on pi; it is mounted on this machine"
+        );
+        assert_eq!(
+            added_on_server_line(
+                "pi",
+                &json!({ "domain": "specs-pi", "remote_domain": "specs", "source": "pi" })
+            ),
+            "created 'specs' on pi; it is mounted on this machine as 'specs-pi'"
+        );
+    }
+
+    /// Task 15: `config show|set|unset --server` name a connected server.
+    #[test]
+    fn config_parses_server() {
+        let cli = Cli::try_parse_from(["crystalline", "config", "show", "--server", "pi"]).unwrap();
+        let Some(Command::Config {
+            command: ConfigCommand::Show { server, .. },
+        }) = cli.command
+        else {
+            panic!("expected `config show`");
+        };
+        assert_eq!(server.as_deref(), Some("pi"));
+        let cli = Cli::try_parse_from([
+            "crystalline",
+            "config",
+            "set",
+            "github.enabled",
+            "true",
+            "--server",
+            "pi",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Some(Command::Config {
+                command: ConfigCommand::Set {
+                    server: Some(_),
+                    ..
+                }
+            })
+        ));
     }
 
     /// A run's local MCP entry names its domain and its loop.

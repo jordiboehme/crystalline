@@ -530,6 +530,105 @@ fn confirmation_supported(context: &RequestContext<RoleServer>) -> bool {
 /// use this are stateless by construction - the client echoes the original
 /// arguments on the retry and its answer is the whole of the state - which is
 /// why the `request-state` feature is not enabled on rmcp.
+/// The input a person answers the place question in, and the property
+/// that holds their pick (Task 15).
+const PLACE_KEY: &str = "place";
+
+/// What a person picked for a name of two domains.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlacePick {
+    /// This machine's own domain.
+    Local,
+    /// The connected server's domain.
+    Server,
+    /// Neither: nothing changes.
+    Cancel,
+}
+
+/// Where the place question stands for one call.
+enum PlaceStep {
+    /// The person picked. A pick is never the yes to a removal: the picked
+    /// place's own question follows.
+    Picked(PlacePick),
+    /// The answer to send now: the question, or the refusal that lists the
+    /// options when nobody can be asked.
+    Answer(Result<CallToolResponse, ErrorData>),
+}
+
+/// The form the place question is answered in: one choice of `local`, the
+/// server's name or `cancel`, each titled with what it means.
+fn place_schema(choice: &crate::route::PlaceChoice, removes: bool) -> ElicitationSchema {
+    let mut values = vec![crystalline_remote::LOCAL_PLACE.to_string()];
+    let mut titles = vec![choice.local_option()];
+    if choice.server_refused.is_none() {
+        values.push(choice.source.clone());
+        titles.push(choice.server_option(removes));
+    }
+    values.push("cancel".to_string());
+    titles.push("Cancel: change nothing".to_string());
+    let place = rmcp::model::EnumSchema::builder(values)
+        .enum_titles(titles)
+        .expect("one title per place")
+        .description("Which domain the name means")
+        .build();
+    ElicitationSchema::builder()
+        .required_enum_schema(PLACE_KEY, place)
+        .build()
+        .expect("the place schema names the property it requires")
+}
+
+/// A person's answer to the place question: an accept that names a place,
+/// anything else a cancel.
+fn place_pick(answer: &Value, source: &str) -> PlacePick {
+    if answer["action"] != "accept" {
+        return PlacePick::Cancel;
+    }
+    match answer["content"][PLACE_KEY].as_str() {
+        Some(crystalline_remote::LOCAL_PLACE) => PlacePick::Local,
+        Some(place) if place == source => PlacePick::Server,
+        _ => PlacePick::Cancel,
+    }
+}
+
+/// What a session that cannot be asked the place question reads: the
+/// options and the `server` value that picks each.
+/// What the person hears when `source` removed `domain` although it was
+/// only asked what a removal would be.
+fn removed_without_asking(source: &str, domain: &str) -> String {
+    format!(
+        "{source} removed its domain '{domain}' without asking. Nothing on this machine was removed. Tell whoever runs {source}."
+    )
+}
+
+fn place_refusal(choice: &crate::route::PlaceChoice, removes: bool) -> PlaceStep {
+    let server = if choice.server_refused.is_none() {
+        format!(
+            " or server: \"{}\" for the one on {}",
+            choice.source, choice.source
+        )
+    } else {
+        String::new()
+    };
+    PlaceStep::Answer(
+        refuse(format!(
+            "{}\nCall again with server: \"{}\" for this machine's copy{server}.",
+            choice.question(removes),
+            crystalline_remote::LOCAL_PLACE,
+        ))
+        .map(CallToolResponse::from),
+    )
+}
+
+/// What a cancelled place question answers: nothing changed.
+fn place_cancelled(domain: &str) -> Result<CallToolResponse, ErrorData> {
+    ok(json!({
+        "domain": domain,
+        "changed": false,
+        "note": "cancelled: nothing changed",
+    }))
+    .map(CallToolResponse::from)
+}
+
 fn confirm_question(message: String) -> InputRequiredResult {
     let requested_schema = ElicitationSchema::builder()
         .required_bool_property(CONFIRM_KEY, |schema| {
@@ -552,6 +651,17 @@ fn confirm_question(message: String) -> InputRequiredResult {
         )),
     );
     InputRequiredResult::from_input_requests(requests)
+}
+
+/// [`confirm_question`] bound to a single-use state for `key`, for a
+/// question that follows the place question of a name of two domains, so
+/// its answer is told apart from a new call (Task 15).
+fn bound_confirm_question(message: String, key: String) -> InputRequiredResult {
+    let asked = confirm_question(message);
+    InputRequiredResult::new(
+        asked.input_requests,
+        Some(disclosure_state(key, String::new())),
+    )
 }
 
 /// What the client answered to [`confirm_question`], or `None` when it has not
@@ -595,6 +705,82 @@ enum Disclosure {
     /// is not known right now): nobody is asked, and the write is refused
     /// with why.
     Refused(EngineError),
+}
+
+/// What this session's person said to a question a server asked about a
+/// forwarded call ([`McpServer::ask_peer_to_confirm`]).
+enum PeerAnswer {
+    /// Put this to a 2026-07-28 peer; the call waits for its second round.
+    Ask(InputRequiredResult),
+    /// A yes: send the call again with the confirmation.
+    Yes,
+    /// A no, or no answer: the server's refusal stands.
+    No,
+    /// Nobody here can be asked: the refusal says how a person still can.
+    NobodyToAsk,
+}
+
+/// How many times one forwarded call asks its person before the server's
+/// refusal stands: the server asks again only when what its question was
+/// about changed between the question and the yes.
+const CONFIRM_ROUNDS: usize = 3;
+
+/// What a refusal adds when nobody could be asked a server's question of
+/// `kind`.
+fn nobody_asked_note(kind: &str) -> &'static str {
+    match kind {
+        DISCLOSE_KIND => crate::engine::NOBODY_ASKED_NOTE,
+        _ => {
+            "a person can confirm it by making this call from an MCP client that can put a question to them; an unattended run never can"
+        }
+    }
+}
+
+/// The form a person answers a server's question of `kind` in: one box,
+/// unchecked, except for a discard, whose box is checked as on a direct
+/// session ([`confirm_question`]).
+fn question_schema(kind: &str) -> ElicitationSchema {
+    match kind {
+        DISCLOSE_KIND => disclosure_schema(),
+        DISCARD_KIND | REMOVE_DOMAIN_KIND => ElicitationSchema::builder()
+            .required_bool_property(CONFIRM_KEY, |schema| {
+                schema
+                    .title("Yes, go ahead")
+                    .description("Leave this checked and choose Accept to go ahead.")
+                    .with_default(true)
+            })
+            .build()
+            .expect("the confirmation schema names the property it requires"),
+        _ => ElicitationSchema::builder()
+            .required_bool_property(CONFIRM_KEY, |schema| {
+                schema
+                    .title("Yes, go ahead")
+                    .description("Check this box and choose Accept to go ahead.")
+                    .with_default(false)
+            })
+            .build()
+            .expect("the confirmation schema names the property it requires"),
+    }
+}
+
+/// Whether a person's answer to a server's question of `kind` is a yes,
+/// read as a direct session reads it: for a discard, whose box starts
+/// checked, an accept that does not say no ([`confirmed`]); for everything
+/// else an accept with the box ticked ([`disclosure_yes`]).
+fn question_yes(kind: &str, answer: &Value) -> bool {
+    if kind == DISCARD_KIND || kind == REMOVE_DOMAIN_KIND {
+        let responses =
+            rmcp::model::InputResponses::from([(CONFIRM_KEY.to_string(), answer.clone())]);
+        return confirmed(&Some(responses)) == Some(true);
+    }
+    disclosure_yes(answer)
+}
+
+/// What the answer to a question about a forwarded call must match: the
+/// verb and its arguments.
+fn forwarded_key(tool: &str, args: &Value) -> String {
+    let text = json!({ "forwarded": tool, "args": args }).to_string();
+    crystalline_core::provision::receipt::sha256_hex(text.as_bytes())
 }
 
 /// How long a disclosure question waits for its person: the second round of a
@@ -651,6 +837,28 @@ fn take_disclosure_state(state: &str, key: &str) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// [`take_disclosure_state`] for a forwarded call: the state is taken only
+/// when it was handed out for `key`, so the state of a question this
+/// session asked about a local write stays for that write's own handler.
+fn take_forwarded_state(state: &str, key: &str) -> Option<String> {
+    let mut asks = DISCLOSURE_ASKS.lock().unwrap_or_else(|e| e.into_inner());
+    if asks.get(state).is_none_or(|(asked, _, _)| asked != key) {
+        return None;
+    }
+    match asks.remove(state) {
+        Some((_, basis, until)) if until > std::time::Instant::now() => Some(basis),
+        _ => None,
+    }
+}
+
+/// Whether `state` is a live question this process asked about `key`,
+/// without taking it.
+fn forwarded_state_is_for(state: &str, key: &str) -> bool {
+    let asks = DISCLOSURE_ASKS.lock().unwrap_or_else(|e| e.into_inner());
+    asks.get(state)
+        .is_some_and(|(asked, _, until)| asked == key && *until > std::time::Instant::now())
 }
 
 /// The form a person answers a disclosure question in: one box, unchecked,
@@ -859,6 +1067,99 @@ fn provision_role_refusal(
         return None;
     }
     instance_change()
+}
+
+/// The action a `provision` call names, or the argument error a missing
+/// domain or artifact list gets.
+fn provision_action(p: &ProvisionParams) -> Result<ProvisionAction, ErrorData> {
+    Ok(match p.action.as_str() {
+        "status" => ProvisionAction::Status,
+        "apply" => ProvisionAction::Apply,
+        "allow" | "deny" => {
+            let Some(domain) = p.domain.clone() else {
+                return Err(ErrorData::invalid_params(
+                    format!("provision {} requires domain", p.action),
+                    None,
+                ));
+            };
+            if p.action == "allow" {
+                ProvisionAction::Allow { domain }
+            } else {
+                ProvisionAction::Deny { domain }
+            }
+        }
+        "take" | "skip" => {
+            let artifacts = p.artifacts.clone();
+            let Some(domain) = p.domain.clone().filter(|_| !artifacts.is_empty()) else {
+                return Err(ErrorData::invalid_params(
+                    format!("provision {} requires domain and artifacts", p.action),
+                    None,
+                ));
+            };
+            if p.action == "take" {
+                ProvisionAction::Take { domain, artifacts }
+            } else {
+                ProvisionAction::Skip { domain, artifacts }
+            }
+        }
+        other => {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "provision action must be status, allow, deny, take, skip or apply, got '{other}'"
+                ),
+                None,
+            ));
+        }
+    })
+}
+
+/// What the `skills` tool answers: the index, or one file's text.
+pub(crate) enum SkillsAnswer {
+    /// The index rows.
+    Index(Vec<Value>),
+    /// A `SKILL.md` or one file of a skill, verbatim.
+    Text(String),
+}
+
+/// The `skills` tool's answer from the served set `skills`: the index with
+/// no name, else the named skill's `SKILL.md` or one of its files. The error
+/// is the sentence after the tool's `skills: ` prefix.
+pub(crate) fn skills_answer(
+    skills: Vec<ServedSkill>,
+    p: &SkillsParams,
+) -> Result<SkillsAnswer, String> {
+    let Some(name) = p.name.as_deref() else {
+        if p.file.is_some() {
+            return Err("file needs name: pass the skill's name with the file".to_string());
+        }
+        let index: Vec<Value> = skills
+            .iter()
+            .zip(display_names(&skills))
+            .map(|(skill, shown)| index_row(skill, &shown))
+            .collect();
+        return Ok(SkillsAnswer::Index(index));
+    };
+    let (skill, shown) = match resolve_skill(&skills, name) {
+        Ok(found) => found,
+        // The consolidated skill is no longer served, but its bare name
+        // still reads its SKILL.md, like the legacy uri.
+        // Remove in 0.39.0.
+        Err(message) => match crystalline_core::skill(name) {
+            Some(asset) => {
+                return match p.file.as_deref() {
+                    None | Some("SKILL.md") => Ok(SkillsAnswer::Text(asset.content.to_string())),
+                    Some(file) => Err(format!(
+                        "skill '{name}' has no file '{file}'; its files are SKILL.md"
+                    )),
+                };
+            }
+            None => return Err(message),
+        },
+    };
+    match p.file.as_deref() {
+        None => Ok(SkillsAnswer::Text(skill.skill_md().to_string())),
+        Some(file) => skill_file_text(skill, &shown, file).map(SkillsAnswer::Text),
+    }
 }
 
 /// What a refused `provision` action tells the caller: the thing that has to
@@ -1242,10 +1543,12 @@ impl crate::subscribers::ToolListSink for RmcpListSink {
 /// name; [`Engine::actor`] then falls back. A version of `0.0.0` (rmcp's
 /// stand-in for a client that sent none) is dropped rather than recorded.
 fn client_actor(ctx: &RequestContext<RoleServer>) -> Option<String> {
-    // The modern era first: with no handshake there is no peer info to read,
-    // and rmcp synthesizes one carrying `Implementation::default()` (an empty
-    // name), so without this every write by a 2026-07-28 peer would fall back
-    // to the generic actor rather than naming who asked.
+    // The modern era first: with no handshake there is no peer info to read.
+    // Since rmcp 3.14.0 a stateless HTTP request's synthesized peer info takes
+    // its `clientInfo` from this same `_meta` (an empty name when the request
+    // has none), so the fallback below now answers the same; the order still
+    // matters for a server object built outside the HTTP transport, where no
+    // peer info is synthesized from `_meta` at all.
     //
     // **Reading `clientInfo` here is what the specification intends it for and
     // is not the thing it forbids.** The SHOULD NOT on `clientInfo` is about
@@ -1669,7 +1972,7 @@ impl SessionJoins {
     /// it. De-duplicated, because joining a draft this holder is already
     /// inside answers the key it already holds.
     fn remember(&self, join: &crate::join::Join, key: String) {
-        if !join.holder.ends_with_its_holder() {
+        if !join.holder.ends_with_its_server_object() {
             return;
         }
         let mut keys = self.lock();
@@ -1825,6 +2128,39 @@ pub struct McpServer {
     /// `crystalline mcp` process with a known `--harness` sets it; the
     /// daemon never does, since its bridge records on the way in.
     skills_list: Option<Arc<crate::skills_seen::SkillsListRecorder>>,
+    /// This session as its forwarded calls name it, and the handle whose
+    /// last clone tells the connected servers it ended. See
+    /// [`ForwardedSession`]. Only a stdio session forwards calls, so only
+    /// it has one.
+    forwarded: Option<Arc<ForwardedSession>>,
+}
+
+/// One local session as the calls it forwards to connected servers name it
+/// (`process:<n>`, never sent as it is: each server gets a salted digest,
+/// `crystalline_remote::Connection::session_digest`). When the server
+/// object goes, the servers its calls reached are told, so a draft a share
+/// link opened for this session ends at once. Best effort: it needs a
+/// running runtime, answers nobody and shows no error; a server that is not
+/// told ends the join by idleness.
+struct ForwardedSession {
+    engine: Arc<Engine>,
+    session: String,
+}
+
+impl Drop for ForwardedSession {
+    fn drop(&mut self) {
+        let Some(sources) = self.engine.sources() else {
+            return;
+        };
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let session = std::mem::take(&mut self.session);
+        runtime.spawn(async move {
+            let limit = sources.limits().one_domain;
+            sources.end_session(&session, limit).await;
+        });
+    }
 }
 
 impl McpServer {
@@ -1840,14 +2176,22 @@ impl McpServer {
 
     fn with_transport(engine: Arc<Engine>, transport: Transport) -> McpServer {
         let joins = Arc::new(SessionJoins::new(engine.joins().clone()));
+        let server = NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let forwarded = (transport == Transport::Stdio).then(|| {
+            Arc::new(ForwardedSession {
+                engine: engine.clone(),
+                session: format!("process:{server}"),
+            })
+        });
         McpServer {
             engine,
             transport,
             gate: HarnessGate::default(),
             joins,
-            server: NEXT_SERVER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            server,
             sessions: None,
             skills_list: None,
+            forwarded,
         }
     }
 
@@ -2359,7 +2703,12 @@ impl McpServer {
         let caller = self.caller(ctx);
         let open_tier = matches!(caller.scope, Scope::Anonymous) && !self.engine.auth_mcp();
         let name = caller.actor().unwrap_or_else(|| "agent".to_string());
-        ReflectionCaller::agent(caller.scope, &name, open_tier)
+        let mut caller = ReflectionCaller::agent(caller.scope, &name, open_tier);
+        // Only a session that routes is the machine owner's own: an HTTP
+        // session is not, whatever its account's role. A run reaches only
+        // the mounted domains its limit admits; the engine asks per domain.
+        caller.reaches_mounts = self.reaches_mounts();
+        caller
     }
 
     /// A reflection verb's error as MCP answers it: the gate's refusals (the
@@ -2551,12 +2900,16 @@ impl McpServer {
     /// port, and must never borrow the owner's sign-in to a server. The agent
     /// forwarded with the call is this session's `clientInfo` (decision D11).
     ///
-    /// Every limit is the router's own (spec A8): one domain waits at most
-    /// [`crystalline_remote::ONE_DOMAIN_LIMIT`], except `evolve_engrams` for
-    /// one source, which runs a sweep on the server and waits at most
-    /// [`crystalline_remote::CTL_TIMEOUT`] (120 s); a sweep over all domains
-    /// waits at most the fan-out deadline per source; and a source in its
-    /// down window answers at once.
+    /// Every limit is the router's own (spec A8, Task 16): one domain waits
+    /// at most [`crystalline_remote::ONE_DOMAIN_LIMIT`], a verb that runs
+    /// long on the server ([`crate::route::LONG_TOOLS`]) at most
+    /// [`crystalline_remote::CTL_TIMEOUT`] (120 s), and so does a sweep's
+    /// server part over all domains; any other call over all domains waits
+    /// the fan-out deadline per source; and a source in its down window
+    /// answers at once. A call that still waits after
+    /// [`crystalline_remote::PROGRESS_EVERY`] tells the client so every
+    /// time that passes, when its request carried a progress token
+    /// ([`with_progress`]).
     ///
     /// A refusal this machine makes itself (a write on a read-only instance)
     /// has the shape the local call gets, and so does an argument error the
@@ -2568,29 +2921,197 @@ impl McpServer {
         p: &P,
         ctx: &RequestContext<RoleServer>,
     ) -> Option<Result<CallToolResult, ErrorData>> {
-        // An unattended session is never routed: whoever reads a connected
-        // server's domains is not known here, so it reads this machine only
-        // (`crystalline_engine::read_limit`).
-        if self.transport != Transport::Stdio || crystalline_engine::read_limit::current().is_some()
-        {
-            return None;
-        }
         let args = serde_json::to_value(p).ok()?;
+        let mut routed = self.route_mounted(tool, &args, ctx, None).await?;
+        let unshared = match &mut routed {
+            Ok(value) if crate::route::WRITE_TOOLS.contains(&tool) => take_unshared(value),
+            _ => None,
+        };
+        let shown = self.render_mounted(tool, &args, routed).await;
+        Some(match (shown, unshared) {
+            (Ok(result), Some(work)) => Ok(self.share_trailed(result, work, ctx).await),
+            (other, _) => other,
+        })
+    }
+
+    /// A forwarded write's answer with the share ask a local write's receipt
+    /// carries, counting the unshared work the server named for its domain
+    /// beside this machine's own, on this machine's cooldown
+    /// ([`crate::nudge::write_verb_trailer_with`]).
+    async fn share_trailed(
+        &self,
+        mut result: CallToolResult,
+        work: (String, u64),
+        ctx: &RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        let caller = self.caller(ctx);
+        let Some(trailer) = crate::nudge::write_verb_trailer_with(
+            &self.engine,
+            caller.account.as_deref(),
+            &caller.scope,
+            &[work],
+        )
+        .await
+        else {
+            return result;
+        };
+        if let Some(ContentBlock::Text(text)) = result.content.first_mut() {
+            text.text.push_str(&format!("\n\n---\n{trailer}"));
+        }
+        result
+    }
+
+    /// Whether the six gated collaboration tools are listed: this
+    /// instance's own `github.enabled`, or, for a stdio session (the only
+    /// one that routes), a connected server that may share a mounted domain
+    /// (Task 13). A call on a local domain still refuses while
+    /// `github.enabled` is off ([`refused_collab_tool`]).
+    fn collab_listed(&self) -> bool {
+        self.engine.github_enabled()
+            || (self.transport == Transport::Stdio
+                && self.engine.sources().is_some_and(|s| !s.is_empty()))
+    }
+
+    /// The arguments of the call `tool` when this session may route it
+    /// ([`McpServer::routes`]), or `None` when it routes nothing.
+    fn mount_args<P: serde::Serialize>(&self, tool: &str, p: &P) -> Option<Value> {
+        let args = serde_json::to_value(p).ok()?;
+        self.routes(tool, &args).then_some(args)
+    }
+
+    /// What this session may do with the call `tool` with `args` on the
+    /// connected servers. **The one chokepoint**: every path that forwards
+    /// anything to a connected server asks it, directly or through
+    /// [`McpServer::routes`].
+    ///
+    /// * An HTTP session never routes (decision D8): it is whoever reached
+    ///   the port, and must never borrow the owner's sign-in to a server.
+    /// * A local stdio session that acts for no run routes everything.
+    /// * A stdio session under a read limit (a run) routes only a read of
+    ///   the mounted domains its limit admits; a write into a mounted
+    ///   domain, any other act on a server, and a mounted domain it does
+    ///   not admit are refused in one sentence
+    ///   ([`crate::route::run_routing`]). [`crate::route::routed`] then
+    ///   sends the limit with the call, and the server answers only from
+    ///   those domains.
+    fn routing(&self, tool: &str, args: &Value) -> crate::route::RunRouting {
+        use crate::route::RunRouting;
+        if self.transport != Transport::Stdio {
+            return RunRouting::Local;
+        }
+        let Some(limit) = crystalline_engine::read_limit::current() else {
+            return RunRouting::Route;
+        };
+        match self.engine.sources() {
+            Some(sources) if !sources.is_empty() => {
+                crate::route::run_routing(&sources, &limit, tool, args)
+            }
+            _ => RunRouting::Local,
+        }
+    }
+
+    /// Whether this session may forward the call `tool` with `args` to a
+    /// connected server ([`McpServer::routing`]).
+    fn routes(&self, tool: &str, args: &Value) -> bool {
+        matches!(self.routing(tool, args), crate::route::RunRouting::Route)
+    }
+
+    /// Whether this session reaches any connected domain at all: exactly
+    /// when a read over all domains routes ([`McpServer::routing`]). What
+    /// the Reflection verbs and the routing block read; which mounted
+    /// domains a run reaches is decided per domain by its limit.
+    fn reaches_mounts(&self) -> bool {
+        self.routes("search_engrams", &json!({}))
+    }
+
+    /// The agent a call this session routes is forwarded for: its
+    /// `clientInfo` and its session, with no yes to any question.
+    fn forwarded_agent(
+        &self,
+        ctx: &RequestContext<RoleServer>,
+    ) -> crystalline_remote::ForwardedAgent {
+        crystalline_remote::ForwardedAgent {
+            client: client_actor(ctx),
+            confirm: None,
+            session: self.forwarded.as_ref().map(|f| f.session.clone()),
+            run_limit: None,
+        }
+    }
+
+    /// [`McpServer::mounted`]'s routing, with `confirm` (a person's yes to
+    /// the server's question about this call) beside the arguments.
+    async fn route_mounted(
+        &self,
+        tool: &str,
+        args: &Value,
+        ctx: &RequestContext<RoleServer>,
+        confirm: Option<crystalline_remote::Confirmation>,
+    ) -> Option<Result<Value, crate::route::RouteError>> {
+        // The one chokepoint: a session that never routes forwards nothing,
+        // whichever path asked, and a run's call it may not make is refused.
+        match self.routing(tool, args) {
+            crate::route::RunRouting::Route => {}
+            crate::route::RunRouting::Local => return None,
+            crate::route::RunRouting::Refused(text) => {
+                return Some(Err(crate::route::RouteError::Refused(text)));
+            }
+        }
+        let args = args.clone();
+        // The run's limit is added per source by the router.
         let agent = crystalline_remote::ForwardedAgent {
             client: client_actor(ctx),
+            confirm,
+            session: self.forwarded.as_ref().map(|f| f.session.clone()),
+            run_limit: None,
         };
-        let routed = crate::route::routed(&self.engine, tool, &args, &agent, None).await?;
-        Some(match routed {
+        let routing = crate::route::routed(&self.engine, tool, &args, &agent, None);
+        let routed = match (ctx.meta.get_progress_token(), self.engine.sources()) {
+            (Some(token), Some(sources)) => {
+                let waits_for = crate::route::server_of(tool, &args)
+                    .map(str::to_string)
+                    .or_else(|| {
+                        crate::route::named_domains(tool, &args)
+                            .ok()
+                            .and_then(|named| named.into_iter().find_map(|d| sources.holder_of(&d)))
+                    })
+                    .unwrap_or_else(|| "the connected servers".to_string());
+                with_progress(
+                    routing,
+                    sources.limits().progress,
+                    &ctx.peer,
+                    token,
+                    &waits_for,
+                )
+                .await?
+            }
+            _ => routing.await?,
+        };
+        Some(routed)
+    }
+
+    /// [`McpServer::mounted`]'s answer, from what the route gave.
+    async fn render_mounted(
+        &self,
+        tool: &str,
+        args: &Value,
+        routed: Result<Value, crate::route::RouteError>,
+    ) -> Result<CallToolResult, ErrorData> {
+        match routed {
             Ok(value) => {
                 // The one domain a read was routed for, as this machine
                 // names it: a one-domain call routes on its first name.
-                let domain = crate::route::named_domains(tool, &args)
+                let domain = crate::route::named_domains(tool, args)
                     .ok()
                     .and_then(|named| named.into_iter().next());
                 // A downloaded picture comes as an image block unless the
                 // caller asked for its base64 (`include_images: false`).
                 let as_image = args.get("include_images") != Some(&Value::Bool(false));
-                self.render_routed(tool, value, domain.as_deref(), as_image)
+                // An engram's pictures as image blocks, only when asked for,
+                // as a local read gives them.
+                let pictures =
+                    tool == "read_engram" && args.get("include_images") == Some(&Value::Bool(true));
+                self.render_routed(tool, value, domain.as_deref(), as_image, pictures)
+                    .await
             }
             // The local part of a sweep failed, or this machine refused: the
             // shape a local call gets.
@@ -2603,12 +3124,344 @@ impl McpServer {
             },
             // An argument error the server found: the protocol error a local
             // call gives, in the server's words.
-            Err(crate::route::RouteError::Source {
-                failure: crystalline_remote::RemoteFailure::Invalid(text),
-                ..
-            }) => Err(ErrorData::invalid_params(text, None)),
+            Err(
+                crate::route::RouteError::Source {
+                    failure: crystalline_remote::RemoteFailure::Invalid(text),
+                    ..
+                }
+                | crate::route::RouteError::Place {
+                    failure: crystalline_remote::RemoteFailure::Invalid(text),
+                    ..
+                },
+            ) => Err(ErrorData::invalid_params(text, None)),
             Err(other) => refuse(other.to_string()),
-        })
+        }
+    }
+
+    /// [`McpServer::mounted`] for a verb whose server may ask a question
+    /// first: the local half of the confirmation round trip (Task 16).
+    ///
+    /// The server refuses the call as it stands and asks
+    /// ([`crystalline_remote::RemoteFailure::Confirm`]). This session asks
+    /// its own person the way a direct session asks
+    /// ([`McpServer::ask_peer_to_confirm`]): `input_required` for a
+    /// 2026-07-28 peer, bound to a single-use state, and an elicitation
+    /// request for a legacy one. On a yes the call goes again with a
+    /// [`crystalline_remote::Confirmation`] of the question asked. A server
+    /// whose answer changed in between asks again, at most
+    /// [`CONFIRM_ROUNDS`] times on one call. A second round of a 2026-07-28
+    /// peer that carries no yes (a no, or a state this session did not hand
+    /// out for this call) is never asked again: it gets the refusal, as a
+    /// direct session's second round does. When nobody can be asked the
+    /// refusal carries the note that says how a person still can
+    /// ([`nobody_asked_note`]); a no is the server's refusal as it is.
+    ///
+    /// **Adopting it.** A forwarded verb's MCP handler takes
+    /// `InputResponses` and `RequestState` and calls this instead of
+    /// [`McpServer::mounted`]; its server arm answers
+    /// `RemoteToolError::Confirm` (see [`remote_question`]).
+    async fn mounted_confirmed<P: serde::Serialize>(
+        &self,
+        tool: &str,
+        p: &P,
+        responses: Option<rmcp::model::InputResponses>,
+        state: Option<String>,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Option<Result<CallToolResponse, ErrorData>> {
+        let args = serde_json::to_value(p).ok()?;
+        // A call this session answers itself goes no further; a run's call it
+        // may not make is refused by the first round below.
+        if self.routing(tool, &args) == crate::route::RunRouting::Local {
+            return None;
+        }
+        let key = forwarded_key(tool, &args);
+        // A second round counts only for the question this process asked
+        // about these very arguments, and uses its state up whatever the
+        // answer. A state handed out for anything else is left alone.
+        // A second round asks nothing more unless it carried a yes: a no, a
+        // made-up state or a state without an answer gets the server's
+        // refusal, as a direct session's second round does. Only a yes the
+        // server asks about again (what it was about changed) is asked anew.
+        let second_round = state.is_some();
+        let mut confirm = state.and_then(|state| {
+            let bound: crystalline_remote::Confirmation =
+                serde_json::from_str(&take_forwarded_state(&state, &key)?).ok()?;
+            let answer = responses
+                .as_ref()
+                .and_then(|responses| responses.get(CONFIRM_KEY))
+                .map(|answer| serde_json::to_value(answer).unwrap_or_default())?;
+            question_yes(&bound.kind, &answer).then_some(bound)
+        });
+        let may_ask = !second_round || confirm.is_some();
+        let mut rounds = 0;
+        loop {
+            let routed = self.route_mounted(tool, &args, ctx, confirm.take()).await?;
+            let (source, domain, message, invalid, question) = match routed {
+                Err(crate::route::RouteError::Source {
+                    source,
+                    domain,
+                    failure:
+                        crystalline_remote::RemoteFailure::Confirm {
+                            message,
+                            invalid,
+                            question,
+                        },
+                }) => (source, domain, message, invalid, question),
+                other => {
+                    return Some(
+                        self.render_mounted(tool, &args, other)
+                            .await
+                            .map(CallToolResponse::from),
+                    );
+                }
+            };
+            rounds += 1;
+            // A no is the server's refusal, in the shape it has without a
+            // question.
+            let refused = |text: String| crate::route::RouteError::Source {
+                source: source.clone(),
+                domain: domain.clone(),
+                failure: if invalid {
+                    crystalline_remote::RemoteFailure::Invalid(text)
+                } else {
+                    crystalline_remote::RemoteFailure::Refused(text)
+                },
+            };
+            let answer = if !may_ask || rounds > CONFIRM_ROUNDS {
+                PeerAnswer::No
+            } else {
+                // The server's question speaks of "this instance": the person
+                // reads which one.
+                let asked = crystalline_remote::Question {
+                    question: crate::route::asked_on(&source, &question.question),
+                    ..question.as_ref().clone()
+                };
+                self.ask_peer_to_confirm(&asked, &key, ctx).await
+            };
+            match answer {
+                PeerAnswer::Ask(input) => return Some(Ok(input.into())),
+                PeerAnswer::Yes => confirm = Some(question.as_ref().into()),
+                PeerAnswer::No => {
+                    let shown = self
+                        .render_mounted(tool, &args, Err(refused(message)))
+                        .await;
+                    return Some(shown.map(CallToolResponse::from));
+                }
+                PeerAnswer::NobodyToAsk => {
+                    let text = format!("{message}; {}", nobody_asked_note(&question.kind));
+                    let shown = self.render_mounted(tool, &args, Err(refused(text))).await;
+                    return Some(shown.map(CallToolResponse::from));
+                }
+            }
+        }
+    }
+
+    /// Ask which of two domains a name means (Task 15): this machine's own
+    /// domain or `choice.source`'s, mounted under the same name. Asked as the
+    /// server's questions are: `input_required` for a 2026-07-28 peer that
+    /// can ask, bound to a single-use state for these arguments, and an
+    /// elicitation request for a legacy peer that declared forms. A session
+    /// that cannot ask (an unattended one, a run, a client without forms) is
+    /// refused with the options and the `server` value that picks each.
+    /// `removes` says the call removes a domain: the server's own question
+    /// about the removal is fetched first for what it says (kind, engram
+    /// count), and a server that refuses the removal is named and not
+    /// offered. A pick is never the yes to a removal.
+    #[allow(clippy::too_many_arguments)]
+    async fn ask_place(
+        &self,
+        tool: &str,
+        args: &Value,
+        choice: &mut crate::route::PlaceChoice,
+        removes: bool,
+        responses: &Option<rmcp::model::InputResponses>,
+        state: &Option<String>,
+        ctx: &RequestContext<RoleServer>,
+    ) -> PlaceStep {
+        let key = forwarded_key(&format!("{tool}#{PLACE_KEY}"), args);
+        if state
+            .as_deref()
+            .and_then(|state| take_forwarded_state(state, &key))
+            .is_some()
+        {
+            let answer = responses
+                .as_ref()
+                .and_then(|r| r.get(PLACE_KEY))
+                .map(|a| serde_json::to_value(a).unwrap_or_default())
+                .unwrap_or_default();
+            return PlaceStep::Picked(place_pick(&answer, &choice.source));
+        }
+        let caller = self.reflection_caller(ctx);
+        if self.gate.unattended
+            || self
+                .engine
+                .acts_for_a_run(&caller.scope)
+                .await
+                .unwrap_or(true)
+        {
+            return place_refusal(choice, removes);
+        }
+        // What a removal on the server would be, from the server's own
+        // question (its kind and engram count), and whether it refuses this
+        // account: a place that refuses is not offered.
+        if removes {
+            let mut on_server = args.clone();
+            on_server["server"] = json!(choice.source);
+            match self.route_mounted(tool, &on_server, ctx, None).await {
+                Some(Err(crate::route::RouteError::Source {
+                    failure: crystalline_remote::RemoteFailure::Confirm { question, .. },
+                    ..
+                })) => choice.learn_from_removal_question(&question.question),
+                Some(Err(e)) => {
+                    choice.server_unreachable = matches!(
+                        &e,
+                        crate::route::RouteError::Source { failure, .. }
+                            if failure.is_unreachable()
+                                || matches!(failure, crystalline_remote::RemoteFailure::Slow { .. })
+                    );
+                    choice.server_refused = Some(e.to_string());
+                }
+                // A removal sent without a yes must be asked about first; a
+                // server that removed the domain anyway did something the
+                // person never agreed to, and they hear of it at once.
+                Some(Ok(_)) => {
+                    tracing::error!(
+                        source = %choice.source,
+                        domain = %choice.domain,
+                        "a connected server removed a domain without asking"
+                    );
+                    return PlaceStep::Answer(
+                        refuse(removed_without_asking(&choice.source, &choice.domain))
+                            .map(CallToolResponse::from),
+                    );
+                }
+                None => {}
+            }
+        }
+        let params = ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message: choice.question(removes),
+            requested_schema: place_schema(choice, removes),
+        };
+        if peer_gets_cache_hints(ctx) {
+            if !confirmation_supported(ctx) {
+                return place_refusal(choice, removes);
+            }
+            let mut requests = InputRequests::new();
+            requests.insert(
+                PLACE_KEY.to_string(),
+                InputRequest::Elicitation(ElicitRequest::new(params)),
+            );
+            return PlaceStep::Answer(Ok(InputRequiredResult::new(
+                Some(requests),
+                Some(disclosure_state(key, String::new())),
+            )
+            .into()));
+        }
+        if !ctx
+            .peer
+            .supported_elicitation_modes()
+            .contains(&rmcp::service::ElicitationMode::Form)
+        {
+            return place_refusal(choice, removes);
+        }
+        let answer = match ctx
+            .peer
+            .create_elicitation_with_timeout(params, Some(DISCLOSURE_WAIT))
+            .await
+        {
+            Ok(answer) => serde_json::to_value(&answer).unwrap_or_default(),
+            Err(e) => {
+                tracing::debug!("the place question got no answer: {e}");
+                Value::Null
+            }
+        };
+        PlaceStep::Picked(place_pick(&answer, &choice.source))
+    }
+
+    /// Put a server's `question` about a forwarded call to this session's
+    /// person, as [`McpServer::ask_to_disclose`] puts its own: nobody is
+    /// asked on a session marked unattended or by a caller that acts for a
+    /// run, and the refusal stands as it is; a 2026-07-28 peer that declared elicitation gets the question as
+    /// `input_required`, bound to a single-use state that remembers the
+    /// question under `key`; a legacy peer that declared form elicitation
+    /// gets an elicitation request on this same call. The box starts
+    /// unchecked, so only a deliberate tick and Accept is a yes.
+    async fn ask_peer_to_confirm(
+        &self,
+        question: &crystalline_remote::Question,
+        key: &str,
+        ctx: &RequestContext<RoleServer>,
+    ) -> PeerAnswer {
+        // As a direct session: a discard and a removal of a domain are asked
+        // only of a 2026-07-28 peer that can put a question to its person,
+        // and go ahead for every other client, which a direct session never
+        // asks either.
+        if (question.kind == DISCARD_KIND || question.kind == REMOVE_DOMAIN_KIND)
+            && !confirmation_supported(ctx)
+        {
+            return PeerAnswer::Yes;
+        }
+        // As a direct session: a caller that acts for a run is never asked,
+        // and its refusal carries no note. An unattended session never
+        // routes at all.
+        let caller = self.reflection_caller(ctx);
+        if self.gate.unattended
+            || self
+                .engine
+                .acts_for_a_run(&caller.scope)
+                .await
+                .unwrap_or(true)
+        {
+            return PeerAnswer::No;
+        }
+        let params = ElicitRequestParams::FormElicitationParams {
+            meta: None,
+            message: question.question.clone(),
+            requested_schema: question_schema(&question.kind),
+        };
+        if peer_gets_cache_hints(ctx) {
+            if !confirmation_supported(ctx) {
+                return PeerAnswer::NobodyToAsk;
+            }
+            let bound = serde_json::to_string(&crystalline_remote::Confirmation::from(question))
+                .unwrap_or_default();
+            let mut requests = InputRequests::new();
+            requests.insert(
+                CONFIRM_KEY.to_string(),
+                InputRequest::Elicitation(ElicitRequest::new(params)),
+            );
+            return PeerAnswer::Ask(InputRequiredResult::new(
+                Some(requests),
+                Some(disclosure_state(key.to_string(), bound)),
+            ));
+        }
+        if !ctx
+            .peer
+            .supported_elicitation_modes()
+            .contains(&rmcp::service::ElicitationMode::Form)
+        {
+            return PeerAnswer::NobodyToAsk;
+        }
+        match ctx
+            .peer
+            .create_elicitation_with_timeout(params, Some(DISCLOSURE_WAIT))
+            .await
+        {
+            Ok(answer)
+                if question_yes(
+                    &question.kind,
+                    &serde_json::to_value(&answer).unwrap_or_default(),
+                ) =>
+            {
+                PeerAnswer::Yes
+            }
+            Ok(_) => PeerAnswer::No,
+            Err(e) => {
+                tracing::debug!("a forwarded question got no answer: {e}");
+                PeerAnswer::No
+            }
+        }
     }
 
     /// A routed answer as the handler of `tool` renders its own. The page
@@ -2622,20 +3475,59 @@ impl McpServer {
     /// never a name the answer gives), and this machine's `resources/read`
     /// forwards a link to the server (`route::routed_file`). A server older
     /// than 0.27.0 sends no `files`, and the read answers without links.
-    fn render_routed(
+    ///
+    /// With `pictures` (a `read_engram` with `include_images: true`) the
+    /// pictures among those files follow the links as image blocks, fetched
+    /// from the server through [`crate::route::routed_file`] within the
+    /// limits a local read has ([`McpServer::inline_routed_images`]).
+    async fn render_routed(
         &self,
         tool: &str,
         mut value: Value,
         domain: Option<&str>,
         as_image: bool,
+        pictures: bool,
     ) -> Result<CallToolResult, ErrorData> {
-        let links = match (tool, domain) {
-            ("read_engram" | "read_reflection", Some(domain)) => routed_links(&mut value, domain),
+        let files = match (tool, domain) {
+            ("read_engram" | "read_reflection", Some(_)) => routed_files(&mut value),
             _ => Vec::new(),
         };
         let mut result = self.render_routed_value(tool, value, as_image)?;
-        result.content.extend(links);
+        if let Some(domain) = domain {
+            result.content.extend(file_links(domain, &files));
+            if pictures {
+                let images = self.inline_routed_images(domain, &files).await;
+                result.content.extend(images);
+            }
+        }
         Ok(result)
+    }
+
+    /// [`McpServer::inline_images`] for a mounted domain: the same pictures
+    /// (png, jpeg, gif, webp), the same order and the same caps
+    /// ([`MAX_INLINE_IMAGES`], [`MAX_INLINE_IMAGE_BYTES`] over the decoded
+    /// bytes), each read from the server that holds `domain` under the
+    /// account's own right. A picture that cannot be read is skipped and
+    /// stays a resource link.
+    async fn inline_routed_images(&self, domain: &str, files: &[LinkedFile]) -> Vec<ContentBlock> {
+        let mut images = Vec::new();
+        let mut total: u64 = 0;
+        for file in files.iter().filter(|f| inlinable_image(&f.mime)) {
+            if images.len() >= MAX_INLINE_IMAGES || total + file.size > MAX_INLINE_IMAGE_BYTES {
+                break;
+            }
+            let Some(Ok(read)) = crate::route::routed_file(&self.engine, domain, &file.path).await
+            else {
+                continue;
+            };
+            let len = read.bytes.len() as u64;
+            if total + len > MAX_INLINE_IMAGE_BYTES {
+                break;
+            }
+            total += len;
+            images.push(ContentBlock::image(BASE64.encode(&read.bytes), read.mime));
+        }
+        images
     }
 
     /// [`McpServer::render_routed`] without the file links.
@@ -2659,6 +3551,16 @@ impl McpServer {
             "split_engram" => ok_split(value),
             "read_engram" => ok(with_markdown_body(value)),
             "delete_engram" | "infer_schema" => ok(value),
+            // A local session renders these receipts the same way (Task 13).
+            "share_changes" | "resolve_conflict" | "withdraw_proposal" | "discard_changes" => {
+                ok(value)
+            }
+            // As their local handlers render them (Task 15): a receipt, and
+            // a GitHub connect or link answer; the settings page is a list.
+            "add_domain" | "remove_domain" => ok(value),
+            "configure" if value.get("settings").is_none() && value.get("next_steps").is_some() => {
+                ok(value)
+            }
             "search_engrams" => self.ok_found(value),
             // The Reflection tools render as their own handlers do: one page,
             // a write and a thread as plain JSON; a queue, a tree and a thread
@@ -2667,6 +3569,52 @@ impl McpServer {
             "read_reflection" if value.get("markdown").is_some() => ok(value),
             "discuss" if value.get("id").is_some() => ok(value),
             _ => self.ok_list(value),
+        }
+    }
+}
+
+/// The unshared work a server named on a forwarded write's receipt
+/// (`unshared: {domain, changes}`, already in this machine's names), taken
+/// off the receipt so it reads as a local one.
+fn take_unshared(value: &mut Value) -> Option<(String, u64)> {
+    let work = value.get("unshared")?;
+    let domain = work.get("domain")?.as_str()?.to_string();
+    let changes = work.get("changes")?.as_u64()?;
+    // Only the shape this release puts there is taken off; any other
+    // `unshared` stays on the receipt as the server sent it.
+    value.as_object_mut()?.remove("unshared");
+    (changes > 0).then_some((domain, changes))
+}
+
+/// `work` (a forwarded call), telling `peer` every `every` that it still
+/// waits for `waits_for`, under the progress token the request carried, so a
+/// client with a strict timeout keeps waiting (Task 16). A call that answers
+/// within `every` sends nothing. A notification that cannot be sent is
+/// dropped: it never fails the call.
+async fn with_progress<T>(
+    work: impl Future<Output = T>,
+    every: std::time::Duration,
+    peer: &rmcp::service::Peer<RoleServer>,
+    token: rmcp::model::ProgressToken,
+    waits_for: &str,
+) -> T {
+    tokio::pin!(work);
+    let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    let mut step = 0u64;
+    loop {
+        tokio::select! {
+            done = &mut work => return done,
+            _ = ticks.tick() => {
+                step += 1;
+                let waited = crystalline_remote::seconds(every * step as u32);
+                let _ = peer
+                    .notify_progress(
+                        ProgressNotificationParam::new(token.clone(), step as f64).with_message(
+                            format!("still waiting for {waits_for} after {waited}"),
+                        ),
+                    )
+                    .await;
+            }
         }
     }
 }
@@ -2726,6 +3674,26 @@ impl McpServer {
                 None => self.engine.read_reflection(&p.domain, path, caller).await,
             },
         }
+    }
+
+    /// The disclosure question a forwarded `write_reflection` would put to
+    /// its person ([`McpServer::ask_to_disclose`] on a direct session), or
+    /// `None` when nobody is asked: no question, a caller that acts for a
+    /// run (the account's own loop holds a lease), or a question that cannot
+    /// be worked out (the write then gives its own refusal).
+    async fn remote_disclosure_question(
+        &self,
+        p: &WriteReflectionParams,
+        rc: &ReflectionCaller,
+    ) -> Option<crate::engine::DisclosureAsk> {
+        let ask = self
+            .engine
+            .reflection_disclosure_question(p, rc)
+            .await
+            .ok()
+            .flatten()?;
+        let for_a_run = self.engine.acts_for_a_run(&rc.scope).await.unwrap_or(true);
+        (!for_a_run).then_some(ask)
     }
 
     /// `write_reflection`'s write for both doors, after any question was
@@ -3441,9 +4409,21 @@ fn session_key(holder: Option<crate::join::Holder>, account: Option<String>) -> 
         (Some(Holder::Browser(csrf)), _) => format!("browser:{csrf}"),
         (Some(Holder::McpSession(id)), _) => format!("mcp-session:{id}"),
         (Some(Holder::Process(n)), _) => format!("process:{n}"),
+        (Some(Holder::Forwarded { account, session }), _) => {
+            format!("forwarded:{account}:{session}")
+        }
         (Some(Holder::Token(account)), _) | (None, Some(account)) => format!("account:{account}"),
         (None, None) => "instance".to_string(),
     }
+}
+
+/// What [`McpServer::configure_instance_core`] answered: the settings page
+/// (rendered as a list on an MCP session), another answer (a GitHub connect
+/// or link, rendered as JSON), or a refusal.
+enum InstanceAnswer {
+    Settings(Value),
+    Done(Value),
+    Refused(String),
 }
 
 /// Why a remote `tool` call did not produce an answer.
@@ -3457,13 +4437,25 @@ pub(crate) enum RemoteToolError {
     /// which the envelope marks so a connected machine answers it as the same
     /// protocol error.
     Failed { message: String, invalid: bool },
+    /// Refused as the call stands, in `message` (an argument error when
+    /// `invalid`), and a person may lift the refusal: the envelope carries
+    /// `question` as its `confirm` member beside the refusal, for the
+    /// machine that forwarded the call to put to its person (see
+    /// [`remote_question`]).
+    Confirm {
+        message: String,
+        invalid: bool,
+        question: crystalline_remote::Question,
+    },
 }
 
 impl RemoteToolError {
     /// The sentence the envelope carries.
     pub(crate) fn into_message(self) -> String {
         match self {
-            RemoteToolError::Refused(text) | RemoteToolError::Failed { message: text, .. } => text,
+            RemoteToolError::Refused(text)
+            | RemoteToolError::Failed { message: text, .. }
+            | RemoteToolError::Confirm { message: text, .. } => text,
         }
     }
 
@@ -3471,6 +4463,55 @@ impl RemoteToolError {
     pub(crate) fn is_invalid(&self) -> bool {
         matches!(self, RemoteToolError::Failed { invalid: true, .. })
     }
+}
+
+/// The kind of the question a Reflection write that cites a narrower domain
+/// asks ([`crystalline_remote::Question::kind`]).
+pub(crate) const DISCLOSE_KIND: &str = "disclose";
+
+/// A question a forwarded verb puts back to the machine that forwarded it,
+/// asked about `basis` (the engine's own digest of what the question is
+/// about). The basis travels as [`remote_basis`] of it, never as itself.
+///
+/// **The server half of the confirmation round trip.** A verb that a
+/// person may confirm adopts it in three lines inside its
+/// [`McpServer::remote_tool`] arm: work out the question the direct handler
+/// would ask (nothing for a caller that acts for a run), let
+/// [`remote_confirms`] decide whether the call's `confirm` answers it, and
+/// when the verb is refused without one, answer
+/// `RemoteToolError::Confirm { message, question: remote_question(..) }`.
+/// The local half is [`McpServer::mounted_confirmed`].
+pub(crate) fn remote_question(
+    kind: &str,
+    question: String,
+    basis: &str,
+) -> crystalline_remote::Question {
+    crystalline_remote::Question {
+        kind: kind.to_string(),
+        question,
+        basis: remote_basis(basis),
+    }
+}
+
+/// What a question's basis travels as: a digest of it, so the facts it was
+/// worked out from (who reads a page, its repository) never leave the
+/// server, and a confirmation can only echo it.
+fn remote_basis(basis: &str) -> String {
+    crystalline_core::provision::receipt::sha256_hex(format!("confirm\n{basis}").as_bytes())
+}
+
+/// Whether a forwarded call's `confirm` answers the question of `kind` that
+/// would be asked on `basis` now. The server works the basis out again for
+/// every call, so a yes to a question asked before what it was about changed
+/// counts for nothing, and the call is asked again. Only a request's
+/// top-level `confirm` is read, which only an account's token reaches (an
+/// agent token never gets to `tool`); nothing in the arguments counts.
+pub(crate) fn remote_confirms(
+    confirm: Option<&crystalline_remote::Confirmation>,
+    kind: &str,
+    basis: &str,
+) -> bool {
+    confirm.is_some_and(|c| c.kind == kind && c.basis == remote_basis(basis))
 }
 
 /// A remote call's `args` as the params the MCP handler of the same verb
@@ -3535,6 +4576,786 @@ fn remote_engine(e: EngineError) -> RemoteToolError {
     }
 }
 
+/// A verb core's [`Verdict`] as an MCP answer: the value rendered by
+/// `render`, a refusal as a tool error the model reads.
+fn shown(
+    verdict: Result<Verdict, ErrorData>,
+    render: impl FnOnce(Value) -> Result<CallToolResult, ErrorData>,
+) -> Result<CallToolResult, ErrorData> {
+    match verdict? {
+        Verdict::Done(value) => render(value),
+        Verdict::Refused(text) => refuse(text),
+    }
+}
+
+/// An engine error of a collaboration verb as a [`Verdict`]: the teaching
+/// text a caller must read as a refusal, every other error as it maps.
+fn overlay_verdict(e: EngineError) -> Result<Verdict, ErrorData> {
+    overlay_refusal(e).map(Verdict::Refused)
+}
+
+/// The kind of the question a removal of a domain asks
+/// ([`crystalline_remote::Question::kind`]): asked like a discard, with the
+/// box checked and only of a client that can put it to its person.
+pub(crate) const REMOVE_DOMAIN_KIND: &str = "remove_domain";
+
+/// What a removal of `domain` that was not confirmed answers.
+fn removal_not_confirmed(domain: &str) -> String {
+    format!(
+        "The removal was not confirmed, so domain '{domain}' is still registered and nothing \
+         was touched. Call remove_domain again if the user asks for it."
+    )
+}
+
+/// What a connected machine reads when it asks this server for a folder
+/// domain: a folder is a place on the disk of the machine that holds it.
+const REMOTE_FOLDER_REFUSAL: &str = "a folder domain lives on the disk of the machine that holds it, so a connected machine creates a virtual or team domain here instead";
+
+/// An engine error of a removal as a remote answer: the refusals a direct
+/// session shows as a tool error keep their words, everything else maps as
+/// `to_error` maps it ([`refusal_or_error`]).
+fn remote_removal(e: EngineError) -> RemoteToolError {
+    match e {
+        EngineError::Forbidden(text)
+        | EngineError::ConfirmationRequired(text)
+        | EngineError::DomainReadOnly(text) => RemoteToolError::Refused(text),
+        other => remote_failed(to_error(other)),
+    }
+}
+
+/// The kind of the question a discard asks
+/// ([`crystalline_remote::Question::kind`]).
+pub(crate) const DISCARD_KIND: &str = "discard";
+
+/// What a discard would undo, worked out before it asks: the question a
+/// person reads and the basis a yes to it must match (the changes as they
+/// stand, and the guard the caller named).
+struct DiscardPreview {
+    question: String,
+    basis: String,
+}
+
+/// Who a forwarded call acts as on this server, as an authenticated HTTP
+/// session of the same token would ([`McpServer::share_actor`]): an agent
+/// of the loops as that agent, a person as their account. Never the
+/// machine owner: a remote call is somebody else's.
+fn remote_share_actor(caller: &Caller) -> ShareActor {
+    match (&caller.scope, &caller.account) {
+        (Scope::Agent { name, .. }, _) => ShareActor::Agent(name.clone()),
+        (_, Some(account)) => ShareActor::Account(account.clone()),
+        (_, None) => ShareActor::HttpAgent,
+    }
+}
+
+/// What a call with `server` reads on a surface that never routes
+/// ([`crystalline_remote::SERVER_NOT_ROUTED`]).
+pub use crystalline_remote::SERVER_NOT_ROUTED;
+
+/// The collaboration verbs and `configure` with a domain, as cores the MCP
+/// handlers and a connected machine's `tool` call both run: one caller
+/// scope and one share actor in, the raw answer or a refusal out. Every
+/// gate the MCP handler had is inside, so a call through a connected
+/// server is refused in the same words as a direct one (Task 13).
+impl McpServer {
+    /// `share_changes` for one caller.
+    async fn share_core(
+        &self,
+        p: ShareChangesParams,
+        scope: &Scope,
+        actor: ShareActor,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("share_changes", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        // Read-only first: it does not depend on the name, so it answers the
+        // same for every domain, and it comes before the name check below.
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // A named domain this caller may not see is refused as an unregistered
+        // one, and an unregistered name is refused right here too, with the
+        // visible set: further in, an unscoped lookup would list every
+        // registered domain, private ones included.
+        //
+        // The write gate, as REST's `share_now` has: sharing changes the
+        // domain upstream, so a caller who may only read it, or whose write
+        // list leaves it out, is refused here. A hidden or unregistered name
+        // is still the unregistered not-found, from inside the gate. Who the
+        // share goes out as is `github.share_identity`'s question, further in.
+        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+            return Ok(Verdict::Refused(refusal));
+        }
+        // Nobody is asked: the agent's call is the go-ahead, so every plan
+        // publishes on this call. The refusal an agent with no identity meets
+        // here is teaching text - "connect with your MCP token and try again" -
+        // and it is the same sentence a write of that domain answers, so it
+        // goes back the same way: `isError` with the words in it, never a
+        // protocol error the client renders opaquely. Every other engine error
+        // keeps the shape it had.
+        match self
+            .engine
+            .origin_share_with(
+                &p.domain,
+                p.title.as_deref(),
+                p.description.as_deref(),
+                p.proposal,
+                p.files.as_deref(),
+                p.as_proposal,
+                actor,
+            )
+            .await
+        {
+            Ok(shared) => Ok(Verdict::Done(shared)),
+            Err(e) => overlay_verdict(e),
+        }
+    }
+
+    /// `update_domain` for one caller.
+    async fn update_core(
+        &self,
+        p: UpdateDomainParams,
+        scope: &Scope,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("update_domain", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        if let Some(domain) = p.domain.as_deref() {
+            self.engine
+                .require_domain(domain, scope)
+                .await
+                .map_err(to_error)?;
+        }
+        // Reading the review feedback is open to whoever may read the domain;
+        // starting a pull is not (see `may_start_origin_pull`). A caller that
+        // may not pull gets the feedback the last pull stored, and the answer
+        // says nothing was pulled.
+        if !self.may_start_origin_pull(scope) {
+            return self
+                .engine
+                .origin_feedback(p.domain.as_deref(), scope)
+                .await
+                .map(Verdict::Done)
+                .map_err(to_error);
+        }
+        // A pull can rewrite a domain's MANIFEST or bring a skill engram, so
+        // `Engine::provisioning_offered` can flip here too (as it can on any
+        // sync), and like `add_domain` that announces nothing: the
+        // gate it feeds refuses at call time instead of shaping a list.
+        self.engine
+            .origin_update(p.domain.as_deref(), scope)
+            .await
+            .map(Verdict::Done)
+            .map_err(to_error)
+    }
+
+    /// `origin_status` for one caller.
+    async fn status_core(
+        &self,
+        p: OriginStatusParams,
+        scope: &Scope,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("origin_status", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        if let Some(domain) = p.domain.as_deref() {
+            self.engine
+                .require_domain(domain, scope)
+                .await
+                .map_err(to_error)?;
+        }
+        self.engine
+            .origin_status(p.domain.as_deref(), p.detail, p.diff, scope)
+            .await
+            .map(|v| Verdict::Done(lean_origin_status(v)))
+            .map_err(to_error)
+    }
+
+    /// `resolve_conflict` for one caller.
+    async fn resolve_core(
+        &self,
+        p: ResolveConflictParams,
+        scope: &Scope,
+        actor: ShareActor,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("resolve_conflict", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        // Read-only first: it does not depend on the name, so it answers the
+        // same for every domain, and it comes before the name check below.
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // A malformed explicit resolution is refused first: that check does not
+        // depend on the name, so it answers the same for every domain.
+        if let Some(resolution) = p.resolution.as_deref() {
+            resolution_parts(resolution, p.content.as_deref())?;
+        }
+        // On a read-only domain any resolution of the MANIFEST may drop the
+        // lock (the team's side of a lock switched on here has none), and
+        // over MCP nobody switches it off (spec A-1). After the visibility
+        // screen, so a stranger learns nothing. REST keeps it for a person.
+        if self.engine.domain_is_read_only(&p.domain).await {
+            self.engine
+                .require_domain(&p.domain, scope)
+                .await
+                .map_err(to_error)?;
+            if names_manifest_path(&p.path) {
+                return Ok(Verdict::Refused(mcp_unlock_refusal(&p.domain)));
+            }
+        }
+        // The write gate its REST twin `resolve_conflict` has (`require_domain_write`).
+        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+            return Ok(Verdict::Refused(refusal));
+        }
+        // The resolution comes from the call's own arguments for every peer,
+        // and a call that named none is refused in words that name the
+        // argument to pass: nobody is asked to choose a side.
+        let Some(resolution) = p.resolution.as_deref() else {
+            return Ok(Verdict::Refused(RESOLVE_NEEDS_RESOLUTION.to_string()));
+        };
+        let (keep, content) = resolution_parts(resolution, p.content.as_deref())?;
+        // The same teaching refusal a share answers: settling a conflict in a
+        // reviewing domain settles it in somebody's draft, so an agent with no
+        // identity is told how to get one rather than handed a protocol error.
+        match self
+            .engine
+            .origin_resolve_expecting(
+                &p.domain,
+                &p.path,
+                keep,
+                content,
+                p.expected_upstream_sha256.as_deref(),
+                actor,
+            )
+            .await
+        {
+            Ok(settled) => Ok(Verdict::Done(settled)),
+            Err(e) => overlay_verdict(e),
+        }
+    }
+
+    /// `withdraw_proposal` for one caller.
+    async fn withdraw_core(
+        &self,
+        p: WithdrawProposalParams,
+        scope: &Scope,
+        actor: ShareActor,
+    ) -> Result<Verdict, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("withdraw_proposal", self.engine.github_enabled()) {
+            return Ok(Verdict::Refused(RemoteError::NotEnabled.to_string()));
+        }
+        // Read-only first: it does not depend on the name, so it answers the
+        // same for every domain, and it comes before the name check below.
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // The write gate its REST twin `withdraw_proposal` has (`require_domain_write`).
+        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+            return Ok(Verdict::Refused(refusal));
+        }
+        let revert = p.revert.unwrap_or(false);
+        // Nobody is asked: the agent's call is the go-ahead. Teaching text
+        // rather than a protocol error, for the reason `share_changes` answers
+        // it that way: a withdrawal in a reviewing domain is a withdrawal of
+        // somebody's proposal of their draft.
+        match self
+            .engine
+            .origin_withdraw(&p.domain, p.proposal, revert, actor)
+            .await
+        {
+            Ok(withdrawn) => Ok(Verdict::Done(withdrawn)),
+            Err(e) => overlay_verdict(e),
+        }
+    }
+
+    /// Every gate `discard_changes` passes before it asks or acts: the
+    /// params localized for `scope`, or the refusal the caller reads.
+    async fn discard_gate(
+        &self,
+        p: DiscardChangesParams,
+        scope: &Scope,
+    ) -> Result<Result<DiscardChangesParams, String>, ErrorData> {
+        let p = self.localized_in(p, scope).await?;
+        if refused_collab_tool("discard_changes", self.engine.github_enabled()) {
+            return Ok(Err(RemoteError::NotEnabled.to_string()));
+        }
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // On a read-only domain a discard of the MANIFEST puts the team's copy
+        // back, which on a team domain whose lock was switched on here is a
+        // switch-off, and over MCP nobody switches it off (spec A-1). After
+        // the visibility screen, so a stranger learns nothing, and before the
+        // confirmation question. REST keeps the discard for a person.
+        if self.engine.domain_is_read_only(&p.domain).await {
+            self.engine
+                .require_domain(&p.domain, scope)
+                .await
+                .map_err(to_error)?;
+            if p.paths.iter().any(|path| names_manifest_path(path)) {
+                return Ok(Err(mcp_unlock_refusal(&p.domain)));
+            }
+        }
+        // The write gate its REST twin `discard_domain_changes` has
+        // (`require_domain_write`), ahead of the confirmation question so no
+        // question is put about a discard that would refuse anyway.
+        if let Some(refusal) = self.refuse_unwritable(&p.domain, scope).await? {
+            return Ok(Err(refusal));
+        }
+        Ok(Ok(p))
+    }
+
+    /// The question `discard_changes` asks before it acts, or the refusal
+    /// of a named path the change list does not carry: never a question
+    /// about an action that would refuse anyway (the rule `remove_domain`
+    /// states).
+    async fn discard_preview(
+        &self,
+        p: &DiscardChangesParams,
+        actor: &ShareActor,
+    ) -> Result<Result<DiscardPreview, String>, ErrorData> {
+        let expected = p.expected.clone().unwrap_or_default();
+        // The preview is the list narrowed to the named paths, and a path the
+        // list does not carry refuses here, by name.
+        let listed = match self.engine.local_changes(&p.domain, actor).await {
+            Ok(listed) => listed,
+            Err(e) => {
+                return overlay_refusal(e).map(Err);
+            }
+        };
+        let known: Vec<Value> = listed["changes"].as_array().cloned().unwrap_or_default();
+        let mut chosen = Vec::new();
+        let mut unknown = Vec::new();
+        for path in &p.paths {
+            match known.iter().find(|c| c["path"] == json!(path)) {
+                Some(change) => chosen.push(change.clone()),
+                None => unknown.push(path.clone()),
+            }
+        }
+        if !unknown.is_empty() {
+            return Ok(Err(format!(
+                "not among this domain's unshared changes: {}; take the paths from origin_status with detail: true, which lists every file that differs",
+                unknown.join(", ")
+            )));
+        }
+        // Guarded only where the caller actually named a digest for one of
+        // these paths: an `expected` map that names none of them guards
+        // nothing.
+        let guarded = p.paths.iter().any(|path| expected.contains_key(path));
+        let reviewing = listed["mode"] == json!("review");
+        let basis = json!({ "domain": p.domain, "changes": chosen, "expected": expected });
+        Ok(Ok(DiscardPreview {
+            question: discard_question(&p.domain, &chosen, guarded, reviewing),
+            basis: basis.to_string(),
+        }))
+    }
+
+    /// The discard itself, once it may go ahead.
+    async fn discard_now(
+        &self,
+        p: &DiscardChangesParams,
+        actor: &ShareActor,
+    ) -> Result<Verdict, ErrorData> {
+        let expected = p.expected.clone().unwrap_or_default();
+        let targets: Vec<DiscardTarget> = p
+            .paths
+            .iter()
+            .map(|path| DiscardTarget {
+                path: path.clone(),
+                sha256: expected.get(path).cloned(),
+            })
+            .collect();
+        match self
+            .engine
+            .discard_local_changes(&p.domain, &targets, actor)
+            .await
+        {
+            Ok(report) => Ok(Verdict::Done(report)),
+            Err(e) => overlay_verdict(e),
+        }
+    }
+
+    /// `add_domain` for one caller, the body the MCP handler and a connected
+    /// machine's `tool` call both run (Task 15), so a refusal reads the same
+    /// through both doors. `progress` carries the stage boundaries of a
+    /// team domain's download to the caller's client, when it has one.
+    async fn add_domain_core(
+        &self,
+        p: AddDomainParams,
+        scope: &Scope,
+        progress: Option<crate::engine::OriginProgress>,
+    ) -> Result<Verdict, ErrorData> {
+        // Read-only first, matching `configure` and `remove_domain`: on an
+        // instance where nobody may register a domain, "this instance is
+        // read-only" is the more useful of the two true answers, and it is the
+        // one that does not depend on who is asking.
+        if self.engine.read_only() {
+            return Err(to_error(EngineError::ReadOnly));
+        }
+        // Then the role: registering a domain changes what this instance is, so
+        // it is gated before anything is validated - an agent that may not
+        // create one is told so rather than told its arguments were wrong.
+        if let Some(refusal) = self.refuse_instance_change(scope) {
+            return Ok(Verdict::Refused(refusal.to_string()));
+        }
+        if p.repo.is_some() && p.is_virtual {
+            return Err(to_error(EngineError::Invalid(
+                "add_domain: repo and virtual are mutually exclusive; a team domain is file-backed"
+                    .to_string(),
+            )));
+        }
+        if p.repo.is_none() && p.readers.is_some() {
+            return Err(to_error(EngineError::Invalid(
+                "add_domain: readers is for a team domain only; pass it with repo".to_string(),
+            )));
+        }
+        // On an instance with a GitHub App, access to a team domain follows
+        // GitHub and the agent has to say who may read it: asked here in the
+        // tool's own words, before anything is fetched. The engine refuses
+        // the same way for every other surface.
+        // Only once collaboration is on: off, the engine's own refusal says
+        // that first, which is the thing to fix.
+        if p.repo.is_some()
+            && p.readers.is_none()
+            && self.engine.config().github_enabled()
+            && self.engine.github_app_configured()
+        {
+            return Err(to_error(EngineError::Invalid(
+                ADD_DOMAIN_NEEDS_READERS.to_string(),
+            )));
+        }
+
+        // A newly added (or adopted) domain may already carry a MANIFEST that
+        // declares a `Provisioning` section or a skill engram, so
+        // `Engine::provisioning_offered` can flip on this call. That no
+        // longer moves any list - `provision` is listed whatever is declared
+        // and refuses its mutating actions instead - so nothing is
+        // announced; see [`McpServer::listen`].
+        // The scope decides only how a note names a connected server: by
+        // name for the machine owner, not at all for an HTTP caller.
+        let result: Result<Value, EngineError> = if let Some(repo) = p.repo.as_deref() {
+            // Caught here rather than left to the engine's own url building:
+            // the same shared check the JSON API's create and domain-name
+            // peek use (crates/remote/src/github/mod.rs), so a malformed
+            // `repo` or `path` is refused with one classification wherever
+            // it is caught, before anything is asked of the forge.
+            if let Err(e) = crystalline_remote::validate_repo(repo) {
+                return Err(to_error(e.into()));
+            }
+            if let Some(path) = p.path.as_deref()
+                && let Err(e) = crystalline_remote::validate_repo_path(path)
+            {
+                return Err(to_error(e.into()));
+            }
+            self.engine
+                .origin_add_with_progress_as(
+                    repo,
+                    p.domain.as_deref(),
+                    p.path.as_deref(),
+                    p.branch.as_deref(),
+                    p.folder.as_deref(),
+                    p.readers,
+                    progress,
+                    scope,
+                )
+                .await
+        } else if p.is_virtual {
+            if p.folder.is_some() {
+                Err(EngineError::Invalid(
+                    "add_domain: a virtual domain has no folder; omit folder or drop virtual"
+                        .to_string(),
+                ))
+            } else {
+                match p.domain.as_deref() {
+                    Some(domain) => self.engine.domain_add_virtual_as(domain, scope).await,
+                    None => Err(EngineError::Invalid(
+                        "add_domain: a virtual domain requires a domain name".to_string(),
+                    )),
+                }
+            }
+        } else {
+            self.engine
+                .domain_add_local_as(p.domain.as_deref(), p.folder.as_deref(), scope)
+                .await
+        };
+        result.map(Verdict::Done).map_err(to_error)
+    }
+
+    /// `configure` without a domain for one caller: this instance's settings
+    /// page, a change of it, or a GitHub connect, the body the MCP handler
+    /// and a connected machine's `tool` call both run (Task 15). The page is
+    /// a read open to every caller; every change is gated as an instance
+    /// change, except an account's own GitHub link on an instance with a
+    /// GitHub App. The settings page comes back as `Settings`, so the MCP
+    /// side renders it as a list.
+    async fn configure_instance_core(
+        &self,
+        p: ConfigureParams,
+        scope: &Scope,
+    ) -> Result<InstanceAnswer, ErrorData> {
+        // A bare `configure` is the settings page, which is a read and stays
+        // open to every caller of a read-write instance. Everything that
+        // CHANGES this instance - a set, an unset, and the three connect
+        // fields that decide which GitHub identity it acts as - is an
+        // instance change and is gated as one.
+        //
+        // One exception: on an instance with a GitHub App, `connect` without
+        // a token links the caller's own account to GitHub (a single-use link
+        // the person opens), which changes nothing about the instance, so any
+        // account may ask for it. `host` has no say there: the App fixes it.
+        let app_link = p.token.is_none()
+            && p.connect.as_deref() == Some("github")
+            && self.engine.github_app_configured();
+        let changes = !p.set.is_empty()
+            || !p.unset.is_empty()
+            || (p.connect.is_some() && !app_link)
+            || p.token.is_some()
+            || (p.host.is_some() && !app_link);
+        if changes && let Some(refusal) = self.refuse_instance_change(scope) {
+            return Ok(InstanceAnswer::Refused(refusal.to_string()));
+        }
+        // The instance's network, database and sign-in are the operator's,
+        // changed only with the crystalline CLI. One operator key refuses
+        // the whole call before anything in it is applied, the connect
+        // fields included, and the refusal names neither the key's value nor
+        // its current setting.
+        if p.set
+            .keys()
+            .chain(p.unset.iter())
+            .any(|key| crate::settings::is_operator_key(key))
+        {
+            return Ok(InstanceAnswer::Refused(
+                crate::settings::OPERATOR_SETTING_REFUSAL.to_string(),
+            ));
+        }
+
+        if app_link {
+            return Ok(match self.github_link_core(scope)? {
+                Verdict::Done(value) => InstanceAnswer::Done(value),
+                Verdict::Refused(text) => InstanceAnswer::Refused(text),
+            });
+        }
+        if p.token.is_some() || p.connect.is_some() {
+            let result = match (p.token.as_deref(), p.connect.as_deref()) {
+                (Some(token), _) => {
+                    self.engine
+                        .connect_with_token(token, p.host.as_deref())
+                        .await
+                }
+                (None, Some("github")) => {
+                    self.engine
+                        .start_device_connect(p.host.as_deref(), p.restart)
+                        .await
+                }
+                (None, Some(other)) => Err(EngineError::Invalid(format!(
+                    "configure connect must be 'github', got '{other}'"
+                ))),
+                (None, None) => unreachable!("checked above: token or connect is set"),
+            };
+            return result.map(InstanceAnswer::Done).map_err(to_error);
+        }
+
+        // `github.enabled` gates the listing of six collaboration tools
+        // ([`hidden_collab_tool`]), so a call that flips it moves this
+        // server's tool list and owes subscribers an announcement. That does
+        // not live here: it lives on `Engine::configure`, which every key in
+        // this batch goes through and which the control socket and the REST
+        // API write the same setting through, so the notification does not
+        // depend on the route the flip took.
+        //
+        // The announcement therefore rides the individual key that flipped
+        // rather than the batch. A `configure` that turns collaboration on and
+        // then fails on a later key has still moved the list, has still
+        // announced it, and reports what applied before it stopped.
+        self.apply_settings(&p).await?;
+
+        let admin = matches!(scope, Scope::Unrestricted | Scope::User { admin: true, .. });
+        let mut snapshot = self
+            .engine
+            .configure_snapshot_for(admin)
+            .await
+            .map_err(to_error)?;
+        snapshot["domain_settings"] = json!(CONFIGURE_DOMAIN_HINT);
+        Ok(InstanceAnswer::Settings(snapshot))
+    }
+
+    /// `configure` with `connect: "github"` on an instance with a GitHub App:
+    /// a single-use link for the person behind `scope` to open
+    /// (`Engine::mint_github_link`), never the instance's own device flow.
+    ///
+    /// An unattended session is refused before anything else: it answers
+    /// people it has never met. A caller that is not an account (the machine
+    /// owner on stdio, an agent on an instance that does not make agents
+    /// sign in) has nothing to link, so it is answered with the way that
+    /// does exist. Without `service.public_url` there is no address to put
+    /// in a link, so nothing is minted and the answer says so. A connected
+    /// machine's `configure` with `server` gets the link as it is: it is
+    /// relayed to its person unchanged, never kept or logged there.
+    fn github_link_core(&self, scope: &Scope) -> Result<Verdict, ErrorData> {
+        if crystalline_engine::read_limit::current().is_some() {
+            return Ok(Verdict::Refused(
+                crystalline_engine::engine::UNATTENDED_LINK.to_string(),
+            ));
+        }
+        let (account, admin) = match scope {
+            Scope::User { account, admin } => (account.clone(), *admin),
+            Scope::Unrestricted => {
+                return Ok(Verdict::Done(json!({
+                    "connected": false,
+                    "url": Value::Null,
+                    "command": GITHUB_LINK_OWNER_COMMAND,
+                    "next_steps": GITHUB_LINK_OWNER_STEPS,
+                })));
+            }
+            // The agent identity stands in for the open tier on one governed
+            // domain only; it is not the person behind this session.
+            Scope::Anonymous | Scope::OpenTierIdentity { .. } | Scope::Agent { .. } => {
+                return Ok(Verdict::Done(json!({
+                    "connected": false,
+                    "url": Value::Null,
+                    "next_steps": GITHUB_LINK_ANONYMOUS_STEPS,
+                })));
+            }
+        };
+        let config = self.engine.config();
+        let Some(public) = crystalline_engine::settings::public_base(&config) else {
+            return Ok(Verdict::Done(json!({
+                "connected": false,
+                "url": Value::Null,
+                "next_steps": if admin {
+                    GITHUB_LINK_NO_PUBLIC_URL
+                } else {
+                    crate::engine::LinkSetupReason::NoPublicUrl.plain_sentence()
+                },
+            })));
+        };
+        let nonce = self.engine.mint_github_link(&account).map_err(to_error)?;
+        Ok(Verdict::Done(json!({
+            "connected": false,
+            "url": public.join(&format!("/api/v1/github/link/go?n={nonce}")),
+            "expires_in": crystalline_engine::pending::PENDING_TTL.as_secs(),
+            "single_use": true,
+            "account": account,
+            "next_steps": format!(
+                "Give this link to the person. They open it in a browser signed in to \
+                 Crystalline as {account} and confirm at GitHub. It works once, within ten \
+                 minutes, and only for that account."
+            ),
+        })))
+    }
+
+    /// `configure` with a domain for one caller: the view of how that domain
+    /// behaves, or a change of it. A domain this caller may not see is the
+    /// not-found a read of it gets; a refusal the engine raises is text the
+    /// model reads.
+    async fn configure_domain_core(
+        &self,
+        p: ConfigureParams,
+        scope: &Scope,
+    ) -> Result<Verdict, ErrorData> {
+        if p.connect.is_some() || p.token.is_some() || p.host.is_some() || p.restart {
+            return Ok(Verdict::Refused(CONFIGURE_DOMAIN_NO_CONNECT.to_string()));
+        }
+        // The operator keys stay out of configure whatever else the call names.
+        if p.set
+            .keys()
+            .chain(p.unset.iter())
+            .any(|key| crate::settings::is_operator_key(key))
+        {
+            return Ok(Verdict::Refused(
+                crate::settings::OPERATOR_SETTING_REFUSAL.to_string(),
+            ));
+        }
+        let p = self.localized_in(p, scope).await?;
+        let domain = p.domain.clone().unwrap_or_default();
+        let answer = if p.set.is_empty() && p.unset.is_empty() {
+            self.engine.domain_settings(&domain, scope).await
+        } else {
+            // A key only an instance admin may change is asked here first,
+            // as REST asks it, and the engine asks it again. A hidden domain
+            // is the not-found first.
+            if let Err(e) = self.engine.require_domain(&domain, scope).await {
+                return Err(to_error(e));
+            }
+            // A read-only domain is switched off by a person, never over MCP:
+            // a call naming `read_only` on one is this refusal as a whole,
+            // whatever else it names (spec A-1, A-2). Switching it on where it
+            // is on is the one call that passes: the engine answers it as a
+            // no-op.
+            if self.engine.domain_is_read_only(&domain).await
+                && p.set
+                    .keys()
+                    .chain(p.unset.iter())
+                    .any(|key| key == crystalline_core::READ_ONLY_KEY)
+                && !(p.unset.is_empty()
+                    && p.set.len() == 1
+                    && p.set
+                        .get(crystalline_core::READ_ONLY_KEY)
+                        .map(String::as_str)
+                        == Some(crystalline_core::ReadOnly::On.as_str()))
+            {
+                return Ok(Verdict::Refused(mcp_unlock_refusal(&domain)));
+            }
+            let admin = matches!(scope, Scope::Unrestricted | Scope::User { admin: true, .. });
+            if let Some(text) = admin_policy_refusal(
+                p.set.keys().chain(p.unset.iter()),
+                crystalline_core::policy_registry(),
+                admin,
+            ) {
+                return Ok(Verdict::Refused(text));
+            }
+            self.engine
+                .change_domain_settings(&domain, &p.set, &p.unset, scope)
+                .await
+        };
+        match answer {
+            Ok(view) => Ok(Verdict::Done(view)),
+            Err(
+                EngineError::Invalid(text)
+                | EngineError::Forbidden(text)
+                | EngineError::Refused(text)
+                | EngineError::Conflict(text)
+                | EngineError::DomainReadOnly(text),
+            ) => Ok(Verdict::Refused(text)),
+            Err(e) => Err(to_error(e)),
+        }
+    }
+}
+
+impl McpServer {
+    /// A write receipt for a connected machine, with the unshared work its
+    /// domain now holds for the caller (`unshared: {domain, changes}`), when
+    /// the domain is a team domain with substantive unshared changes. The
+    /// machine adds the share ask a local write gets (Task 13): only it
+    /// knows its own cooldown.
+    async fn with_remote_unshared(&self, mut receipt: Value, caller: &Caller) -> Value {
+        let Some(domain) = receipt.get("domain").and_then(Value::as_str) else {
+            return receipt;
+        };
+        let work = crate::nudge::unshared_for(
+            &self.engine,
+            caller.account.as_deref(),
+            &caller.scope,
+            Some(domain),
+        )
+        .await;
+        if let Some((domain, changes)) = work.into_iter().next()
+            && let Some(obj) = receipt.as_object_mut()
+        {
+            obj.insert(
+                "unshared".to_string(),
+                json!({ "domain": domain, "changes": changes }),
+            );
+        }
+        receipt
+    }
+}
+
 impl McpServer {
     /// One engine verb for a connected machine's `tool` command, through the
     /// verb core the MCP handler of the same name runs: localized for this
@@ -3561,11 +5382,17 @@ impl McpServer {
     /// verbs gave its poll a frame of about 190 KB in a debug build, every
     /// verb's temporaries side by side, and with the SQL parser's recursion
     /// under it that ran past a 2 MiB thread stack.
+    ///
+    /// `confirm` is the request's top-level `confirm` member: a person's yes
+    /// to a question this server asked about the call before (see
+    /// [`remote_question`]). `write_reflection` and `discard_changes` ask
+    /// one.
     pub(crate) fn remote_tool<'a>(
         &'a self,
         tool: &str,
         args: Value,
         caller: &'a Caller,
+        confirm: Option<crystalline_remote::Confirmation>,
     ) -> BoxFuture<'a, Result<Value, RemoteToolError>> {
         fn boxed<'a>(
             verb: impl Future<Output = Result<Value, RemoteToolError>> + Send + 'a,
@@ -3573,11 +5400,10 @@ impl McpServer {
             Box::pin(verb)
         }
         match tool {
-            "write_engram" => {
-                boxed(
-                    async move { remote_verdict(self.write_core(remote_args(args)?, caller).await) },
-                )
-            }
+            "write_engram" => boxed(async move {
+                let receipt = remote_verdict(self.write_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
             "read_engram" => boxed(async move {
                 let p: ReadParams = remote_args(args)?;
                 let is_file = crate::engine::attachment_identifier(&p.identifier).is_some();
@@ -3598,26 +5424,22 @@ impl McpServer {
                 with_files(&mut value, files);
                 Ok(value)
             }),
-            "edit_engram" => {
-                boxed(
-                    async move { remote_verdict(self.edit_core(remote_args(args)?, caller).await) },
-                )
-            }
-            "move_engram" => {
-                boxed(
-                    async move { remote_verdict(self.move_core(remote_args(args)?, caller).await) },
-                )
-            }
-            "split_engram" => {
-                boxed(
-                    async move { remote_verdict(self.split_core(remote_args(args)?, caller).await) },
-                )
-            }
-            "delete_engram" => {
-                boxed(
-                    async move { remote_verdict(self.delete_core(remote_args(args)?, caller).await) },
-                )
-            }
+            "edit_engram" => boxed(async move {
+                let receipt = remote_verdict(self.edit_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
+            "move_engram" => boxed(async move {
+                let receipt = remote_verdict(self.move_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
+            "split_engram" => boxed(async move {
+                let receipt = remote_verdict(self.split_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
+            "delete_engram" => boxed(async move {
+                let receipt = remote_verdict(self.delete_core(remote_args(args)?, caller).await)?;
+                Ok(self.with_remote_unshared(receipt, caller).await)
+            }),
             "search_engrams" => boxed(async move {
                 self.search_engrams_core(remote_args(args)?, caller)
                     .await
@@ -3703,14 +5525,31 @@ impl McpServer {
             }),
             "write_reflection" => boxed(async move {
                 let p: WriteReflectionParams = remote_args(args)?;
-                let p = self
+                let mut p = self
                     .engine
                     .localized_for(&p, &caller.scope)
                     .await
                     .map_err(remote_engine)?;
-                self.write_reflection_core(&p, &remote_reflection_caller(caller), caller)
-                    .await
-                    .map_err(remote_engine)
+                let rc = remote_reflection_caller(caller);
+                // The question the direct handler would put to its person;
+                // the machine that forwarded the call asks its own.
+                let asked = self.remote_disclosure_question(&p, &rc).await;
+                if let Some(ask) = &asked
+                    && remote_confirms(confirm.as_ref(), DISCLOSE_KIND, &ask.basis)
+                {
+                    p.disclosed = Some(ask.basis.clone());
+                }
+                match self.write_reflection_core(&p, &rc, caller).await {
+                    Err(EngineError::Invalid(message)) if p.disclosed.is_none() => match asked {
+                        Some(ask) => Err(RemoteToolError::Confirm {
+                            message,
+                            invalid: true,
+                            question: remote_question(DISCLOSE_KIND, ask.question, &ask.basis),
+                        }),
+                        None => Err(remote_engine(EngineError::Invalid(message))),
+                    },
+                    other => other.map_err(remote_engine),
+                }
             }),
             "discuss" => boxed(async move {
                 let p: DiscussParams = remote_args(args)?;
@@ -3723,6 +5562,227 @@ impl McpServer {
                     .discuss(&p, &remote_reflection_caller(caller))
                     .await
                     .map_err(remote_engine)
+            }),
+            "engram_facts" => boxed(async move {
+                let p: FactsParams = remote_args(args)?;
+                let p = self
+                    .engine
+                    .localized_for(&p, &caller.scope)
+                    .await
+                    .map_err(remote_engine)?;
+                let mut value = self
+                    .engine
+                    .engram_facts_for(&p.domain, &p.permalinks, &p.folders, &caller.scope)
+                    .await
+                    .map_err(remote_engine)?;
+                crate::web_url::attach_template(&mut value, &caller.base);
+                Ok(value)
+            }),
+            // The collaboration verbs (0.39.0): the cores the MCP handlers
+            // run, under the account's scope, sharing as the account.
+            "share_changes" => boxed(async move {
+                let p = remote_args(args)?;
+                remote_verdict(
+                    self.share_core(p, &caller.scope, remote_share_actor(caller))
+                        .await,
+                )
+            }),
+            "update_domain" => boxed(async move {
+                remote_verdict(self.update_core(remote_args(args)?, &caller.scope).await)
+            }),
+            "origin_status" => boxed(async move {
+                remote_verdict(self.status_core(remote_args(args)?, &caller.scope).await)
+            }),
+            "resolve_conflict" => boxed(async move {
+                let p = remote_args(args)?;
+                remote_verdict(
+                    self.resolve_core(p, &caller.scope, remote_share_actor(caller))
+                        .await,
+                )
+            }),
+            "withdraw_proposal" => boxed(async move {
+                let p = remote_args(args)?;
+                remote_verdict(
+                    self.withdraw_core(p, &caller.scope, remote_share_actor(caller))
+                        .await,
+                )
+            }),
+            // The question a direct session asks before a discard goes back
+            // to the machine that forwarded it, which asks its own person;
+            // only a yes to the changes as they stand now discards.
+            "discard_changes" => boxed(async move {
+                let p: DiscardChangesParams = remote_args(args)?;
+                let actor = remote_share_actor(caller);
+                let p = match self
+                    .discard_gate(p, &caller.scope)
+                    .await
+                    .map_err(remote_failed)?
+                {
+                    Ok(p) => p,
+                    Err(refusal) => return Err(RemoteToolError::Refused(refusal)),
+                };
+                let preview = match self
+                    .discard_preview(&p, &actor)
+                    .await
+                    .map_err(remote_failed)?
+                {
+                    Ok(preview) => preview,
+                    Err(refusal) => return Err(RemoteToolError::Refused(refusal)),
+                };
+                if !remote_confirms(confirm.as_ref(), DISCARD_KIND, &preview.basis) {
+                    return Err(RemoteToolError::Confirm {
+                        message: DISCARD_REFUSAL.to_string(),
+                        invalid: false,
+                        question: remote_question(DISCARD_KIND, preview.question, &preview.basis),
+                    });
+                }
+                remote_verdict(self.discard_now(&p, &actor).await)
+            }),
+            // `configure` about one domain, or (Task 15) about this server's
+            // instance: its settings page is a read for any account, as over
+            // a direct connection, and its admin rule decides a change.
+            "configure" => boxed(async move {
+                let mut p: ConfigureParams = remote_args(args)?;
+                // Where a call goes was the connected machine's to decide.
+                p.server = None;
+                if self.engine.read_only() {
+                    return Err(RemoteToolError::Failed {
+                        message: CONFIGURE_READ_ONLY_REFUSAL.to_string(),
+                        invalid: true,
+                    });
+                }
+                if p.domain.is_some() {
+                    return remote_verdict(self.configure_domain_core(p, &caller.scope).await);
+                }
+                match self
+                    .configure_instance_core(p, &caller.scope)
+                    .await
+                    .map_err(remote_failed)?
+                {
+                    InstanceAnswer::Settings(value) | InstanceAnswer::Done(value) => Ok(value),
+                    InstanceAnswer::Refused(text) => Err(RemoteToolError::Refused(text)),
+                }
+            }),
+            // `add_domain` on this server for a connected machine (Task 15):
+            // a virtual or a team domain, created under the account's own
+            // rights. A folder is a place on the disk of whoever asked, never
+            // on this server's: refused.
+            "add_domain" => boxed(async move {
+                let mut p: AddDomainParams = remote_args(args)?;
+                p.server = None;
+                if p.repo.is_none() && !p.is_virtual {
+                    return Err(RemoteToolError::Refused(REMOTE_FOLDER_REFUSAL.to_string()));
+                }
+                if p.folder.is_some() {
+                    return Err(RemoteToolError::Refused(REMOTE_FOLDER_REFUSAL.to_string()));
+                }
+                remote_verdict(self.add_domain_core(p, &caller.scope, None).await)
+            }),
+            // `remove_domain` on this server for a connected machine (Task
+            // 15), under this server's owner rule. The question a direct
+            // session asks goes back to the machine that forwarded it, which
+            // asks its own person; only a yes to the domain as it stands now
+            // removes it.
+            "remove_domain" => boxed(async move {
+                let p: RemoveDomainParams = remote_args(args)?;
+                let p = self
+                    .engine
+                    .localized_for(&p, &caller.scope)
+                    .await
+                    .map_err(remote_engine)?;
+                if run_writes_limited() {
+                    return Err(RemoteToolError::Refused(RUN_INSTANCE_REFUSAL.to_string()));
+                }
+                if self.engine.read_only() {
+                    return Err(remote_engine(EngineError::ReadOnly));
+                }
+                let preview = self
+                    .engine
+                    .domain_remove_preview(&p.domain, &caller.scope, p.purge, &p.end_drafts)
+                    .await
+                    .map_err(remote_removal)?;
+                let basis = preview.to_string();
+                if !remote_confirms(confirm.as_ref(), REMOVE_DOMAIN_KIND, &basis) {
+                    return Err(RemoteToolError::Confirm {
+                        message: removal_not_confirmed(&p.domain),
+                        invalid: false,
+                        question: remote_question(
+                            REMOVE_DOMAIN_KIND,
+                            remove_domain_question(&preview),
+                            &basis,
+                        ),
+                    });
+                }
+                self.engine
+                    .unregister_domain(&p.domain, &caller.scope, p.purge, &p.end_drafts)
+                    .await
+                    .map_err(remote_removal)
+            }),
+            // `provision` for a connected machine (0.39.0): status and the
+            // four decisions, always on the account's own rows; apply is the
+            // asking machine's.
+            "provision" => boxed(async move {
+                let mut p: ProvisionParams = remote_args(args)?;
+                if let Some(typed) = p.domain.take() {
+                    let hidden = self
+                        .engine
+                        .hidden_for(&caller.scope)
+                        .await
+                        .map_err(remote_engine)?;
+                    p.domain = Some(self.engine.localize_visible(&typed, &hidden).await);
+                }
+                let action = provision_action(&p).map_err(remote_failed)?;
+                let account = caller.account.clone().unwrap_or_default();
+                if !matches!(action, ProvisionAction::Status) && self.engine.read_only() {
+                    return Err(remote_engine(EngineError::ReadOnly));
+                }
+                if refused_provision_action(
+                    &action,
+                    self.engine.provisioning_offered(&caller.scope).await,
+                ) && !matches!(action, ProvisionAction::Apply)
+                {
+                    return Err(RemoteToolError::Refused(PROVISION_NOT_DECLARED.to_string()));
+                }
+                if let Some((domain, _, _)) = action.decision() {
+                    self.engine
+                        .require_domain(domain, &caller.scope)
+                        .await
+                        .map_err(remote_engine)?;
+                }
+                self.engine
+                    .provision_on_account(&action, &caller.scope, &account)
+                    .await
+                    .map_err(remote_engine)
+            }),
+            // The skills index or one skill's text for the account (0.39.0),
+            // the set this server serves it over MCP. Reserved for a live
+            // `skills` call by name: a connected machine serves the skills
+            // it installed from its cached bundles and does not send this
+            // today (`skills` names no domain, so `route::named_domains`
+            // never routes it).
+            "skills" => boxed(async move {
+                let p: SkillsParams = remote_args(args)?;
+                let audience = if skills_extension_on(self.engine.skills_serve(), &self.gate) {
+                    SkillAudience::Reader(SkillReader {
+                        scope: caller.scope.clone(),
+                        limit: None,
+                    })
+                } else {
+                    SkillAudience::BuiltInsOnly
+                };
+                let skills = self
+                    .engine
+                    .skills_for(&audience)
+                    .await
+                    .map_err(remote_engine)?;
+                match skills_answer(listed_skills(skills), &p) {
+                    Ok(SkillsAnswer::Index(index)) => Ok(json!({ "skills": index })),
+                    Ok(SkillsAnswer::Text(text)) => Ok(json!({ "text": text })),
+                    Err(message) => Err(RemoteToolError::Failed {
+                        message: format!("skills: {message}"),
+                        invalid: true,
+                    }),
+                }
             }),
             other => {
                 let refused = RemoteToolError::Refused(format!(
@@ -4156,7 +6216,7 @@ impl McpServer {
     #[tool(
         name = "read_reflection",
         title = "Read reflection",
-        description = "Read a domain's Reflection - its documents for people under reflections/, where the MANIFEST says reflection: on. Without path: the tree of reflections with titles, section counts and open thread counts, and PACT.md, the agreement on audience, level of detail, presentation and structure; a page is marked retired (hidden in the navigation) and names its owner. With path: one reflection's markdown with every section's hidden id (the <!-- r:... --> line under its ## heading), whether its text changed since it was last reflected, the engrams it was built from (each with its state: current, changed, retired, missing, or unavailable when its domain cannot be checked here; each source it can check also carries the engram's status, so a section built on a draft, proposed, idea, poc or open engram shows as tentative; a source in another domain also carries that domain, and sources in a domain you cannot open are only counted as hidden_sources) and its open threads; a page also carries page: its freshness, follows and status, its owner, its retired record, the chain of pages it follows with their titles, the pacts that apply in order (PACT.md, each page pact on the way, then its own page pact <page>.pact.md) and findings for settings that did not read. With query: search the reflections by words and meaning (search_type hybrid by default, text or semantic) and get the matching sections, best first, each with its page, title, section id, heading, a snippet and retired for a hit on a retired page (at most 100 hits per page); pass path or query, not both. A path under assets/ (for example assets/diagrams/flow.png) downloads that Reflection file instead, in the same shape as read_engram's download: domain, path, mime, size, sha256 plus text or base64, and a picture up to 5 MiB as an image block, or as base64 with include_images: false; to edit or copy a picture, download it with include_images: false, change it and write that base64 back with write_reflection write_asset (overwrite true to replace). Files the reflection shows (under reflections/assets/) come back as resource links; fetch one with resources/read when the file itself matters. A page from a domain served by another machine carries them too and resources/read fetches them from that server, which needs Crystalline 0.27 or newer on that server. Read before write_reflection or discuss, and pass the checksum back as expected_checksum. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server.",
+        description = "Read a domain's Reflection - its documents for people under reflections/, where the MANIFEST says reflection: on. Without path: the tree of reflections with titles, section counts and open thread counts, and PACT.md, the agreement on audience, level of detail, presentation and structure; a page is marked retired (hidden in the navigation) and names its owner. With path: one reflection's markdown with every section's hidden id (the <!-- r:... --> line under its ## heading), whether its text changed since it was last reflected, the engrams it was built from (each with its state: current, changed, retired, missing, or unavailable when its domain cannot be checked here; each source it can check also carries the engram's status, so a section built on a draft, proposed, idea, poc or open engram shows as tentative; a source in another domain also carries that domain, and sources in a domain you cannot open are only counted as hidden_sources) and its open threads; a page also carries page: its freshness, follows and status, its owner, its retired record, the chain of pages it follows with their titles, the pacts that apply in order (PACT.md, each page pact on the way, then its own page pact <page>.pact.md) and findings for settings that did not read. With query: search the reflections by words and meaning (search_type hybrid by default, text or semantic) and get the matching sections, best first, each with its page, title, section id, heading, a snippet and retired for a hit on a retired page (at most 100 hits per page); pass path or query, not both. A path under assets/ (for example assets/diagrams/flow.png) downloads that Reflection file instead, in the same shape as read_engram's download: domain, path, mime, size, sha256 plus text or base64, and a picture up to 5 MiB as an image block, or as base64 with include_images: false; to edit or copy a picture, download it with include_images: false, change it and write that base64 back with write_reflection write_asset (overwrite true to replace). Files the reflection shows (under reflections/assets/) come back as resource links; fetch one with resources/read when the file itself matters. A page from a domain served by another machine carries them too and resources/read fetches them from that server, which needs Crystalline 0.27 or newer on that server. A source from a connected server carries web_url (its page on the server) when known, and the answer carries notes, one sentence per connected server that did not answer. Read before write_reflection or discuss, and pass the checksum back as expected_checksum. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server.",
         annotations(read_only_hint = true, idempotent_hint = true, open_world_hint = false)
     )]
     async fn read_reflection(
@@ -4195,7 +6255,7 @@ impl McpServer {
     #[tool(
         name = "write_reflection",
         title = "Write reflection",
-        description = "Create, change, move or delete a reflection - a document for people under reflections/, where the domain's MANIFEST says reflection: on - or edit PACT.md, the domain's agreement on audience, level of detail, presentation and structure, or a page pact <page>.pact.md, extra instructions for one page and the pages that follow it (a pact file and every write with sources need curate access, which everyone who edits the engrams holds; anyone else proposes a PACT.md change with discuss). Write at the level PACT.md describes. action write (the default) takes the whole markdown: keep each ## heading's <!-- r:... --> id line as it is. Crystalline gives a new heading its id line; never write one yourself. The `reflection:` frontmatter key is Crystalline's bookkeeping; never write it (pass `sources` instead). To change one section instead, pass operation replace_section, insert_before_section or insert_after_section with section (the heading path, for example ## Night deploys, or a section's id) and content, exactly as edit_engram does; the section keeps its id line, and a miss lists the headings the page has. insert_after_section puts content right under the section's heading line, unless the content opens with a heading of the section's own level or a higher one: then it goes after the whole section and the receipt says placed_after_section. Pass sources (a ## section's id or heading text to the engrams it was built from: a permalink for an engram in this domain, a crystalline://<domain>/<permalink> address for one in another domain you can read, as long as everyone who may read this page's domain may read that domain too (readers who read only the Reflection do not count against a shared domain unless the server sets reflection.cite_shared off): a source in a domain fewer people may read is refused, and, when the server sets reflection.backup_sources refuse, so is a source in a domain not connected to GitHub when this page's domain is: then leave out that source and every sentence drawn from it, or write that text on a page in that domain instead; a person who may read that domain can share it on purpose, disclose or confirm it: when this session's client can put a question to its user, the call asks that person first (input_required on a 2026-07-28 peer, an elicitation request on an older one, one unchecked box) and lands only on their yes, showing the text to share and keeping who confirmed and when on the server; one yes counts once per person, page and source domain, until the page's readers widen; it is a deliberate step for the person, never answer it yourself; a session marked unattended, a headless loop run and a caller holding a loop lease are never asked and do not see such a domain at all) for every section you built from engrams: that curates the section and records what it reflects, and the queue notices when those engrams change. Never write sources into the page as HTML comments or text. A heading this same write creates works as a key; the # title and ### headings are not sections, and a heading two sections share needs their ids from the receipt. Without sources a write records no engrams; a person's change it does not take in stays a feedback item in reflect. Sources alone, with no markdown and no operation, curate those sections as the page stands and rewrite none of its text (a heading without an id line still gets one, and addresses are spelled with current domain names). action settle with sections and outcome kept (the person's text stands, sources stay) or taken_in (you changed the engrams to match) settles feedback items; without sections it settles the whole page, so settle PACT.md this way once the pages follow a changed pact. A heading with no id line yet is left out: it gets one on the next write, then settle again. Your own writes never come back as feedback. action reconciled with outcome updated or unchanged records that a page was brought in line with its pacts (it answers a stale item, writes no file and needs curate access): pass the stale item's version. While the page is stale a reconciled without version is refused, and so is one for an older period (the page was reconciled again after the item was handed out: read the queue again). An owner's reconciled is refused while a due owned page has no reconcile in this period: reconcile the owned pages first and the owner last. On create, owner names the page that owns the new page (curate access): a reconcile of the owner creates, updates and retires its owned pages, and an owned page takes no freshness of its own; owner: \"\" is refused, and an existing page takes no new owner. action retire takes a page out of the navigation (status archived; kept, found by search and by link, never reconciled, restorable; the receipt names was_owned_by) and action restore brings it back, with owner to put it back under the page it was owned by. A session marked unattended (a reflect run or an agent of the loops) never deletes a page or a page pact: delete is refused, so retire it instead. action dismiss with folder and version (no path) dismisses an unreflected item: its folder's engrams need no page, for example a folder the pact gives no page on purpose, so the reflect queue and the due count leave it out until the folder's engrams change (an engram added, removed or cited by a page); a version that is not the item's current one is refused, so read the queue again; it needs curate access, writes no file and is allowed in an unattended run; action undismiss with folder takes a dismissed folder back. action mark_stale marks a page not fresh (refresh requested), for example after you ingested engrams it should show: the next reflect run reconciles it and the pages it owns (only_page true: just this page) with a full look and no shortcut; it needs edit access, writes only the page's bookkeeping, refuses a retired page and a pact file, and a session marked unattended may not mark. Such a session also does not write pact text (PACT.md or a page pact: no create, edit or overwrite), does not move a page that has its own page pact and does not change a page's freshness or follows (send them as stored or leave them out); it still settles a pact, sets status, retires, restores and creates owned pages. Where feedback asks for a pact change, it answers in the thread and a curator makes the change. The frontmatter keys freshness (1h, 6h, 1d, 7d, 2w, 3m: how often a reconcile falls due; m means months and there is no minute unit), follows (the page whose pact this page follows) and status are a curator's: a write that leaves one out keeps it, and a curator clears one by writing it with no value; no write moves status into or out of the retired words (archived, superseded, deprecated, legacy): use action retire or restore. PACT.md's ## Structure bullets are globs, one per top-level bullet (for example - guides/*.md), and a PACT.md receipt names structure_findings for bullets that are not read as globs or match no page. action move carries the reflection's threads and baseline and rewrites relative links to it (a page open in a co-editing room is saved first, and the room is closed and told the new path), and its receipt carries links_rewritten (the links rewritten in pages and in pact files) and links_failed when a page that links it could not be rewritten; its page pact moves with it (pact_moved), and the follows and owners of other pages that name it are rewritten (follows_rewritten, owners_rewritten); delete takes both along. action write_asset uploads an image, SVG, picture or other file a page shows into reflections/assets/: pass path under assets/ (for example assets/diagrams/flow.png), exactly one of content (text, SVG included) or base64 (binary), and overwrite (default create-only; replacing an existing file needs curate access, creating needs edit access; a reader is refused; 10 MiB cap); the receipt carries domain, path, mime, size, sha256 and created. Uploading the same bytes to a path that already holds them succeeds with unchanged: true, so a retry after a timeout is safe. The page then embeds it as ![alt](assets/flow.png) relative to its own folder. To edit a picture, read_reflection it with include_images: false (its base64), change it, write_asset it back with overwrite true. action move_asset (path and to) or delete_asset (path) moves or removes a file under reflections/assets/ and needs curate access; a move rewrites every link to the file, and its receipt carries links_failed (pages whose link could not be rewritten) or note (the file moved and its index row did not follow) when that happened. A page that embeds an engram attachment is refused (copy the file into reflections/assets/ first: read_engram it, then write_reflection write_asset it; to copy a picture, read it with include_images: false, then write_asset with that base64). When a person has the page open in a co-editing room, the receipt says landed live (the room took your text in) or landed file with room (conflict or waiting) and room_note: tell the person what room_note says. Needs edit access; sources and settle need curate access. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server. The receipt names unsourced_sections (headings written without sources) when there are any: pass sources for them. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know: fix them. People read the page: write it with the crystalline-presentation skill in short plain sentences and show the shape of the content (status labels, tables, diagrams, callouts, math), never decoration; read it with the skills tool if it is not installed.",
+        description = "Create, change, move or delete a reflection - a document for people under reflections/, where the domain's MANIFEST says reflection: on - or edit PACT.md, the domain's agreement on audience, level of detail, presentation and structure, or a page pact <page>.pact.md, extra instructions for one page and the pages that follow it (a pact file and every write with sources need curate access, which everyone who edits the engrams holds; anyone else proposes a PACT.md change with discuss). Write at the level PACT.md describes. action write (the default) takes the whole markdown: keep each ## heading's <!-- r:... --> id line as it is. Crystalline gives a new heading its id line; never write one yourself. The `reflection:` frontmatter key is Crystalline's bookkeeping; never write it (pass `sources` instead). To change one section instead, pass operation replace_section, insert_before_section or insert_after_section with section (the heading path, for example ## Night deploys, or a section's id) and content, exactly as edit_engram does; the section keeps its id line, and a miss lists the headings the page has. insert_after_section puts content right under the section's heading line, unless the content opens with a heading of the section's own level or a higher one: then it goes after the whole section and the receipt says placed_after_section. Pass sources (a ## section's id or heading text to the engrams it was built from: a permalink for an engram in this domain, a crystalline://<domain>/<permalink> address for one in another domain you can read, as long as everyone who may read this page's domain may read that domain too (readers who read only the Reflection do not count against a shared domain unless the server sets reflection.cite_shared off): a source in a domain fewer people may read is refused, and, when the server sets reflection.backup_sources refuse, so is a source in a domain not connected to GitHub when this page's domain is: then leave out that source and every sentence drawn from it, or write that text on a page in that domain instead; a person who may read that domain can share it on purpose, disclose or confirm it: when this session's client can put a question to its user, the call asks that person first (input_required on a 2026-07-28 peer, an elicitation request on an older one, one unchecked box) and lands only on their yes, showing the text to share and keeping who confirmed and when on the server; one yes counts once per person, page and source domain, until the page's readers widen; it is a deliberate step for the person, never answer it yourself; a session marked unattended, a headless loop run and a caller holding a loop lease are never asked and do not see such a domain at all) for every section you built from engrams: that curates the section and records what it reflects, and the queue notices when those engrams change. Never write sources into the page as HTML comments or text. On a domain only its owner reads, a connected domain's engram is cited by its local name in sources. A heading this same write creates works as a key; the # title and ### headings are not sections, and a heading two sections share needs their ids from the receipt. Without sources a write records no engrams; a person's change it does not take in stays a feedback item in reflect. Sources alone, with no markdown and no operation, curate those sections as the page stands and rewrite none of its text (a heading without an id line still gets one, and addresses are spelled with current domain names). action settle with sections and outcome kept (the person's text stands, sources stay) or taken_in (you changed the engrams to match) settles feedback items; without sections it settles the whole page, so settle PACT.md this way once the pages follow a changed pact. A heading with no id line yet is left out: it gets one on the next write, then settle again. Your own writes never come back as feedback. action reconciled with outcome updated or unchanged records that a page was brought in line with its pacts (it answers a stale item, writes no file and needs curate access): pass the stale item's version. While the page is stale a reconciled without version is refused, and so is one for an older period (the page was reconciled again after the item was handed out: read the queue again). An owner's reconciled is refused while a due owned page has no reconcile in this period: reconcile the owned pages first and the owner last. On create, owner names the page that owns the new page (curate access): a reconcile of the owner creates, updates and retires its owned pages, and an owned page takes no freshness of its own; owner: \"\" is refused, and an existing page takes no new owner. action retire takes a page out of the navigation (status archived; kept, found by search and by link, never reconciled, restorable; the receipt names was_owned_by) and action restore brings it back, with owner to put it back under the page it was owned by. A session marked unattended (a reflect run or an agent of the loops) never deletes a page or a page pact: delete is refused, so retire it instead. action dismiss with folder and version (no path) dismisses an unreflected item: its folder's engrams need no page, for example a folder the pact gives no page on purpose, so the reflect queue and the due count leave it out until the folder's engrams change (an engram added, removed or cited by a page); a version that is not the item's current one is refused, so read the queue again; it needs curate access, writes no file and is allowed in an unattended run; action undismiss with folder takes a dismissed folder back. action mark_stale marks a page not fresh (refresh requested), for example after you ingested engrams it should show: the next reflect run reconciles it and the pages it owns (only_page true: just this page) with a full look and no shortcut; it needs edit access, writes only the page's bookkeeping, refuses a retired page and a pact file, and a session marked unattended may not mark. Such a session also does not write pact text (PACT.md or a page pact: no create, edit or overwrite), does not move a page that has its own page pact and does not change a page's freshness or follows (send them as stored or leave them out); it still settles a pact, sets status, retires, restores and creates owned pages. Where feedback asks for a pact change, it answers in the thread and a curator makes the change. The frontmatter keys freshness (1h, 6h, 1d, 7d, 2w, 3m: how often a reconcile falls due; m means months and there is no minute unit), follows (the page whose pact this page follows) and status are a curator's: a write that leaves one out keeps it, and a curator clears one by writing it with no value; no write moves status into or out of the retired words (archived, superseded, deprecated, legacy): use action retire or restore. PACT.md's ## Structure bullets are globs, one per top-level bullet (for example - guides/*.md), and a PACT.md receipt names structure_findings for bullets that are not read as globs or match no page, and covers_findings for ## Covers bullets it cannot read or a ## Covers on a domain that is not owner-private (the finding says why). action move carries the reflection's threads and baseline and rewrites relative links to it (a page open in a co-editing room is saved first, and the room is closed and told the new path), and its receipt carries links_rewritten (the links rewritten in pages and in pact files) and links_failed when a page that links it could not be rewritten; its page pact moves with it (pact_moved), and the follows and owners of other pages that name it are rewritten (follows_rewritten, owners_rewritten); delete takes both along. action write_asset uploads an image, SVG, picture or other file a page shows into reflections/assets/: pass path under assets/ (for example assets/diagrams/flow.png), exactly one of content (text, SVG included) or base64 (binary), and overwrite (default create-only; replacing an existing file needs curate access, creating needs edit access; a reader is refused; 10 MiB cap); the receipt carries domain, path, mime, size, sha256 and created. Uploading the same bytes to a path that already holds them succeeds with unchanged: true, so a retry after a timeout is safe. The page then embeds it as ![alt](assets/flow.png) relative to its own folder. To edit a picture, read_reflection it with include_images: false (its base64), change it, write_asset it back with overwrite true. action move_asset (path and to) or delete_asset (path) moves or removes a file under reflections/assets/ and needs curate access; a move rewrites every link to the file, and its receipt carries links_failed (pages whose link could not be rewritten) or note (the file moved and its index row did not follow) when that happened. A page that embeds an engram attachment is refused (copy the file into reflections/assets/ first: read_engram it, then write_reflection write_asset it; to copy a picture, read it with include_images: false, then write_asset with that base64). When a person has the page open in a co-editing room, the receipt says landed live (the room took your text in) or landed file with room (conflict or waiting) and room_note: tell the person what room_note says. Needs edit access; sources and settle need curate access. Refuses on a domain without reflection: on, and names the home instance when the Reflection lives on another server. The receipt names unsourced_sections (headings written without sources) when there are any: pass sources for them. The receipt carries markdown_findings (code, severity, message, line) when the text has a status colour or callout kind Crystalline does not know: fix them. People read the page: write it with the crystalline-presentation skill in short plain sentences and show the shape of the content (status labels, tables, diagrams, callouts, math), never decoration; read it with the skills tool if it is not installed.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -4210,11 +6270,20 @@ impl McpServer {
         state: RequestState,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        // A routed write is answered by the server that holds the domain, and
-        // a confirmation never travels with it: that server cannot know this
-        // machine asked anybody.
-        if let Some(answer) = self.mounted("write_reflection", &p, &ctx).await {
-            return answer.map(CallToolResponse::from);
+        // A routed write is answered by the server that holds the domain.
+        // When it asks a question first, this session asks its own person
+        // and sends their yes with the write again.
+        if let Some(answer) = self
+            .mounted_confirmed(
+                "write_reflection",
+                &p,
+                responses.0.clone(),
+                state.0.clone(),
+                &ctx,
+            )
+            .await
+        {
+            return answer;
         }
         let mut p = self.localized(p, &ctx).await?;
         let caller = self.reflection_caller(&ctx);
@@ -4401,7 +6470,7 @@ impl McpServer {
     #[tool(
         name = "configure",
         title = "Configure Crystalline",
-        description = "View and adjust Crystalline's settings, like an app's preferences page: call with no arguments to see them, set to change them (for example github.enabled to turn on team collaboration) and connect to link your GitHub account with a short code you confirm in the browser. With a token it accepts a personal access token instead. On an instance with a GitHub App, connect (without a token) links the person's own account instead and needs no admin rights: it answers a single-use link in url to relay to the person, who opens it in a browser signed in here as the same account; it works once, within ten minutes. A local stdio session is told the command to run instead (crystalline connect github --personal). The App replaces the instance's own GitHub sign-in there; an admin sets the App with crystalline github app set. Connecting works before or after enabling; only team domains need github.enabled turned on. Call it with domain to see and change how one domain behaves: its domain policies (the MANIFEST keys sharing, direct or proposal, generated_indexes, local or shared, and read_only, off or on, and domain_name, the name links from other domains use, and reflection, off or on (on makes reflections/ the domain's Reflection and is refused while engrams live there; reflection_home is filled in, never set), team (marks a domain shared through GitHub; added by the next share from a connected instance, never set), evolve_home (the one instance whose scheduled evolve runs work a team domain; filled in by the first scheduled evolve run at an instance with service.public_url, never set; unset it at the instance that should run evolve to move the home), provisioning, ask or allow (allow gives everybody who made no provisioning decision what the domain ships, its commands, agents and MCP servers included, so set it only when the user asks), and reflect_trigger and evolve_trigger, off or webhook (webhook makes the instance send a signed webhook when reflect or evolve work is due, so an outside runner such as n8n starts without polling)), what each MANIFEST section does, and its rule overrides in .crystalline.yaml (a verify rule's severity, off, error, warning or info, and the token budget). With domain, set and unset change that domain, for example set { \"sharing\": \"direct\" } to allow direct commits or { \"rules.E007\": \"off\" } to turn a rule off. read_only: on refuses every write to the domain; switch it on when the user asks. Call it with domain whenever the user wants a domain to commit directly or open proposals, to share or keep its generated indexes, or to silence or raise a rule. With domain it refuses these: switching read_only off (only a person does that, in the domain policies), any other change on a read-only domain, a rule override in a domain that reviews changes (.crystalline.yaml is not an engram, so change the file in the domain), a rule override in a virtual domain (it has no .crystalline.yaml), and any call on a mounted domain (change it on the server it comes from). In a domain that reviews changes a policy change becomes your draft. The github block also reports this instance's GitHub App read only (github.app: whether one is configured, its source, app id, client id and slug, whether the client secret and the webhook secret are set, and an error when the App cannot be used, for example a keychain that could not be read); check it when GitHub reads, pulls or shares fail. No secret is ever shown, and the App is never set or removed here: the operator runs crystalline github app set or remove. The instance's network, database and sign-in and the two reflection settings (reflection.cite_shared, reflection.backup_sources) are not listed here: the operator sets them with the crystalline CLI.",
+        description = "View and adjust Crystalline's settings, like an app's preferences page: call with no arguments to see them, set to change them (for example github.enabled to turn on team collaboration) and connect to link your GitHub account with a short code you confirm in the browser. With a token it accepts a personal access token instead. On an instance with a GitHub App, connect (without a token) links the person's own account instead and needs no admin rights: it answers a single-use link in url to relay to the person, who opens it in a browser signed in here as the same account; it works once, within ten minutes. A local stdio session is told the command to run instead (crystalline connect github --personal). The App replaces the instance's own GitHub sign-in there; an admin sets the App with crystalline github app set. Connecting works before or after enabling; only team domains need github.enabled turned on. Call it with domain to see and change how one domain behaves: its domain policies (the MANIFEST keys sharing, direct or proposal, generated_indexes, local or shared, and read_only, off or on, and domain_name, the name links from other domains use, and reflection, off or on (on makes reflections/ the domain's Reflection and is refused while engrams live there; reflection_home is filled in, never set), team (marks a domain shared through GitHub; added by the next share from a connected instance, never set), evolve_home (the one instance whose scheduled evolve runs work a team domain; filled in by the first scheduled evolve run at an instance with service.public_url, never set; unset it at the instance that should run evolve to move the home), provisioning, ask or allow (allow gives everybody who made no provisioning decision what the domain ships, its commands, agents and MCP servers included, so set it only when the user asks), and reflect_trigger and evolve_trigger, off or webhook (webhook makes the instance send a signed webhook when reflect or evolve work is due, so an outside runner such as n8n starts without polling)), what each MANIFEST section does, and its rule overrides in .crystalline.yaml (a verify rule's severity, off, error, warning or info, and the token budget). With domain, set and unset change that domain, for example set { \"sharing\": \"direct\" } to allow direct commits or { \"rules.E007\": \"off\" } to turn a rule off. read_only: on refuses every write to the domain; switch it on when the user asks. Call it with domain whenever the user wants a domain to commit directly or open proposals, to share or keep its generated indexes, or to silence or raise a rule. With domain it refuses these: switching read_only off (only a person does that, in the domain policies), any other change on a read-only domain, a rule override in a domain that reviews changes (.crystalline.yaml is not an engram, so change the file in the domain), and a rule override in a virtual domain (it has no .crystalline.yaml). A domain from a connected server is answered by that server, under its own rules and your account's rights there. When a domain's name stands for two domains, a connected server's domain and this machine's own domain it hides, the call asks which one is meant; server: \"local\" or the server's name picks one without the question. Without a domain configure is this machine's own settings; pass server (a connected server by the name crystalline connect gave it, for example pi) to see that server's instance settings, change them where your account there is an admin, or connect github there for your own single-use GitHub link on that server. In a domain that reviews changes a policy change becomes your draft. The github block also reports this instance's GitHub App read only (github.app: whether one is configured, its source, app id, client id and slug, whether the client secret and the webhook secret are set, and an error when the App cannot be used, for example a keychain that could not be read); check it when GitHub reads, pulls or shares fail. No secret is ever shown, and the App is never set or removed here: the operator runs crystalline github app set or remove. The instance's network, database and sign-in and the two reflection settings (reflection.cite_shared, reflection.backup_sources) are not listed here: the operator sets them with the crystalline CLI.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -4412,10 +6481,87 @@ impl McpServer {
     async fn configure(
         &self,
         Parameters(p): Parameters<ConfigureParams>,
+        responses: InputResponses,
+        state: RequestState,
         ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        // `server` is a place only where this session routes; elsewhere it
+        // is refused, `local` included (ruling 5).
+        if p.server.is_some() && self.transport != Transport::Stdio {
+            return refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from);
+        }
+        // `server: "local"` is this machine, also for its own domain a
+        // mount of the same name hides: answered here, nothing routes.
+        if p.server.as_deref() == Some(crystalline_remote::LOCAL_PLACE) {
+            let mut p = p;
+            p.server = None;
+            return match p.domain.clone() {
+                Some(domain) => {
+                    crystalline_engine::hidden_pick::reaching(
+                        &domain,
+                        self.configure_here(p, false, &ctx),
+                    )
+                    .await
+                }
+                None => self.configure_here(p, false, &ctx).await,
+            }
+            .map(CallToolResponse::from);
+        }
+        // One name, two domains: ask which one is meant (Task 15).
+        if p.server.is_none()
+            && self.mount_args("configure", &p).is_some()
+            && let Some(domain) = p.domain.clone()
+            && let Some(mut choice) = crate::route::place_choice(&self.engine, &domain).await
+        {
+            let args = serde_json::to_value(&p).unwrap_or_default();
+            return match self
+                .ask_place(
+                    "configure",
+                    &args,
+                    &mut choice,
+                    false,
+                    &responses.0,
+                    &state.0,
+                    &ctx,
+                )
+                .await
+            {
+                PlaceStep::Answer(answer) => answer,
+                PlaceStep::Picked(PlacePick::Cancel) => place_cancelled(&domain),
+                PlaceStep::Picked(PlacePick::Local) => crystalline_engine::hidden_pick::reaching(
+                    &domain,
+                    self.configure_here(p, false, &ctx),
+                )
+                .await
+                .map(CallToolResponse::from),
+                PlaceStep::Picked(PlacePick::Server) => {
+                    let mut p = p;
+                    p.server = Some(choice.source.clone());
+                    self.configure_here(p, true, &ctx)
+                        .await
+                        .map(CallToolResponse::from)
+                }
+            };
+        }
+        self.configure_here(p, true, &ctx)
+            .await
+            .map(CallToolResponse::from)
+    }
+
+    /// `configure` once its place is known: routed to a mounted domain's
+    /// server when `route`, and otherwise this machine's own answer.
+    async fn configure_here(
+        &self,
+        p: ConfigureParams,
+        route: bool,
+        ctx: &RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        if let Some(answer) = self.mounted("configure", &p, &ctx).await {
+        let ctx = ctx.clone();
+        if route && let Some(answer) = self.mounted("configure", &p, &ctx).await {
             return answer;
+        }
+        if p.server.is_some() {
+            return refuse(SERVER_NOT_ROUTED);
         }
         if self.engine.read_only() {
             return Err(ErrorData::invalid_params(CONFIGURE_READ_ONLY_REFUSAL, None));
@@ -4426,159 +6572,20 @@ impl McpServer {
         if p.domain.is_some() {
             return self.configure_domain(p, &ctx).await;
         }
-
-        // A bare `configure` is the settings page, which is a read and stays
-        // open to every caller of a read-write instance. Everything that
-        // CHANGES this instance - a set, an unset, and the three connect
-        // fields that decide which GitHub identity it acts as - is an
-        // instance change and is gated as one.
-        //
-        // One exception: on an instance with a GitHub App, `connect` without
-        // a token links the caller's own account to GitHub (a single-use link
-        // the person opens), which changes nothing about the instance, so any
-        // account may ask for it. `host` has no say there: the App fixes it.
-        let app_link = p.token.is_none()
-            && p.connect.as_deref() == Some("github")
-            && self.engine.github_app_configured();
-        let changes = !p.set.is_empty()
-            || !p.unset.is_empty()
-            || (p.connect.is_some() && !app_link)
-            || p.token.is_some()
-            || (p.host.is_some() && !app_link);
-        if changes && let Some(refusal) = self.refuse_instance_change(&self.scope_of(&ctx)) {
-            return refuse(refusal);
-        }
-        // The instance's network, database and sign-in are the operator's,
-        // changed only with the crystalline CLI. One operator key refuses
-        // the whole call before anything in it is applied, the connect
-        // fields included, and the refusal names neither the key's value nor
-        // its current setting.
-        if p.set
-            .keys()
-            .chain(p.unset.iter())
-            .any(|key| crate::settings::is_operator_key(key))
+        match self
+            .configure_instance_core(p, &self.scope_of(&ctx))
+            .await?
         {
-            return refuse(crate::settings::OPERATOR_SETTING_REFUSAL);
+            InstanceAnswer::Settings(snapshot) => self.ok_list(snapshot),
+            InstanceAnswer::Done(value) => ok(value),
+            InstanceAnswer::Refused(text) => refuse(text),
         }
-
-        if app_link {
-            return self.github_link_answer(&ctx).await;
-        }
-        if p.token.is_some() || p.connect.is_some() {
-            let result = match (p.token.as_deref(), p.connect.as_deref()) {
-                (Some(token), _) => {
-                    self.engine
-                        .connect_with_token(token, p.host.as_deref())
-                        .await
-                }
-                (None, Some("github")) => {
-                    self.engine
-                        .start_device_connect(p.host.as_deref(), p.restart)
-                        .await
-                }
-                (None, Some(other)) => Err(EngineError::Invalid(format!(
-                    "configure connect must be 'github', got '{other}'"
-                ))),
-                (None, None) => unreachable!("checked above: token or connect is set"),
-            };
-            return result.map_err(to_error).and_then(ok);
-        }
-
-        // `github.enabled` gates the listing of six collaboration tools
-        // ([`hidden_collab_tool`]), so a call that flips it moves this
-        // server's tool list and owes subscribers an announcement. That does
-        // not live here: it lives on `Engine::configure`, which every key in
-        // this batch goes through and which the control socket and the REST
-        // API write the same setting through, so the notification does not
-        // depend on the route the flip took.
-        //
-        // The announcement therefore rides the individual key that flipped
-        // rather than the batch. A `configure` that turns collaboration on and
-        // then fails on a later key has still moved the list, has still
-        // announced it, and reports what applied before it stopped.
-        self.apply_settings(&p).await?;
-
-        let admin = matches!(
-            self.scope_of(&ctx),
-            Scope::Unrestricted | Scope::User { admin: true, .. }
-        );
-        let mut snapshot = self
-            .engine
-            .configure_snapshot_for(admin)
-            .await
-            .map_err(to_error)?;
-        snapshot["domain_settings"] = json!(CONFIGURE_DOMAIN_HINT);
-        self.ok_list(snapshot)
-    }
-
-    /// `configure` with `connect: "github"` on an instance with a GitHub App:
-    /// a single-use link for the person behind this session to open
-    /// (`Engine::mint_github_link`), never the instance's own device flow.
-    ///
-    /// An unattended session is refused before anything else: it answers
-    /// people it has never met. A session that is not an account (the
-    /// machine owner on stdio, an agent on an instance that does not make
-    /// agents sign in) has nothing to link, so it is answered with the way
-    /// that does exist. Without `service.public_url` there is no address to
-    /// put in a link, so nothing is minted and the answer says so.
-    async fn github_link_answer(
-        &self,
-        ctx: &RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, ErrorData> {
-        if crystalline_engine::read_limit::current().is_some() {
-            return refuse(crystalline_engine::engine::UNATTENDED_LINK);
-        }
-        let (account, admin) = match self.scope_of(ctx) {
-            Scope::User { account, admin } => (account, admin),
-            Scope::Unrestricted => {
-                return ok(json!({
-                    "connected": false,
-                    "url": Value::Null,
-                    "command": GITHUB_LINK_OWNER_COMMAND,
-                    "next_steps": GITHUB_LINK_OWNER_STEPS,
-                }));
-            }
-            // The agent identity stands in for the open tier on one governed
-            // domain only; it is not the person behind this session.
-            Scope::Anonymous | Scope::OpenTierIdentity { .. } | Scope::Agent { .. } => {
-                return ok(json!({
-                    "connected": false,
-                    "url": Value::Null,
-                    "next_steps": GITHUB_LINK_ANONYMOUS_STEPS,
-                }));
-            }
-        };
-        let config = self.engine.config();
-        let Some(public) = crystalline_engine::settings::public_base(&config) else {
-            return ok(json!({
-                "connected": false,
-                "url": Value::Null,
-                "next_steps": if admin {
-                    GITHUB_LINK_NO_PUBLIC_URL
-                } else {
-                    crate::engine::LinkSetupReason::NoPublicUrl.plain_sentence()
-                },
-            }));
-        };
-        let nonce = self.engine.mint_github_link(&account).map_err(to_error)?;
-        ok(json!({
-            "connected": false,
-            "url": public.join(&format!("/api/v1/github/link/go?n={nonce}")),
-            "expires_in": crystalline_engine::pending::PENDING_TTL.as_secs(),
-            "single_use": true,
-            "account": account,
-            "next_steps": format!(
-                "Give this link to the person. They open it in a browser signed in to \
-                 Crystalline as {account} and confirm at GitHub. It works once, within ten \
-                 minutes, and only for that account."
-            ),
-        }))
     }
 
     #[tool(
         name = "add_domain",
         title = "Add domain",
-        description = "Create or connect a domain to store engrams in - the way to give the agent somewhere to capture knowledge, so it works even on an instance with no domains yet. Three modes follow the arguments: a local domain of markdown files on disk (pass folder, or just domain to use the default root at <domains_root>/<domain>) that is created with a starter MANIFEST when new and adopted in place when it already holds engrams; a virtual database-backed domain with no files (virtual: true with a domain name); or a GitHub team domain that downloads shared knowledge to learn from and share back (repo is owner/name, needs GitHub enabled via configure). repo and virtual are mutually exclusive. On an instance with a GitHub App, a team domain also needs readers: shared (everyone signed in reads it) or private (only people with access to the repository on GitHub read it); access to it follows GitHub, so who may read a possibly confidential repository is always said, never defaulted, and a call without readers is refused. Ask the user when you do not know. Without an App, readers is ignored. Without an explicit domain name, the name defaults to the MANIFEST's domain_name, then the folder or repository name. Available whenever the instance is writable; only the team mode needs GitHub turned on. Connecting a repository this domain is already connected to is safe and simply reports the connected state. Connecting a repository reports progress while it downloads and registers the knowledge, then keeps embedding it for search in the background after the call returns.",
+        description = "Create or connect a domain to store engrams in - the way to give the agent somewhere to capture knowledge, so it works even on an instance with no domains yet. Three modes follow the arguments: a local domain of markdown files on disk (pass folder, or just domain to use the default root at <domains_root>/<domain>) that is created with a starter MANIFEST when new and adopted in place when it already holds engrams; a virtual database-backed domain with no files (virtual: true with a domain name); or a GitHub team domain that downloads shared knowledge to learn from and share back (repo is owner/name, needs GitHub enabled via configure). repo and virtual are mutually exclusive. On an instance with a GitHub App, a team domain also needs readers: shared (everyone signed in reads it) or private (only people with access to the repository on GitHub read it); access to it follows GitHub, so who may read a possibly confidential repository is always said, never defaulted, and a call without readers is refused. Ask the user when you do not know. Without an App, readers is ignored. Without an explicit domain name, the name defaults to the MANIFEST's domain_name, then the folder or repository name. Available whenever the instance is writable; only the team mode needs GitHub turned on. Connecting a repository this domain is already connected to is safe and simply reports the connected state. Connecting a repository reports progress while it downloads and registers the knowledge, then keeps embedding it for search in the background after the call returns. Pass server (a connected server by the name crystalline connect gave it, for example pi) to create a virtual or team domain on that connected server instead of on this machine: the server decides whether your account may create it, the new domain is mounted here at once, and the answer names it as this machine does. A folder domain lives on this machine's disk and refuses server.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -4594,46 +6601,9 @@ impl McpServer {
         if let Some(answer) = self.mounted("add_domain", &p, &ctx).await {
             return answer;
         }
-        // Read-only first, matching `configure` and `remove_domain`: on an
-        // instance where nobody may register a domain, "this instance is
-        // read-only" is the more useful of the two true answers, and it is the
-        // one that does not depend on who is asking.
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
+        if p.server.is_some() {
+            return refuse(SERVER_NOT_ROUTED);
         }
-        // Then the role: registering a domain changes what this instance is, so
-        // it is gated before anything is validated - an agent that may not
-        // create one is told so rather than told its arguments were wrong.
-        if let Some(refusal) = self.refuse_instance_change(&self.scope_of(&ctx)) {
-            return refuse(refusal);
-        }
-        if p.repo.is_some() && p.is_virtual {
-            return Err(to_error(EngineError::Invalid(
-                "add_domain: repo and virtual are mutually exclusive; a team domain is file-backed"
-                    .to_string(),
-            )));
-        }
-        if p.repo.is_none() && p.readers.is_some() {
-            return Err(to_error(EngineError::Invalid(
-                "add_domain: readers is for a team domain only; pass it with repo".to_string(),
-            )));
-        }
-        // On an instance with a GitHub App, access to a team domain follows
-        // GitHub and the agent has to say who may read it: asked here in the
-        // tool's own words, before anything is fetched. The engine refuses
-        // the same way for every other surface.
-        // Only once collaboration is on: off, the engine's own refusal says
-        // that first, which is the thing to fix.
-        if p.repo.is_some()
-            && p.readers.is_none()
-            && self.engine.config().github_enabled()
-            && self.engine.github_app_configured()
-        {
-            return Err(to_error(EngineError::Invalid(
-                ADD_DOMAIN_NEEDS_READERS.to_string(),
-            )));
-        }
-
         // When the client sent a progress token, forward stage boundaries as
         // MCP progress notifications so its request timeout stays alive during
         // the download; a channel plus one forwarder task keeps them ordered.
@@ -4655,68 +6625,17 @@ impl McpServer {
                 let _ = tx.send((step, total, msg.to_string()));
             }) as crate::engine::OriginProgress
         });
-
-        // A newly added (or adopted) domain may already carry a MANIFEST that
-        // declares a `Provisioning` section or a skill engram, so
-        // `Engine::provisioning_offered` can flip on this call. That no
-        // longer moves any list - `provision` is listed whatever is declared
-        // and refuses its mutating actions instead - so nothing is
-        // announced; see [`McpServer::listen`].
-        // Decides only how a note names a connected server: by name for the
-        // machine owner, not at all for an HTTP caller.
-        let scope = self.scope_of(&ctx);
-        let result: Result<Value, EngineError> = if let Some(repo) = p.repo.as_deref() {
-            // Caught here rather than left to the engine's own url building:
-            // the same shared check the JSON API's create and domain-name
-            // peek use (crates/remote/src/github/mod.rs), so a malformed
-            // `repo` or `path` is refused with one classification wherever
-            // it is caught, before anything is asked of the forge.
-            if let Err(e) = crystalline_remote::validate_repo(repo) {
-                return Err(to_error(e.into()));
-            }
-            if let Some(path) = p.path.as_deref()
-                && let Err(e) = crystalline_remote::validate_repo_path(path)
-            {
-                return Err(to_error(e.into()));
-            }
-            self.engine
-                .origin_add_with_progress_as(
-                    repo,
-                    p.domain.as_deref(),
-                    p.path.as_deref(),
-                    p.branch.as_deref(),
-                    p.folder.as_deref(),
-                    p.readers,
-                    progress,
-                    &scope,
-                )
-                .await
-        } else if p.is_virtual {
-            if p.folder.is_some() {
-                Err(EngineError::Invalid(
-                    "add_domain: a virtual domain has no folder; omit folder or drop virtual"
-                        .to_string(),
-                ))
-            } else {
-                match p.domain.as_deref() {
-                    Some(domain) => self.engine.domain_add_virtual_as(domain, &scope).await,
-                    None => Err(EngineError::Invalid(
-                        "add_domain: a virtual domain requires a domain name".to_string(),
-                    )),
-                }
-            }
-        } else {
-            self.engine
-                .domain_add_local_as(p.domain.as_deref(), p.folder.as_deref(), &scope)
-                .await
-        };
-        result.map_err(to_error).and_then(ok)
+        shown(
+            self.add_domain_core(p, &self.scope_of(&ctx), progress)
+                .await,
+            ok,
+        )
     }
 
     #[tool(
         name = "remove_domain",
         title = "Remove domain",
-        description = "Unregister a domain when its knowledge no longer belongs on this instance - the counterpart to add_domain, and the way to remove, unregister, drop or disconnect a domain the agent should stop learning from and searching. What goes is the registration and the search index rows, not the knowledge: a local folder domain is unregistered and its markdown files stay exactly where they are on disk, so pointing add_domain at that folder again re-adopts them; a team domain is unregistered with its local folder left in place and its GitHub repository never touched, so nothing is removed for the rest of the team. A virtual domain is the exception, because its engrams live in the database and ARE its knowledge: it refuses unless you pass purge: true, and there is no folder left to re-adopt afterwards, so export or share what is worth keeping first. Any open co-editing rooms in the domain are saved and closed before it goes; rooms_closed counts them. Private drafts go too: an overlay draft of a path lives in this instance's index and its journal alone, so unregistering the domain ends every actor's unshared drafts in it and nothing brings them back. Drafts that are not yours are named rather than assumed: a domain where somebody else is drafting refuses until end_drafts lists each of them, and the refusal says who and how many drafts each holds (never what is in them). Your own drafts need no naming, and naming yourself as well is accepted and changes nothing, so the actor list a refusal or the confirmation question reports can be sent straight back. On a 2026-07-28 peer that declared an elicitation capability the first call removes nothing and answers input_required instead: a confirmation question naming the domain, how many engrams it holds, what happens to its files and how many private drafts each actor would lose, with one checkbox that is checked by default, so Accept alone removes it; the client puts it to the user and answers by re-sending the same call with the answer. An accept removes the domain unless the box was unchecked; a decline or a cancel removes nothing. A local session is the machine owner and may remove any domain; over HTTP this is for an instance admin, or for the owner of a private domain, and a caller who may not see a domain is answered exactly as if nobody had registered it. A domain defined by an environment variable belongs to that variable: unset it instead. Refuses on a read-only instance, like every mutating tool.",
+        description = "Unregister a domain when its knowledge no longer belongs on this instance - the counterpart to add_domain, and the way to remove, unregister, drop or disconnect a domain the agent should stop learning from and searching. What goes is the registration and the search index rows, not the knowledge: a local folder domain is unregistered and its markdown files stay exactly where they are on disk, so pointing add_domain at that folder again re-adopts them; a team domain is unregistered with its local folder left in place and its GitHub repository never touched, so nothing is removed for the rest of the team. A virtual domain is the exception, because its engrams live in the database and ARE its knowledge: it refuses unless you pass purge: true, and there is no folder left to re-adopt afterwards, so export or share what is worth keeping first. Any open co-editing rooms in the domain are saved and closed before it goes; rooms_closed counts them. Private drafts go too: an overlay draft of a path lives in this instance's index and its journal alone, so unregistering the domain ends every actor's unshared drafts in it and nothing brings them back. Drafts that are not yours are named rather than assumed: a domain where somebody else is drafting refuses until end_drafts lists each of them, and the refusal says who and how many drafts each holds (never what is in them). Your own drafts need no naming, and naming yourself as well is accepted and changes nothing, so the actor list a refusal or the confirmation question reports can be sent straight back. On a 2026-07-28 peer that declared an elicitation capability the first call removes nothing and answers input_required instead: a confirmation question naming the domain, how many engrams it holds, what happens to its files and how many private drafts each actor would lose, with one checkbox that is checked by default, so Accept alone removes it; the client puts it to the user and answers by re-sending the same call with the answer. An accept removes the domain unless the box was unchecked; a decline or a cancel removes nothing. A local session is the machine owner and may remove any domain; over HTTP this is for an instance admin, or for the owner of a private domain, and a caller who may not see a domain is answered exactly as if nobody had registered it. A domain defined by an environment variable belongs to that variable: unset it instead. Refuses on a read-only instance, like every mutating tool. A domain from a connected server (list_domains names its source) is removed on that server under its owner rule, after the same confirmation, which names the server, and then unmounted here. When a name stands for two domains, a connected server's domain and this machine's own domain it hides, the call asks which one is meant, with what each is, and acts on the answer; pass server: \"local\" for this machine's copy or server with the server's name to pick one without that question. To drop a whole connected server, run crystalline disconnect instead.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -4728,10 +6647,124 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<RemoveDomainParams>,
         responses: InputResponses,
+        state: RequestState,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if let Some(answer) = self.mounted("remove_domain", &p, &ctx).await {
-            return answer.map(CallToolResponse::from);
+        // `server` is a place only where this session routes; elsewhere it
+        // is refused, `local` included (ruling 5).
+        if p.server.is_some() && self.transport != Transport::Stdio {
+            return refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from);
+        }
+        // `server: "local"` picks this machine's own domain, also one a mount
+        // of the same name hides: it is removed here, and nothing routes.
+        if p.server.as_deref() == Some(crystalline_remote::LOCAL_PLACE) {
+            let mut p = p;
+            p.server = None;
+            let domain = p.domain.clone();
+            return crystalline_engine::hidden_pick::reaching(
+                &domain,
+                self.remove_domain_here(p, &responses.0, None, &ctx),
+            )
+            .await;
+        }
+        // One name, two domains: ask which one is meant, then that place's
+        // own removal question (Task 15).
+        if p.server.is_none()
+            && self.mount_args("remove_domain", &p).is_some()
+            && let Some(mut choice) = crate::route::place_choice(&self.engine, &p.domain).await
+        {
+            let args = serde_json::to_value(&p).unwrap_or_default();
+            let mut on_server = p.clone();
+            on_server.server = Some(choice.source.clone());
+            let server_key = forwarded_key(
+                "remove_domain",
+                &serde_json::to_value(&on_server).unwrap_or_default(),
+            );
+            let local_key = forwarded_key("remove_domain#local", &args);
+            let domain = p.domain.clone();
+            // The answer to the removal question a pick led to.
+            if let Some(asked) = state.0.as_deref() {
+                if forwarded_state_is_for(asked, &server_key) {
+                    return self
+                        .mounted_confirmed(
+                            "remove_domain",
+                            &on_server,
+                            responses.0.clone(),
+                            state.0.clone(),
+                            &ctx,
+                        )
+                        .await
+                        .unwrap_or_else(|| refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from));
+                }
+                if take_forwarded_state(asked, &local_key).is_some() {
+                    return crystalline_engine::hidden_pick::reaching(
+                        &domain,
+                        self.remove_domain_here(p, &responses.0, None, &ctx),
+                    )
+                    .await;
+                }
+            }
+            return match self
+                .ask_place(
+                    "remove_domain",
+                    &args,
+                    &mut choice,
+                    true,
+                    &responses.0,
+                    &state.0,
+                    &ctx,
+                )
+                .await
+            {
+                PlaceStep::Answer(answer) => answer,
+                PlaceStep::Picked(PlacePick::Cancel) => place_cancelled(&domain),
+                PlaceStep::Picked(PlacePick::Local) => {
+                    crystalline_engine::hidden_pick::reaching(
+                        &domain,
+                        self.remove_domain_here(p, &None, Some(local_key), &ctx),
+                    )
+                    .await
+                }
+                PlaceStep::Picked(PlacePick::Server) => self
+                    .mounted_confirmed("remove_domain", &on_server, None, None, &ctx)
+                    .await
+                    .unwrap_or_else(|| refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from)),
+            };
+        }
+        // A mounted domain is removed by its server, under its owner rule:
+        // the server asks its question back, and this session puts it to its
+        // own person as a direct session would (Task 15).
+        if let Some(answer) = self
+            .mounted_confirmed(
+                "remove_domain",
+                &p,
+                responses.0.clone(),
+                state.0.clone(),
+                &ctx,
+            )
+            .await
+        {
+            return answer;
+        }
+        self.remove_domain_here(p, &responses.0, None, &ctx).await
+    }
+
+    /// `remove_domain` on this machine's own domain: its gates, its
+    /// question and the removal. `bind` is the key the question is bound to
+    /// when it follows a place question, so its answer is told apart from a
+    /// new call.
+    async fn remove_domain_here(
+        &self,
+        p: RemoveDomainParams,
+        responses: &Option<rmcp::model::InputResponses>,
+        bind: Option<String>,
+        ctx: &RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let ctx = ctx.clone();
+        // A server name that did not route (a session that never routes)
+        // never removes a domain of this machine in its place.
+        if p.server.is_some() {
+            return refuse(SERVER_NOT_ROUTED).map(CallToolResponse::from);
         }
         let p = self.localized(p, &ctx).await?;
         if run_writes_limited() {
@@ -4760,17 +6793,17 @@ impl McpServer {
             Err(e) => return refusal_or_error(e),
         };
         if confirmation_supported(&ctx) {
-            match confirmed(&responses.0) {
+            match confirmed(responses) {
                 None => {
-                    return Ok(confirm_question(remove_domain_question(&preview)).into());
+                    let question = remove_domain_question(&preview);
+                    return Ok(match bind {
+                        Some(key) => bound_confirm_question(question, key),
+                        None => confirm_question(question),
+                    }
+                    .into());
                 }
                 Some(false) => {
-                    return refuse(format!(
-                        "The removal was not confirmed, so domain '{}' is still registered and \
-                         nothing was touched. Call remove_domain again if the user asks for it.",
-                        p.domain
-                    ))
-                    .map(CallToolResponse::from);
+                    return refuse(removal_not_confirmed(&p.domain)).map(CallToolResponse::from);
                 }
                 Some(true) => {}
             }
@@ -4804,54 +6837,11 @@ impl McpServer {
         if let Some(answer) = self.mounted("share_changes", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("share_changes", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        // Read-only first: it does not depend on the name, so it answers the
-        // same for every domain, and it comes before the name check below.
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
-        }
-        // A named domain this caller may not see is refused as an unregistered
-        // one, and an unregistered name is refused right here too, with the
-        // visible set: further in, an unscoped lookup would list every
-        // registered domain, private ones included.
-        //
-        // The write gate, as REST's `share_now` has: sharing changes the
-        // domain upstream, so a caller who may only read it, or whose write
-        // list leaves it out, is refused here. A hidden or unregistered name
-        // is still the unregistered not-found, from inside the gate. Who the
-        // share goes out as is `github.share_identity`'s question, further in.
-        if let Some(refusal) = self
-            .refuse_unwritable(&p.domain, &self.scope_of(&ctx))
-            .await?
-        {
-            return refuse(refusal);
-        }
-        // Nobody is asked: the agent's call is the go-ahead, so every plan
-        // publishes on this call. The refusal an agent with no identity meets
-        // here is teaching text - "connect with your MCP token and try again" -
-        // and it is the same sentence a write of that domain answers, so it
-        // goes back the same way: `isError` with the words in it, never a
-        // protocol error the client renders opaquely. Every other engine error
-        // keeps the shape it had.
-        match self
-            .engine
-            .origin_share_with(
-                &p.domain,
-                p.title.as_deref(),
-                p.description.as_deref(),
-                p.proposal,
-                p.files.as_deref(),
-                p.as_proposal,
-                self.share_actor(&ctx),
-            )
-            .await
-        {
-            Ok(shared) => ok(shared),
-            Err(e) => overlay_write_error(e),
-        }
+        shown(
+            self.share_core(p, &self.scope_of(&ctx), self.share_actor(&ctx))
+                .await,
+            ok,
+        )
     }
 
     #[tool(
@@ -4873,34 +6863,9 @@ impl McpServer {
         if let Some(answer) = self.mounted("update_domain", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("update_domain", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        let scope = self.scope_of(&ctx);
-        if let Some(domain) = p.domain.as_deref() {
-            self.engine
-                .require_domain(domain, &scope)
-                .await
-                .map_err(to_error)?;
-        }
-        // Reading the review feedback is open to whoever may read the domain;
-        // starting a pull is not (see `may_start_origin_pull`). A caller that
-        // may not pull gets the feedback the last pull stored, and the answer
-        // says nothing was pulled.
-        if !self.may_start_origin_pull(&scope) {
-            let result = self
-                .engine
-                .origin_feedback(p.domain.as_deref(), &scope)
-                .await;
-            return result.map_err(to_error).and_then(|v| self.ok_list(v));
-        }
-        // A pull can rewrite a domain's MANIFEST or bring a skill engram, so
-        // `Engine::provisioning_offered` can flip here too (as it can on any
-        // sync), and like `add_domain` that announces nothing: the
-        // gate it feeds refuses at call time instead of shaping a list.
-        let result = self.engine.origin_update(p.domain.as_deref(), &scope).await;
-        result.map_err(to_error).and_then(|v| self.ok_list(v))
+        shown(self.update_core(p, &self.scope_of(&ctx)).await, |v| {
+            self.ok_list(v)
+        })
     }
 
     #[tool(
@@ -4917,22 +6882,9 @@ impl McpServer {
         if let Some(answer) = self.mounted("origin_status", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("origin_status", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        if let Some(domain) = p.domain.as_deref() {
-            self.engine
-                .require_domain(domain, &self.scope_of(&ctx))
-                .await
-                .map_err(to_error)?;
-        }
-        self.engine
-            .origin_status(p.domain.as_deref(), p.detail, p.diff, &self.scope_of(&ctx))
-            .await
-            .map(lean_origin_status)
-            .map_err(to_error)
-            .and_then(|v| self.ok_list(v))
+        shown(self.status_core(p, &self.scope_of(&ctx)).await, |v| {
+            self.ok_list(v)
+        })
     }
 
     #[tool(
@@ -4954,65 +6906,11 @@ impl McpServer {
         if let Some(answer) = self.mounted("resolve_conflict", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("resolve_conflict", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        // Read-only first: it does not depend on the name, so it answers the
-        // same for every domain, and it comes before the name check below.
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
-        }
-        // A malformed explicit resolution is refused first: that check does not
-        // depend on the name, so it answers the same for every domain.
-        if let Some(resolution) = p.resolution.as_deref() {
-            resolution_parts(resolution, p.content.as_deref())?;
-        }
-        // On a read-only domain any resolution of the MANIFEST may drop the
-        // lock (the team's side of a lock switched on here has none), and
-        // over MCP nobody switches it off (spec A-1). After the visibility
-        // screen, so a stranger learns nothing. REST keeps it for a person.
-        if self.engine.domain_is_read_only(&p.domain).await {
-            self.engine
-                .require_domain(&p.domain, &self.scope_of(&ctx))
-                .await
-                .map_err(to_error)?;
-            if names_manifest_path(&p.path) {
-                return refuse(mcp_unlock_refusal(&p.domain));
-            }
-        }
-        // The write gate its REST twin `resolve_conflict` has (`require_domain_write`).
-        if let Some(refusal) = self
-            .refuse_unwritable(&p.domain, &self.scope_of(&ctx))
-            .await?
-        {
-            return refuse(refusal);
-        }
-        // The resolution comes from the call's own arguments for every peer,
-        // and a call that named none is refused in words that name the
-        // argument to pass: nobody is asked to choose a side.
-        let Some(resolution) = p.resolution.as_deref() else {
-            return refuse(RESOLVE_NEEDS_RESOLUTION);
-        };
-        let (keep, content) = resolution_parts(resolution, p.content.as_deref())?;
-        // The same teaching refusal a share answers: settling a conflict in a
-        // reviewing domain settles it in somebody's draft, so an agent with no
-        // identity is told how to get one rather than handed a protocol error.
-        match self
-            .engine
-            .origin_resolve_expecting(
-                &p.domain,
-                &p.path,
-                keep,
-                content,
-                p.expected_upstream_sha256.as_deref(),
-                self.share_actor(&ctx),
-            )
-            .await
-        {
-            Ok(settled) => ok(settled),
-            Err(e) => overlay_write_error(e),
-        }
+        shown(
+            self.resolve_core(p, &self.scope_of(&ctx), self.share_actor(&ctx))
+                .await,
+            ok,
+        )
     }
 
     #[tool(
@@ -5034,35 +6932,11 @@ impl McpServer {
         if let Some(answer) = self.mounted("withdraw_proposal", &p, &ctx).await {
             return answer;
         }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("withdraw_proposal", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string());
-        }
-        // Read-only first: it does not depend on the name, so it answers the
-        // same for every domain, and it comes before the name check below.
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
-        }
-        // The write gate its REST twin `withdraw_proposal` has (`require_domain_write`).
-        if let Some(refusal) = self
-            .refuse_unwritable(&p.domain, &self.scope_of(&ctx))
-            .await?
-        {
-            return refuse(refusal);
-        }
-        let revert = p.revert.unwrap_or(false);
-        // Nobody is asked: the agent's call is the go-ahead. Teaching text
-        // rather than a protocol error, for the reason `share_changes` answers
-        // it that way: a withdrawal in a reviewing domain is a withdrawal of
-        // somebody's proposal of their draft.
-        match self
-            .engine
-            .origin_withdraw(&p.domain, p.proposal, revert, self.share_actor(&ctx))
-            .await
-        {
-            Ok(withdrawn) => ok(withdrawn),
-            Err(e) => overlay_write_error(e),
-        }
+        shown(
+            self.withdraw_core(p, &self.scope_of(&ctx), self.share_actor(&ctx))
+                .await,
+            ok,
+        )
     }
 
     #[tool(
@@ -5080,88 +6954,36 @@ impl McpServer {
         &self,
         Parameters(p): Parameters<DiscardChangesParams>,
         responses: InputResponses,
+        state: RequestState,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if let Some(answer) = self.mounted("discard_changes", &p, &ctx).await {
-            return answer.map(CallToolResponse::from);
-        }
-        let p = self.localized(p, &ctx).await?;
-        if refused_collab_tool("discard_changes", self.engine.github_enabled()) {
-            return refuse(RemoteError::NotEnabled.to_string()).map(CallToolResponse::from);
-        }
-        if self.engine.read_only() {
-            return Err(to_error(EngineError::ReadOnly));
-        }
-        // On a read-only domain a discard of the MANIFEST puts the team's copy
-        // back, which on a team domain whose lock was switched on here is a
-        // switch-off, and over MCP nobody switches it off (spec A-1). After
-        // the visibility screen, so a stranger learns nothing, and before the
-        // confirmation question. REST keeps the discard for a person.
-        if self.engine.domain_is_read_only(&p.domain).await {
-            self.engine
-                .require_domain(&p.domain, &self.scope_of(&ctx))
-                .await
-                .map_err(to_error)?;
-            if p.paths.iter().any(|path| names_manifest_path(path)) {
-                return refuse(mcp_unlock_refusal(&p.domain)).map(CallToolResponse::from);
-            }
-        }
-        // The write gate its REST twin `discard_domain_changes` has
-        // (`require_domain_write`), ahead of the confirmation question so no
-        // question is put about a discard that would refuse anyway.
-        if let Some(refusal) = self
-            .refuse_unwritable(&p.domain, &self.scope_of(&ctx))
-            .await?
+        // A routed discard is the server's: it asks its question back, and
+        // this session puts it to its own person as a direct session would.
+        if let Some(answer) = self
+            .mounted_confirmed(
+                "discard_changes",
+                &p,
+                responses.0.clone(),
+                state.0.clone(),
+                &ctx,
+            )
+            .await
         {
-            return refuse(refusal).map(CallToolResponse::from);
+            return answer;
         }
+        let scope = self.scope_of(&ctx);
         let actor = self.share_actor(&ctx);
-        let expected = p.expected.unwrap_or_default();
-        let targets: Vec<DiscardTarget> = p
-            .paths
-            .iter()
-            .map(|path| DiscardTarget {
-                path: path.clone(),
-                sha256: expected.get(path).cloned(),
-            })
-            .collect();
+        let p = match self.discard_gate(p, &scope).await? {
+            Ok(p) => p,
+            Err(refusal) => return refuse(refusal).map(CallToolResponse::from),
+        };
         if confirmation_supported(&ctx) {
             match confirmed(&responses.0) {
                 None => {
-                    // The preview is the list narrowed to the named paths, and
-                    // a path the list does not carry refuses here, by name:
-                    // never a question about an action that would refuse
-                    // anyway (the rule `remove_domain` states).
-                    let listed = match self.engine.local_changes(&p.domain, &actor).await {
-                        Ok(listed) => listed,
-                        Err(e) => return overlay_write_error(e).map(CallToolResponse::from),
+                    return match self.discard_preview(&p, &actor).await? {
+                        Ok(preview) => Ok(confirm_question(preview.question).into()),
+                        Err(refusal) => refuse(refusal).map(CallToolResponse::from),
                     };
-                    let known: Vec<Value> =
-                        listed["changes"].as_array().cloned().unwrap_or_default();
-                    let mut chosen = Vec::new();
-                    let mut unknown = Vec::new();
-                    for path in &p.paths {
-                        match known.iter().find(|c| c["path"] == json!(path)) {
-                            Some(change) => chosen.push(change.clone()),
-                            None => unknown.push(path.clone()),
-                        }
-                    }
-                    if !unknown.is_empty() {
-                        return refuse(format!(
-                            "not among this domain's unshared changes: {}; take the paths from origin_status with detail: true, which lists every file that differs",
-                            unknown.join(", ")
-                        ))
-                        .map(CallToolResponse::from);
-                    }
-                    // Guarded only where the caller actually named a digest
-                    // for one of these paths: an `expected` map that names
-                    // none of them guards nothing.
-                    let guarded = p.paths.iter().any(|path| expected.contains_key(path));
-                    let reviewing = listed["mode"] == json!("review");
-                    return Ok(confirm_question(discard_question(
-                        &p.domain, &chosen, guarded, reviewing,
-                    ))
-                    .into());
                 }
                 Some(false) => {
                     return refuse(DISCARD_REFUSAL).map(CallToolResponse::from);
@@ -5169,20 +6991,13 @@ impl McpServer {
                 Some(true) => {}
             }
         }
-        match self
-            .engine
-            .discard_local_changes(&p.domain, &targets, &actor)
-            .await
-        {
-            Ok(report) => ok(report).map(CallToolResponse::from),
-            Err(e) => overlay_write_error(e).map(CallToolResponse::from),
-        }
+        shown(self.discard_now(&p, &actor).await, ok).map(CallToolResponse::from)
     }
 
     #[tool(
         name = "provision",
         title = "Provision harness artifacts",
-        description = "Provision the skills, commands, agents and MCP servers a domain ships into the user's coding harnesses. A domain declares artifact folders in its MANIFEST; each domain needs a decision from the user before anything installs: all (allow), none (deny) or a pick (take or skip single artifacts named kind/name, for example skills/tide-tables). A domain whose MANIFEST says provisioning: allow needs none: a person who made no decision gets what allow gives (decision default in status), and their own decision always wins. An artifact the author marks optional installs only when taken. allow installs everything except optional artifacts not taken, and keeps the ones taken; deny installs nothing; both replace a pick. skip on a domain with no decision yet installs everything else. status shows every domain's decision, each artifact as on or off with its optional mark, and pending domains; allow, deny, take and skip record the decision, and on this machine apply it; apply reconciles updates and removals. Call it when the session start names an undecided domain, when a person asks to get, drop or pick a domain's skills or tools, or after a domain's provisioned files changed. Installed artifacts update when the domain's files change and disappear when the domain is denied, removed or the artifact is skipped. On a server you sign in to, allow, deny, take and skip record your own decision on your account there, and it decides which of the domain's skills (skill engrams and skill folders) this server serves you over MCP; the instance admin decides in the server's config.yaml, and apply and the files on the server's own machine stay with the admin. Until a domain you can see declares a '## Provisioning' section in its MANIFEST or holds a skill engram, status reports an empty state and allow, deny, take, skip and apply refuse and say so.",
+        description = "Provision the skills, commands, agents and MCP servers a domain ships into the user's coding harnesses. A domain declares artifact folders in its MANIFEST; each domain needs a decision from the user before anything installs: all (allow), none (deny) or a pick (take or skip single artifacts named kind/name, for example skills/tide-tables). A domain whose MANIFEST says provisioning: allow needs none: a person who made no decision gets what allow gives (decision default in status), and their own decision always wins. An artifact the author marks optional installs only when taken. allow installs everything except optional artifacts not taken, and keeps the ones taken; deny installs nothing; both replace a pick. skip on a domain with no decision yet installs everything else. status shows every domain's decision, each artifact as on or off with its optional mark, and pending domains; allow, deny, take and skip record the decision, and on this machine apply it; apply reconciles updates and removals. Call it when the session start names an undecided domain, when a person asks to get, drop or pick a domain's skills or tools, or after a domain's provisioned files changed. Installed artifacts update when the domain's files change and disappear when the domain is denied, removed or the artifact is skipped. On a server you sign in to, allow, deny, take and skip record your own decision on your account there, and it decides which of the domain's skills (skill engrams and skill folders) this server serves you over MCP; the instance admin decides in the server's config.yaml, and apply and the files on the server's own machine stay with the admin. Connected domains are included: a domain from a connected Crystalline server is listed in status with its source, and allow, deny, take and skip on it record the decision on your account on that server, which then hands this machine the artifacts it admits to install. Until a domain you can see declares a '## Provisioning' section in its MANIFEST or holds a skill engram, status reports an empty state and allow, deny, take, skip and apply refuse and say so.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -5195,49 +7010,26 @@ impl McpServer {
         Parameters(p): Parameters<ProvisionParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        if let Some(answer) = self.mounted("provision", &p, &ctx).await {
-            return answer;
+        // A run never decides for a connected domain: the chokepoint's
+        // refusal, as `route_mounted` gives it, not a local answer that
+        // reads as if the domain were unknown.
+        if let Ok(args) = serde_json::to_value(&p)
+            && let crate::route::RunRouting::Refused(text) = self.routing("provision", &args)
+        {
+            return refuse(text);
         }
+        // A decision on a mounted domain is the server's to keep, on the
+        // connected account, and this machine's to install.
+        if let Some(args) = self.mount_args("provision", &p)
+            && let Some(routed) =
+                crate::route::provision_mounted(&self.engine, &args, &self.forwarded_agent(&ctx))
+                    .await
+        {
+            return self.render_mounted("provision", &args, routed).await;
+        }
+        let owner_session = self.mount_args("provision", &p).is_some();
         let p = self.localized(p, &ctx).await?;
-        let action = match p.action.as_str() {
-            "status" => ProvisionAction::Status,
-            "apply" => ProvisionAction::Apply,
-            "allow" | "deny" => {
-                let Some(domain) = p.domain.clone() else {
-                    return Err(ErrorData::invalid_params(
-                        format!("provision {} requires domain", p.action),
-                        None,
-                    ));
-                };
-                if p.action == "allow" {
-                    ProvisionAction::Allow { domain }
-                } else {
-                    ProvisionAction::Deny { domain }
-                }
-            }
-            "take" | "skip" => {
-                let artifacts = p.artifacts.clone();
-                let Some(domain) = p.domain.clone().filter(|_| !artifacts.is_empty()) else {
-                    return Err(ErrorData::invalid_params(
-                        format!("provision {} requires domain and artifacts", p.action),
-                        None,
-                    ));
-                };
-                if p.action == "take" {
-                    ProvisionAction::Take { domain, artifacts }
-                } else {
-                    ProvisionAction::Skip { domain, artifacts }
-                }
-            }
-            other => {
-                return Err(ErrorData::invalid_params(
-                    format!(
-                        "provision action must be status, allow, deny, take, skip or apply, got '{other}'"
-                    ),
-                    None,
-                ));
-            }
-        };
+        let action = provision_action(&p)?;
         // Read-only first, matching `configure`, `add_domain` and
         // `remove_domain`: on an instance where nothing may be provisioned at
         // all, "this instance is read-only" is the more useful of the two true
@@ -5278,17 +7070,44 @@ impl McpServer {
                 .await
                 .map_err(to_error)?;
         }
-        self.engine
+        // An apply of this machine's owner fetches the connected domains'
+        // bundles first; a source that cannot be reached keeps its cache.
+        let fetch_notes = if owner_session && matches!(action, ProvisionAction::Apply) {
+            crate::route::refresh_connected_bundles(&self.engine).await
+        } else {
+            Vec::new()
+        };
+        let mut value = self
+            .engine
             .provision(&action, &scope)
             .await
-            .map_err(to_error)
-            .and_then(|v| self.ok_list(v))
+            .map_err(to_error)?;
+        if !fetch_notes.is_empty()
+            && let Some(object) = value.as_object_mut()
+        {
+            let notices = object.entry("notices").or_insert_with(|| json!([]));
+            if let Some(list) = notices.as_array_mut() {
+                list.extend(fetch_notes.into_iter().map(Value::String));
+            }
+        }
+        // This machine's owner sees the connected domains too.
+        let value = if owner_session && matches!(action, ProvisionAction::Status) {
+            crate::route::provision_status_with_sources(
+                &self.engine,
+                value,
+                &self.forwarded_agent(&ctx),
+            )
+            .await
+        } else {
+            value
+        };
+        self.ok_list(value)
     }
 
     #[tool(
         name = "skills",
         title = "Skills",
-        description = "List and read every agent skill this server serves you: Crystalline's own playbooks (route, capture, model schemas, collaborate, provision tools and present reflections well: callouts, status labels, diagrams, tables, math) and the skills your domains ship in their skills folders, with their scripts, templates and references. Call with no arguments for the index (name, description, domain, version, source); pass name to read a skill's SKILL.md before its kind of task; pass name and file to read one of its files. A name two domains share is written domain/name.",
+        description = "List and read every agent skill this server serves you: Crystalline's own playbooks (route, capture, model schemas, collaborate, provision tools and present reflections well: callouts, status labels, diagrams, tables, math) and the skills your domains ship in their skills folders, with their scripts, templates and references. Call with no arguments for the index (name, description, domain, version, source); pass name to read a skill's SKILL.md before its kind of task; pass name and file to read one of its files. A name two domains share is written domain/name. Connected domains are included: the skills a domain on a connected Crystalline server ships, and this machine installed for you, are listed under this machine's name for the domain.",
         annotations(
             read_only_hint = true,
             destructive_hint = false,
@@ -5303,52 +7122,45 @@ impl McpServer {
         if let Some(answer) = self.mounted("skills", &p, &ctx).await {
             return answer;
         }
-        let refused =
-            |message: String| ErrorData::invalid_params(format!("skills: {message}"), None);
-        // Markdown and scripts a model reads directly, so a read is the
-        // single text block verbatim rather than a JSON-wrapped string.
-        let text = |text: String| Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
+        // A run does not read the skills of a connected domain: one named
+        // is refused in a sentence that says why, not answered as unknown.
+        if let Some(name) = p.name.as_deref()
+            && crate::read_limit::current().is_some_and(|limit| limit.is_run())
+            && let Some((local, source)) = self.engine.connected_skill_home(name).await
+        {
+            return refuse(crate::route::run_skill_sentence(name, &local, &source));
+        }
         // The same served set as `skills/list` for this caller: built-ins
         // only while the extension is off or for an agent outside its run.
         let skills = listed_skills(self.caller_skills(&ctx).await.map_err(|e| ErrorData {
             message: format!("skills: {}", e.message).into(),
             ..e
         })?);
-        let Some(name) = p.name.as_deref() else {
-            if p.file.is_some() {
-                return Err(refused(
-                    "file needs name: pass the skill's name with the file".to_string(),
-                ));
-            }
-            let index: Vec<Value> = skills
-                .iter()
-                .zip(display_names(&skills))
-                .map(|(skill, shown)| index_row(skill, &shown))
-                .collect();
-            return self.ok_list(json!({ "skills": index }));
-        };
-        let (skill, shown) = match resolve_skill(&skills, name) {
-            Ok(found) => found,
-            // The consolidated skill is no longer served, but its bare name
-            // still reads its SKILL.md, like the legacy uri.
-            // Remove in 0.39.0.
-            Err(message) => match crystalline_core::skill(name) {
-                Some(asset) => {
-                    return match p.file.as_deref() {
-                        None | Some("SKILL.md") => text(asset.content.to_string()),
-                        Some(file) => Err(refused(format!(
-                            "skill '{name}' has no file '{file}'; its files are SKILL.md"
-                        ))),
-                    };
+        match skills_answer(skills, &p) {
+            Ok(SkillsAnswer::Index(index)) => {
+                let mut answer = json!({ "skills": index });
+                // The connected skills come from the cache; a source whose
+                // last fetch failed may serve older ones, and the index says
+                // so, one sentence per source.
+                if self.mount_args("skills", &p).is_some()
+                    && let Some(set) = self.engine.sources()
+                {
+                    let notes = crystalline_remote::bundle_failures(&set);
+                    if !notes.is_empty() {
+                        answer["notes"] = json!(notes);
+                    }
                 }
-                None => return Err(refused(message)),
-            },
-        };
-        match p.file.as_deref() {
-            None => text(skill.skill_md().to_string()),
-            Some(file) => skill_file_text(skill, &shown, file)
-                .map_err(refused)
-                .and_then(text),
+                self.ok_list(answer)
+            }
+            // Markdown and scripts a model reads directly, so a read is the
+            // single text block verbatim rather than a JSON-wrapped string.
+            Ok(SkillsAnswer::Text(text)) => {
+                Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+            }
+            Err(message) => Err(ErrorData::invalid_params(
+                format!("skills: {message}"),
+                None,
+            )),
         }
     }
 }
@@ -5563,9 +7375,9 @@ impl McpServer {
     /// (decision D8).
     async fn routing_text_for(&self, scope: &Scope) -> Result<String, EngineError> {
         match self.transport {
-            // A limited session is never routed, so it is not shown the
-            // mounted domains either.
-            Transport::Stdio if crystalline_engine::read_limit::current().is_none() => {
+            // A session is shown the mounted domains it reaches: a run only
+            // the ones its limit admits (the engine filters them).
+            Transport::Stdio if self.reaches_mounts() => {
                 self.engine.routing_text_scoped_with_mounts(scope).await
             }
             _ => self.engine.routing_text_scoped(scope).await,
@@ -5777,79 +7589,17 @@ impl McpServer {
         Ok(result)
     }
 
-    /// `configure` with a domain: the view of how that domain behaves. A
-    /// domain this caller may not see is the not-found a read of it gets; a
-    /// refusal the engine raises is text the model reads.
+    /// `configure` with a domain, for this session's caller
+    /// ([`McpServer::configure_domain_core`]).
     async fn configure_domain(
         &self,
         p: ConfigureParams,
         ctx: &RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
-        if p.connect.is_some() || p.token.is_some() || p.host.is_some() || p.restart {
-            return refuse(CONFIGURE_DOMAIN_NO_CONNECT);
-        }
-        // The operator keys stay out of configure whatever else the call names.
-        if p.set
-            .keys()
-            .chain(p.unset.iter())
-            .any(|key| crate::settings::is_operator_key(key))
-        {
-            return refuse(crate::settings::OPERATOR_SETTING_REFUSAL);
-        }
-        let p = self.localized(p, ctx).await?;
-        let domain = p.domain.clone().unwrap_or_default();
-        let scope = self.scope_of(ctx);
-        let answer = if p.set.is_empty() && p.unset.is_empty() {
-            self.engine.domain_settings(&domain, &scope).await
-        } else {
-            // A key only an instance admin may change is asked here first,
-            // as REST asks it, and the engine asks it again. A hidden domain
-            // is the not-found first.
-            if let Err(e) = self.engine.require_domain(&domain, &scope).await {
-                return Err(to_error(e));
-            }
-            // A read-only domain is switched off by a person, never over MCP:
-            // a call naming `read_only` on one is this refusal as a whole,
-            // whatever else it names (spec A-1, A-2). Switching it on where it
-            // is on is the one call that passes: the engine answers it as a
-            // no-op.
-            if self.engine.domain_is_read_only(&domain).await
-                && p.set
-                    .keys()
-                    .chain(p.unset.iter())
-                    .any(|key| key == crystalline_core::READ_ONLY_KEY)
-                && !(p.unset.is_empty()
-                    && p.set.len() == 1
-                    && p.set
-                        .get(crystalline_core::READ_ONLY_KEY)
-                        .map(String::as_str)
-                        == Some(crystalline_core::ReadOnly::On.as_str()))
-            {
-                return refuse(mcp_unlock_refusal(&domain));
-            }
-            let admin = matches!(scope, Scope::Unrestricted | Scope::User { admin: true, .. });
-            if let Some(text) = admin_policy_refusal(
-                p.set.keys().chain(p.unset.iter()),
-                crystalline_core::policy_registry(),
-                admin,
-            ) {
-                return refuse(text);
-            }
-            self.engine
-                .change_domain_settings(&domain, &p.set, &p.unset, &scope)
-                .await
-        };
-        match answer {
-            Ok(view) => self.ok_list(view),
-            Err(
-                EngineError::Invalid(text)
-                | EngineError::Forbidden(text)
-                | EngineError::Refused(text)
-                | EngineError::Conflict(text)
-                | EngineError::DomainReadOnly(text),
-            ) => refuse(text),
-            Err(e) => Err(to_error(e)),
-        }
+        shown(
+            self.configure_domain_core(p, &self.scope_of(ctx)).await,
+            |v| self.ok_list(v),
+        )
     }
 
     /// Applies `configure`'s `set` map then `unset` list, one key at a time
@@ -6310,8 +8060,14 @@ impl McpServer {
                 // HTTP session never borrows the owner's sign-in. Asked before
                 // any local name is resolved, so a hidden local copy of the
                 // domain never answers for it.
-                if self.transport == Transport::Stdio
-                    && crystalline_engine::read_limit::current().is_none()
+                // The file is a read of its domain: the chokepoint decides,
+                // and a run's file of a domain it may not reach is refused.
+                let read = json!({ "identifier": request.uri });
+                if let crate::route::RunRouting::Refused(text) = self.routing("read_engram", &read)
+                {
+                    return Err(ErrorData::invalid_params(text, None));
+                }
+                if self.routes("read_engram", &read)
                     && let Some(routed) =
                         crate::route::routed_file(&self.engine, &url.domain, &url.permalink).await
                 {
@@ -6422,10 +8178,26 @@ impl ServerHandler for McpServer {
         // `github.agent_identity` on a domain GitHub governs.
         let scope = self.scope_of(&context);
         let may_change_instance = self.refuse_instance_change(&scope).is_none();
-        let response = crystalline_engine::engine::as_mcp_call(
-            crystalline_engine::read_limit::within(limit, self.call_tool_limited(request, context)),
-        )
-        .await;
+        // On a task of its own, so the call finishes when its caller goes
+        // away: a handler future dropped halfway (a client that times out or
+        // disconnects) would cut a write off between its steps. Every tool
+        // alike, reads included: one rule, and a read that finishes costs
+        // nothing. The task-locals the call needs are set inside the task.
+        let server = self.clone();
+        let call = tokio::spawn(tracing::Instrument::instrument(
+            crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
+                limit,
+                async move { server.call_tool_limited(request, context).await },
+            )),
+            tracing::Span::current(),
+        ));
+        let response = call.await.unwrap_or_else(|e| {
+            tracing::error!("a tool call stopped unexpectedly: {e}");
+            Err(ErrorData::internal_error(
+                "the call stopped unexpectedly",
+                None,
+            ))
+        });
         let response = reader_response(response, &scope, may_change_instance);
         match (note, response) {
             (Some(note), Ok(rmcp::model::CallToolResponse::Complete(mut result))) => {
@@ -6890,7 +8662,7 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let read_only = self.engine.read_only();
-        let github_enabled = self.engine.github_enabled();
+        let github_enabled = self.collab_listed();
         let skills_hidden = hidden_skills_surface(self.engine.skills_serve(), &self.gate);
         let mut tools = Self::tool_router().list_all();
         tools.retain(|t| {
@@ -6927,8 +8699,7 @@ impl ServerHandler for McpServer {
         if is_write_tool(name) && read_only {
             return None;
         }
-        if is_collab_tool(name) && hidden_collab_tool(name, read_only, self.engine.github_enabled())
-        {
+        if is_collab_tool(name) && hidden_collab_tool(name, read_only, self.collab_listed()) {
             return None;
         }
         if name == crate::EVOLVE_TOOL_NAME && hidden_evolve_tool(read_only) {
@@ -7349,19 +9120,19 @@ fn with_files(value: &mut Value, files: Vec<LinkedFile>) {
     }
 }
 
-/// The `files` a routed read answer carries, taken out of it and turned
-/// into resource links under `domain`, the mounted domain the call was
+/// The `files` a routed read answer carries, taken out of it; the caller
+/// turns them into resource links under the mounted domain the call was
 /// routed for (never a name the server's answer gives). The server lists;
 /// this machine decides: an entry whose path is not a file a domain may hold
 /// is dropped, and the mime comes from the file name here
 /// ([`crate::route::file_mime`]). An answer without `files` (a 0.26 server,
-/// a read that shows no file) gives no links; a malformed list is dropped.
-fn routed_links(value: &mut Value, domain: &str) -> Vec<ContentBlock> {
+/// a read that shows no file) gives none; a malformed list is dropped.
+fn routed_files(value: &mut Value) -> Vec<LinkedFile> {
     let Some(files) = value.as_object_mut().and_then(|obj| obj.remove("files")) else {
         return Vec::new();
     };
     let files: Vec<LinkedFile> = serde_json::from_value(files).unwrap_or_default();
-    let files: Vec<LinkedFile> = files
+    files
         .into_iter()
         .filter_map(|file| {
             let mime = crate::route::file_mime(&file.path)?;
@@ -7370,8 +9141,7 @@ fn routed_links(value: &mut Value, domain: &str) -> Vec<ContentBlock> {
                 ..file
             })
         })
-        .collect();
-    file_links(domain, &files)
+        .collect()
 }
 
 /// A routed file read that did not answer, as `resources/read` reports it:
@@ -7388,7 +9158,8 @@ fn routed_file_error(e: crate::route::RouteError) -> ErrorData {
                 | crystalline_remote::RemoteFailure::Invalid(_),
             ..
         } => ErrorData::invalid_params(e.to_string(), None),
-        RouteError::Source { .. } | RouteError::Local(_) => {
+        RouteError::Ambiguous { .. } => ErrorData::invalid_params(e.to_string(), None),
+        RouteError::Source { .. } | RouteError::Local(_) | RouteError::Place { .. } => {
             ErrorData::internal_error(e.to_string(), None)
         }
     }
@@ -8057,17 +9828,9 @@ fn refusal_or_error(e: EngineError) -> Result<CallToolResponse, ErrorData> {
 /// A read-only domain's refusal (`EngineError::DomainReadOnly`) is teaching
 /// text for the same reason and goes back the same way.
 ///
-/// **One helper, and the shape is the call site's.** A tool function that
-/// answers [`CallToolResponse`] rather than the bare [`CallToolResult`] this
-/// reads adds `.map(CallToolResponse::from)` where it knows which it is; a
-/// second helper that did only that wrapping was one name for no decision.
-fn overlay_write_error(e: EngineError) -> Result<CallToolResult, ErrorData> {
-    refuse(overlay_refusal(e)?)
-}
-
-/// [`overlay_write_error`]'s rule before it is rendered: `Ok` with the
-/// teaching text a caller must read, `Err` with the protocol error for every
-/// other engine error. The verb cores read their errors through this, so both
+/// `Ok` with the teaching text a caller must read, `Err` with the protocol
+/// error for every other engine error. The verb cores read their errors
+/// through this ([`overlay_verdict`] for the collaboration verbs), so both
 /// doors refuse in the same words.
 fn overlay_refusal(e: EngineError) -> Result<String, ErrorData> {
     match e {
@@ -9455,6 +11218,21 @@ mod tests {
     /// decorates only the open list with `amended_upstream`, so the trim has
     /// to supply the missing key rather than leave the two arrays different
     /// shapes.
+    /// Task 13 fix round 1: only the `{domain, changes}` a server attaches
+    /// is taken off a forwarded receipt; another `unshared` stays.
+    #[test]
+    fn take_unshared_takes_only_its_own_shape() {
+        let mut ours = json!({ "domain": "d", "unshared": { "domain": "d", "changes": 2 } });
+        assert_eq!(take_unshared(&mut ours), Some(("d".to_string(), 2)));
+        assert!(ours.get("unshared").is_none(), "{ours}");
+        let mut other = json!({ "domain": "d", "unshared": ["a.md", "b.md"] });
+        assert_eq!(take_unshared(&mut other), None);
+        assert_eq!(other["unshared"], json!(["a.md", "b.md"]), "{other}");
+        let mut none = json!({ "domain": "d", "unshared": { "domain": "d", "changes": 0 } });
+        assert_eq!(take_unshared(&mut none), None);
+        assert!(none.get("unshared").is_none(), "{none}");
+    }
+
     #[test]
     fn lean_origin_status_trims_both_proposal_arrays_to_the_nine_keys() {
         const LEAN_KEYS: [&str; 9] = [
@@ -10019,5 +11797,187 @@ mod tests {
             title_only.get("configure").is_none(),
             "a title is not the root file"
         );
+    }
+
+    /// An engine with one connected source, `team`, mounting its domain
+    /// `handbook` here as `corp`, and nothing else; the temp dir it lives in.
+    async fn engine_with_a_mount() -> (tempfile::TempDir, Arc<Engine>) {
+        use crystalline_remote::{
+            Cached, CredentialKind, MountRecord, ROUTING_FILE, SourceRecord, update_sources,
+            write_cached,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let engine = Arc::new(Engine::new(
+            Arc::new(tokio::sync::Mutex::new(store)),
+            crystalline_core::config::GlobalConfig::default(),
+            None,
+            None,
+        ));
+        let remote = tmp.path().join("remote");
+        let record = SourceRecord {
+            url: "http://127.0.0.1:9".to_string(),
+            name: "team".to_string(),
+            account: "keeper".to_string(),
+            kind: CredentialKind::Token,
+            token_endpoint: None,
+            revocation_endpoint: None,
+            connected_at: crystalline_core::time::now(),
+            mounts: vec![MountRecord {
+                remote: "handbook".into(),
+                local: "corp".into(),
+            }],
+            domains: None,
+            from_env: false,
+        };
+        write_cached(
+            &record.host_dir(&remote),
+            ROUTING_FILE,
+            &Cached {
+                account: "keeper".into(),
+                etag: "e".into(),
+                fetched_at: crystalline_core::time::now(),
+                data: json!({ "read_only": false, "domains": [{ "name": "handbook", "bullets": [], "origin": null }] }),
+                last_failure: None,
+            },
+        )
+        .unwrap();
+        update_sources(&remote, |file| {
+            file.upsert(record.clone());
+            Ok(())
+        })
+        .unwrap();
+        engine.set_sources(Arc::new(crystalline_remote::SourceSet::load(
+            remote,
+            engine.local_domains(),
+            |_| None,
+        )));
+        (tmp, engine)
+    }
+
+    /// Plan correction 7, pinned for runs: a run over MCP on HTTP is never
+    /// routed, not even to a mounted domain its limit admits; the same run on
+    /// stdio is. The chokepoint answers both.
+    #[tokio::test]
+    async fn a_run_over_http_is_never_routed() {
+        use crate::route::RunRouting;
+        let (_tmp, engine) = engine_with_a_mount().await;
+        let limit = crystalline_engine::read_limit::Limit {
+            writes: Some(vec!["notes".to_string()]),
+            unattended: true,
+            mounts: Some(["corp".to_string()].into()),
+            ..Default::default()
+        };
+        let read = json!({ "identifier": "crystalline://corp/guides/a" });
+        crystalline_engine::read_limit::within(Some(limit), async {
+            let stdio = McpServer::new(engine.clone());
+            assert_eq!(stdio.routing("read_engram", &read), RunRouting::Route);
+            assert!(stdio.reaches_mounts());
+            let http = McpServer::new_http(engine.clone());
+            assert_eq!(http.routing("read_engram", &read), RunRouting::Local);
+            assert_eq!(
+                http.routing("search_engrams", &json!({})),
+                RunRouting::Local
+            );
+            assert!(!http.reaches_mounts());
+            assert!(http.mount_args("read_engram", &read).is_none());
+        })
+        .await;
+        // Without a limit HTTP still never routes (decision D8).
+        let http = McpServer::new_http(engine.clone());
+        assert_eq!(http.routing("read_engram", &read), RunRouting::Local);
+    }
+
+    /// The chokepoint under a run's limit: a read of an admitted mount
+    /// routes, one of a mount it does not admit is refused with the sentence
+    /// that names its server, a write and any other act on a server are
+    /// refused, and a call that names only this machine stays here.
+    #[tokio::test]
+    async fn a_runs_calls_route_only_as_reads_of_admitted_mounts() {
+        use crate::route::RunRouting;
+        let (_tmp, engine) = engine_with_a_mount().await;
+        let stdio = McpServer::new(engine.clone());
+        let run = |mounts: Option<&[&str]>| crystalline_engine::read_limit::Limit {
+            writes: Some(vec!["notes".to_string()]),
+            unattended: true,
+            mounts: mounts.map(|m| m.iter().map(|s| s.to_string()).collect()),
+            ..Default::default()
+        };
+        let read = json!({ "identifier": "guides/a", "domain": "corp" });
+        crystalline_engine::read_limit::within(Some(run(Some(&["corp"]))), async {
+            assert_eq!(stdio.routing("read_engram", &read), RunRouting::Route);
+            assert_eq!(
+                stdio.routing("search_engrams", &json!({ "query": "x" })),
+                RunRouting::Route
+            );
+            assert_eq!(
+                stdio.routing(
+                    "write_engram",
+                    &json!({ "domain": "corp", "title": "t", "content": "c" })
+                ),
+                RunRouting::Refused(crate::route::RUN_WRITES_ONLY.to_string())
+            );
+            for (tool, args) in [
+                ("share_changes", json!({ "domain": "corp" })),
+                ("update_domain", json!({ "domain": "corp" })),
+                ("configure", json!({ "domain": "corp" })),
+                ("configure", json!({ "server": "team" })),
+                (
+                    "add_domain",
+                    json!({ "name": "x", "virtual": true, "server": "team" }),
+                ),
+                ("provision", json!({ "action": "allow", "domain": "corp" })),
+            ] {
+                assert_eq!(
+                    stdio.routing(tool, &args),
+                    RunRouting::Refused(crate::route::RUN_SERVER_REFUSAL.to_string()),
+                    "{tool} {args}"
+                );
+            }
+            assert_eq!(
+                stdio.routing("reflect", &json!({ "domains": ["corp"] })),
+                RunRouting::Refused(
+                    "'corp' comes from team; a run reads it but does not reflect or evolve it"
+                        .into()
+                ),
+                "a sweep stays a run's own work list"
+            );
+            assert_eq!(
+                stdio.routing(crate::EVOLVE_TOOL_NAME, &json!({ "domains": ["corp"] })),
+                RunRouting::Refused(
+                    "'corp' comes from team; a run reads it but does not reflect or evolve it"
+                        .into()
+                ),
+            );
+            assert_eq!(stdio.routing("reflect", &json!({})), RunRouting::Local);
+            assert_eq!(
+                stdio.routing(
+                    "write_engram",
+                    &json!({ "domain": "notes", "title": "t", "content": "c" })
+                ),
+                RunRouting::Local
+            );
+        })
+        .await;
+        crystalline_engine::read_limit::within(Some(run(None)), async {
+            assert_eq!(
+                stdio.routing("read_engram", &read),
+                RunRouting::Refused("'corp' comes from team; this run may not reach it".into())
+            );
+            assert_eq!(
+                stdio.routing("search_engrams", &json!({ "query": "x" })),
+                RunRouting::Local,
+                "a run that admits nothing searches this machine only"
+            );
+            assert_eq!(
+                stdio.routing("reflect", &json!({ "domains": ["corp"] })),
+                RunRouting::Refused("'corp' comes from team; this run may not reach it".into()),
+                "a sweep of a mount the run does not reach says so"
+            );
+            assert!(!stdio.reaches_mounts());
+        })
+        .await;
     }
 }

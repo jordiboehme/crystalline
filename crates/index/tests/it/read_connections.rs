@@ -29,7 +29,7 @@ async fn reader_beside_open_transaction(writer: &dyn Store, reader: Arc<dyn Read
         .upsert_domain("before", None, DomainKind::Virtual)
         .await
         .unwrap();
-    writer.begin().await.unwrap();
+    let writer_tx = writer.begin().await.unwrap();
     writer
         .upsert_domain("inside", None, DomainKind::Virtual)
         .await
@@ -39,7 +39,7 @@ async fn reader_beside_open_transaction(writer: &dyn Store, reader: Arc<dyn Read
     assert!(writer.domain_id("inside").await.unwrap().is_some());
     assert!(domain_id_elsewhere(&reader, "before").await);
     assert!(!domain_id_elsewhere(&reader, "inside").await);
-    writer.commit().await.unwrap();
+    writer_tx.commit().await.unwrap();
     // Written and committed, then read: the reader sees it.
     assert!(reader.domain_id("inside").await.unwrap().is_some());
 }
@@ -97,12 +97,12 @@ async fn turso_readers_and_a_write_loop_run_side_by_side() {
         let store = store.clone();
         tokio::spawn(async move {
             for i in 0..200 {
-                store.begin().await.unwrap();
+                let tx = store.begin().await.unwrap();
                 store
                     .upsert_domain(&format!("d{i}"), None, DomainKind::Virtual)
                     .await
                     .unwrap();
-                store.commit().await.unwrap();
+                tx.commit().await.unwrap();
                 store.checkpoint_wal().await.unwrap();
             }
         })

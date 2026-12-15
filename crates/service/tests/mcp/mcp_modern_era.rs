@@ -4244,6 +4244,134 @@ async fn a_legacy_sessions_draft_join_ends_when_the_transport_ends_the_session()
     );
 }
 
+/// **A join a tool call opens after its session closed ends with that call.**
+///
+/// rmcp closes a session (`SessionManager::close_session`) while its request
+/// handlers may still run: on a client `DELETE`, and since rmcp 3.14.0 also as
+/// soon as the session's input ends, before the serve loop has waited for its
+/// handlers. `CountingSessions::close_session` ends the session's draft joins
+/// at that moment, so a call still running can open a join after it. That join
+/// is remembered on the session's server object, and the object's last clone
+/// going away when the call finishes is what ends it. Without that a join
+/// would stay until the registry's idle window swept it half an hour later.
+///
+/// The hold proves the order: the link is presented, the call stops right
+/// before the registry opens the join, the client ends the session, and only
+/// then does the join open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_running_when_its_session_closes_leaves_no_draft_join() {
+    let fx = serve_review_instance().await;
+
+    let opened = post_as_at(
+        fx.addr,
+        &crate::support::initialize_body_as("legacy-join-test"),
+        "initialize",
+        None,
+        &fx.bearer,
+        None,
+        "2025-06-18",
+    )
+    .await;
+    let session = minted_session_id(&opened);
+    let negotiated = payload(&opened)["result"]["protocolVersion"]
+        .as_str()
+        .expect("the handshake names the revision it settled on")
+        .to_string();
+    let ready = post_as_at(
+        fx.addr,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "notifications/initialized",
+        None,
+        &fx.bearer,
+        Some(&session),
+        &negotiated,
+    )
+    .await;
+    assert!(ready.contains("202") || ready.contains("200"), "{ready}");
+
+    // The call presents the link and stops right before the join opens.
+    let hold = fx.engine.hold_next_join();
+    let body = request(
+        7,
+        "tools/call",
+        json!({
+            "name": "read_engram",
+            "arguments": {
+                "identifier": "fresh",
+                "domain": "team",
+                "share_link": fx.token,
+            }
+        }),
+    )
+    .to_string();
+    let call = {
+        let (addr, bearer, session, negotiated) = (
+            fx.addr,
+            fx.bearer.clone(),
+            session.clone(),
+            negotiated.clone(),
+        );
+        tokio::spawn(async move {
+            post_as_at(
+                addr,
+                &body,
+                "tools/call",
+                Some("read_engram"),
+                &bearer,
+                Some(&session),
+                &negotiated,
+            )
+            .await
+        })
+    };
+    tokio::time::timeout(Duration::from_secs(20), hold.reached())
+        .await
+        .expect("the call reaches the join and is held there");
+
+    // The client ends its session while the call is still running.
+    delete_session(fx.addr, &session, &fx.bearer, &negotiated).await;
+    let after = post_as_at(
+        fx.addr,
+        &request(8, "tools/list", json!({})).to_string(),
+        "tools/list",
+        None,
+        &fx.bearer,
+        Some(&session),
+        &negotiated,
+    )
+    .await;
+    assert!(
+        after.starts_with("HTTP/1.1 404"),
+        "the session is closed before the held call goes on: {}",
+        head_of(&after)
+    );
+
+    // Only now does the join open, after the close.
+    hold.release();
+    tokio::time::timeout(Duration::from_secs(20), hold.opened())
+        .await
+        .expect("the held call goes on and opens its join after the close");
+    let _ = tokio::time::timeout(Duration::from_secs(20), call).await;
+
+    let holders = [
+        crystalline_service::Holder::McpSession(session.clone()),
+        crystalline_service::Holder::Token("bob".to_string()),
+    ];
+    let holds_any = || {
+        holders
+            .iter()
+            .any(|holder| !fx.engine.joins().held_by("bob", holder, "team").is_empty())
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while holds_any() && tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        !holds_any(),
+        "the call finished on a closed session, so no join of it remains"
+    );
+}
+
 /// A caller with no account presenting a link is told so, not answered the
 /// page the domain holds.
 ///

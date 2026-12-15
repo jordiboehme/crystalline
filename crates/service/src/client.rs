@@ -1895,16 +1895,27 @@ pub async fn domain_remove(
     name: &str,
     purge: bool,
     end_drafts: &[String],
+    place: Option<&str>,
+    confirm: Option<&crystalline_remote::Confirmation>,
     db: Option<&Path>,
     config_path: Option<&Path>,
 ) -> anyhow::Result<Value> {
     use serde_json::json;
+    let local = place == Some(crystalline_remote::LOCAL_PLACE);
+    let mut request = json!({
+        "v": 1, "cmd": "domain_remove", "domain": name, "purge": purge,
+        "end_drafts": end_drafts,
+    });
+    if local {
+        request["local"] = json!(true);
+    } else if let Some(server) = place {
+        request["server"] = json!(server);
+    }
+    if let Some(confirm) = confirm {
+        request["confirm"] = json!(confirm);
+    }
     if use_daemon(db, config_path)
-        && let Some(data) = ctl_routed(json!({
-            "v": 1, "cmd": "domain_remove", "domain": name, "purge": purge,
-            "end_drafts": end_drafts,
-        }))
-        .await?
+        && let Some(data) = ctl_routed(request).await?
     {
         return Ok(data);
     }
@@ -1926,8 +1937,41 @@ pub async fn domain_remove(
     // connected server hides is refused here too (decision D19).
     if use_daemon(db, config_path) {
         crate::route::install_sources(&engine);
+        // A mounted domain is removed by its server (Task 15).
+        if !local
+            && let Some(routed) = crate::route::remove_mounted(
+                &engine,
+                name,
+                purge,
+                end_drafts,
+                place,
+                confirm.cloned(),
+            )
+            .await
+        {
+            crystalline_remote::settle_refreshes(crystalline_remote::ONE_DOMAIN_LIMIT).await;
+            return routed.map_err(|e| anyhow::anyhow!(e.to_string()));
+        }
     }
-    let name = localize_standalone(&engine, name).await;
+    // `--local` picked this machine's own domain, also one a mount hides.
+    let picked = local.then(|| name.to_string());
+    let work = domain_remove_here(&engine, name, purge, end_drafts, config_path);
+    match picked {
+        Some(picked) => crystalline_engine::hidden_pick::reaching(&picked, work).await,
+        None => work.await,
+    }
+}
+
+/// The standalone half of [`domain_remove`] for a domain of this machine.
+async fn domain_remove_here(
+    engine: &std::sync::Arc<crate::engine::Engine>,
+    name: &str,
+    purge: bool,
+    end_drafts: &[String],
+    config_path: Option<&Path>,
+) -> anyhow::Result<Value> {
+    use serde_json::json;
+    let name = localize_standalone(engine, name).await;
     let name = name.as_str();
     let cfg = engine.config();
     if let Ok(loc) = crate::claim::accounts_location(&cfg)
@@ -3289,8 +3333,9 @@ pub async fn provision(
             })?;
             save_file(&loaded.path, &file)?;
             let effective = loaded.overlay.apply(&file);
+            let (effective, held) = with_connected(effective);
             let mut mcp = crate::harness_cli::SystemMcpRunner;
-            let report = crystalline_core::provision::apply(
+            let report = crystalline_core::provision::apply_holding(
                 &effective,
                 &receipt_path,
                 &harnesses,
@@ -3298,6 +3343,7 @@ pub async fn provision(
                 &crystalline_core::provision::EngramSkills::Unknown,
                 &mut mcp,
                 &env_domains,
+                &held,
             )?;
             let mut value = crate::engine::apply_report_json(&report);
             crate::engine::decorate_decided(&mut value, name, &outcome);
@@ -3312,15 +3358,17 @@ pub async fn provision(
             if loaded.effective.read_only() {
                 anyhow::bail!("{}", crate::engine::EngineError::ReadOnly);
             }
+            let (effective, held) = with_connected(loaded.effective.clone());
             let mut mcp = crate::harness_cli::SystemMcpRunner;
-            let report = crystalline_core::provision::apply(
-                &loaded.effective,
+            let report = crystalline_core::provision::apply_holding(
+                &effective,
                 &receipt_path,
                 &harnesses,
                 &skills_over_mcp,
                 &crystalline_core::provision::EngramSkills::Unknown,
                 &mut mcp,
                 &env_domains,
+                &held,
             )?;
             Ok(crate::engine::apply_report_json(&report))
         }
@@ -3330,6 +3378,23 @@ pub async fn provision(
             )
         }
     }
+}
+
+/// `effective` with the domains of connected servers that have a cached
+/// bundle, so a reconcile with no daemon installs from those bundles too,
+/// and the mounted domains it must hold as installed. Only the cache is
+/// read.
+fn with_connected(
+    mut effective: crystalline_core::config::GlobalConfig,
+) -> (crystalline_core::config::GlobalConfig, HashSet<String>) {
+    let Ok(dir) = crystalline_remote::remote_dir() else {
+        return (effective, HashSet::new());
+    };
+    let connected = crystalline_remote::connected_provision_for(dir, &effective);
+    for (name, entry) in connected.entries {
+        effective.domains.entry(name).or_insert(entry);
+    }
+    (effective, connected.held)
 }
 
 /// The notice a decision answered from the folders alone carries: the index

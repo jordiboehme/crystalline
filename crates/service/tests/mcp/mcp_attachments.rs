@@ -629,6 +629,37 @@ async fn the_tool_list_is_unchanged_by_the_attachment_surface() {
     );
 }
 
+/// The Reflection tools tell a model how a page cites a connected domain.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reflection_tools_describe_citing_a_connected_domain() {
+    let h = Harness::new().await;
+    let (client, _server) = h.connect().await;
+    let tools = client
+        .peer()
+        .list_tools(Default::default())
+        .await
+        .unwrap()
+        .tools;
+    let text = |name: &str| {
+        tools
+            .iter()
+            .find(|t| t.name.as_ref() == name)
+            .and_then(|t| t.description.as_deref())
+            .unwrap_or_default()
+            .to_string()
+    };
+    let write = text("write_reflection");
+    assert!(
+        write.contains("On a domain only its owner reads, a connected domain's engram is cited by its local name"),
+        "write_reflection says how a connected engram is cited: {write}"
+    );
+    let read = text("read_reflection");
+    assert!(
+        read.contains("web_url") && read.contains("notes"),
+        "read_reflection names web_url and notes: {read}"
+    );
+}
+
 // --- streamable HTTP --------------------------------------------------------
 
 /// One raw HTTP/1.1 POST, read for a bounded window. Mirrors the helper in

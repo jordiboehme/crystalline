@@ -577,12 +577,12 @@ async fn a_stale_compare_keeps_the_newer_content(store: Arc<Mutex<dyn Store>>) {
         },
     );
     stale.content = old.content.clone();
-    store.begin().await.unwrap();
+    let tx = store.begin().await.unwrap();
     let err = store
         .upsert_engram_checked(domain, &stale, Some(&old.sha256))
         .await
         .expect_err("the row moved on");
-    store.rollback().await.unwrap();
+    tx.rollback().await.unwrap();
     assert!(
         matches!(err, crystalline_index::IndexError::StaleEdit { .. }),
         "{err}"
@@ -751,7 +751,7 @@ async fn a_concurrent_write_survives_the_reparse_on_postgres() {
 
     // B's write, held open.
     let newer = WRAPPED.replace("written the way", "now written the way");
-    b.begin().await.unwrap();
+    let b_tx = b.begin().await.unwrap();
     b.upsert_engram(domain, &record_of(&newer, 1_700_000_100))
         .await
         .unwrap();
@@ -761,19 +761,19 @@ async fn a_concurrent_write_survives_the_reparse_on_postgres() {
     let expected = old.sha256.clone();
     let writer = Arc::clone(&a);
     let reparse = tokio::spawn(async move {
-        writer.begin().await.unwrap();
+        let writer_tx = writer.begin().await.unwrap();
         let outcome = writer
             .upsert_engram_checked(domain, &stale, Some(&expected))
             .await;
         match &outcome {
-            Ok(_) => writer.commit().await.unwrap(),
-            Err(_) => writer.rollback().await.unwrap(),
+            Ok(_) => writer_tx.commit().await.unwrap(),
+            Err(_) => writer_tx.rollback().await.unwrap(),
         }
         outcome
     });
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!reparse.is_finished(), "A waits for B's row lock");
-    b.commit().await.unwrap();
+    b_tx.commit().await.unwrap();
 
     let outcome = reparse.await.unwrap();
     assert!(

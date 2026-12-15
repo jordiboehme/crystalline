@@ -676,14 +676,14 @@ where
     S: Store + ?Sized,
     F: std::future::Future<Output = Result<T>>,
 {
-    store.begin().await?;
+    let tx = store.begin().await?;
     match body.await {
         Ok(value) => {
-            store.commit().await?;
+            tx.commit().await?;
             Ok(value)
         }
         Err(e) => {
-            let _ = store.rollback().await;
+            let _ = tx.rollback().await;
             Err(e)
         }
     }
@@ -4516,14 +4516,95 @@ pub trait Store: ReadStore {
     // for speed. A backend without explicit transactions may implement them as
     // no-ops.
 
-    /// Begin a write transaction.
-    async fn begin(&self) -> Result<()>;
+    /// Begin a write transaction. The [`Tx`] it returns ends it: commit or
+    /// roll back through the guard, and a guard dropped unsettled (its
+    /// caller's future cancelled) rolls the transaction back, so a write cut
+    /// off halfway never leaves the store refusing every later `begin`. A
+    /// `begin` while another [`Tx`] is still live is refused with "a
+    /// transaction is already open".
+    async fn begin(&self) -> Result<Tx<'_>>;
 
-    /// Commit the current write transaction.
-    async fn commit(&self) -> Result<()>;
+    /// Commit the current write transaction. Reached only through
+    /// [`Tx::commit`].
+    #[doc(hidden)]
+    async fn commit_open(&self, key: TxKey) -> Result<()>;
 
-    /// Roll back the current write transaction.
-    async fn rollback(&self) -> Result<()>;
+    /// Roll back the current write transaction. Reached only through
+    /// [`Tx::rollback`].
+    #[doc(hidden)]
+    async fn rollback_open(&self, key: TxKey) -> Result<()>;
+
+    /// Give up the current write transaction without waiting: its [`Tx`] was
+    /// dropped unsettled. Runs inside `Drop`, so it never blocks and never
+    /// awaits; whatever cannot be undone right here is settled by the next
+    /// `begin`. Reached only through the drop of a [`Tx`].
+    #[doc(hidden)]
+    fn abandon(&self, key: TxKey);
+}
+
+/// Proof that a call to a raw transaction verb comes from [`Tx`]: only this
+/// crate can make one, so no caller outside it can end a transaction behind
+/// its guard's back.
+#[doc(hidden)]
+pub struct TxKey(());
+
+/// An open write transaction, from [`Store::begin`]. End it with
+/// [`Tx::commit`] or [`Tx::rollback`]. Dropped without either (the future
+/// holding it was cancelled, or an early return skipped the end), it rolls the
+/// transaction back: a Postgres store rolls back on a task of its own and
+/// frees the connection and its row locks right away, a Turso store settles it
+/// before the next statement on its connection.
+#[must_use = "a transaction dropped without commit rolls back"]
+pub struct Tx<'a> {
+    store: &'a dyn Store,
+    settled: bool,
+}
+
+impl<'a> Tx<'a> {
+    /// The guard over a transaction `store` has just opened.
+    pub(crate) fn new(store: &'a dyn Store) -> Tx<'a> {
+        Tx {
+            store,
+            settled: false,
+        }
+    }
+
+    /// Commit the transaction. A refused commit leaves the guard unsettled,
+    /// so its drop rolls back whatever the refusal left open.
+    pub async fn commit(mut self) -> Result<()> {
+        self.store.commit_open(TxKey(())).await?;
+        self.settled = true;
+        Ok(())
+    }
+
+    /// Roll the transaction back.
+    pub async fn rollback(mut self) -> Result<()> {
+        self.store.rollback_open(TxKey(())).await?;
+        self.settled = true;
+        Ok(())
+    }
+
+    /// Leave the transaction open with no guard over it, for a test that
+    /// keeps it open across a released store lock so the engine's own
+    /// `begin` is refused. End it with [`roll_back_left_open`].
+    #[doc(hidden)]
+    pub fn leave_open(mut self) {
+        self.settled = true;
+    }
+}
+
+impl Drop for Tx<'_> {
+    fn drop(&mut self) {
+        if !self.settled {
+            self.store.abandon(TxKey(()));
+        }
+    }
+}
+
+/// Roll back a transaction a test left open with [`Tx::leave_open`].
+#[doc(hidden)]
+pub async fn roll_back_left_open(store: &dyn Store) -> Result<()> {
+    store.rollback_open(TxKey(())).await
 }
 
 /// What a domain-scoped identifier names: an engram, or nothing plus the

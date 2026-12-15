@@ -96,6 +96,17 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
     let localized = localized_request(req, &shared.engine).await;
     let req = localized.as_ref().unwrap_or(req);
     let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or("");
+    // An `origin_*` command on a mounted domain is its server's to answer
+    // (Task 13): `crystalline origin status|update|share|withdraw|resolve`
+    // on it go there as the tool each stands for.
+    if cmd.starts_with("origin_")
+        && let Some(routed) = crate::route::origin_command_routed(&shared.engine, req).await
+    {
+        return match routed {
+            Ok(data) => (envelope_ok(data), false),
+            Err(e) => (envelope_err(e.to_string()), false),
+        };
+    }
     match cmd {
         "status" => {
             let intent = crate::instance::serve_intent();
@@ -216,6 +227,9 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 Some(sources) => {
                     let mut said = sources.set_local(shared.engine.local_domains());
                     said.extend(sources.reload());
+                    // A source that went (a disconnect) takes what this
+                    // machine installed from it along.
+                    crate::route::retire_gone_sources(&shared.engine).await;
                     let refreshing = sources.clone();
                     tokio::spawn(async move {
                         refreshing
@@ -535,16 +549,44 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                         .collect()
                 })
                 .unwrap_or_default();
-            match shared
-                .engine
-                .unregister_domain(
+            // A mounted domain is removed by its server (Task 15).
+            // The person's yes to the server's question, bound to it.
+            let confirm = req
+                .get("confirm")
+                .and_then(|c| serde_json::from_value(c.clone()).ok());
+            // The place `--local` or `--server` picked for a name of two
+            // domains: `local` is this machine's own, also a hidden one.
+            let server = req.get("server").and_then(Value::as_str);
+            let local = req.get("local").and_then(Value::as_bool) == Some(true)
+                || server == Some(crystalline_remote::LOCAL_PLACE);
+            if !local
+                && let Some(routed) = crate::route::remove_mounted(
+                    &shared.engine,
                     domain,
-                    &crate::scope::Scope::Unrestricted,
                     purge,
                     &end_drafts,
+                    server,
+                    confirm,
                 )
                 .await
             {
+                return match routed {
+                    Ok(data) => (envelope_ok(data), false),
+                    Err(e) => (envelope_err(e.to_string()), false),
+                };
+            }
+            let work = shared.engine.unregister_domain(
+                domain,
+                &crate::scope::Scope::Unrestricted,
+                purge,
+                &end_drafts,
+            );
+            let removed = if local {
+                crystalline_engine::hidden_pick::reaching(domain, work).await
+            } else {
+                work.await
+            };
+            match removed {
                 Ok(data) => (envelope_ok(data), false),
                 Err(e) => (envelope_err(e.to_string()), false),
             }
@@ -861,13 +903,16 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
         ),
         // The runner's verbs for the reflect and evolve loops, as the machine
         // owner: no account, so a share falls back to the changed files.
+        // The reflect loop's due check asks the connected servers here, so
+        // a change in a connected domain a personal domain covers makes a
+        // run due; the lease and the run record ask the same way.
         automation if crate::automation_ctl::AUTOMATION_COMMANDS.contains(&automation) => (
-            crate::automation_ctl::answer(
+            crate::engine::asking_mounts(crate::automation_ctl::answer(
                 &shared.engine,
                 automation,
                 req,
                 &crate::scope::Scope::Unrestricted,
-            )
+            ))
             .await,
             false,
         ),
@@ -993,12 +1038,61 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                     "unknown provision action '{other}'; expected status, allow, deny, take, skip or apply"
                 )),
             });
+            // A decision on a mounted domain goes to its server, which keeps
+            // it on the connected account (0.39.0).
+            if let Ok(action) = &action
+                && let Some((domain, _, artifacts)) = action.decision()
+            {
+                let args = json!({
+                    "action": action_str,
+                    "domain": domain,
+                    "artifacts": artifacts,
+                });
+                let agent = crystalline_remote::ForwardedAgent::default();
+                if let Some(routed) =
+                    crate::route::provision_mounted(&shared.engine, &args, &agent).await
+                {
+                    return match routed {
+                        Ok(data) => (envelope_ok(data), false),
+                        Err(e) => (envelope_err(e.to_string()), false),
+                    };
+                }
+            }
+            // An apply fetches the connected domains' bundles first; a source
+            // that cannot be reached keeps its cache and is named.
+            let fetch_notes = if matches!(action, Ok(crate::engine::ProvisionAction::Apply)) {
+                crate::route::refresh_connected_bundles(&shared.engine).await
+            } else {
+                Vec::new()
+            };
             match action {
                 Ok(action) => match shared
                     .engine
                     .provision_as_operator(&action, &crate::scope::Scope::Unrestricted)
                     .await
                 {
+                    Ok(mut data) if matches!(action, crate::engine::ProvisionAction::Apply) => {
+                        let notes = fetch_notes;
+                        if !notes.is_empty()
+                            && let Some(object) = data.as_object_mut()
+                        {
+                            let notices = object.entry("notices").or_insert_with(|| json!([]));
+                            if let Some(list) = notices.as_array_mut() {
+                                list.extend(notes.into_iter().map(Value::String));
+                            }
+                        }
+                        (envelope_ok(data), false)
+                    }
+                    Ok(data) if matches!(action, crate::engine::ProvisionAction::Status) => {
+                        let agent = crystalline_remote::ForwardedAgent::default();
+                        let data = crate::route::provision_status_with_sources(
+                            &shared.engine,
+                            data,
+                            &agent,
+                        )
+                        .await;
+                        (envelope_ok(data), false)
+                    }
                     Ok(data) => (envelope_ok(data), false),
                     Err(e) => (envelope_err(e.to_string()), false),
                 },

@@ -425,10 +425,14 @@ impl Triggers {
                 return;
             }
         };
-        let status = match self
-            .engine
-            .automation_status(lp, &[domain.to_string()], &Scope::Unrestricted)
-            .await
+        // The daemon's own look, as the machine owner: a change in a
+        // connected domain makes a run due, as for `reflect run`.
+        let status = match crate::engine::asking_mounts(self.engine.automation_status(
+            lp,
+            &[domain.to_string()],
+            &Scope::Unrestricted,
+        ))
+        .await
         {
             Ok(status) => status,
             Err(e) => {

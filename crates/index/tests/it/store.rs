@@ -979,7 +979,7 @@ async fn spelling_writes_refuse_to_nest_in_a_transaction(store: &dyn Store) {
         .upsert_domain("a", Some("/tmp/a"), DomainKind::File)
         .await
         .unwrap();
-    store.begin().await.unwrap();
+    let tx = store.begin().await.unwrap();
     // Refused because a transaction is already open, and for nothing else:
     // each backend says so in its own words, both of them naming it.
     let refused_for_nesting = |what: &str, result: crystalline_index::Result<()>| {
@@ -1007,7 +1007,7 @@ async fn spelling_writes_refuse_to_nest_in_a_transaction(store: &dyn Store) {
         "rename_domain_row",
         store.rename_domain_row("a", "b").await.map(|_| ()),
     );
-    store.rollback().await.unwrap();
+    tx.rollback().await.unwrap();
     assert_eq!(
         store.domain_spellings().await.unwrap(),
         vec![("a".to_string(), a)]
@@ -7541,7 +7541,7 @@ async fn coverage_cache_invalidated_by_rollback(store: &dyn Store) {
     assert_eq!(base.total_chunks, 2);
     // Add a third chunk inside a transaction and observe it mid-transaction,
     // which recomputes and re-caches the uncommitted count, then roll back.
-    store.begin().await.unwrap();
+    let tx = store.begin().await.unwrap();
     store
         .upsert_engram(did, &record("c.md", "c", "gamma body", "sha-c"))
         .await
@@ -7560,7 +7560,7 @@ async fn coverage_cache_invalidated_by_rollback(store: &dyn Store) {
         .unwrap();
     let mid = store.embedding_coverage().await.unwrap();
     assert_eq!(mid.total_chunks, 3, "sees its own uncommitted chunk");
-    store.rollback().await.unwrap();
+    tx.rollback().await.unwrap();
     // The uncommitted chunk is gone; the mid-transaction snapshot must not
     // survive the rollback.
     let after = store.embedding_coverage().await.unwrap();

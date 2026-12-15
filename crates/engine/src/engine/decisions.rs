@@ -29,6 +29,9 @@ use crate::scope::{DecisionHolder, Scope};
 /// answers an agent with it before any other gate but read-only.
 pub const AGENT_DECIDES_NOTHING: &str = "An agent uses its owner's provisioning decision and cannot change it. Its owner decides with provision allow, deny, take or skip.";
 
+/// Why a connected machine's `provision apply` is not run on the server.
+pub const REMOTE_APPLY_REFUSAL: &str = "provision apply installs on the machine that runs it: a connected machine applies on its own side, and this server's harnesses stay its admin's.";
+
 /// Why a caller no decision applies to cannot record one.
 const NOBODY_HOLDS_A_DECISION: &str = "There is no account here to keep this decision on.";
 
@@ -169,6 +172,15 @@ impl Engine {
         if offered
             .iter()
             .any(|(_, entry)| crystalline_core::provision::domain_declares(entry))
+        {
+            return true;
+        }
+        // This machine's owner provisions from connected domains too: one
+        // mounted from a connected server is offered (0.39.0).
+        if matches!(scope, Scope::Unrestricted)
+            && self
+                .sources()
+                .is_some_and(|set| !set.routing_table().mounts.is_empty())
         {
             return true;
         }
@@ -546,6 +558,72 @@ impl Engine {
         });
         decorate_decision(&mut value, domain, &outcome, DecisionStore::Account);
         Ok(value)
+    }
+
+    /// `provision` for a connected machine signed in as `account`: the
+    /// decision is always the account's own, kept on its rows here, whatever
+    /// role the account has, because the machine that asked installs what it
+    /// admits on its own side and this server's `config.yaml` and harnesses
+    /// stay the admin's. `Status` reports the account's decisions, the
+    /// MANIFEST default included, and no harness; a decision is recorded on
+    /// the account and installs nothing here. `Apply` is refused: the
+    /// machine that asked applies on its own side.
+    pub async fn provision_on_account(
+        &self,
+        action: &ProvisionAction,
+        scope: &Scope,
+        account: &str,
+    ) -> Result<Value> {
+        let hidden = self.hidden_for(scope).await?;
+        match action {
+            ProvisionAction::Status => {
+                let receipt_path = crystalline_core::provision::receipt_path()
+                    .map_err(|e| EngineError::Internal(e.to_string()))?;
+                self.provision_status_for(
+                    scope,
+                    &DecisionHolder::Account(account.to_string()),
+                    &hidden,
+                    &receipt_path,
+                    &HashSet::new(),
+                )
+                .await
+            }
+            ProvisionAction::Apply => Err(EngineError::Invalid(REMOTE_APPLY_REFUSAL.to_string())),
+            _ => {
+                if self.domain_access.get().is_none() {
+                    return Err(Self::nobody_decision_refusal());
+                }
+                if self.read_only {
+                    return Err(EngineError::ReadOnly);
+                }
+                self.provision_for_account(action, scope, account, &hidden)
+                    .await
+            }
+        }
+    }
+
+    /// The domains `account` has not decided on that ship artifacts and
+    /// whose MANIFEST sets no default, among those `scope` may see, by this
+    /// server's names: what a connected machine's session start names as
+    /// undecided. Empty on any failure: a hook answer never fails on it.
+    pub async fn undecided_for_account(&self, scope: &Scope, account: &str) -> Vec<String> {
+        match self
+            .provision_on_account(&ProvisionAction::Status, scope, account)
+            .await
+        {
+            Ok(status) => status["pending"]
+                .as_array()
+                .map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| row["domain"].as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            Err(e) => {
+                tracing::debug!("the undecided domains were left out: {e}");
+                Vec::new()
+            }
+        }
     }
 
     /// The status report for a caller whose decisions are not this

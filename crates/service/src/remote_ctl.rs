@@ -65,10 +65,16 @@ pub const REMOTE_COMMANDS: &[&str] = &[
     "automation_share",
     "automation_runs",
     "reflect_mark_stale",
+    crystalline_remote::SESSION_END_COMMAND,
+    crystalline_remote::BUNDLE_COMMAND,
 ];
 
 /// The commands whose answer carries an etag, because a client caches it.
-pub const ETAG_COMMANDS: &[&str] = &["routing_bullets", "hook_status"];
+pub const ETAG_COMMANDS: &[&str] = &[
+    "routing_bullets",
+    "hook_status",
+    crystalline_remote::BUNDLE_COMMAND,
+];
 
 /// The etag of an answer: the sha256 of its JSON. `serde_json` sorts object
 /// keys in this workspace (no `preserve_order`), so the same answer always
@@ -100,9 +106,22 @@ fn conditional(request: &Value, data: Value) -> Value {
 /// fifteen engine verbs the control socket's `tool` command dispatches, and
 /// the four Reflection tools (0.26.0), each with its arm in
 /// `McpServer::remote_tool`, which runs what the MCP handler of that name
-/// runs. Pinned exactly by
+/// runs, and `engram_facts` (0.39.0), which no MCP handler has: it is a ctl
+/// tool only, `route::shape_of` gives it no shape and the router never
+/// forwards it. Pinned exactly by
 /// `tests/remote/ctl.rs::the_remote_allow_lists_are_pinned`. A connected
-/// machine forwards exactly these (`route::FORWARDED_TOOLS` is this constant).
+/// machine forwards these, except `engram_facts`, which only its own
+/// reflection queue asks for (`route::FORWARDED_TOOLS` is this constant, and
+/// `route::shape_of` gives `engram_facts` no shape). The six collaboration
+/// tools and `configure` (0.39.0) come last: a connected machine shares and
+/// settles a mounted domain here, and `configure` with a domain is about
+/// that domain. `skills` and `provision` (0.39.0) follow: the account's
+/// skills index and its provisioning decisions, kept on its own rows here.
+/// `add_domain` and `remove_domain` (0.39.0) close the list: a connected
+/// machine creates a virtual or team domain here and removes one under this
+/// server's owner rule, and `configure` without a domain is this server's
+/// settings page, a read for any account, with its admin rule deciding a
+/// change (Task 15).
 pub const REMOTE_TOOLS: &[&str] = &[
     "write_engram",
     "read_engram",
@@ -123,14 +142,27 @@ pub const REMOTE_TOOLS: &[&str] = &[
     "read_reflection",
     "write_reflection",
     "discuss",
+    "engram_facts",
+    "share_changes",
+    "update_domain",
+    "origin_status",
+    "resolve_conflict",
+    "withdraw_proposal",
+    "discard_changes",
+    "configure",
+    "skills",
+    "provision",
+    "add_domain",
+    "remove_domain",
 ];
 
 /// The client half a remote write records when the connected machine named
 /// no agent: a CLI verb or a hook.
 pub const REMOTE_CLIENT: &str = "crystalline-cli";
 
-/// The end of every refusal of a command off the allow-list.
-pub const NOT_REMOTE: &str = "is not available over a remote connection";
+/// The end of every refusal of a command off the allow-list; the client
+/// half recognises an older server by it ([`crystalline_remote::NOT_REMOTE`]).
+pub const NOT_REMOTE: &str = crystalline_remote::NOT_REMOTE;
 
 /// What the route needs, resolved once when the HTTP surface starts.
 #[derive(Clone)]
@@ -156,6 +188,11 @@ pub fn route(state: CtlState) -> axum::Router {
     axum::Router::new()
         .route(CTL_PATH, axum::routing::post(handle))
         .with_state(state)
+        // A verb whose client goes away still finishes; see
+        // `crystalline_rest::detach`.
+        .layer(axum::middleware::from_fn(
+            crate::rest::detach::detached_writes,
+        ))
 }
 
 /// The body is read only once the origin and the bearer passed, so a caller
@@ -259,19 +296,54 @@ pub(crate) async fn dispatch(
         account: identity.name.clone(),
         admin: identity.admin,
     };
+    // A connected machine's run sends its read limit with a verb; it is
+    // applied on top of the account's own rights, so it only narrows, and
+    // the answer says it was. One that cannot be read, or that comes with
+    // a command that is no verb, is refused: never answered without it.
+    let run_limit = match run_limit_of(request) {
+        Ok(limit) => limit,
+        Err(message) => return envelope_err(message),
+    };
+    if run_limit.is_some() && !matches!(cmd, "tool" | crystalline_remote::FILE_COMMAND) {
+        return envelope_err(format!("'{cmd}' {RUN_LIMIT_REFUSED}"));
+    }
+    if let Some(admitted) = run_limit {
+        let limit = engine.forwarded_limit(&admitted).await;
+        let verb = crate::read_limit::within(Some(limit), async {
+            if cmd == "tool" {
+                remote_tool(engine, request, identity, &scope, base).await
+            } else {
+                remote_file(engine, request, identity, &scope, base).await
+            }
+        })
+        .await;
+        let mut envelope = verb_envelope(identity, verb);
+        envelope[crystalline_remote::RUN_LIMIT_APPLIED_KEY] = Value::Bool(true);
+        return envelope;
+    }
     let answer = match cmd {
         "status" => remote_status(engine, identity, &scope).await,
         "routing_bullets" => routing_model(engine, identity, &scope).await,
         "hook_status" => hook_status(engine, identity, &scope).await,
         "origin_status" => origin_status(engine, request, &scope).await,
         "origin_changes" => origin_changes(engine, request, identity, &scope).await,
+        crystalline_remote::SESSION_END_COMMAND => Ok(session_end(engine, request, identity)),
+        crystalline_remote::BUNDLE_COMMAND => {
+            provision_bundle(engine, request, identity, &scope).await
+        }
         // The two commands that run a verb: an argument error among their
         // failures is told apart by its kind.
         "tool" => {
-            return verb_envelope(remote_tool(engine, request, identity, &scope, base).await);
+            return verb_envelope(
+                identity,
+                remote_tool(engine, request, identity, &scope, base).await,
+            );
         }
         crystalline_remote::FILE_COMMAND => {
-            return verb_envelope(remote_file(engine, request, identity, &scope, base).await);
+            return verb_envelope(
+                identity,
+                remote_file(engine, request, identity, &scope, base).await,
+            );
         }
         // A not-fresh mark, as the token's account (an agent token never
         // reaches this door, and the engine refuses an agent anyway).
@@ -283,7 +355,7 @@ pub(crate) async fn dispatch(
                     Err(message) => return envelope_err(message),
                 }
             }
-            let caller = crate::ReflectionCaller::person(scope.clone(), &identity.name);
+            let caller = remote_person(&scope, &identity.name);
             return crate::automation_ctl::mark_stale(engine, &request, &caller).await;
         }
         // A runner's verbs: the token's account holds the lease and is the
@@ -307,6 +379,93 @@ pub(crate) async fn dispatch(
     }
 }
 
+/// What a command that is no verb answers to a run's read limit.
+const RUN_LIMIT_REFUSED: &str = "does not take a run's read limit";
+
+/// The read limit a connected machine's run sent with its request
+/// ([`crystalline_remote::RUN_LIMIT_KEY`]): `Ok(None)` without one, the
+/// domains it admits, or the refusal of one that cannot be read (another
+/// version, another shape, an unknown member).
+fn run_limit_of(request: &Value) -> Result<Option<Vec<String>>, String> {
+    const UNREADABLE: &str = "this run's read limit cannot be read here; nothing was answered";
+    let Some(member) = request.get(crystalline_remote::RUN_LIMIT_KEY) else {
+        return Ok(None);
+    };
+    let Some(object) = member.as_object() else {
+        return Err(UNREADABLE.to_string());
+    };
+    if object.get("v").and_then(Value::as_u64) != Some(1)
+        || object.keys().any(|key| key != "v" && key != "domains")
+    {
+        return Err(UNREADABLE.to_string());
+    }
+    let Some(domains) = object.get("domains").and_then(Value::as_array) else {
+        return Err(UNREADABLE.to_string());
+    };
+    domains
+        .iter()
+        .map(|domain| {
+            domain
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| UNREADABLE.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// The bundle of one domain for the account (0.39.0): every artifact its
+/// decision there admits, each file base64 with its sha256, for the
+/// connected machine to install on its own side. A bundle over
+/// [`crystalline_remote::BUNDLE_CAP`] is refused whole, never cut.
+async fn provision_bundle(
+    engine: &Arc<Engine>,
+    request: &Value,
+    identity: &McpIdentity,
+    scope: &Scope,
+) -> Result<Value, String> {
+    use base64::Engine as _;
+    let typed = request
+        .get("domain")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "provision_bundle needs a domain".to_string())?;
+    let domain = localized(engine, typed, scope).await?;
+    let bundle = engine
+        .provision_bundle(&domain, scope, &identity.name)
+        .await
+        .map_err(|e| e.to_string())?;
+    let files: Vec<Value> = bundle
+        .files
+        .iter()
+        .map(|file| {
+            json!({
+                "kind": file.kind,
+                "path": file.path,
+                "sha256": crystalline_core::provision::sha256_hex(&file.bytes),
+                "executable": file.executable,
+                "content": base64::engine::general_purpose::STANDARD.encode(&file.bytes),
+            })
+        })
+        .collect();
+    let data = json!({
+        "domain": typed,
+        "keys": bundle.keys,
+        "files": files,
+        "default": bundle.by_default,
+    });
+    let size = serde_json::to_vec(&data).map_or(usize::MAX, |b| b.len());
+    if size > crystalline_remote::BUNDLE_CAP {
+        return Err(format!(
+            "the provisioning bundle of '{typed}' is larger than {} MiB; take fewer of its artifacts or make them smaller",
+            crystalline_remote::BUNDLE_CAP / (1024 * 1024)
+        ));
+    }
+    Ok(data)
+}
+
+/// The bundle cap is the MCP tool body cap, on both ends.
+const _: () = assert!(crystalline_remote::BUNDLE_CAP == crate::rest::MAX_TOOL_BODY_BYTES);
+
 /// A refusal in the words of who reads it: a runner's token need not be an admin's.
 fn reader_message(identity: &McpIdentity, message: String) -> String {
     if identity.admin {
@@ -315,14 +474,36 @@ fn reader_message(identity: &McpIdentity, message: String) -> String {
     crate::engine::plain_refusal_text(&message).unwrap_or(message)
 }
 
-/// The envelope of a verb's answer: an argument error carries its kind.
-fn verb_envelope(verb: Result<Value, crate::mcp::RemoteToolError>) -> Value {
+/// The envelope of a verb's answer: an argument error carries its kind, and
+/// a refusal is told in the words of who reads it ([`reader_message`]), as
+/// the MCP handler tells it to the same account on a direct session.
+fn verb_envelope(
+    identity: &McpIdentity,
+    verb: Result<Value, crate::mcp::RemoteToolError>,
+) -> Value {
     match verb {
         Ok(data) => envelope_ok(data),
-        Err(failure) if failure.is_invalid() => {
-            envelope_err_kind(failure.into_message(), crystalline_remote::INVALID_KIND)
+        // A refusal a person may lift: the refusal's own envelope, with the
+        // question beside it, so an older machine reads the refusal alone.
+        Err(crate::mcp::RemoteToolError::Confirm {
+            message,
+            invalid,
+            question,
+        }) => {
+            let message = reader_message(identity, message);
+            let mut envelope = if invalid {
+                envelope_err_kind(message, crystalline_remote::INVALID_KIND)
+            } else {
+                envelope_err(message)
+            };
+            envelope["confirm"] = json!(question);
+            envelope
         }
-        Err(failure) => envelope_err(failure.into_message()),
+        Err(failure) if failure.is_invalid() => envelope_err_kind(
+            reader_message(identity, failure.into_message()),
+            crystalline_remote::INVALID_KIND,
+        ),
+        Err(failure) => envelope_err(reader_message(identity, failure.into_message())),
     }
 }
 
@@ -436,6 +617,15 @@ async fn visible_names(
         .unwrap_or_default())
 }
 
+/// The token's account as a Reflection caller: a call a connected machine
+/// sends never reaches the domains this machine's own connected servers
+/// serve.
+fn remote_person(scope: &Scope, name: &str) -> crate::ReflectionCaller {
+    let mut caller = crate::ReflectionCaller::person(scope.clone(), name);
+    caller.reaches_mounts = false;
+    caller
+}
+
 /// The Reflections this account curates here, for the reflect counts.
 /// Empty on any failure: a hook answer never fails on a Reflection.
 async fn curated_for(
@@ -443,7 +633,7 @@ async fn curated_for(
     identity: &McpIdentity,
     scope: &Scope,
 ) -> std::collections::BTreeSet<String> {
-    let caller = crate::ReflectionCaller::person(scope.clone(), &identity.name);
+    let caller = remote_person(scope, &identity.name);
     match engine.curated_reflections(&caller).await {
         Ok(curated) => curated,
         Err(e) => {
@@ -471,7 +661,38 @@ async fn hook_status(
     let state = crate::maintenance::load();
     let mut status = crate::maintenance::HookStatus::from_state(&state, &visible);
     status.reflect = crate::maintenance::ReflectStatus::from_state(&state, &curated);
+    status.unshared = unshared_for(engine, identity, scope).await;
+    status.undecided = engine.undecided_for_account(scope, &identity.name).await;
     serde_json::to_value(status).map_err(|e| e.to_string())
+}
+
+/// The team domains this account may share here that hold work it has not
+/// shared, for the share line of a connected machine's Stop hook (0.39.0):
+/// what a write receipt's share ask counts, narrowed to the domains its role
+/// and write list let it share. A right that cannot be read leaves the
+/// domain out: a hook answer never fails on it.
+async fn unshared_for(
+    engine: &Arc<Engine>,
+    identity: &McpIdentity,
+    scope: &Scope,
+) -> Vec<crate::maintenance::UnsharedDomain> {
+    let mut out = Vec::new();
+    for (domain, changes) in
+        crate::nudge::unshared_for(engine, Some(&identity.name), scope, None).await
+    {
+        match engine.write_access_block(scope, &domain).await {
+            Ok(Some(
+                crate::engine::WriteBlock::Role | crate::engine::WriteBlock::WriteList { .. },
+            ))
+            | Err(_) => continue,
+            Ok(_) => {}
+        }
+        out.push(crate::maintenance::UnsharedDomain {
+            domain,
+            changes: usize::try_from(changes).unwrap_or(usize::MAX),
+        });
+    }
+    out
 }
 
 /// A domain the request names, spelled as this server's local name for this
@@ -567,23 +788,60 @@ async fn remote_file(
 }
 
 /// The caller of a remote call: the token's account, never anything the
-/// request says, as the agent the connected machine forwarded. The holder is
-/// the one a sessionless HTTP peer gets (decision D10): keyed by the
-/// account, ended by `IDLE_JOIN_LIMIT` after the last use.
+/// request says, as the agent the connected machine forwarded.
+///
+/// The holder is the local session the call came from when the request
+/// names one ([`forwarded_session`]): a draft a share link opened holds
+/// that session alone, and ends when the machine reports the session
+/// closed ([`session_end`]) or by `IDLE_JOIN_LIMIT`. A request from a
+/// machine older than 0.39.0 names none and gets the holder a sessionless
+/// HTTP peer gets (decision D10): keyed by the account, ended by idleness.
 fn remote_caller(
     request: &Value,
     identity: &McpIdentity,
     scope: &Scope,
     base: &WebBase,
 ) -> crate::mcp::Caller {
+    let holder = match forwarded_session(request) {
+        Some(session) => crate::join::Holder::Forwarded {
+            account: identity.name.clone(),
+            session,
+        },
+        None => crate::join::Holder::Token(identity.name.clone()),
+    };
     crate::mcp::Caller {
         run_loop: None,
         scope: scope.clone(),
         account: Some(identity.name.clone()),
         client: Some(forwarded_client(request)),
-        holder: Some(crate::join::Holder::Token(identity.name.clone())),
+        holder: Some(holder),
         base: base.clone(),
     }
+}
+
+/// The digest a connected machine names its local session by
+/// (`crystalline_remote::Connection::session_digest`): 64 hex characters,
+/// or `None` for anything else.
+fn forwarded_session(request: &Value) -> Option<String> {
+    request
+        .get("session")
+        .and_then(Value::as_str)
+        .filter(|s| s.len() == 64 && s.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
+/// A connected machine's word that one of its sessions ended
+/// ([`crystalline_remote::SESSION_END_COMMAND`]): every draft join that
+/// session held for this account ends now. Answers how many ended; a
+/// session nobody knows ends none.
+fn session_end(engine: &Arc<Engine>, request: &Value, identity: &McpIdentity) -> Value {
+    let ended = forwarded_session(request).map_or(0, |session| {
+        engine.joins().end_holder(&crate::join::Holder::Forwarded {
+            account: identity.name.clone(),
+            session,
+        })
+    });
+    json!({ "ended": ended })
 }
 
 /// A remote `tool` call, through `McpServer::remote_tool` on a server object
@@ -603,7 +861,59 @@ async fn remote_tool(
         )));
     }
     let args = request.get("args").cloned().unwrap_or_else(|| json!({}));
+    // A person's yes to a question asked before, beside the arguments; one
+    // that does not parse is no yes.
+    let confirm = request
+        .get("confirm")
+        .cloned()
+        .and_then(|c| serde_json::from_value(c).ok());
     crate::mcp::McpServer::new_http(engine.clone())
-        .remote_tool(tool, args, &remote_caller(request, identity, scope, base))
+        .remote_tool(
+            tool,
+            args,
+            &remote_caller(request, identity, scope, base),
+            confirm,
+        )
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOSTED: &str =
+        "this domain's Reflection is served by alpha; move it with crystalline serve --take-over";
+
+    fn identity(admin: bool) -> McpIdentity {
+        McpIdentity {
+            name: "keeper".into(),
+            admin,
+        }
+    }
+
+    /// Spec Task 16 item 5: a forwarded refusal reads exactly as on a direct
+    /// session: in plain words for an account that is no admin, word for
+    /// word for an admin, through the `tool` and `file` envelope alike.
+    #[test]
+    fn a_non_admin_gets_plain_words_through_the_mount() {
+        let refused = || Err(crate::mcp::RemoteToolError::Refused(HOSTED.to_string()));
+        let plain = crate::engine::plain_refusal_text(HOSTED).unwrap();
+        assert_eq!(
+            verb_envelope(&identity(false), refused())["error"],
+            json!(plain)
+        );
+        assert_eq!(
+            verb_envelope(&identity(true), refused())["error"],
+            json!(HOSTED)
+        );
+        let invalid = verb_envelope(
+            &identity(false),
+            Err(crate::mcp::RemoteToolError::Failed {
+                message: HOSTED.to_string(),
+                invalid: true,
+            }),
+        );
+        assert_eq!(invalid["error"], json!(plain));
+        assert_eq!(invalid["kind"], json!(crystalline_remote::INVALID_KIND));
+    }
 }

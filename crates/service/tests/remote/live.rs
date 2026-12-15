@@ -69,7 +69,9 @@ fn this_client() -> String {
     format!("{}/{}", info.name, info.version)
 }
 
-/// Spec A4 Testing and V1: adding a source does not change the tool list.
+/// Spec A4 Testing and V1: adding a source changes the tool list only by
+/// the six collaboration tools, which a connected server's team domains
+/// need while this machine's `github.enabled` is off (Task 13).
 #[tokio::test]
 async fn the_mcp_tool_list_does_not_change_when_a_source_is_added() {
     let server = RemoteServer::start(Options::TOKENS).await;
@@ -80,7 +82,20 @@ async fn the_mcp_tool_list_does_not_change_when_a_source_is_added() {
     machine.connect(&server, "acme", "keeper").await;
     machine.mount();
     let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
-    assert_eq!(tool_names(client.peer()).await, unmounted);
+    let mut expected = unmounted;
+    expected.extend(
+        [
+            "discard_changes",
+            "origin_status",
+            "resolve_conflict",
+            "share_changes",
+            "update_domain",
+            "withdraw_proposal",
+        ]
+        .map(String::from),
+    );
+    expected.sort();
+    assert_eq!(tool_names(client.peer()).await, expected);
 }
 
 /// Spec A4 Testing: a remote read of a page open in the server's editor
@@ -233,56 +248,53 @@ async fn an_http_session_on_this_daemon_never_borrows_the_owners_sign_in() {
     );
 }
 
-/// Decision D21: the collaboration tools and the machine-local tools refuse
-/// a mounted domain in one sentence each.
+/// `remove_domain` on a mounted domain goes to its server since 0.39.0
+/// (Task 15, `places.rs`), which decides with its owner rule: keeper is no
+/// admin there, so the server refuses in its own words and the mount stays.
 #[tokio::test]
-async fn collaboration_and_machine_local_tools_refuse_a_mounted_domain() {
+async fn remove_domain_on_a_mounted_domain_is_decided_by_its_server() {
     let server = RemoteServer::start(Options::TOKENS).await;
     let machine = LocalMachine::start(false).await;
     machine.connect(&server, "acme", "keeper").await;
     machine.mount();
     let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
-    let share = call(client.peer(), "share_changes", json!({ "domain": "open" }))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        share,
-        "'open' comes from acme, which shares this domain; share changes there"
-    );
     let remove = call(client.peer(), "remove_domain", json!({ "domain": "open" }))
         .await
         .unwrap_err();
-    assert_eq!(
-        remove,
-        "'open' comes from acme; remove_domain acts on this machine's own domains. Disconnect the source with crystalline disconnect acme"
+    assert!(
+        remove.starts_with("unregistering domain 'open' is for an instance admin"),
+        "{remove}"
+    );
+    assert!(
+        server
+            .ctl_requests()
+            .iter()
+            .any(|r| r["cmd"] == "tool" && r["tool"] == "remove_domain"),
+        "the server decided it"
     );
 }
 
-/// T4-b: configure on a mounted domain is refused over stdio in the router's
-/// words, for the view and for a change alike, and nothing is written on
-/// this machine. A local domain still answers its view.
+/// configure on a mounted domain over stdio is answered by the server that
+/// holds it, and nothing is written on this machine. A local domain still
+/// answers its view here.
 #[tokio::test]
-async fn a_stdio_configure_on_a_mounted_domain_says_to_change_it_on_its_server() {
+async fn a_stdio_configure_on_a_mounted_domain_is_answered_by_its_server() {
     let server = RemoteServer::start(Options::TOKENS).await;
     let machine = LocalMachine::start(false).await;
     machine.connect(&server, "acme", "keeper").await;
     machine.mount();
     let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
-    for args in [
-        json!({ "domain": "open" }),
-        json!({ "domain": "open", "set": { "sharing": "direct" } }),
-        json!({ "domain": "open", "unset": ["rules.E007"] }),
-    ] {
-        let refused = call(client.peer(), "configure", args.clone())
-            .await
-            .unwrap_err();
-        assert!(
-            refused.contains(
-                "'open' comes from acme; configure changes this machine's own domains, so change 'open' on acme itself"
-            ),
-            "{args}: {refused}"
-        );
-    }
+    let view = call(client.peer(), "configure", json!({ "domain": "open" }))
+        .await
+        .unwrap();
+    assert_eq!(view["domain"], "open", "{view}");
+    assert!(
+        server
+            .ctl_requests()
+            .iter()
+            .any(|r| r["cmd"] == "tool" && r["tool"] == "configure"),
+        "the server answered it"
+    );
     assert!(
         !machine.tmp.path().join("open").exists(),
         "nothing local was created"
@@ -513,7 +525,8 @@ async fn a_sweep_naming_a_renamed_local_domain_by_its_old_name_still_finds_it() 
 }
 
 /// Decision D21 for the rest of the handler lines: `provision` with a
-/// domain and `discard_changes` refuse a mounted domain, and `add_domain`
+/// domain refuses a mounted domain, `discard_changes` goes to the server
+/// (Task 13: this one has collaboration off and says so), and `add_domain`
 /// under a mounted name acts on this machine and says what it was named.
 #[tokio::test]
 async fn provision_discard_and_add_domain_meet_a_mounted_domain() {
@@ -529,9 +542,9 @@ async fn provision_discard_and_add_domain_meet_a_mounted_domain() {
     )
     .await
     .unwrap_err();
-    assert_eq!(
-        provision,
-        "'open' comes from acme; provision acts on this machine's own domains. Disconnect the source with crystalline disconnect acme"
+    assert!(
+        provision.starts_with("No domain you can see declares a '## Provisioning' section"),
+        "since 0.39.0 the server that holds it answers, with its own refusal: {provision}"
     );
     let discard = call(
         client.peer(),
@@ -541,8 +554,8 @@ async fn provision_discard_and_add_domain_meet_a_mounted_domain() {
     .await
     .unwrap_err();
     assert_eq!(
-        discard,
-        "'open' comes from acme, which shares this domain; share changes there"
+        discard, "GitHub collaboration is not on for this instance. Ask an admin to turn it on.",
+        "the server's own refusal, in the words it gives a signed-in account"
     );
     let folder = machine.tmp.path().join("my-open");
     let added = call(
@@ -1552,11 +1565,14 @@ async fn a_status_timeout_refuses_the_upload_and_keeps_the_source_up() {
     server.with_files_in_open().await;
     let machine = LocalMachine::start(false).await;
     machine.connect(&server, "acme", "keeper").await;
-    machine.mount();
+    let limits = crystalline_remote::Limits {
+        one_domain: Duration::from_millis(300),
+        long: Duration::from_secs(5),
+        ..crystalline_remote::Limits::default()
+    };
+    machine.mount_with_limits(limits);
     let (client, _s) = connect(McpServer::new(machine.engine.clone())).await;
-    server.play(Play::SlowStatus(
-        crystalline_remote::ONE_DOMAIN_LIMIT + Duration::from_secs(2),
-    ));
+    server.play(Play::SlowStatus(Duration::from_millis(1500)));
     server.clear_ctl_log();
     let png = base64::engine::general_purpose::STANDARD.encode(PIC);
     let started = std::time::Instant::now();
@@ -1568,10 +1584,11 @@ async fn a_status_timeout_refuses_the_upload_and_keeps_the_source_up() {
     .await
     .unwrap_err();
     assert!(
-        started.elapsed() < crystalline_remote::ONE_DOMAIN_LIMIT + Duration::from_secs(2),
-        "the status question had its own short cut"
+        started.elapsed() < Duration::from_millis(1200),
+        "the status question had its own short cut: {:?}",
+        started.elapsed()
     );
-    assert!(refused.contains("cannot be reached right now"), "{refused}");
+    assert!(refused.contains("did not answer within 0.3 s"), "{refused}");
     assert!(
         !used_tool(&server, "write_engram"),
         "{:?}",

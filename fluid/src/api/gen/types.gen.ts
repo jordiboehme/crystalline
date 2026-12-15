@@ -2995,6 +2995,11 @@ export type ReflectionDoc = {
      * The text answered (see the response description).
      */
     markdown: string;
+    /**
+     * One sentence per connected server the page cites that could not be
+     * asked; absent when there is none.
+     */
+    notes?: Array<string> | null;
     page?: ReflectionPageView | null;
     /**
      * The reflection's path inside reflections/.
@@ -5024,7 +5029,7 @@ export type ListDomainsResponses = {
      *
      * Every domain carries `may_share`: whether this session may drive the domain's share surfaces (its sync status, the preview, the share, a withdrawal and a conflict), answered by the gate those routes use. On a domain GitHub governs it follows the GitHub role, so it can be true for an instance viewer. A row's `read_only`, sent only when true, says this session cannot write into the domain; on a domain GitHub governs it follows the GitHub role too.
      *
-     * For an instance admin, `mounted` lists the domains this machine offers from connected servers (`crystalline connect`): each one's local `name`, its `source`, the server's `source_url`, its `remote_name` there and the `web_url` of its page on that server (`null` unless the address is http or https). They are not served here.
+     * For an instance admin, `mounted` lists the domains this machine offers from connected servers (`crystalline connect`): each one's local `name`, its `source`, the server's `source_url`, its `remote_name` there and the `web_url` of its page on that server (`null` unless the address is http or https), built from the page address the server's last answer gave when one is kept, else from `source_url`. The listing reads only what this machine keeps and never asks a server. They are not served here.
      */
     200: {
         [key: string]: unknown;
@@ -8201,7 +8206,7 @@ export type GetReflectionError = GetReflectionErrors[keyof GetReflectionErrors];
 
 export type GetReflectionResponses = {
     /**
-     * ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the account's display name, present when it has one other than its login. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.
+     * ReflectionDoc. `markdown` is the whole file for a caller with `engrams_visible`, less the sources in its `reflection:` block that name a domain the caller may not open, and the file without that block for anyone else; `sections` (and their one-based `line`) are computed over the `markdown` answered; `checksum` is always the stored file's. `sections[].sources` is absent, not empty, without `engrams_visible`. A source's `state` is `current`, `changed`, `retired`, `missing` or `unavailable` (its domain cannot be checked here); a source it can check carries the engram's `status` as written (a `draft`, `proposed`, `idea`, `poc` or `open` engram is tentative); a source of another domain than the page's carries `domain`, the local name it is reached by here. A source a connected server serves (seen only by an instance admin, on a page nobody else may read) carries `web_url`, its page on that server, when the server has given its page address; a client opens it there, since this instance holds no copy. `notes` holds one sentence per connected server that could not be asked (its sources then show as `unavailable`); absent when there is none. `sections[].hidden_sources` counts the sources in a domain the caller may not open, which are never named; absent when there are none. `threads` holds the open threads; `live` is present while a co-editing room is open. A section's `disclosed.by_display` and a thread entry's `author.display` are the account's display name, present when it has one other than its login. `page` (`ReflectionPageView`, for a page, never for `PACT.md` or a page pact) holds the page's `freshness`, `follows` and `status`, its `owner`, its `retired` record, the `chain` of pages it follows with their titles, the `pacts` that apply in order, its own `pact` file and `findings` for what did not read; its clock is `GET /domains/{domain}/reflection/clock`.
      */
     200: ReflectionDoc;
 };

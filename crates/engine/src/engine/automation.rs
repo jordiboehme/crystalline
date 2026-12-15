@@ -107,11 +107,36 @@ struct Work {
     items: Vec<(DueKey, String)>,
     /// Judgment findings (evolve), never due.
     judgment: u64,
+    /// One sentence per connected server the reflect due check asked and
+    /// that did not answer ([`asking_mounts`]): its changes made nothing due.
+    notes: Vec<String>,
+}
+
+tokio::task_local! {
+    static ASKS_MOUNTS: ();
+}
+
+/// Run `work` with the reflect loop's due check asking the connected
+/// servers, within `remote.deadline_ms`, about the connected domains an
+/// owner-private domain's pages cite or its pact covers, so a change there
+/// makes a run due. Only the machine's own doors run inside it: the control
+/// socket (`crystalline reflect run` and `reflect status`) and the daemon's
+/// trigger. The hooks, the session start, the JSON API and a call a
+/// connected machine forwards never ask a server for it.
+pub async fn asking_mounts<F: std::future::Future>(work: F) -> F::Output {
+    ASKS_MOUNTS.scope((), work).await
+}
+
+/// Whether the current call runs [`asking_mounts`].
+fn asks_mounts() -> bool {
+    ASKS_MOUNTS.try_with(|_| ()).is_ok()
 }
 
 /// [`Work`] less the items the newest run left for a person.
 struct Due {
     items: Vec<(DueKey, String)>,
+    /// [`Work::notes`].
+    notes: Vec<String>,
     left: usize,
     judgment: u64,
     /// The items the newest run left that are still due at the same
@@ -1592,10 +1617,13 @@ impl Engine {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         match lp {
             Loop::Reflect => {
-                let items = self.reflect_due_items(domain, &loop_caller(scope)).await?;
+                let (items, notes) = self
+                    .reflect_due_items(domain, &loop_caller(scope), asks_mounts())
+                    .await?;
                 Ok(Work {
                     items: items.into_iter().map(|due| (due.key, due.page)).collect(),
                     judgment: 0,
+                    notes,
                 })
             }
             Loop::Evolve => {
@@ -1645,7 +1673,11 @@ impl Engine {
                         )
                     })
                     .collect();
-                Ok(Work { items, judgment })
+                Ok(Work {
+                    items,
+                    judgment,
+                    notes: Vec::new(),
+                })
             }
         }
     }
@@ -1668,6 +1700,7 @@ impl Engine {
             still_left: still_left.into_iter().map(|(key, _)| key).collect(),
             items,
             judgment: work.judgment,
+            notes: work.notes,
         })
     }
 
@@ -1766,7 +1799,7 @@ impl Engine {
         } else {
             Value::Null
         };
-        Ok(json!({
+        let mut entry = json!({
             "domain": domain,
             "loop": lp,
             "due": is_due,
@@ -1786,7 +1819,12 @@ impl Engine {
             "delivery": delivery,
             "next_stale_at": next_stale.as_ref().map(|(_, at)| at.as_str()),
             "next_stale_in_secs": next_stale.as_ref().map(|(secs, _)| *secs),
-        }))
+        });
+        // A connected server the due check asked and that did not answer.
+        if let Some(due) = due.as_ref().filter(|d| !d.notes.is_empty()) {
+            entry["notes"] = json!(due.notes);
+        }
+        Ok(entry)
     }
 
     /// The unshared files of `domain` with their checksums now, the way a
@@ -2109,6 +2147,7 @@ impl Engine {
                 hidden: all.into_iter().collect(),
                 writes: Some(Vec::new()),
                 unattended: marked,
+                mounts: None,
             });
         };
         let domains_of = |only: Option<Loop>| {
@@ -2133,6 +2172,7 @@ impl Engine {
                 hidden: self.hidden_beside(&all, &held).await,
                 writes: Some(Vec::new()),
                 unattended: marked,
+                mounts: None,
             });
         }
         // What the run works on, and so may write into. Without a lease it
@@ -2146,11 +2186,44 @@ impl Engine {
             _ => (all.clone(), None),
         };
         let hidden = self.hidden_beside(&all, &targets).await;
+        // Only a run that writes into owner-private domains alone reaches
+        // connected ones: what it reads there it can carry only to pages
+        // nobody but their owner reads.
+        let mounts = match &writes {
+            Some(works) if !works.is_empty() => self.admitted_mounts(&targets).await,
+            _ => None,
+        };
         Some(crate::read_limit::Limit {
             hidden,
             writes,
             unattended: marked,
+            mounts,
         })
+    }
+
+    /// The limit a connected machine's run forwards with a call
+    /// (`crystalline_remote::RUN_LIMIT_KEY`), as this server applies it:
+    /// every domain here hidden except the ones `admitted` names (by any of
+    /// their names here), and no write anywhere. It only ever narrows: it
+    /// is added to what the connected account's own rights hide, and a name
+    /// that is no domain here admits nothing.
+    pub async fn forwarded_limit(&self, admitted: &[String]) -> crate::read_limit::Limit {
+        let table = self.name_table_now().await;
+        let kept: HashSet<&str> = admitted
+            .iter()
+            .filter_map(|name| table.resolve(name))
+            .collect();
+        crate::read_limit::Limit {
+            hidden: self
+                .registered_domain_entries()
+                .keys()
+                .filter(|name| !kept.contains(name.as_str()))
+                .cloned()
+                .collect(),
+            writes: Some(Vec::new()),
+            unattended: true,
+            mounts: None,
+        }
     }
 
     /// The domains of `all` a run working on `targets` may not read: those

@@ -4,6 +4,16 @@ use crate::collab::session::RoomDoc;
 use crate::domain_view::Occupant;
 
 impl Engine {
+    /// Hold the next share-link join right before it is opened in the
+    /// registry, until the answered hold is released: a join a tool call opens
+    /// after its session has already ended.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn hold_next_join(&self) -> Arc<crate::rename::JoinHold> {
+        let hold = Arc::new(crate::rename::JoinHold::default());
+        *self.join_hold.lock().unwrap() = Some(hold.clone());
+        hold
+    }
+
     // --- write ---------------------------------------------------------------
 
     /// What a write says about a title that will not be read back the way it
@@ -2294,10 +2304,21 @@ impl Engine {
             // moment rather than the saver re-reading the row.
             expires_at: crate::join::grant_deadline(expires_at.as_deref()),
         };
+        #[cfg(any(test, feature = "testing"))]
+        let hold = self.join_hold.lock().unwrap().take();
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(hold) = &hold {
+            hold.hold().await;
+        }
         // A cap met is the same shape as the read-only answer above and for
         // the same reason: the link bound, the draft is readable, and the join
         // is what could not be opened.
-        let key = match self.joins().open(join.clone()) {
+        let opened = self.joins().open(join.clone());
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(hold) = &hold {
+            hold.done();
+        }
+        let key = match opened {
             Ok(key) => key,
             Err(crate::join::JoinRefusal::AccountFull) => {
                 return Ok(OpenedLink::ReadOnly(

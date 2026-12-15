@@ -472,7 +472,7 @@ impl Engine {
                     // host-lock fence; a refusal puts the file back.
                     AssetHome::Engram => {
                         let store = self.store.lock().await;
-                        store.begin().await?;
+                        let tx = store.begin().await?;
                         let upserted = async {
                             self.file_row_fence(&*store, domain_id, root).await?;
                             store.upsert_asset(home.table(), domain_id, &row).await?;
@@ -480,9 +480,9 @@ impl Engine {
                         }
                         .await;
                         match upserted {
-                            Ok(()) => store.commit().await?,
+                            Ok(()) => tx.commit().await?,
                             Err(e) => {
-                                let _ = store.rollback().await;
+                                let _ = tx.rollback().await;
                                 drop(store);
                                 if super::fence::is_file_host_refusal(&e) {
                                     undo.seal();
@@ -642,7 +642,7 @@ impl Engine {
             AssetHome::Engram => match &source {
                 ContentSource::File { root } => {
                     let store = self.store.lock().await;
-                    store.begin().await?;
+                    let tx = store.begin().await?;
                     let removed = async {
                         self.file_row_fence(&*store, domain_id, root).await?;
                         Ok::<bool, EngineError>(
@@ -652,11 +652,11 @@ impl Engine {
                     .await;
                     match removed {
                         Ok(removed) => {
-                            store.commit().await?;
+                            tx.commit().await?;
                             removed
                         }
                         Err(e) => {
-                            let _ = store.rollback().await;
+                            let _ = tx.rollback().await;
                             drop(store);
                             if super::fence::is_file_host_refusal(&e) {
                                 undo.seal();
@@ -860,7 +860,7 @@ impl Engine {
             ContentSource::Virtual => None,
         };
         let store = self.store.lock().await;
-        store.begin().await?;
+        let tx = store.begin().await?;
         let moved = async {
             // Behind the file domain's host-lock fence.
             if let Some(root) = &root {
@@ -872,9 +872,9 @@ impl Engine {
         }
         .await;
         match moved {
-            Ok(()) => Ok(store.commit().await?),
+            Ok(()) => Ok(tx.commit().await?),
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 Err(e)
             }
         }

@@ -990,7 +990,7 @@ test.describe("pictures", () => {
     // The read view loads the picture, so the editor draws it at its full
     // height before its first measure. @codemirror/view 6.44.2 kept the
     // estimated height of that line there, and the click went to the end
-    // of the document (fluid/patches/@codemirror__view@6.44.2.patch).
+    // of the document (fixed upstream in 6.44.3).
     const { reference } = await attached(page);
     const permalink = await createEngram(page, pageOf(reference));
     const { source, picture } = await edit(page, permalink);

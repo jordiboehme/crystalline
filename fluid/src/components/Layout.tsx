@@ -67,7 +67,11 @@ import {
   REFLECTION_DOMAINS_KEY,
   fetchReflectionDomains,
 } from "../api/reflectionDomains";
-import type { DomainListing, DomainSummary } from "../api/domains";
+import type {
+  DomainListing,
+  DomainSummary,
+  MountedDomain,
+} from "../api/domains";
 import { useAuth } from "../auth/AuthContext";
 import { mayShareIn, useDomainWritable } from "../domainWritable";
 import { openWindow } from "../base";
@@ -124,6 +128,7 @@ import { DomainSwitcher } from "./DomainSwitcher";
 import { HelpOverlay } from "./HelpOverlay";
 import { JoinedDraftBar } from "./JoinedDraftBar";
 import { LazyBoundary } from "./LazyBoundary";
+import { MountedDomainLink } from "./MountedDomainLink";
 import {
   ReflectionModeSwitch,
   switchHome,
@@ -1544,6 +1549,7 @@ function DomainSidebar({
   ) : domain === "" ? (
     <DomainList
       domains={listing.data?.domains}
+      mounted={listing.data?.mounted}
       pending={listing.isPending}
       error={listing.error}
       // Only for the session that may register one. The server refuses
@@ -1715,11 +1721,18 @@ function DomainSidebar({
 /** Every domain this instance holds: the sidebar outside any one of them. */
 function DomainList({
   domains,
+  mounted,
   pending,
   error,
   onCreateDomain,
 }: {
   domains: DomainSummary[] | undefined;
+  /**
+   * The domains from connected servers: an admin's listing carries them,
+   * everyone else's none. Read from what this machine keeps, never by asking
+   * a server, so they are there as soon as the local rows are.
+   */
+  mounted: MountedDomain[] | undefined;
   pending: boolean;
   error: Error | null;
   /** Register a domain, or null for a session that may not. */
@@ -1762,6 +1775,22 @@ function DomainList({
         <p className="px-2.5 py-1.5 text-sm text-muted">
           No domains are registered on this instance yet.
         </p>
+      )}
+      {/*
+        After the local rows, under a label of their own: these are not held
+        here, and each one opens on its own server, as Home says too.
+      */}
+      {mounted !== undefined && mounted.length > 0 && (
+        <>
+          <h2 className={SIDE.label}>From connected servers</h2>
+          <ul className="flex flex-col gap-0.5">
+            {mounted.map((row) => (
+              <li key={`${row.source}/${row.name}`}>
+                <MountedDomainLink mounted={row} />
+              </li>
+            ))}
+          </ul>
+        </>
       )}
       {/*
         Under the listing, in the launcher shape `DomainNav` gives "New

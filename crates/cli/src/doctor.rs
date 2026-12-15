@@ -4066,7 +4066,7 @@ async fn check_domain_checks(
             // One transaction for the whole removal: each row, its children
             // and the unbinding of every reference that named it land
             // together or not at all.
-            store.begin().await?;
+            let tx = store.begin().await?;
             let removed = async {
                 for p in &orphans {
                     store.delete_engram(domain_id, p).await?;
@@ -4076,11 +4076,11 @@ async fn check_domain_checks(
             .await;
             match removed {
                 Ok(n) => {
-                    store.commit().await?;
+                    tx.commit().await?;
                     d.orphans_removed += n;
                 }
                 Err(e) => {
-                    let _ = store.rollback().await;
+                    let _ = tx.rollback().await;
                     return Err(e.into());
                 }
             }

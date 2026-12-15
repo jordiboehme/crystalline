@@ -891,7 +891,7 @@ impl Engine {
         } else {
             "unreadable"
         };
-        Ok(json!({
+        let mut view = json!({
             "domain": domain,
             "manifest": manifest,
             "policies": policies,
@@ -900,7 +900,18 @@ impl Engine {
             "missing": facts.missing,
             "rules": self.rules_view(domain),
             "how": DOMAIN_SETTINGS_HOW,
-        }))
+        });
+        // The owner learns whether this domain is one only they read, which
+        // a personal domain over connected domains needs, and why not.
+        if super::personal::caller_is_owner(scope) {
+            let why = self.not_owner_private(domain).await?;
+            view["owner_private"] = json!(why.is_none());
+            if let Some(why) = why {
+                view["owner_private_why"] =
+                    json!(why.sentence(domain, super::personal::owner_account(scope)));
+            }
+        }
+        Ok(view)
     }
 
     /// The `.crystalline.yaml` part of the view, read through the loader

@@ -23,6 +23,13 @@ pub struct SourceRef {
     /// and writes back as it was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub domain: Option<String>,
+    /// The key of the connected server the engram lives on, only for a
+    /// source in a mounted domain; then `domain` is the server's own name
+    /// for it. Absent for a local source, so a record written before
+    /// reflections could cover a mounted domain reads and writes back as it
+    /// was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<String>,
     /// The engram's permalink in its domain.
     pub engram: String,
     /// SHA-256 hex of the engram file when the section was reflected.
@@ -686,6 +693,7 @@ mod tests {
         SectionRecord {
             sources: vec![SourceRef {
                 domain: None,
+                server: None,
                 engram: "runbooks/deploy".into(),
                 checksum: "abc".into(),
             }],
@@ -750,6 +758,7 @@ mod tests {
         let mut rec = record();
         rec.sources.push(SourceRef {
             domain: Some("harbor".into()),
+            server: None,
             engram: "team/harbor-team".into(),
             checksum: "def".into(),
         });
@@ -765,6 +774,32 @@ mod tests {
             "an own source names no domain: {written}"
         );
         assert_eq!(read_provenance(&written), prov);
+    }
+
+    /// A source in a mounted domain keeps the server it lives on.
+    #[test]
+    fn a_mounted_source_round_trips_with_its_server() {
+        let mut rec = record();
+        rec.sources = vec![SourceRef {
+            domain: Some("handbook".into()),
+            server: Some("team.example.com".into()),
+            engram: "guides/a".into(),
+            checksum: "c1".into(),
+        }];
+        let mut prov = Provenance::new();
+        prov.insert("7f3a9c2e".into(), rec);
+        let written = write_provenance(PAGE, &prov).unwrap();
+        assert!(written.contains("server: team.example.com"), "{written}");
+        assert_eq!(read_provenance(&written), prov);
+    }
+
+    /// A local source writes the same block it did before `server` existed.
+    #[test]
+    fn a_local_source_writes_no_server_key() {
+        let mut prov = Provenance::new();
+        prov.insert("7f3a9c2e".into(), record());
+        let written = write_provenance(PAGE, &prov).unwrap();
+        assert!(!written.contains("server:"), "{written}");
     }
 
     #[test]
@@ -1215,6 +1250,21 @@ mod tests {
         assert!(!older_binary::provenance_unreadable(&written));
         let old = older_binary::read_provenance(&written);
         assert_eq!(old["_page"], older_binary::SectionRecord::default());
+    }
+
+    /// A binary from before `server` ignores the key and keeps the record.
+    #[test]
+    fn an_older_binary_reads_a_source_with_a_server() {
+        let mut rec = record();
+        rec.sources[0].server = Some("team.example.com".into());
+        let mut prov = Provenance::new();
+        prov.insert("7f3a9c2e".into(), rec);
+        let written = write_provenance(PAGE, &prov).unwrap();
+        assert!(written.contains("server: team.example.com"), "{written}");
+        assert!(!older_binary::provenance_unreadable(&written), "{written}");
+        let old = older_binary::read_provenance(&written);
+        assert_eq!(old["7f3a9c2e"].sources.len(), 1);
+        assert_eq!(old["7f3a9c2e"].sources[0].engram, "runbooks/deploy");
     }
 
     /// `_page` is never a section id: an id line never names it, and a section record keyed by it is refused on

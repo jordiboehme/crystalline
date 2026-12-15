@@ -215,6 +215,27 @@ pub struct HookStatus {
     /// or cache, which reads as nothing open.
     #[serde(default)]
     pub reflect: ReflectStatus,
+    /// The share nudge's server half (0.39.0): the team domains the caller
+    /// may share there that hold substantive unshared changes, as a write
+    /// receipt's share ask counts them on that server. Absent in an older
+    /// answer or cache, which reads as nothing to share.
+    #[serde(default)]
+    pub unshared: Vec<UnsharedDomain>,
+    /// The domains the caller may see there that ship artifacts to
+    /// provision and that the caller's account has not decided on (0.39.0),
+    /// by the server's names, for a connected machine's session start.
+    /// Absent in an older answer or cache, which reads as none.
+    #[serde(default)]
+    pub undecided: Vec<String>,
+}
+
+/// One team domain's unshared work on a server, for [`HookStatus::unshared`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsharedDomain {
+    /// The domain, by the server's name.
+    pub domain: String,
+    /// Its substantive unshared changes.
+    pub changes: usize,
 }
 
 /// The server half of the evolve nudge: the backlog of human writes and the
@@ -290,6 +311,11 @@ impl HookStatus {
             // Filled by the caller, which knows whose curate right to narrow
             // by.
             reflect: ReflectStatus::default(),
+            // Filled by the caller, which knows whose share right to narrow
+            // by.
+            unshared: Vec::new(),
+            // Filled by the caller, which knows whose decisions to read.
+            undecided: Vec::new(),
         }
     }
 }

@@ -114,12 +114,12 @@ async fn move_carries_it(store: &dyn Store) {
         )
         .await
         .unwrap();
-    store.begin().await.unwrap();
+    let tx = store.begin().await.unwrap();
     store
         .move_reflection_reconcile(eng, "guides/a.md", "guides/b.md")
         .await
         .unwrap();
-    store.commit().await.unwrap();
+    tx.commit().await.unwrap();
     assert_eq!(
         store
             .reflection_reconcile(eng, "guides/a.md")

@@ -134,9 +134,58 @@ describe("readers", () => {
         title: "X",
         state: "unavailable",
         domain: "harbor",
+        webUrl: null,
       },
     ]);
     expect(doc.sections[0]?.hiddenSources).toBe(2);
+  });
+
+  it("reads a connected source's page on its server and the page's notes", () => {
+    const doc = readDoc({
+      domain: "eng",
+      path: "a.md",
+      title: "A",
+      markdown: "# A\n",
+      checksum: "abc",
+      sections: [
+        {
+          id: "7f3a9c2e",
+          heading: "Onboarding",
+          line: 3,
+          changed: false,
+          sources: [
+            {
+              permalink: "guides/onboarding",
+              title: "Onboarding",
+              state: "unavailable",
+              domain: "corp",
+              web_url: "https://team.example/d/handbook/e/guides/onboarding",
+            },
+            {
+              permalink: "guides/evil",
+              title: "Evil",
+              state: "current",
+              domain: "corp",
+              web_url: "javascript:alert(1)",
+            },
+          ],
+        },
+      ],
+      threads: [],
+      notes: [
+        "team cannot be reached right now; its sources show as unavailable until it answers.",
+      ],
+    });
+    const sources = doc.sections[0]?.sources ?? [];
+    expect(sources[0]?.webUrl).toBe(
+      "https://team.example/d/handbook/e/guides/onboarding",
+    );
+    // Only plain http or https becomes a link.
+    expect(sources[1]?.webUrl).toBeNull();
+    expect(doc.notes).toEqual([
+      "team cannot be reached right now; its sources show as unavailable until it answers.",
+    ]);
+    expect(readDoc({}).notes).toEqual([]);
   });
 
   it("keeps absent sources absent, never empty", () => {
@@ -171,6 +220,7 @@ describe("readers", () => {
         title: "Deploy runbook",
         state: "changed",
         domain: null,
+        webUrl: null,
       },
     ]);
     expect(doc.threads[0]?.waitingOn).toBe("agent");

@@ -1382,14 +1382,16 @@ async fn a_failed_store_write_skips_the_pair_and_the_walk_goes_on() {
     }
     // An open transaction makes `replace_contradictions` refuse.
     let store = engine.store();
-    store.lock().await.begin().await.unwrap();
+    store.lock().await.begin().await.unwrap().leave_open();
     assert_eq!(
         engine.score_contradictions().await.unwrap(),
         scored(0, 0, 1),
         "the walk returns, it does not abort"
     );
     assert!(engine.contradiction_last_error().is_some());
-    store.lock().await.rollback().await.unwrap();
+    crystalline_index::roll_back_left_open(&*store.lock().await)
+        .await
+        .unwrap();
     assert!(engine.mark_contradiction_retry());
     // One kept line pair, Node 18 against Node 20.
     assert_eq!(

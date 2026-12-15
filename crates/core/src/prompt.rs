@@ -132,6 +132,12 @@ pub struct PromptOutput {
     /// 0. The engine sets it with the same check the service uses to append
     /// the note, so the two cannot disagree.
     pub reserved_bytes: usize,
+    /// The connected servers this machine works in besides itself, by the
+    /// names `crystalline connect` gave them, in connect order. Empty on a
+    /// machine with none, and for every caller but this machine's owner:
+    /// which servers it is connected to is the owner's business. The MCP
+    /// instructions name them as places ([`render_instructions`]).
+    pub places: Vec<String>,
 }
 
 /// Build the routing prompt for a workspace: apply `prompt.rules`
@@ -194,6 +200,7 @@ pub fn generate_prompt(
         read_only: global.read_only(),
         skills_tool: true,
         reserved_bytes: 0,
+        places: Vec::new(),
     }
 }
 
@@ -266,6 +273,7 @@ pub fn generate_prompt_unscoped(
         read_only: global.read_only(),
         skills_tool: true,
         reserved_bytes: 0,
+        places: Vec::new(),
     }
 }
 
@@ -931,8 +939,26 @@ fn instructions_head(output: &PromptOutput) -> String {
     }
     render_behavior_block(output, true, &mut head);
     head.push('\n');
+    if let Some(line) = places_line(&output.places) {
+        head.push_str(&line);
+        head.push_str("\n\n");
+    }
     head.push_str("Domains:\n");
     head
+}
+
+/// The line that names the places a person works in: this machine and each
+/// connected server by its name. `None` on a machine with none.
+fn places_line(places: &[String]) -> Option<String> {
+    let (last, rest) = places.split_last()?;
+    let (noun, names) = if rest.is_empty() {
+        ("server", last.clone())
+    } else {
+        ("servers", format!("{} and {last}", rest.join(", ")))
+    };
+    Some(format!(
+        "Places: this machine and the connected {noun} {names}. A domain from a server says where it lives (list_domains names its source); add_domain and configure take server to act on one."
+    ))
 }
 
 /// The sentence the MCP instructions carry between the intro and the
@@ -1752,7 +1778,39 @@ mod tests {
             read_only: false,
             skills_tool: true,
             reserved_bytes: 0,
+            places: Vec::new(),
         }
+    }
+
+    /// Task 15: on a machine with connected servers the onboarding text
+    /// names the places, this machine and each server by its name, and says
+    /// which tools take `server`; without one it is the same bytes as
+    /// before.
+    #[test]
+    fn the_onboarding_names_the_places() {
+        let alone = output_of(&[("notes", &["Route here for notes"])]);
+        let before = render_instructions(&alone);
+        assert!(!before.contains("Places:"), "{before}");
+        let mut connected = alone.clone();
+        connected.places = vec!["pi".to_string(), "corp".to_string()];
+        let text = render_instructions(&connected);
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("Places:"))
+            .expect("a places line");
+        assert_eq!(
+            line,
+            "Places: this machine and the connected servers pi and corp. A domain from a server says where it lives (list_domains names its source); add_domain and configure take server to act on one."
+        );
+        assert!(
+            text.find("Places:").unwrap() < text.find("Domains:").unwrap(),
+            "{text}"
+        );
+        connected.places = vec!["pi".to_string()];
+        assert!(
+            render_instructions(&connected)
+                .contains("Places: this machine and the connected server pi. "),
+        );
     }
 
     /// The text under `Domains:` in a rendered `instructions` block.
@@ -2356,6 +2414,7 @@ mod tests {
             read_only: false,
             skills_tool: true,
             reserved_bytes: 0,
+            places: Vec::new(),
         };
         let text = render_text(&output);
         assert!(
@@ -2439,6 +2498,7 @@ mod tests {
             read_only: false,
             skills_tool: true,
             reserved_bytes: 0,
+            places: Vec::new(),
         };
         annotate_reflection(&mut output, &BTreeMap::from([("eng".to_string(), 3u64)]));
         let text = render_text(&output);

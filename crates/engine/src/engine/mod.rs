@@ -1617,6 +1617,9 @@ pub struct Engine {
     // And a hold on the next write right after it is counted.
     #[cfg(any(test, feature = "testing"))]
     write_hold: std::sync::Mutex<Option<Arc<crate::rename::RenameHold>>>,
+    // And a hold on the next share-link join right before it is opened.
+    #[cfg(any(test, feature = "testing"))]
+    join_hold: std::sync::Mutex<Option<Arc<crate::rename::JoinHold>>>,
     // And a hold on the next adoption between its plan and its renames.
     #[cfg(any(test, feature = "testing"))]
     adoption_hold: std::sync::Mutex<Option<Arc<crate::rename::RenameHold>>>,
@@ -1878,9 +1881,9 @@ pub enum PreviewCredential {
     ReadScopeFallback,
 }
 
-#[cfg(any(test, feature = "testing"))]
-pub use crate::rename::RenameHold;
 pub use crate::rename::RenameStep;
+#[cfg(any(test, feature = "testing"))]
+pub use crate::rename::{JoinHold, RenameHold};
 pub use crate::scope::OWNER_IDENTITY_NAME;
 pub use crystalline_core::provision::{
     ArtifactListing, ArtifactListingReport, SelectionChange, SelectionOutcome,
@@ -2851,6 +2854,8 @@ impl Engine {
             #[cfg(any(test, feature = "testing"))]
             write_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
+            join_hold: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "testing"))]
             adoption_hold: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "testing"))]
             rename_hold: std::sync::Mutex::new(None),
@@ -3628,9 +3633,15 @@ impl Engine {
     /// out first. Every read answers them as unregistered, and a source that
     /// is down keeps them hidden: a hidden copy is never an offline fallback.
     pub fn shadowed_domains(&self) -> HashSet<String> {
-        self.sources()
+        let mut shadowed: HashSet<String> = self
+            .sources()
             .map(|s| s.shadowed().into_iter().collect())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // The local copy a call picked by name is reachable for that call.
+        if let Some(picked) = crate::hidden_pick::reached() {
+            shadowed.remove(&picked);
+        }
+        shadowed
     }
 
     /// Refuse a write into a local domain a connected server hides, in the
@@ -3668,6 +3679,9 @@ impl Engine {
         }
         let names = self.name_table_now().await;
         let name = names.resolve(spelling).unwrap_or(spelling);
+        if crate::hidden_pick::reached().as_deref() == Some(name) {
+            return Ok(());
+        }
         match table.hidden(name).next() {
             Some(hidden) => Err(EngineError::Conflict(crystalline_remote::hidden_sentence(
                 hidden,
@@ -7330,7 +7344,7 @@ impl Engine {
         record: &EngramRecord,
     ) -> Result<()> {
         let store = self.store.lock().await;
-        store.begin().await?;
+        let tx = store.begin().await?;
         let written = async {
             let id = store.upsert_overlay(domain_id, actor, record).await?;
             let chunks = if record.tombstone {
@@ -7357,11 +7371,11 @@ impl Engine {
         .await;
         match written {
             Ok(()) => {
-                store.commit().await?;
+                tx.commit().await?;
                 Ok(())
             }
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 Err(e)
             }
         }
@@ -9680,7 +9694,7 @@ impl Engine {
             record.content = text.to_string();
         }
 
-        store.begin().await?;
+        let tx = store.begin().await?;
         let result = async {
             if let Some(root) = fenced {
                 self.file_row_fence(store, domain_id, root).await?;
@@ -9711,11 +9725,11 @@ impl Engine {
         .await;
         match result {
             Ok(id) => {
-                store.commit().await?;
+                tx.commit().await?;
                 Ok(id)
             }
             Err(e) => {
-                let _ = store.rollback().await;
+                let _ = tx.rollback().await;
                 Err(e)
             }
         }
@@ -9879,7 +9893,7 @@ mod asset_home;
 mod automation;
 pub use asset_home::{ASSET_EXISTS, MOVE_ONTO_A_FILE};
 pub(crate) use asset_home::{AssetHome, ReplaceRule, WrittenAsset, same_bytes};
-pub use automation::{Delivery, WEBHOOK_NO_SECRET, WebhookTarget};
+pub use automation::{Delivery, WEBHOOK_NO_SECRET, WebhookTarget, asking_mounts};
 pub use freshness::{PageClock, page_clocks_in};
 pub use uploads::{file_answer, is_text_file_mime, upload_bytes};
 mod attachments;
@@ -9891,7 +9905,9 @@ mod context;
 mod contradictions;
 pub use contradictions::run_contradiction_worker;
 mod decisions;
-pub use decisions::AGENT_DECIDES_NOTHING;
+pub use decisions::{AGENT_DECIDES_NOTHING, REMOTE_APPLY_REFUSAL};
+mod provision_bundle;
+pub use provision_bundle::{BundleFile, ProvisionBundle};
 mod delete;
 mod disclosure;
 mod dismiss;
@@ -9962,6 +9978,10 @@ mod origins;
 pub use origins::{READERS_REQUIRED, leave_out_for_non_admin};
 mod page_life;
 mod page_view;
+mod personal;
+pub use personal::{
+    FACTS_CAP, NotOwnerPrivate, caller_is_owner, older_server_run_sentence, owner_account,
+};
 mod read;
 pub use page_life::RETIRED_STATUS;
 mod reconcile;

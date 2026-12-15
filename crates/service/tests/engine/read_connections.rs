@@ -104,13 +104,13 @@ where
 {
     let store = engine.store();
     let writer = store.lock().await;
-    writer.begin().await.unwrap();
+    let writer_tx = writer.begin().await.unwrap();
     writer
         .upsert_domain("uncommitted", None, DomainKind::Virtual)
         .await
         .unwrap();
     let answer = tokio::time::timeout(ANSWER, tokio::spawn(f)).await;
-    writer.rollback().await.unwrap();
+    writer_tx.rollback().await.unwrap();
     drop(writer);
     answer
         .expect("the read answered while the writer was held")
@@ -143,7 +143,7 @@ async fn a_reader_asked_for_inside_an_open_write_transaction_panics_in_a_debug_b
     let outcome = tokio::spawn(async move {
         let store = engine.store();
         let writer = store.lock().await;
-        writer.begin().await.unwrap();
+        let _tx = writer.begin().await.unwrap();
         let _ = engine.reader();
     })
     .await;

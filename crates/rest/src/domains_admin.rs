@@ -196,6 +196,11 @@ pub struct CreateDomainBody {
     /// report, without an App.
     #[serde(default)]
     pub readers: Option<Readers>,
+    /// A connected server: this surface never routes to one, so a body that
+    /// names it is refused (Task 15). Kept out of the schema.
+    #[serde(default)]
+    #[schema(ignore)]
+    pub server: Option<String>,
 }
 
 /// Who may read a team domain on an instance with a GitHub App: `shared`
@@ -321,6 +326,11 @@ pub async fn create(
 ) -> Result<Response, ApiError> {
     let caller = identity.require_admin()?;
     refuse_read_only(&state)?;
+    if body.server.is_some() {
+        return Err(ApiError::unprocessable(
+            crystalline_remote::SERVER_NOT_ROUTED,
+        ));
+    }
     // Serialized against a concurrent unregister of the same name: see
     // [`RestState::domain_admin`] for the engine-level race this closes.
     let _admin = state.domain_admin().await;

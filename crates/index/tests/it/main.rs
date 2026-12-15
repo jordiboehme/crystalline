@@ -34,4 +34,5 @@ mod store;
 mod sync_phases;
 mod sync_slabs;
 mod sync_targeted;
+mod transactions;
 mod turso_only;

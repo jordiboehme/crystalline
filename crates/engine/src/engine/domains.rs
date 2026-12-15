@@ -315,21 +315,40 @@ impl Engine {
 
     /// The domains this machine offers from connected servers, for a screen
     /// that lists them and links to each server's own Fluid (decision D23).
-    /// Names and addresses only, taken from this machine's own
-    /// `sources.json`: nothing a server sent, and nothing is forwarded.
-    /// `web_url` is `null` unless the address is plain http or https.
+    /// Read from disk only, never from a server, so the sidebar never waits
+    /// on one: names and `source_url` from this machine's own
+    /// `sources.json`, and `web_url` from the page address template the
+    /// server's last facts answer gave (its domain page), or else from the
+    /// server address. Either goes through [`public_source_address`], so
+    /// `web_url` is `null` unless it is plain http or https, and never
+    /// carries userinfo, a query or a fragment.
+    ///
+    /// [`public_source_address`]: crate::web_url::public_source_address
     pub fn mounted_listing(&self) -> Value {
         let Some(sources) = self.sources() else {
             return json!([]);
         };
         let table = sources.table();
+        let records = sources.records();
         Value::Array(
             table
                 .mounts
                 .iter()
                 .filter_map(|m| {
                     let url = sources.source_url(&m.source)?;
-                    let (url, web_url) = public_source_address(&url, &m.remote);
+                    let (url, fallback) = crate::web_url::public_source_address(&url, &m.remote);
+                    let kept = records
+                        .iter()
+                        .find(|record| record.name == m.source)
+                        .and_then(|record| {
+                            crystalline_remote::read_web_template(
+                                &record.host_dir(sources.remote_dir()),
+                            )
+                        })
+                        .and_then(|template| {
+                            crate::web_url::domain_page_from_template(&template, &m.remote)
+                        });
+                    let web_url = kept.or(fallback);
                     Some(json!({
                         "name": m.local,
                         "source": m.source,
@@ -1072,27 +1091,34 @@ impl Engine {
     }
 
     /// Every mounted domain as a routing row, after the rows already in
-    /// `output` and in mount-table order. Nothing when nothing is mounted.
+    /// `output` and in mount-table order, and the connected servers as
+    /// places. Nothing when no server is connected.
     fn append_mounts(&self, output: &mut crystalline_core::PromptOutput) {
         if let Some(sources) = self.sources() {
-            output
-                .domains
-                .extend(
-                    sources
-                        .table()
-                        .mounts
-                        .iter()
-                        .map(|m| crystalline_core::PromptDomain {
-                            name: m.local.clone(),
-                            bullets: m.bullets.clone(),
-                            preferred: false,
-                            read_only: m.domain_read_only,
-                            // The onboarding block stays count-free: session
-                            // start is where the counts are named.
-                            reflect_open: 0,
-                            hint: m.hint.clone(),
-                        }),
-                );
+            // The places this owner works in besides this machine (Task 15),
+            // each server by its name, in connect order. A run creates
+            // nothing anywhere, so it is shown no place.
+            if crate::read_limit::current().is_none() {
+                output.places = sources.records().into_iter().map(|r| r.name).collect();
+            }
+            // A run is shown only the mounted domains its limit admits.
+            output.domains.extend(
+                sources
+                    .table()
+                    .mounts
+                    .iter()
+                    .filter(|m| crate::read_limit::admits_mount(&m.local))
+                    .map(|m| crystalline_core::PromptDomain {
+                        name: m.local.clone(),
+                        bullets: m.bullets.clone(),
+                        preferred: false,
+                        read_only: m.domain_read_only,
+                        // The onboarding block stays count-free: session
+                        // start is where the counts are named.
+                        reflect_open: 0,
+                        hint: m.hint.clone(),
+                    }),
+            );
         }
     }
 
@@ -1366,30 +1392,9 @@ impl Engine {
     }
 }
 
-/// What a listing may say of a source's address: the address without any
-/// userinfo, query or fragment, and the remote domain's page on it. A
-/// `sources.json` that was edited by hand can carry credentials or a scheme
-/// that is not http or https; those never reach an answer, so an address
-/// that cannot be made safe comes back empty with no page.
-fn public_source_address(raw: &str, remote: &str) -> (String, Option<String>) {
-    let Ok(mut parsed) = url::Url::parse(raw) else {
-        return (String::new(), None);
-    };
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return (String::new(), None);
-    }
-    let _ = parsed.set_username("");
-    let _ = parsed.set_password(None);
-    parsed.set_query(None);
-    parsed.set_fragment(None);
-    let base = parsed.as_str().trim_end_matches('/').to_string();
-    let page = crate::web_url::domain_url(&base, remote);
-    (base, Some(page))
-}
-
 #[cfg(test)]
 mod public_address_tests {
-    use super::public_source_address;
+    use crate::web_url::public_source_address;
 
     #[test]
     fn credentials_never_reach_a_listing() {
@@ -1421,5 +1426,35 @@ mod public_address_tests {
             public_source_address("not a url", "j"),
             (String::new(), None)
         );
+    }
+
+    #[test]
+    fn a_kept_template_gives_the_domain_page_on_its_own_base() {
+        use crate::web_url::domain_page_from_template;
+        assert_eq!(
+            domain_page_from_template("https://kb.acme.com/d/{domain}/e/{permalink}", "hand book")
+                .as_deref(),
+            Some("https://kb.acme.com/d/hand%20book")
+        );
+        // A server behind a path, its base not the address this machine dialled.
+        assert_eq!(
+            domain_page_from_template("https://u:p@web.acme.com/kb/d/{domain}/e/{permalink}", "j")
+                .as_deref(),
+            Some("https://web.acme.com/kb/d/j")
+        );
+    }
+
+    #[test]
+    fn a_template_of_another_shape_or_scheme_gives_no_page() {
+        use crate::web_url::domain_page_from_template;
+        for template in [
+            "javascript:alert(1)//d/{domain}/e/{permalink}",
+            "ftp://kb.acme.com/d/{domain}/e/{permalink}",
+            "https://kb.acme.com/x/{permalink}",
+            "https://{domain}.acme.com/d/{domain}/e/{permalink}",
+            "",
+        ] {
+            assert_eq!(domain_page_from_template(template, "j"), None, "{template}");
+        }
     }
 }

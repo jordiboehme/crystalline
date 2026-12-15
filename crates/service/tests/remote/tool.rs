@@ -161,37 +161,36 @@ async fn an_outsider_reading_a_private_domain_gets_the_mcp_not_found() {
     );
 }
 
-/// `configure` and `provision` change what the instance is; neither is
-/// reachable through `tool`, not even for an admin. Nor are the domain and
-/// collaboration tools.
+/// `configure` without a domain is the server's settings page since
+/// Task 15, gated by the admin rule, so an admin's change through `tool` is
+/// made; `provision apply` installs on the machine that runs it and is
+/// refused. The domain tools are taken, each under its own rule.
 #[tokio::test]
-async fn configure_and_provision_are_refused_through_tool() {
+async fn configure_is_gated_and_provision_apply_refused_through_tool() {
     let server = RemoteServer::start(Options::TOKENS).await;
     let boss = server.token_for("boss").await;
-    for name in [
-        "configure",
-        "provision",
-        "add_domain",
-        "remove_domain",
-        "share_changes",
-        "skills",
-    ] {
-        let (_, reply) = server
-            .ctl(
-                Some(&boss),
-                tool(
-                    name,
-                    json!({ "action": "set", "key": "search.retired_weight", "value": "0.1" }),
-                ),
-            )
-            .await;
-        assert_eq!(reply["ok"], false, "{name}: {reply}");
-        assert_eq!(
-            reply["error"],
-            format!("the tool '{name}' is not available over a remote connection"),
-            "{name}"
-        );
-    }
+    let (_, reply) = server
+        .ctl(
+            Some(&boss),
+            tool(
+                "configure",
+                json!({ "action": "set", "key": "search.retired_weight", "value": "0.1" }),
+            ),
+        )
+        .await;
+    // `action`, `key` and `value` are no configure fields: the call is a read.
+    assert_eq!(reply["ok"], true, "configure: {reply}");
+    // `provision` is taken since 0.39.0, but its apply installs on the
+    // machine that runs it, never on the server.
+    let (_, reply) = server
+        .ctl(Some(&boss), tool("provision", json!({ "action": "apply" })))
+        .await;
+    assert_eq!(reply["ok"], false, "provision apply: {reply}");
+    assert_eq!(
+        reply["error"],
+        crystalline_service::REMOTE_APPLY_REFUSAL,
+        "provision apply"
+    );
     let config = std::fs::read_to_string(server.tmp.path().join("config.yaml")).unwrap();
     assert!(
         !config.contains("retired_weight"),
