@@ -48,6 +48,12 @@ impl Engine {
                 };
                 let views =
                     settings::with_effective_share_identity(views, self.share_identity_effective());
+                // A default `auth.mcp` follows the address the endpoint binds,
+                // which on a daemon is the pinned one (a `--http` flag
+                // included), not the configured one.
+                let http = self.auth_mcp_state().http;
+                let views =
+                    settings::with_bound_http(views, &self.config.read().unwrap(), http.as_deref());
                 Ok(json!({ "settings": views }))
             }
             ConfigureAction::Set { key, value } => {
@@ -1301,6 +1307,55 @@ mod document_tests {
             .unwrap();
         assert!(live.auth_mcp(), "with no pin the live config answers");
         assert!(!live.is_open_tier(&crate::scope::Scope::Anonymous));
+    }
+
+    /// `configure show` on a daemon that binds an address other machines can
+    /// reach over a loopback configuration (a `serve --http` flag) reports
+    /// the default `auth.mcp` and `auth.oauth` rows as that daemon resolved
+    /// them, so the settings view agrees with the door. A value that was set
+    /// is shown as set.
+    #[tokio::test]
+    async fn the_settings_view_reports_auth_mcp_for_the_bound_address() {
+        let tmp = tempfile::tempdir().unwrap();
+        let engine = Engine::new(
+            Arc::new(Mutex::new(TursoStore::open_in_memory().await.unwrap())),
+            GlobalConfig::default(),
+            None,
+            Some(tmp.path().join("bound.yaml")),
+        )
+        .with_auth_mcp_pinned(crystalline_core::config::McpAuth::resolve(
+            None,
+            Some("0.0.0.0:7411"),
+        ));
+        let row = |shown: &Value, key: &str| {
+            shown["settings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["key"] == key)
+                .cloned()
+                .unwrap()
+        };
+        let shown = engine
+            .configure_as_operator(&ConfigureAction::Show)
+            .await
+            .unwrap();
+        assert_eq!(row(&shown, "auth.mcp")["value"], "true");
+        assert_eq!(row(&shown, "auth.mcp")["source"], "default");
+        assert_eq!(row(&shown, "auth.oauth")["value"], "true");
+        assert!(engine.auth_mcp() && engine.auth_oauth());
+
+        engine
+            .configure_as_operator(&set("auth.mcp", "false"))
+            .await
+            .unwrap();
+        let shown = engine
+            .configure_as_operator(&ConfigureAction::Show)
+            .await
+            .unwrap();
+        assert_eq!(row(&shown, "auth.mcp")["value"], "false");
+        assert_ne!(row(&shown, "auth.mcp")["source"], "default");
+        assert_eq!(row(&shown, "auth.oauth")["value"], "false");
     }
 
     /// With `service.read_only` saved in the document, the operator can still

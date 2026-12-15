@@ -1118,6 +1118,33 @@ pub fn with_effective_share_identity(
     views
 }
 
+/// Puts the value a running daemon derived on the `auth.mcp` and `auth.oauth`
+/// rows that come from the default. An unset `auth.mcp` follows the address
+/// the HTTP endpoint binds, and a daemon may bind another address than the
+/// configuration names (`serve --http`), so a default row is resolved from
+/// `http`, the address it actually binds, and not from the configured one.
+/// `effective` is the effective configuration the rows were drawn from. A row
+/// whose value was set (in the file or the environment) says that value
+/// already, as every other startup setting does.
+pub fn with_bound_http(
+    mut views: Vec<SettingView>,
+    effective: &GlobalConfig,
+    http: Option<&str>,
+) -> Vec<SettingView> {
+    let mcp = crystalline_core::config::McpAuth::resolve(effective.auth_mcp_setting(), http);
+    for view in &mut views {
+        if view.source != SettingSource::Default {
+            continue;
+        }
+        match view.key.as_str() {
+            "auth.mcp" => view.value = mcp.on.to_string(),
+            "auth.oauth" => view.value = mcp.oauth(effective).to_string(),
+            _ => {}
+        }
+    }
+    views
+}
+
 // --- github.agent_identity ----------------------------------------------------
 
 /// The value names a Crystalline account whose credential the token store
