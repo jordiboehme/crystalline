@@ -2312,4 +2312,153 @@ mod runs {
         .unwrap();
         assert!(own.contains("green"), "{own}");
     }
+
+    /// The bytes of one `resources/read` answer, base64 decoded, or the
+    /// error text.
+    async fn read_file(peer: &Peer<RoleClient>, uri: &str) -> Result<Vec<u8>, String> {
+        use base64::Engine as _;
+        let read = peer
+            .read_resource(rmcp::model::ReadResourceRequestParams::new(uri))
+            .await
+            .map_err(|e| e.to_string())?;
+        let contents = serde_json::to_value(&read.contents[0]).unwrap();
+        Ok(base64::engine::general_purpose::STANDARD
+            .decode(contents["blob"].as_str().unwrap())
+            .unwrap())
+    }
+
+    /// The ctl `file` requests the server received.
+    fn file_requests(server: &RemoteServer) -> Vec<Value> {
+        server
+            .ctl_requests()
+            .into_iter()
+            .filter(|r| r["cmd"] == crystalline_remote::FILE_COMMAND)
+            .collect()
+    }
+
+    /// [`owner_private_run`] with `open` given an engram attachment on the
+    /// server.
+    async fn run_with_files(covers: &[&str]) -> (RemoteServer, LocalMachine) {
+        let (server, machine) =
+            owner_private_run(LocalMachine::start(false).await, covers, &[]).await;
+        server.with_files_in_open().await;
+        server.clear_ctl_log();
+        (server, machine)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_reads_a_file_of_an_admitted_mount_with_its_limit() {
+        let (server, machine) = run_with_files(&["open/**"]).await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let bytes = read_file(client.peer(), "crystalline://open/assets/shot.png")
+            .await
+            .unwrap();
+        assert_eq!(bytes, crate::fixture::SHOT);
+        let asked = file_requests(&server);
+        assert_eq!(asked.len(), 1, "{:?}", server.ctl_requests());
+        assert_eq!(
+            asked[0]["run_limit"],
+            json!({ "v": 1, "domains": ["open"] }),
+            "{asked:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_run_may_not_read_a_file_of_a_mount_it_does_not_reach() {
+        let (server, machine) = run_with_files(&["lab/**"]).await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let refused = read_file(client.peer(), "crystalline://open/assets/shot.png")
+            .await
+            .unwrap_err();
+        assert!(
+            refused.contains("'open' comes from acme; this run may not reach it"),
+            "{refused}"
+        );
+        assert!(
+            file_requests(&server).is_empty(),
+            "{:?}",
+            server.ctl_requests()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_older_server_is_not_trusted_with_a_runs_file_read() {
+        let (server, machine) = run_with_files(&["open/**"]).await;
+        server.play(Play::Before039);
+        let (client, _s) = connect(run_session(&machine)).await;
+        let refused = read_file(client.peer(), "crystalline://open/assets/shot.png")
+            .await
+            .unwrap_err();
+        assert!(
+            refused.contains(
+                "'open' comes from acme, which runs an older Crystalline; this run may not reach it until it runs 0.39.0"
+            ),
+            "{refused}"
+        );
+    }
+
+    /// A forwarded limit only narrows: a domain it names that the account
+    /// may not read stays out of the answer.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forwarded_limit_never_widens_what_the_account_reads() {
+        let server = RemoteServer::start(Options::TOKENS).await;
+        let looker = server.token_for("looker").await;
+        for domains in [json!(["lab"]), json!(["lab", "open"])] {
+            let (_, answer) = server
+                .ctl(
+                    Some(&looker),
+                    json!({
+                        "v": 1, "cmd": "tool", "tool": "search_engrams",
+                        "args": { "query": "vent" },
+                        "run_limit": { "v": 1, "domains": domains.clone() },
+                    }),
+                )
+                .await;
+            assert_eq!(answer["ok"], true, "{answer}");
+            assert_eq!(answer["run_limit_applied"], true, "{answer}");
+            assert!(
+                !answer.to_string().contains("lab-note"),
+                "{domains}: {answer}"
+            );
+            assert_eq!(
+                answer.to_string().contains("open-note"),
+                domains.as_array().unwrap().len() == 2,
+                "{domains}: {answer}"
+            );
+        }
+        let (_, read) = server
+            .ctl(
+                Some(&looker),
+                json!({
+                    "v": 1, "cmd": "tool", "tool": "read_engram",
+                    "args": { "identifier": "lab-note", "domain": "lab" },
+                    "run_limit": { "v": 1, "domains": ["lab"] },
+                }),
+            )
+            .await;
+        assert!(!read.to_string().contains("three bar"), "{read}");
+    }
+
+    /// A sweep that names a mounted domain the run reads is told the truth:
+    /// the run reads it, but works only on its own domains.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_runs_sweep_of_an_admitted_mount_says_it_only_reads_it() {
+        let (server, machine) =
+            owner_private_run(LocalMachine::start(false).await, &["open/**"], &[]).await;
+        let (client, _s) = connect(run_session(&machine)).await;
+        let refused = call_text(client.peer(), "reflect", json!({ "domains": ["open"] }))
+            .await
+            .unwrap_err();
+        assert!(
+            refused.starts_with(
+                "'open' comes from acme; a run reads it but does not reflect or evolve it"
+            ),
+            "{refused}"
+        );
+        assert!(
+            !server.ctl_requests().iter().any(|r| r["cmd"] == "tool"),
+            "{:?}",
+            server.ctl_requests()
+        );
+    }
 }

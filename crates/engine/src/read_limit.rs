@@ -95,6 +95,15 @@ pub fn hides(domain: &str) -> bool {
     current().is_some_and(|limit| limit.hidden.contains(domain))
 }
 
+impl Limit {
+    /// Whether this limit is a run's: one that works on domains (`writes`)
+    /// or that is marked unattended. The empty limit [`lifted`] sets for an
+    /// announcement is not.
+    pub fn is_run(&self) -> bool {
+        self.writes.is_some() || self.unattended
+    }
+}
+
 /// Whether the current request may read the mounted domain this machine
 /// calls `local` on its connected server: always without a limit, and
 /// under one only when the limit admits it ([`Limit::mounts`]).

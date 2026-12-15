@@ -6978,6 +6978,14 @@ impl McpServer {
         Parameters(p): Parameters<ProvisionParams>,
         ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
+        // A run never decides for a connected domain: the chokepoint's
+        // refusal, as `route_mounted` gives it, not a local answer that
+        // reads as if the domain were unknown.
+        if let Ok(args) = serde_json::to_value(&p)
+            && let crate::route::RunRouting::Refused(text) = self.routing("provision", &args)
+        {
+            return refuse(text);
+        }
         // A decision on a mounted domain is the server's to keep, on the
         // connected account, and this machine's to install.
         if let Some(args) = self.mount_args("provision", &p)
@@ -7081,6 +7089,14 @@ impl McpServer {
     ) -> Result<CallToolResult, ErrorData> {
         if let Some(answer) = self.mounted("skills", &p, &ctx).await {
             return answer;
+        }
+        // A run does not read the skills of a connected domain: one named
+        // is refused in a sentence that says why, not answered as unknown.
+        if let Some(name) = p.name.as_deref()
+            && crate::read_limit::current().is_some_and(|limit| limit.is_run())
+            && let Some((local, source)) = self.engine.connected_skill_home(name).await
+        {
+            return refuse(crate::route::run_skill_sentence(name, &local, &source));
         }
         // The same served set as `skills/list` for this caller: built-ins
         // only while the extension is off or for an agent outside its run.
@@ -11890,8 +11906,18 @@ mod tests {
             }
             assert_eq!(
                 stdio.routing("reflect", &json!({ "domains": ["corp"] })),
-                RunRouting::Refused("'corp' comes from team; this run may not reach it".into()),
+                RunRouting::Refused(
+                    "'corp' comes from team; a run reads it but does not reflect or evolve it"
+                        .into()
+                ),
                 "a sweep stays a run's own work list"
+            );
+            assert_eq!(
+                stdio.routing(crate::EVOLVE_TOOL_NAME, &json!({ "domains": ["corp"] })),
+                RunRouting::Refused(
+                    "'corp' comes from team; a run reads it but does not reflect or evolve it"
+                        .into()
+                ),
             );
             assert_eq!(stdio.routing("reflect", &json!({})), RunRouting::Local);
             assert_eq!(
@@ -11912,6 +11938,11 @@ mod tests {
                 stdio.routing("search_engrams", &json!({ "query": "x" })),
                 RunRouting::Local,
                 "a run that admits nothing searches this machine only"
+            );
+            assert_eq!(
+                stdio.routing("reflect", &json!({ "domains": ["corp"] })),
+                RunRouting::Refused("'corp' comes from team; this run may not reach it".into()),
+                "a sweep of a mount the run does not reach says so"
             );
             assert!(!stdio.reaches_mounts());
         })

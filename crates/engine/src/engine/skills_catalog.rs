@@ -242,7 +242,12 @@ impl Engine {
         scope: &Scope,
         only: Option<(&str, &str)>,
     ) -> Vec<ServedSkill> {
-        if !owner_reads_everywhere(scope, crate::read_limit::current().as_deref()) {
+        // A run reads no connected skill, whatever its limit hides: a skill
+        // is no read of the mounted domains the run may reach.
+        let limit = crate::read_limit::current();
+        if !owner_reads_everywhere(scope, limit.as_deref())
+            || limit.is_some_and(|limit| limit.is_run())
+        {
             return Vec::new();
         }
         let Some(set) = self.sources() else {
@@ -272,6 +277,28 @@ impl Engine {
         })
         .await
         .unwrap_or_default()
+    }
+
+    /// The connected domain (this machine's name for it) and its server
+    /// that ship the skill `name` (bare, or `<domain>/<name>`), read from
+    /// the cached bundles as this machine's owner sees them, whatever the
+    /// current read limit. `None` when no connected domain ships it.
+    pub async fn connected_skill_home(&self, name: &str) -> Option<(String, String)> {
+        let (domain, bare) = match name.split_once('/') {
+            Some((domain, bare)) => (Some(domain), bare),
+            None => (None, name),
+        };
+        let skills =
+            crate::read_limit::lifted(self.connected_skills(&Scope::Unrestricted, None)).await;
+        let hit = skills.into_iter().find(|skill| {
+            skill.name == bare && domain.is_none_or(|d| skill.prefix == skill_prefix_for_domain(d))
+        })?;
+        let local = hit
+            .prefix
+            .strip_prefix(&skill_prefix_for_domain(""))?
+            .to_string();
+        let source = self.sources()?.holder_of(&local)?;
+        Some((local, source))
     }
 
     /// One skill by URI prefix and name, under the same rules as

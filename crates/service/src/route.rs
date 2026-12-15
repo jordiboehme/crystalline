@@ -141,6 +141,20 @@ pub fn out_of_reach_sentence(local: &str, source: &str) -> String {
     format!("'{local}' comes from {source}; this run may not reach it")
 }
 
+/// What a run is told when a sweep (`reflect`, `evolve_engrams`) names a
+/// mounted domain its limit admits: it reads that domain, but a run works
+/// only on its own domains.
+pub fn run_sweep_sentence(local: &str, source: &str) -> String {
+    format!("'{local}' comes from {source}; a run reads it but does not reflect or evolve it")
+}
+
+/// What a run is told when it names a skill that a connected domain ships.
+pub fn run_skill_sentence(name: &str, local: &str, source: &str) -> String {
+    format!(
+        "the skill '{name}' comes from '{local}' on {source}; a run does not read the skills of connected domains"
+    )
+}
+
 /// What a run's call may do on the connected servers
 /// ([`run_routing`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,14 +213,20 @@ pub fn run_routing(
     if WRITE_TOOLS.contains(&tool) {
         return RunRouting::Refused(RUN_WRITES_ONLY.to_string());
     }
-    if !RUN_READ_TOOLS.contains(&tool) {
-        return RunRouting::Refused(out_of_reach_sentence(first, source));
-    }
     let admitted = limit.mounts.clone().unwrap_or_default();
     if let Some((local, source)) = mounted.iter().find(|(d, _)| !admitted.contains(d)) {
         return RunRouting::Refused(out_of_reach_sentence(local, source));
     }
-    RunRouting::Route
+    // Every mounted domain named is admitted: a read routes, a sweep is
+    // told the run reads it but does not work on it, and anything else is
+    // an act on the server.
+    if RUN_READ_TOOLS.contains(&tool) {
+        RunRouting::Route
+    } else if tool == "reflect" || tool == crate::EVOLVE_TOOL_NAME {
+        RunRouting::Refused(run_sweep_sentence(first, source))
+    } else {
+        RunRouting::Refused(RUN_SERVER_REFUSAL.to_string())
+    }
 }
 
 /// [`MountTable`] narrowed to the mounted domains a run's limit admits
@@ -1170,24 +1190,23 @@ pub async fn routed_file(
     sync_local(engine, &sources).await;
     let table = sources.routing_table();
     let source = table.source_of(domain)?.to_string();
-    // A run reads a file only of a mounted domain its limit admits, and
-    // sends the limit with the read.
+    // A run reads a file as it reads the engram that shows it: the one
+    // decision, `run_routing`, says whether, and the read carries the
+    // limit, this source's names of the mounts the run admits.
     let run = crate::read_limit::current();
-    if run.is_some() && !crate::read_limit::admits_mount(domain) {
-        return Some(Err(RouteError::Refused(out_of_reach_sentence(
-            domain, &source,
-        ))));
+    let mut run_limit: Option<Vec<String>> = None;
+    if let Some(limit) = &run {
+        let read = serde_json::json!({ "identifier": format!("crystalline://{domain}/{path}") });
+        match run_routing(&sources, limit, "read_engram", &read) {
+            RunRouting::Route => {}
+            RunRouting::Local => return None,
+            RunRouting::Refused(text) => return Some(Err(RouteError::Refused(text))),
+        }
+        let admitted = narrowed(&table, &limit.mounts.clone().unwrap_or_default());
+        run_limit = Some(admitted.names(&source).to_remote.into_values().collect());
     }
     let names = table.names(&source);
     let remote = names.to_remote.get(domain)?.clone();
-    let run_limit: Option<Vec<String>> = run.as_ref().map(|_| {
-        names
-            .to_remote
-            .iter()
-            .filter(|(local, _)| crate::read_limit::admits_mount(local))
-            .map(|(_, remote)| remote.clone())
-            .collect()
-    });
     // The mime is this machine's, from the file name, never the server's: it
     // decides whether the bytes are served as text.
     let Some(mime) = file_mime(path) else {

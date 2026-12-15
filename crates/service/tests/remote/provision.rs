@@ -801,3 +801,84 @@ async fn the_skills_index_names_a_source_it_could_not_refresh() {
     assert_eq!(notes.len(), 1, "{index}");
     assert!(notes[0].as_str().unwrap().starts_with("acme "), "{index}");
 }
+
+/// The machine's owner-private `notes` with its Reflection on, and the
+/// owner's reflect run on it holding its lease: what a headless run's own
+/// session reads under.
+async fn run_on_notes(machine: &LocalMachine) -> McpServer {
+    let manifest = machine.tmp.path().join("notes").join("MANIFEST.md");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    std::fs::write(
+        &manifest,
+        text.replace("status: stable\n", "status: stable\nreflection: on\n"),
+    )
+    .unwrap();
+    machine.engine.sync(None).await.unwrap();
+    machine
+        .engine
+        .automation_lease_take_forced(
+            crystalline_core::automation::Loop::Reflect,
+            "notes",
+            "cli",
+            &crystalline_service::Scope::Unrestricted,
+            true,
+        )
+        .await
+        .unwrap();
+    McpServer::new(machine.engine.clone()).with_unattended(true)
+}
+
+/// A run decides nothing for a connected domain: `provision` on one is
+/// refused in the run's sentence, not answered as an unknown domain, and
+/// the server is not asked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_may_not_provision_a_connected_domain() {
+    let (server, machine) = connected().await;
+    let session = run_on_notes(&machine).await;
+    server.clear_ctl_log();
+    let (client, _s) = connect(session).await;
+    let refused = call_text(
+        client.peer(),
+        "provision",
+        json!({ "action": "allow", "domain": "open" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        "a run only reads the connected domains it may reach; it cannot act on a connected server"
+    );
+    assert!(
+        !server.ctl_requests().iter().any(|r| r["cmd"] == "tool"),
+        "{:?}",
+        server.ctl_requests()
+    );
+}
+
+/// A run reads no skill a connected domain ships: one named is refused in
+/// a sentence that says where it comes from, and the index leaves it out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_is_refused_a_connected_domains_skill_by_name() {
+    let (_server, machine, _client, _s) = allowed().await;
+    let (client, _run) = connect(run_on_notes(&machine).await).await;
+    let refused = call_text(client.peer(), "skills", json!({ "name": "tide-tables" }))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        "the skill 'tide-tables' comes from 'open' on acme; a run does not read the skills of connected domains"
+    );
+    let spelled = call_text(
+        client.peer(),
+        "skills",
+        json!({ "name": "open/tide-tables", "file": "scripts/chart.sh" }),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        spelled.starts_with("the skill 'open/tide-tables' comes from 'open' on acme"),
+        "{spelled}"
+    );
+    let index = call(client.peer(), "skills", json!({})).await.unwrap();
+    assert!(!index.to_string().contains("tide-tables"), "{index}");
+}
