@@ -842,11 +842,8 @@ impl Engine {
                         }
                         // A background call like the embed pass's: held by
                         // the breaker and paced by the same rate cap.
-                        if self.embed_paused().is_some() {
-                            error = Some(
-                                "observation lines could not be embedded: embedding is paused while the provider is unavailable"
-                                    .to_string(),
-                            );
+                        if let Some((_, kind)) = self.embed_paused() {
+                            error = Some(paused_note(kind));
                             break;
                         }
                         let texts: Vec<String> =
@@ -2391,9 +2388,28 @@ pub async fn run_contradiction_worker(
     }
 }
 
+/// Why the contradiction step left observation lines unembedded while the
+/// embedding pause holds, with the kind of failure that started it.
+fn paused_note(kind: crystalline_index::EmbedErrorKind) -> String {
+    let why = match kind {
+        crystalline_index::EmbedErrorKind::Refused => "the provider refuses access",
+        _ => "the provider is unavailable",
+    };
+    format!("observation lines could not be embedded: embedding is paused while {why}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_paused_note_names_a_refusal_apart_from_an_outage() {
+        use crystalline_index::EmbedErrorKind;
+        assert!(paused_note(EmbedErrorKind::Refused).ends_with("the provider refuses access"));
+        assert!(
+            paused_note(EmbedErrorKind::Unavailable).ends_with("the provider is unavailable")
+        );
+    }
 
     fn stamp(sha: &str) -> FileStamp {
         FileStamp {
