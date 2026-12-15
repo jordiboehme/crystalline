@@ -2695,8 +2695,9 @@ impl McpServer {
         let name = caller.actor().unwrap_or_else(|| "agent".to_string());
         let mut caller = ReflectionCaller::agent(caller.scope, &name, open_tier);
         // Only a session that routes is the machine owner's own: an HTTP
-        // session is not, whatever its account's role.
-        caller.reaches_mounts = self.routes();
+        // session is not, whatever its account's role. A run reaches only
+        // the mounted domains its limit admits; the engine asks per domain.
+        caller.reaches_mounts = self.reaches_mounts();
         caller
     }
 
@@ -2910,7 +2911,7 @@ impl McpServer {
         p: &P,
         ctx: &RequestContext<RoleServer>,
     ) -> Option<Result<CallToolResult, ErrorData>> {
-        let args = self.mount_args(p)?;
+        let args = serde_json::to_value(p).ok()?;
         let mut routed = self.route_mounted(tool, &args, ctx, None).await?;
         let unshared = match &mut routed {
             Ok(value) if crate::route::WRITE_TOOLS.contains(&tool) => take_unshared(value),
@@ -2961,22 +2962,56 @@ impl McpServer {
                 && self.engine.sources().is_some_and(|s| !s.is_empty()))
     }
 
-    /// The arguments of a call this session may route, or `None` when it
-    /// routes nothing. An unattended session is never routed: whoever reads
-    /// a connected server's domains is not known here, so it reads this
-    /// machine only (`crystalline_engine::read_limit`).
-    fn mount_args<P: serde::Serialize>(&self, p: &P) -> Option<Value> {
-        if !self.routes() {
-            return None;
-        }
-        serde_json::to_value(p).ok()
+    /// The arguments of the call `tool` when this session may route it
+    /// ([`McpServer::routes`]), or `None` when it routes nothing.
+    fn mount_args<P: serde::Serialize>(&self, tool: &str, p: &P) -> Option<Value> {
+        let args = serde_json::to_value(p).ok()?;
+        self.routes(tool, &args).then_some(args)
     }
 
-    /// Whether this session may forward a call to a connected server: a
-    /// local stdio session that acts for no run. Every forwarding path
-    /// passes [`McpServer::route_mounted`], which asks this first.
-    fn routes(&self) -> bool {
-        self.transport == Transport::Stdio && crystalline_engine::read_limit::current().is_none()
+    /// What this session may do with the call `tool` with `args` on the
+    /// connected servers. **The one chokepoint**: every path that forwards
+    /// anything to a connected server asks it, directly or through
+    /// [`McpServer::routes`].
+    ///
+    /// * An HTTP session never routes (decision D8): it is whoever reached
+    ///   the port, and must never borrow the owner's sign-in to a server.
+    /// * A local stdio session that acts for no run routes everything.
+    /// * A stdio session under a read limit (a run) routes only a read of
+    ///   the mounted domains its limit admits; a write into a mounted
+    ///   domain, any other act on a server, and a mounted domain it does
+    ///   not admit are refused in one sentence
+    ///   ([`crate::route::run_routing`]). [`crate::route::routed`] then
+    ///   sends the limit with the call, and the server answers only from
+    ///   those domains.
+    fn routing(&self, tool: &str, args: &Value) -> crate::route::RunRouting {
+        use crate::route::RunRouting;
+        if self.transport != Transport::Stdio {
+            return RunRouting::Local;
+        }
+        let Some(limit) = crystalline_engine::read_limit::current() else {
+            return RunRouting::Route;
+        };
+        match self.engine.sources() {
+            Some(sources) if !sources.is_empty() => {
+                crate::route::run_routing(&sources, &limit, tool, args)
+            }
+            _ => RunRouting::Local,
+        }
+    }
+
+    /// Whether this session may forward the call `tool` with `args` to a
+    /// connected server ([`McpServer::routing`]).
+    fn routes(&self, tool: &str, args: &Value) -> bool {
+        matches!(self.routing(tool, args), crate::route::RunRouting::Route)
+    }
+
+    /// Whether this session reaches any connected domain at all: exactly
+    /// when a read over all domains routes ([`McpServer::routing`]). What
+    /// the Reflection verbs and the routing block read; which mounted
+    /// domains a run reaches is decided per domain by its limit.
+    fn reaches_mounts(&self) -> bool {
+        self.routes("search_engrams", &json!({}))
     }
 
     /// The agent a call this session routes is forwarded for: its
@@ -2989,6 +3024,7 @@ impl McpServer {
             client: client_actor(ctx),
             confirm: None,
             session: self.forwarded.as_ref().map(|f| f.session.clone()),
+            run_limit: None,
         }
     }
 
@@ -3002,15 +3038,21 @@ impl McpServer {
         confirm: Option<crystalline_remote::Confirmation>,
     ) -> Option<Result<Value, crate::route::RouteError>> {
         // The one chokepoint: a session that never routes forwards nothing,
-        // whichever path asked.
-        if !self.routes() {
-            return None;
+        // whichever path asked, and a run's call it may not make is refused.
+        match self.routing(tool, args) {
+            crate::route::RunRouting::Route => {}
+            crate::route::RunRouting::Local => return None,
+            crate::route::RunRouting::Refused(text) => {
+                return Some(Err(crate::route::RouteError::Refused(text)));
+            }
         }
         let args = args.clone();
+        // The run's limit is added per source by the router.
         let agent = crystalline_remote::ForwardedAgent {
             client: client_actor(ctx),
             confirm,
             session: self.forwarded.as_ref().map(|f| f.session.clone()),
+            run_limit: None,
         };
         let routing = crate::route::routed(&self.engine, tool, &args, &agent, None);
         let routed = match (ctx.meta.get_progress_token(), self.engine.sources()) {
@@ -3116,7 +3158,12 @@ impl McpServer {
         state: Option<String>,
         ctx: &RequestContext<RoleServer>,
     ) -> Option<Result<CallToolResponse, ErrorData>> {
-        let args = self.mount_args(p)?;
+        let args = serde_json::to_value(p).ok()?;
+        // A call this session answers itself goes no further; a run's call it
+        // may not make is refused by the first round below.
+        if self.routing(tool, &args) == crate::route::RunRouting::Local {
+            return None;
+        }
         let key = forwarded_key(tool, &args);
         // A second round counts only for the question this process asked
         // about these very arguments, and uses its state up whatever the
@@ -6430,7 +6477,7 @@ impl McpServer {
         }
         // One name, two domains: ask which one is meant (Task 15).
         if p.server.is_none()
-            && self.routes()
+            && self.mount_args("configure", &p).is_some()
             && let Some(domain) = p.domain.clone()
             && let Some(mut choice) = crate::route::place_choice(&self.engine, &domain).await
         {
@@ -6591,7 +6638,7 @@ impl McpServer {
         // One name, two domains: ask which one is meant, then that place's
         // own removal question (Task 15).
         if p.server.is_none()
-            && self.routes()
+            && self.mount_args("remove_domain", &p).is_some()
             && let Some(mut choice) = crate::route::place_choice(&self.engine, &p.domain).await
         {
             let args = serde_json::to_value(&p).unwrap_or_default();
@@ -6933,14 +6980,14 @@ impl McpServer {
     ) -> Result<CallToolResult, ErrorData> {
         // A decision on a mounted domain is the server's to keep, on the
         // connected account, and this machine's to install.
-        if let Some(args) = self.mount_args(&p)
+        if let Some(args) = self.mount_args("provision", &p)
             && let Some(routed) =
                 crate::route::provision_mounted(&self.engine, &args, &self.forwarded_agent(&ctx))
                     .await
         {
             return self.render_mounted("provision", &args, routed).await;
         }
-        let owner_session = self.mount_args(&p).is_some();
+        let owner_session = self.mount_args("provision", &p).is_some();
         let p = self.localized(p, &ctx).await?;
         let action = provision_action(&p)?;
         // Read-only first, matching `configure`, `add_domain` and
@@ -7047,7 +7094,7 @@ impl McpServer {
                 // The connected skills come from the cache; a source whose
                 // last fetch failed may serve older ones, and the index says
                 // so, one sentence per source.
-                if self.mount_args(&p).is_some()
+                if self.mount_args("skills", &p).is_some()
                     && let Some(set) = self.engine.sources()
                 {
                     let notes = crystalline_remote::bundle_failures(&set);
@@ -7280,9 +7327,9 @@ impl McpServer {
     /// (decision D8).
     async fn routing_text_for(&self, scope: &Scope) -> Result<String, EngineError> {
         match self.transport {
-            // A limited session is never routed, so it is not shown the
-            // mounted domains either.
-            Transport::Stdio if crystalline_engine::read_limit::current().is_none() => {
+            // A session is shown the mounted domains it reaches: a run only
+            // the ones its limit admits (the engine filters them).
+            Transport::Stdio if self.reaches_mounts() => {
                 self.engine.routing_text_scoped_with_mounts(scope).await
             }
             _ => self.engine.routing_text_scoped(scope).await,
@@ -7965,8 +8012,14 @@ impl McpServer {
                 // HTTP session never borrows the owner's sign-in. Asked before
                 // any local name is resolved, so a hidden local copy of the
                 // domain never answers for it.
-                if self.transport == Transport::Stdio
-                    && crystalline_engine::read_limit::current().is_none()
+                // The file is a read of its domain: the chokepoint decides,
+                // and a run's file of a domain it may not reach is refused.
+                let read = json!({ "identifier": request.uri });
+                if let crate::route::RunRouting::Refused(text) = self.routing("read_engram", &read)
+                {
+                    return Err(ErrorData::invalid_params(text, None));
+                }
+                if self.routes("read_engram", &read)
                     && let Some(routed) =
                         crate::route::routed_file(&self.engine, &url.domain, &url.permalink).await
                 {
@@ -11696,5 +11749,172 @@ mod tests {
             title_only.get("configure").is_none(),
             "a title is not the root file"
         );
+    }
+
+    /// An engine with one connected source, `team`, mounting its domain
+    /// `handbook` here as `corp`, and nothing else; the temp dir it lives in.
+    async fn engine_with_a_mount() -> (tempfile::TempDir, Arc<Engine>) {
+        use crystalline_remote::{
+            Cached, CredentialKind, MountRecord, ROUTING_FILE, SourceRecord, update_sources,
+            write_cached,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let store = crystalline_index::TursoStore::open_in_memory()
+            .await
+            .unwrap();
+        let engine = Arc::new(Engine::new(
+            Arc::new(tokio::sync::Mutex::new(store)),
+            crystalline_core::config::GlobalConfig::default(),
+            None,
+            None,
+        ));
+        let remote = tmp.path().join("remote");
+        let record = SourceRecord {
+            url: "http://127.0.0.1:9".to_string(),
+            name: "team".to_string(),
+            account: "keeper".to_string(),
+            kind: CredentialKind::Token,
+            token_endpoint: None,
+            revocation_endpoint: None,
+            connected_at: crystalline_core::time::now(),
+            mounts: vec![MountRecord {
+                remote: "handbook".into(),
+                local: "corp".into(),
+            }],
+            domains: None,
+            from_env: false,
+        };
+        write_cached(
+            &record.host_dir(&remote),
+            ROUTING_FILE,
+            &Cached {
+                account: "keeper".into(),
+                etag: "e".into(),
+                fetched_at: crystalline_core::time::now(),
+                data: json!({ "read_only": false, "domains": [{ "name": "handbook", "bullets": [], "origin": null }] }),
+                last_failure: None,
+            },
+        )
+        .unwrap();
+        update_sources(&remote, |file| {
+            file.upsert(record.clone());
+            Ok(())
+        })
+        .unwrap();
+        engine.set_sources(Arc::new(crystalline_remote::SourceSet::load(
+            remote,
+            engine.local_domains(),
+            |_| None,
+        )));
+        (tmp, engine)
+    }
+
+    /// Plan correction 7, pinned for runs: a run over MCP on HTTP is never
+    /// routed, not even to a mounted domain its limit admits; the same run on
+    /// stdio is. The chokepoint answers both.
+    #[tokio::test]
+    async fn a_run_over_http_is_never_routed() {
+        use crate::route::RunRouting;
+        let (_tmp, engine) = engine_with_a_mount().await;
+        let limit = crystalline_engine::read_limit::Limit {
+            writes: Some(vec!["notes".to_string()]),
+            unattended: true,
+            mounts: Some(["corp".to_string()].into()),
+            ..Default::default()
+        };
+        let read = json!({ "identifier": "crystalline://corp/guides/a" });
+        crystalline_engine::read_limit::within(Some(limit), async {
+            let stdio = McpServer::new(engine.clone());
+            assert_eq!(stdio.routing("read_engram", &read), RunRouting::Route);
+            assert!(stdio.reaches_mounts());
+            let http = McpServer::new_http(engine.clone());
+            assert_eq!(http.routing("read_engram", &read), RunRouting::Local);
+            assert_eq!(
+                http.routing("search_engrams", &json!({})),
+                RunRouting::Local
+            );
+            assert!(!http.reaches_mounts());
+            assert!(http.mount_args("read_engram", &read).is_none());
+        })
+        .await;
+        // Without a limit HTTP still never routes (decision D8).
+        let http = McpServer::new_http(engine.clone());
+        assert_eq!(http.routing("read_engram", &read), RunRouting::Local);
+    }
+
+    /// The chokepoint under a run's limit: a read of an admitted mount
+    /// routes, one of a mount it does not admit is refused with the sentence
+    /// that names its server, a write and any other act on a server are
+    /// refused, and a call that names only this machine stays here.
+    #[tokio::test]
+    async fn a_runs_calls_route_only_as_reads_of_admitted_mounts() {
+        use crate::route::RunRouting;
+        let (_tmp, engine) = engine_with_a_mount().await;
+        let stdio = McpServer::new(engine.clone());
+        let run = |mounts: Option<&[&str]>| crystalline_engine::read_limit::Limit {
+            writes: Some(vec!["notes".to_string()]),
+            unattended: true,
+            mounts: mounts.map(|m| m.iter().map(|s| s.to_string()).collect()),
+            ..Default::default()
+        };
+        let read = json!({ "identifier": "guides/a", "domain": "corp" });
+        crystalline_engine::read_limit::within(Some(run(Some(&["corp"]))), async {
+            assert_eq!(stdio.routing("read_engram", &read), RunRouting::Route);
+            assert_eq!(
+                stdio.routing("search_engrams", &json!({ "query": "x" })),
+                RunRouting::Route
+            );
+            assert_eq!(
+                stdio.routing(
+                    "write_engram",
+                    &json!({ "domain": "corp", "title": "t", "content": "c" })
+                ),
+                RunRouting::Refused(crate::route::RUN_WRITES_ONLY.to_string())
+            );
+            for (tool, args) in [
+                ("share_changes", json!({ "domain": "corp" })),
+                ("update_domain", json!({ "domain": "corp" })),
+                ("configure", json!({ "domain": "corp" })),
+                ("configure", json!({ "server": "team" })),
+                (
+                    "add_domain",
+                    json!({ "name": "x", "virtual": true, "server": "team" }),
+                ),
+                ("provision", json!({ "action": "allow", "domain": "corp" })),
+            ] {
+                assert_eq!(
+                    stdio.routing(tool, &args),
+                    RunRouting::Refused(crate::route::RUN_SERVER_REFUSAL.to_string()),
+                    "{tool} {args}"
+                );
+            }
+            assert_eq!(
+                stdio.routing("reflect", &json!({ "domains": ["corp"] })),
+                RunRouting::Refused("'corp' comes from team; this run may not reach it".into()),
+                "a sweep stays a run's own work list"
+            );
+            assert_eq!(stdio.routing("reflect", &json!({})), RunRouting::Local);
+            assert_eq!(
+                stdio.routing(
+                    "write_engram",
+                    &json!({ "domain": "notes", "title": "t", "content": "c" })
+                ),
+                RunRouting::Local
+            );
+        })
+        .await;
+        crystalline_engine::read_limit::within(Some(run(None)), async {
+            assert_eq!(
+                stdio.routing("read_engram", &read),
+                RunRouting::Refused("'corp' comes from team; this run may not reach it".into())
+            );
+            assert_eq!(
+                stdio.routing("search_engrams", &json!({ "query": "x" })),
+                RunRouting::Local,
+                "a run that admits nothing searches this machine only"
+            );
+            assert!(!stdio.reaches_mounts());
+        })
+        .await;
     }
 }

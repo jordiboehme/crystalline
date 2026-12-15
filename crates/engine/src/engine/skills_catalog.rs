@@ -401,7 +401,7 @@ impl Engine {
             SkillSubject::Reader {
                 reader,
                 readable: None,
-            } => Some(reader.clone()),
+            } => Some((**reader).clone()),
             SkillSubject::Reader {
                 reader,
                 readable: Some(readable),
@@ -456,7 +456,10 @@ impl Engine {
                         .filter(|domain| !limit.hidden.contains(domain))
                         .collect()
                 });
-                SkillSubject::Reader { reader, readable }
+                SkillSubject::Reader {
+                    reader: Box::new(reader),
+                    readable,
+                }
             }
             SkillAudience::Live(source) => SkillSubject::Live(source),
         };

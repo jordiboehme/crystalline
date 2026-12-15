@@ -229,6 +229,10 @@ pub(crate) struct SourceSight {
     table: Arc<NameTable>,
     /// Whether the reader sees the sources a connected server serves.
     mounted_visible: bool,
+    /// Under a read limit, the mounted domains it admits, as (server key,
+    /// the server's name for the domain): a connected source of any other
+    /// is not seen. `None` without a limit.
+    admitted: Option<HashSet<(String, String)>>,
 }
 
 impl SourceSight {
@@ -237,8 +241,13 @@ impl SourceSight {
     /// name no rights decision covers is never shown to anyone else. A
     /// connected source is never matched against a local domain's name.
     pub(crate) fn sees(&self, src: &r::SourceRef) -> bool {
-        if src.server.is_some() {
-            return self.mounted_visible;
+        if let Some(server) = &src.server {
+            return self.mounted_visible
+                && self.admitted.as_ref().is_none_or(|admitted| {
+                    src.domain
+                        .as_ref()
+                        .is_some_and(|remote| admitted.contains(&(server.clone(), remote.clone())))
+                });
         }
         let Some(domain) = src.domain.as_deref() else {
             return true;
@@ -345,6 +354,15 @@ impl Engine {
             hidden,
             table: self.name_table_now().await,
             mounted_visible: reaches_mounts && super::personal::caller_is_owner(scope),
+            admitted: crate::read_limit::current().map(|limit| {
+                limit
+                    .mounts
+                    .iter()
+                    .flatten()
+                    .filter_map(|local| self.mounted_key(local))
+                    .map(|key| (key.server, key.remote))
+                    .collect()
+            }),
         })
     }
 
@@ -588,7 +606,11 @@ impl Engine {
                 .resolve(&spelled)
                 .filter(|local| self.knows_domain(local) && !hidden.contains(*local))
             else {
-                if let Some(key) = reaches_mounts.then(|| self.mounted_key(&spelled)).flatten() {
+                if let Some(key) = reaches_mounts
+                    .then(|| self.mounted_key(&spelled))
+                    .flatten()
+                    .filter(|key| self.mount_admitted(key))
+                {
                     let open = match mounts_open {
                         Some(open) => open,
                         None => *mounts_open.insert(self.may_reach_mounts(own, scope).await?),

@@ -601,6 +601,34 @@ pub struct ForwardedAgent {
     /// [`Connection::session_digest`] of it, so the server holds a draft a
     /// share link opened for that session alone.
     pub session: Option<String>,
+    /// The read limit of the run the call comes from: the server's own
+    /// names of the domains the run may read there, sent as the request's
+    /// [`RUN_LIMIT_KEY`] member. `None` for a call that acts for no run.
+    /// A server that does not confirm it applied the limit
+    /// ([`RUN_LIMIT_APPLIED_KEY`]) has its answer refused
+    /// ([`RUN_LIMIT_NOT_APPLIED`]): a server older than 0.39.0 ignores the
+    /// member and would answer from every domain the account may read.
+    pub run_limit: Option<Vec<String>>,
+}
+
+/// The request member a forwarded call of a run carries its read limit in
+/// (0.39.0): `{ "v": 1, "domains": [...] }`, the server's names of the
+/// domains the run may read there. The server answers it only from those
+/// domains, and refuses a member it cannot read.
+pub const RUN_LIMIT_KEY: &str = "run_limit";
+
+/// The envelope member a server sets to `true` when it applied the
+/// [`RUN_LIMIT_KEY`] a request carried.
+pub const RUN_LIMIT_APPLIED_KEY: &str = "run_limit_applied";
+
+/// The refusal a limited call gets in place of the answer of a server that
+/// did not confirm it applied the limit (one older than 0.39.0).
+pub const RUN_LIMIT_NOT_APPLIED: &str =
+    "the server did not confirm it applied this run's read limit";
+
+/// The [`RUN_LIMIT_KEY`] member for `domains`.
+pub fn run_limit_member(domains: &[String]) -> Value {
+    json!({ "v": 1, "domains": domains })
 }
 
 /// The remote command that tells a server a local agent session ended
@@ -1535,6 +1563,9 @@ impl Connection {
         if let Some(session) = &agent.session {
             request["session"] = json!(self.session_digest(session));
         }
+        if let Some(domains) = &agent.run_limit {
+            request[RUN_LIMIT_KEY] = run_limit_member(domains);
+        }
         self.ctl_data_within(request, limit, budget).await
     }
 
@@ -1609,13 +1640,20 @@ impl Connection {
     /// limit, and running out of time on one file says nothing about the
     /// source, so a timeout here never opens its down window or drops the
     /// pool. A refused connection still counts, as for every call.
+    ///
+    /// `run_limit` is the read limit of the run the read is for, as
+    /// [`ForwardedAgent::run_limit`] carries it on a tool call.
     pub async fn file_within(
         &self,
         domain: &str,
         path: &str,
         limit: Duration,
+        run_limit: Option<&[String]>,
     ) -> Result<Value, RemoteFailure> {
-        let request = json!({ "v": 1, "cmd": FILE_COMMAND, "domain": domain, "path": path });
+        let mut request = json!({ "v": 1, "cmd": FILE_COMMAND, "domain": domain, "path": path });
+        if let Some(domains) = run_limit {
+            request[RUN_LIMIT_KEY] = run_limit_member(domains);
+        }
         self.ctl_data_within(request, limit, Budget::Cut).await
     }
 
@@ -1750,6 +1788,14 @@ impl Connection {
                 (None, true) => RemoteFailure::Invalid(text),
                 (None, false) => RemoteFailure::Refused(text),
             });
+        }
+        // A run's call is answered only by a server that says it kept to
+        // the run's limit; any other answer could hold what the run may not
+        // read, so it never reaches the caller.
+        if request.get(RUN_LIMIT_KEY).is_some()
+            && envelope.get(RUN_LIMIT_APPLIED_KEY).and_then(Value::as_bool) != Some(true)
+        {
+            return Err(RemoteFailure::Refused(RUN_LIMIT_NOT_APPLIED.to_string()));
         }
         let etag = envelope
             .get("etag")
@@ -2193,7 +2239,7 @@ mod tests {
             time::now(),
         ))));
         let failed = connection
-            .file_within("open", "assets/shot.png", Duration::from_millis(200))
+            .file_within("open", "assets/shot.png", Duration::from_millis(200), None)
             .await
             .unwrap_err();
         assert!(

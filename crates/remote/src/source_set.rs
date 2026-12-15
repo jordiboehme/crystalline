@@ -1138,17 +1138,21 @@ impl SourceSet {
     /// path, from `source`, within `deadline` overall: the server's
     /// `{mime, size, base64}`. A source inside its down window answers its
     /// failure at once. See [`crate::Connection::file_within`].
+    ///
+    /// `run_limit` is the read limit of the run the read is for
+    /// ([`crate::ForwardedAgent::run_limit`]).
     pub async fn fetch_file(
         &self,
         source: &str,
         domain: &str,
         path: &str,
         deadline: Duration,
+        run_limit: Option<&[String]>,
     ) -> Result<Value, RemoteFailure> {
         let started = std::time::Instant::now();
         let connection = self.connection(source, deadline).await?;
         let left = deadline.saturating_sub(started.elapsed());
-        connection.file_within(domain, path, left).await
+        connection.file_within(domain, path, left, run_limit).await
     }
 
     /// The mounted part of the routing block from the caches alone, for a

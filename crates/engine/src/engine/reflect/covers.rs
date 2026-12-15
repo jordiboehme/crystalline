@@ -136,7 +136,8 @@ impl Engine {
         let hidden = self.hidden_for(scope).await?;
         for cover in covers {
             if let Some(key) = self.mounted_key(&cover.domain) {
-                if ask_mounts {
+                // A run reads only the mounted domains its limit admits.
+                if ask_mounts && self.mount_admitted(&key) {
                     plan.mounted
                         .entry(key)
                         .or_insert_with(|| (cover.domain.clone(), Vec::new()))

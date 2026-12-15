@@ -109,6 +109,122 @@ pub fn server_of<'a>(tool: &str, args: &'a Value) -> Option<&'a str> {
     args.get("server").and_then(Value::as_str)
 }
 
+/// The tools a run (a request under a read limit) may send to a mounted
+/// domain its limit admits: the reads of engrams and pages. Everything else
+/// a run does on a connected domain is refused. The two sweeps,
+/// `reflect` and `evolve_engrams`, are a run's own work list and stay on
+/// this machine: a run works only on its own domains.
+pub const RUN_READ_TOOLS: &[&str] = &[
+    "read_engram",
+    "search_engrams",
+    "build_context",
+    "browse_domain",
+    "recent_activity",
+    "list_domains",
+    "vocabulary",
+    "validate_engrams",
+    "infer_schema",
+    "read_reflection",
+];
+
+/// What a run is told when it writes into a connected domain.
+pub const RUN_WRITES_ONLY: &str = "a run writes only into the domains it works on";
+
+/// What a run is told when it would act on a connected server in any other
+/// way than reading: share, update, settle or discard there, configure,
+/// provision, add or remove a domain, or name a server.
+pub const RUN_SERVER_REFUSAL: &str =
+    "a run only reads the connected domains it may reach; it cannot act on a connected server";
+
+/// What a run is told of a mounted domain its read limit does not admit.
+pub fn out_of_reach_sentence(local: &str, source: &str) -> String {
+    format!("'{local}' comes from {source}; this run may not reach it")
+}
+
+/// What a run's call may do on the connected servers
+/// ([`run_routing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunRouting {
+    /// It may be routed: a read whose every mounted domain the limit
+    /// admits. [`routed`] narrows it to those domains.
+    Route,
+    /// It stays on this machine: it names no mounted domain.
+    Local,
+    /// It is refused, in this sentence.
+    Refused(String),
+}
+
+/// What the call `tool` with `args`, made under the read limit `limit`,
+/// may do on the connected servers `sources`: a read routes when every
+/// mounted domain it names is admitted (`limit.mounts`; a call over all
+/// domains reaches only the admitted ones), a write into a mounted domain
+/// is refused with [`RUN_WRITES_ONLY`], any other act on a server with
+/// [`RUN_SERVER_REFUSAL`], and a mounted domain the limit does not admit
+/// with [`out_of_reach_sentence`].
+pub fn run_routing(
+    sources: &SourceSet,
+    limit: &crate::read_limit::Limit,
+    tool: &str,
+    args: &Value,
+) -> RunRouting {
+    if server_of(tool, args).is_some_and(|server| server != crystalline_remote::LOCAL_PLACE) {
+        return RunRouting::Refused(RUN_SERVER_REFUSAL.to_string());
+    }
+    let Ok(named) = named_domains(tool, args) else {
+        // The local handler gives the argument error.
+        return RunRouting::Local;
+    };
+    let mounted: Vec<(String, String)> = named
+        .iter()
+        .filter_map(|domain| sources.holder_of(domain).map(|s| (domain.clone(), s)))
+        .collect();
+    let Some((first, source)) = mounted.first() else {
+        // Nothing mounted named: an all-domains read may still reach the
+        // admitted ones.
+        let admits = limit.mounts.as_ref().is_some_and(|m| !m.is_empty());
+        return if admits && RUN_READ_TOOLS.contains(&tool) && named.is_empty() {
+            RunRouting::Route
+        } else {
+            RunRouting::Local
+        };
+    };
+    // The collaboration tools are writes too, of the server's own shared
+    // state: they get the sentence for an act on a server.
+    if matches!(
+        shape_of(tool),
+        Some(ToolShape::Collab | ToolShape::LocalOnly)
+    ) {
+        return RunRouting::Refused(RUN_SERVER_REFUSAL.to_string());
+    }
+    if WRITE_TOOLS.contains(&tool) {
+        return RunRouting::Refused(RUN_WRITES_ONLY.to_string());
+    }
+    if !RUN_READ_TOOLS.contains(&tool) {
+        return RunRouting::Refused(out_of_reach_sentence(first, source));
+    }
+    let admitted = limit.mounts.clone().unwrap_or_default();
+    if let Some((local, source)) = mounted.iter().find(|(d, _)| !admitted.contains(d)) {
+        return RunRouting::Refused(out_of_reach_sentence(local, source));
+    }
+    RunRouting::Route
+}
+
+/// [`MountTable`] narrowed to the mounted domains a run's limit admits
+/// (`admitted`, this machine's names): a call over all domains asks only
+/// the sources that hold one of them, and names only those.
+fn narrowed(table: &MountTable, admitted: &HashSet<String>) -> MountTable {
+    let mut table = table.clone();
+    table.mounts.retain(|m| admitted.contains(&m.local));
+    table
+}
+
+/// What a run's call reads in place of the answer of `source`, a server
+/// that did not confirm it applied the run's limit: the server's version
+/// is older than 0.39.0.
+fn older_run_failure(failure: &RemoteFailure) -> bool {
+    matches!(failure, RemoteFailure::Refused(text) if text == crystalline_remote::RUN_LIMIT_NOT_APPLIED)
+}
+
 /// The tools the server's ctl route accepts: its `REMOTE_TOOLS`, the fifteen
 /// engine verbs, the four Reflection tools and `engram_facts`. A call is
 /// forwarded only when [`shape_of`] gives its tool a shape, which
@@ -529,7 +645,25 @@ pub async fn routed(
     // A hand edit of config.yaml (a domain added, renamed or removed) shows
     // in the table before this call is planned.
     sync_local(engine, &sources).await;
-    let table = sources.routing_table();
+    let mut table = sources.routing_table();
+    // A run reaches only the mounted domains its read limit admits, and
+    // sends that limit with each call, so the server narrows its answer to
+    // them as well (the same decision the session's gate makes).
+    let run = crate::read_limit::current();
+    if let Some(limit) = &run {
+        match run_routing(&sources, limit, tool, args) {
+            RunRouting::Route => {}
+            RunRouting::Local => return None,
+            RunRouting::Refused(text) => return Some(Err(RouteError::Refused(text))),
+        }
+        table = Arc::new(narrowed(&table, &limit.mounts.clone().unwrap_or_default()));
+    }
+    let run_agent = |names: &NameMap| ForwardedAgent {
+        run_limit: run
+            .as_ref()
+            .map(|_| names.to_remote.values().cloned().collect()),
+        ..agent.clone()
+    };
     // One name, two domains: a call that manages one says which.
     if server.is_none()
         && PICKED_TOOLS.contains(&tool)
@@ -681,7 +815,7 @@ pub async fn routed(
             // source, so it never opens the down window (Budget::Cut), and
             // neither does a file transfer's.
             let answer = sources
-                .forward_as(&source, tool, forwarded, agent, left, budget)
+                .forward_as(&source, tool, forwarded, &run_agent(&names), left, budget)
                 .await;
             Some(match answer {
                 Ok(mut value) => {
@@ -714,6 +848,9 @@ pub async fn routed(
                         page.as_deref(),
                     )))
                 }
+                Err(failure) if older_run_failure(&failure) => Err(RouteError::Refused(
+                    crate::engine::older_server_run_sentence(&domain, &source),
+                )),
                 Err(failure) => Err(RouteError::Source {
                     source,
                     domain,
@@ -738,7 +875,17 @@ pub async fn routed(
             let budget = crystalline_remote::Budget::of(deadline, own);
             Some(
                 fan_out(
-                    engine, &sources, &table, tool, args, agent, local, asked, deadline, budget,
+                    engine,
+                    &sources,
+                    &table,
+                    tool,
+                    args,
+                    agent,
+                    run.is_some(),
+                    local,
+                    asked,
+                    deadline,
+                    budget,
                 )
                 .await,
             )
@@ -1023,8 +1170,24 @@ pub async fn routed_file(
     sync_local(engine, &sources).await;
     let table = sources.routing_table();
     let source = table.source_of(domain)?.to_string();
+    // A run reads a file only of a mounted domain its limit admits, and
+    // sends the limit with the read.
+    let run = crate::read_limit::current();
+    if run.is_some() && !crate::read_limit::admits_mount(domain) {
+        return Some(Err(RouteError::Refused(out_of_reach_sentence(
+            domain, &source,
+        ))));
+    }
     let names = table.names(&source);
     let remote = names.to_remote.get(domain)?.clone();
+    let run_limit: Option<Vec<String>> = run.as_ref().map(|_| {
+        names
+            .to_remote
+            .iter()
+            .filter(|(local, _)| crate::read_limit::admits_mount(local))
+            .map(|(_, remote)| remote.clone())
+            .collect()
+    });
     // The mime is this machine's, from the file name, never the server's: it
     // decides whether the bytes are served as text.
     let Some(mime) = file_mime(path) else {
@@ -1036,7 +1199,7 @@ pub async fn routed_file(
     // A file has the long limit: a large one over a slow link takes time,
     // and the read runs as a cut that never marks the source down.
     let answer = sources
-        .fetch_file(&source, &remote, path, CTL_TIMEOUT)
+        .fetch_file(&source, &remote, path, CTL_TIMEOUT, run_limit.as_deref())
         .await;
     let failed = |failure: RemoteFailure| RouteError::Source {
         source: source.clone(),
@@ -1047,6 +1210,9 @@ pub async fn routed_file(
         Ok(value) => {
             decoded_file(&value, mime).map_err(|text| failed(RemoteFailure::Refused(text)))
         }
+        Err(failure) if older_run_failure(&failure) => Err(RouteError::Refused(
+            crate::engine::older_server_run_sentence(domain, &source),
+        )),
         Err(RemoteFailure::Refused(text)) if is_no_file_command(&text) => {
             let url = sources.source_url(&source).unwrap_or_default();
             Err(RouteError::Refused(format!(
@@ -1164,6 +1330,7 @@ async fn fan_out(
     tool: &str,
     args: &Value,
     agent: &ForwardedAgent,
+    limited: bool,
     local: bool,
     asked: Vec<String>,
     deadline: Duration,
@@ -1218,7 +1385,12 @@ async fn fan_out(
         }
         let set = set.clone();
         let tool = tool.to_string();
-        let agent = agent.clone();
+        // A run's part carries its limit: this source's names of the
+        // domains it admits, the only ones `names` holds.
+        let agent = ForwardedAgent {
+            run_limit: limited.then(|| names.to_remote.values().cloned().collect()),
+            ..agent.clone()
+        };
         let asked_name = source.clone();
         let task = remote.spawn(async move {
             let answer = set
@@ -1302,6 +1474,13 @@ async fn fan_out(
                     },
                 ));
             }
+            Err(failure) if older_run_failure(&failure) => {
+                missing.push(crystalline_remote::Missing {
+                    source: source.clone(),
+                    reason: OLDER_RUN_REASON.to_string(),
+                    recovers: false,
+                });
+            }
             Err(failure) => {
                 let failure = within(failure, deadline, set.limits().connect);
                 missing.push(if tool == crate::EVOLVE_TOOL_NAME {
@@ -1327,6 +1506,11 @@ async fn fan_out(
         _ => merge_evolve(parts, page, limit, &missing),
     })
 }
+
+/// Why a fan-out of a run leaves out a server too old to apply the run's
+/// limit, as the end of a sentence that starts with its name.
+const OLDER_RUN_REASON: &str =
+    "runs an older Crystalline; this run may not reach its domains until it runs 0.39.0";
 
 /// The local part of a fan-out: the control socket's dispatcher for the
 /// fifteen engine verbs, and the engine's own `reflect` for the machine

@@ -1077,26 +1077,29 @@ impl Engine {
     fn append_mounts(&self, output: &mut crystalline_core::PromptOutput) {
         if let Some(sources) = self.sources() {
             // The places this owner works in besides this machine (Task 15),
-            // each server by its name, in connect order.
-            output.places = sources.records().into_iter().map(|r| r.name).collect();
-            output
-                .domains
-                .extend(
-                    sources
-                        .table()
-                        .mounts
-                        .iter()
-                        .map(|m| crystalline_core::PromptDomain {
-                            name: m.local.clone(),
-                            bullets: m.bullets.clone(),
-                            preferred: false,
-                            read_only: m.domain_read_only,
-                            // The onboarding block stays count-free: session
-                            // start is where the counts are named.
-                            reflect_open: 0,
-                            hint: m.hint.clone(),
-                        }),
-                );
+            // each server by its name, in connect order. A run creates
+            // nothing anywhere, so it is shown no place.
+            if crate::read_limit::current().is_none() {
+                output.places = sources.records().into_iter().map(|r| r.name).collect();
+            }
+            // A run is shown only the mounted domains its limit admits.
+            output.domains.extend(
+                sources
+                    .table()
+                    .mounts
+                    .iter()
+                    .filter(|m| crate::read_limit::admits_mount(&m.local))
+                    .map(|m| crystalline_core::PromptDomain {
+                        name: m.local.clone(),
+                        bullets: m.bullets.clone(),
+                        preferred: false,
+                        read_only: m.domain_read_only,
+                        // The onboarding block stays count-free: session
+                        // start is where the counts are named.
+                        reflect_open: 0,
+                        hint: m.hint.clone(),
+                    }),
+            );
         }
     }
 

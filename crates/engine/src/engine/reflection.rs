@@ -458,6 +458,56 @@ async fn sort_pending_off_runtime(root: PathBuf, names: Vec<String>) -> Result<P
 }
 
 impl Engine {
+    /// The mounted domains a run working on `targets` may read on their
+    /// connected servers, by this machine's names for them: the ones the
+    /// targets' pact `## Covers` names and the ones their pages cite, each
+    /// resolved through the mount table as it stands now, so a source
+    /// added mid-run counts from the next call and a mount that is gone is
+    /// simply not admitted. `None` when this machine connects no server or
+    /// a target is not owner-private; fails safe to `None` on any error.
+    pub(crate) async fn admitted_mounts(&self, targets: &[String]) -> Option<HashSet<String>> {
+        if self.sources().is_none_or(|sources| sources.is_empty()) {
+            return None;
+        }
+        for target in targets {
+            if !self.owner_private(target).await.unwrap_or(false) {
+                return None;
+            }
+        }
+        let mut admitted = HashSet::new();
+        for target in targets {
+            let Ok(Some(id)) = self.reader().domain_id(target).await else {
+                return None;
+            };
+            let Ok(rows) = self.reader().list_reflections(id).await else {
+                return None;
+            };
+            for row in &rows {
+                if row.path == crystalline_core::reflection::PACT_FILE {
+                    for cover in crystalline_core::reflection::covers_globs(&row.content) {
+                        if let Some(key) = self.mounted_key(&cover.domain)
+                            && let Some(local) = self.mounted_local(&key)
+                        {
+                            admitted.insert(local);
+                        }
+                    }
+                }
+                let provenance = crystalline_core::reflection::read_provenance(&row.content);
+                for src in provenance.values().flat_map(|record| record.sources.iter()) {
+                    if let (Some(server), Some(remote)) = (&src.server, &src.domain)
+                        && let Some(local) = self.mounted_local(&super::personal::MountedKey {
+                            server: server.clone(),
+                            remote: remote.clone(),
+                        })
+                    {
+                        admitted.insert(local);
+                    }
+                }
+            }
+        }
+        Some(admitted)
+    }
+
     /// This instance's `service.public_url` in its canonical spelling (the
     /// origin in ascii, default port dropped, the path with no trailing
     /// slash), the spelling [`crystalline_core::validate_reflection_home`]

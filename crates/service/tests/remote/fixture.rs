@@ -255,7 +255,9 @@ pub enum Play {
     /// An honest server that takes this long before it answers `status`.
     SlowStatus(std::time::Duration),
     /// A server older than 0.39.0: a `tool` request for a collaboration
-    /// tool, `configure` or `engram_facts` is refused as off its allow-list.
+    /// tool, `configure` or `engram_facts` is refused as off its allow-list,
+    /// and a run's read limit (`run_limit`) is ignored: the request reaches
+    /// the server without it, so the answer does not say it was applied.
     Before039,
 }
 
@@ -358,6 +360,18 @@ async fn record_ctl(
         }
         _ => {}
     }
+    // A server before 0.39.0 does not know a run's limit and reads the
+    // request as if it were not there.
+    let bytes = match (&play, &parsed) {
+        (Play::Before039, Some(value)) if value.get("run_limit").is_some() => {
+            let mut value = value.clone();
+            value.as_object_mut().unwrap().remove("run_limit");
+            axum::body::Bytes::from(value.to_string())
+        }
+        _ => bytes,
+    };
+    let mut parts = parts;
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
     let response = next
         .run(axum::extract::Request::from_parts(
             parts,

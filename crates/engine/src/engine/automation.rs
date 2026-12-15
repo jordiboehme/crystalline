@@ -2109,6 +2109,7 @@ impl Engine {
                 hidden: all.into_iter().collect(),
                 writes: Some(Vec::new()),
                 unattended: marked,
+                mounts: None,
             });
         };
         let domains_of = |only: Option<Loop>| {
@@ -2133,6 +2134,7 @@ impl Engine {
                 hidden: self.hidden_beside(&all, &held).await,
                 writes: Some(Vec::new()),
                 unattended: marked,
+                mounts: None,
             });
         }
         // What the run works on, and so may write into. Without a lease it
@@ -2146,11 +2148,44 @@ impl Engine {
             _ => (all.clone(), None),
         };
         let hidden = self.hidden_beside(&all, &targets).await;
+        // Only a run that writes into owner-private domains alone reaches
+        // connected ones: what it reads there it can carry only to pages
+        // nobody but their owner reads.
+        let mounts = match &writes {
+            Some(works) if !works.is_empty() => self.admitted_mounts(&targets).await,
+            _ => None,
+        };
         Some(crate::read_limit::Limit {
             hidden,
             writes,
             unattended: marked,
+            mounts,
         })
+    }
+
+    /// The limit a connected machine's run forwards with a call
+    /// (`crystalline_remote::RUN_LIMIT_KEY`), as this server applies it:
+    /// every domain here hidden except the ones `admitted` names (by any of
+    /// their names here), and no write anywhere. It only ever narrows: it
+    /// is added to what the connected account's own rights hide, and a name
+    /// that is no domain here admits nothing.
+    pub async fn forwarded_limit(&self, admitted: &[String]) -> crate::read_limit::Limit {
+        let table = self.name_table_now().await;
+        let kept: HashSet<&str> = admitted
+            .iter()
+            .filter_map(|name| table.resolve(name))
+            .collect();
+        crate::read_limit::Limit {
+            hidden: self
+                .registered_domain_entries()
+                .keys()
+                .filter(|name| !kept.contains(name.as_str()))
+                .cloned()
+                .collect(),
+            writes: Some(Vec::new()),
+            unattended: true,
+            mounts: None,
+        }
     }
 
     /// The domains of `all` a run working on `targets` may not read: those

@@ -296,6 +296,31 @@ pub(crate) async fn dispatch(
         account: identity.name.clone(),
         admin: identity.admin,
     };
+    // A connected machine's run sends its read limit with a verb; it is
+    // applied on top of the account's own rights, so it only narrows, and
+    // the answer says it was. One that cannot be read, or that comes with
+    // a command that is no verb, is refused: never answered without it.
+    let run_limit = match run_limit_of(request) {
+        Ok(limit) => limit,
+        Err(message) => return envelope_err(message),
+    };
+    if run_limit.is_some() && !matches!(cmd, "tool" | crystalline_remote::FILE_COMMAND) {
+        return envelope_err(format!("'{cmd}' {RUN_LIMIT_REFUSED}"));
+    }
+    if let Some(admitted) = run_limit {
+        let limit = engine.forwarded_limit(&admitted).await;
+        let verb = crate::read_limit::within(Some(limit), async {
+            if cmd == "tool" {
+                remote_tool(engine, request, identity, &scope, base).await
+            } else {
+                remote_file(engine, request, identity, &scope, base).await
+            }
+        })
+        .await;
+        let mut envelope = verb_envelope(identity, verb);
+        envelope[crystalline_remote::RUN_LIMIT_APPLIED_KEY] = Value::Bool(true);
+        return envelope;
+    }
     let answer = match cmd {
         "status" => remote_status(engine, identity, &scope).await,
         "routing_bullets" => routing_model(engine, identity, &scope).await,
@@ -352,6 +377,41 @@ pub(crate) async fn dispatch(
         Ok(data) => envelope_ok(data),
         Err(message) => envelope_err(reader_message(identity, message)),
     }
+}
+
+/// What a command that is no verb answers to a run's read limit.
+const RUN_LIMIT_REFUSED: &str = "does not take a run's read limit";
+
+/// The read limit a connected machine's run sent with its request
+/// ([`crystalline_remote::RUN_LIMIT_KEY`]): `Ok(None)` without one, the
+/// domains it admits, or the refusal of one that cannot be read (another
+/// version, another shape, an unknown member).
+fn run_limit_of(request: &Value) -> Result<Option<Vec<String>>, String> {
+    const UNREADABLE: &str = "this run's read limit cannot be read here; nothing was answered";
+    let Some(member) = request.get(crystalline_remote::RUN_LIMIT_KEY) else {
+        return Ok(None);
+    };
+    let Some(object) = member.as_object() else {
+        return Err(UNREADABLE.to_string());
+    };
+    if object.get("v").and_then(Value::as_u64) != Some(1)
+        || object.keys().any(|key| key != "v" && key != "domains")
+    {
+        return Err(UNREADABLE.to_string());
+    }
+    let Some(domains) = object.get("domains").and_then(Value::as_array) else {
+        return Err(UNREADABLE.to_string());
+    };
+    domains
+        .iter()
+        .map(|domain| {
+            domain
+                .as_str()
+                .map(str::to_string)
+                .ok_or_else(|| UNREADABLE.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
 }
 
 /// The bundle of one domain for the account (0.39.0): every artifact its

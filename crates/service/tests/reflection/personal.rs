@@ -321,6 +321,12 @@ fn connect_team_at(fx: &Fx, url: &str) {
 
 /// [`connect_team_at`]'s files, without loading the source set.
 fn register_team(fx: &Fx, url: &str) {
+    register_team_mounting(fx, url, &[(REMOTE, "corp")]);
+}
+
+/// [`register_team`] with `mounts` (the server's name, this machine's
+/// name) in place of [`REMOTE`] as `corp`.
+fn register_team_mounting(fx: &Fx, url: &str, mounts: &[(&str, &str)]) {
     use crystalline_remote::{
         Cached, CredentialKind, MountRecord, ROUTING_FILE, ServerCredential, ServerCredentialStore,
         SourceRecord, update_sources, write_cached,
@@ -334,13 +340,20 @@ fn register_team(fx: &Fx, url: &str) {
         token_endpoint: None,
         revocation_endpoint: None,
         connected_at: crystalline_core::time::now(),
-        mounts: vec![MountRecord {
-            remote: REMOTE.into(),
-            local: "corp".into(),
-        }],
+        mounts: mounts
+            .iter()
+            .map(|(remote, local)| MountRecord {
+                remote: remote.to_string(),
+                local: local.to_string(),
+            })
+            .collect(),
         domains: None,
         from_env: false,
     };
+    let offered: Vec<Value> = mounts
+        .iter()
+        .map(|(remote, _)| json!({ "name": remote, "bullets": [], "origin": null }))
+        .collect();
     ServerCredentialStore::save_resolving(
         &record.key(),
         &record.host_dir(&remote),
@@ -359,12 +372,14 @@ fn register_team(fx: &Fx, url: &str) {
             account: "keeper".into(),
             etag: "e".into(),
             fetched_at: crystalline_core::time::now(),
-            data: json!({ "read_only": false, "domains": [{ "name": REMOTE, "bullets": [], "origin": null }] }),
+            data: json!({ "read_only": false, "domains": offered }),
             last_failure: None,
         },
     )
     .unwrap();
+    // Connected anew: what was mounted before is replaced.
     update_sources(&remote, |file| {
+        file.sources.retain(|s| s.name != record.name);
         file.upsert(record.clone());
         Ok(())
     })
@@ -733,7 +748,13 @@ struct Team {
     down: Arc<std::sync::atomic::AtomicBool>,
     /// Whether it answers `truncated`, as a server past its cap does.
     cut: Arc<std::sync::atomic::AtomicBool>,
+    /// Per facts call: the domain asked for and the run limit it carried.
+    asked: Arc<std::sync::Mutex<Vec<Asked>>>,
 }
+
+/// One facts call the fake server answered: the domain asked for and the
+/// run limit it carried.
+type Asked = (String, Option<Value>);
 
 impl Team {
     /// [`HELD`] with [`HELD_SUM`], current, changed long ago.
@@ -764,6 +785,13 @@ impl Team {
                 async move {
                     if body["tool"] == "engram_facts" {
                         team.calls.fetch_add(1, Ordering::SeqCst);
+                        team.asked.lock().unwrap().push((
+                            body["args"]["domain"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                            body.get("run_limit").cloned(),
+                        ));
                     }
                     if team.down.load(Ordering::SeqCst) {
                         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -801,11 +829,13 @@ impl Team {
                             })
                         })
                         .collect();
+                    // A 0.39.0 server says it kept to a run's limit.
                     axum::Json(json!({
                         "v": 1,
                         "ok": true,
+                        "run_limit_applied": body.get("run_limit").is_some(),
                         "data": {
-                            "domain": REMOTE,
+                            "domain": body["args"]["domain"],
                             "facts": facts,
                             "truncated": team.cut.load(Ordering::SeqCst),
                             "web_url_template": "https://team.example/d/{domain}/e/{permalink}",
@@ -1925,4 +1955,167 @@ async fn dismissing_a_covers_folder_of_a_cut_answer_says_why_and_dismisses_nothi
         "corp/guides has more engrams than one answer holds; nothing is dismissed"
     );
     assert!(held_dismissals(&fx).await.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Task 8: a run on owner-private domains reads the connected domains its
+// pages cite or its pact covers, and nothing else.
+// ---------------------------------------------------------------------------
+
+/// The server's name of the second mounted domain, mounted as `corp2`.
+const OTHER: &str = "other";
+
+/// `personal()` with `team` connected mounting [`REMOTE`] as `corp` and
+/// [`OTHER`] as `corp2`, and `overview.md` written by the owner citing
+/// [`HELD`] on both; the call log starts empty.
+async fn cited_on_two_mounts() -> (Fx, Team) {
+    let fx = personal().await;
+    let team = Team::new();
+    let url = serve(team.app()).await;
+    register_team_mounting(&fx, &url, &[(REMOTE, "corp"), (OTHER, "corp2")]);
+    mount(&fx);
+    let mut page = citing(&["crystalline://corp/guides/onboarding"]);
+    page.markdown = Some(
+        "# Overview\n\nFor me.\n\n## Onboarding\n\nHow I joined.\n\n## Elsewhere\n\nThe other side.\n"
+            .into(),
+    );
+    page.sources.insert(
+        "Elsewhere".to_string(),
+        vec!["crystalline://corp2/guides/onboarding".to_string()],
+    );
+    fx.engine
+        .write_reflection(&page, &ReflectionCaller::owner())
+        .await
+        .unwrap();
+    team.asked.lock().unwrap().clear();
+    (fx, team)
+}
+
+/// A run on `eng` whose limit admits `admitted` alone.
+fn run_admitting(admitted: &[&str]) -> Limit {
+    Limit {
+        hidden: Default::default(),
+        writes: Some(vec!["eng".to_string()]),
+        unattended: true,
+        mounts: Some(admitted.iter().map(|m| m.to_string()).collect()),
+    }
+}
+
+/// Ruling 7: what a run may reach is worked out per limit from the pages
+/// and the pact as they stand, through the mount table as it stands: a
+/// mount that is not connected any more is simply not admitted.
+#[tokio::test]
+async fn a_run_admits_the_mounted_domains_its_pages_cite_and_its_pact_covers() {
+    let (fx, _team) = cited_on_two_mounts().await;
+    let leases = [(
+        crystalline_core::automation::Loop::Reflect,
+        "eng".to_string(),
+    )];
+    let limit = fx
+        .engine
+        .read_limit_from_leases(Some(&leases), true, Some("eng"), None)
+        .await
+        .unwrap();
+    let mut admitted: Vec<String> = limit.mounts.unwrap().into_iter().collect();
+    admitted.sort();
+    assert_eq!(admitted, vec!["corp", "corp2"]);
+
+    // corp2 no longer connected: not admitted, nothing else changes.
+    let url = fx.engine.sources().unwrap().records()[0].url.clone();
+    register_team_mounting(&fx, &url, &[(REMOTE, "corp")]);
+    fx.engine.sources().unwrap().reload();
+    let limit = fx
+        .engine
+        .read_limit_from_leases(Some(&leases), true, Some("eng"), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        limit.mounts.unwrap().into_iter().collect::<Vec<_>>(),
+        vec!["corp".to_string()]
+    );
+
+    // A run that may also write elsewhere reaches no connected domain.
+    let wide = fx
+        .engine
+        .read_limit_from_leases(Some(&[]), true, None, None)
+        .await
+        .unwrap();
+    assert_eq!(wide.mounts, None, "a run with no lease writes anywhere");
+}
+
+/// Ruling 3: a run's queue asks only the admitted mounted domain, with the
+/// run's limit, and does not see the other one at all: no call, no item,
+/// no note that it is unavailable.
+#[tokio::test]
+async fn a_runs_queue_asks_only_the_admitted_mount_and_hides_the_other() {
+    let (fx, team) = cited_on_two_mounts().await;
+    let queue = within(
+        Some(run_admitting(&["corp"])),
+        fx.engine.reflect(&eng_queue(), &ReflectionCaller::owner()),
+    )
+    .await
+    .unwrap();
+    let asked = team.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(asked[0].0, REMOTE, "only corp's server name: {asked:?}");
+    assert_eq!(
+        asked[0].1,
+        Some(json!({ "v": 1, "domains": [REMOTE] })),
+        "the run's limit goes with the call"
+    );
+    let text = queue.to_string();
+    assert!(!text.contains("corp2"), "{queue}");
+    assert!(
+        queue_items(&queue, "source_unavailable").is_empty(),
+        "{queue}"
+    );
+    assert!(
+        queue["notes"].as_array().is_none_or(Vec::is_empty),
+        "{queue}"
+    );
+
+    let read = within(
+        Some(run_admitting(&["corp"])),
+        fx.engine
+            .read_reflection("eng", "overview.md", &ReflectionCaller::owner()),
+    )
+    .await
+    .unwrap();
+    assert!(!read.to_string().contains("corp2"), "{read}");
+    assert_eq!(read_sources(&read)[0]["domain"], "corp", "{read}");
+}
+
+/// A server that does not confirm it applied the run's limit (one older
+/// than 0.39.0) is not trusted with it: its domain's sources stay
+/// unavailable, with the sentence that says why.
+#[tokio::test]
+async fn a_runs_queue_does_not_take_an_answer_without_the_limit_applied() {
+    let fx = personal().await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    connect_team(&fx, facts_app(calls.clone(), false)).await;
+    fx.engine
+        .write_reflection(
+            &citing(&["crystalline://corp/guides/onboarding"]),
+            &ReflectionCaller::owner(),
+        )
+        .await
+        .unwrap();
+    let queue = within(
+        Some(run_admitting(&["corp"])),
+        fx.engine.reflect(&eng_queue(), &ReflectionCaller::owner()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        queue["notes"],
+        json!([
+            "'corp' comes from team, which runs an older Crystalline; this run may not reach it until it runs 0.39.0"
+        ]),
+        "{queue}"
+    );
+    assert_eq!(
+        queue_items(&queue, "source_unavailable").len(),
+        1,
+        "{queue}"
+    );
 }

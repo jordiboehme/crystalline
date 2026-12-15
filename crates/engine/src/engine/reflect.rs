@@ -801,10 +801,12 @@ impl Engine {
         let mounted: Vec<&r::SourceRef> = if mounts == Mounts::Hidden {
             Vec::new()
         } else {
+            // A run's build asks only the mounted domains its limit admits;
+            // the others it does not see at all.
             foreign
                 .iter()
                 .copied()
-                .filter(|src| src.server.is_some())
+                .filter(|src| src.server.is_some() && sees(src))
                 .collect()
         };
         // The pact's `## Covers`: read only on an owner-private domain.

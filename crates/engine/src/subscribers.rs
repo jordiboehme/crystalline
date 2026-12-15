@@ -151,7 +151,8 @@ pub enum SkillSubject {
     /// hidden when the list is computed, so a domain registered or renamed
     /// later never enters its list.
     Reader {
-        reader: SkillReader,
+        /// Boxed: a reader carries its whole read limit.
+        reader: Box<SkillReader>,
         readable: Option<std::collections::BTreeSet<String>>,
     },
     /// An audience derived again at every compute.
@@ -161,7 +162,7 @@ pub enum SkillSubject {
 impl From<SkillReader> for SkillSubject {
     fn from(reader: SkillReader) -> SkillSubject {
         SkillSubject::Reader {
-            reader,
+            reader: Box::new(reader),
             readable: None,
         }
     }

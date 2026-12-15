@@ -67,6 +67,9 @@ pub(crate) struct RemoteFacts {
     /// source's name: an engram missing from such an answer may be there all
     /// the same.
     pub truncated: HashMap<MountedKey, String>,
+    /// Per server too old to apply a run's read limit (before 0.39.0), by
+    /// its name: the sentence the run is told.
+    pub older_runs: HashMap<String, String>,
 }
 
 /// The facts of the engrams a write cites on connected servers, every
@@ -136,6 +139,14 @@ fn older_server_note(source: &str) -> String {
     format!("{source} runs an older Crystalline and cannot report its engrams; update it to 0.39.0")
 }
 
+/// What a run is told of the mounted domain `local` from `source`, a
+/// server too old to apply the run's read limit (before 0.39.0).
+pub fn older_server_run_sentence(local: &str, source: &str) -> String {
+    format!(
+        "'{local}' comes from {source}, which runs an older Crystalline; this run may not reach it until it runs 0.39.0"
+    )
+}
+
 /// What a Reflection read or queue says once per server that did not report
 /// the engrams its pages cite (`failures`), or cut its answer short
 /// (`truncated`): the sources stay, shown as unavailable, and the reader
@@ -162,6 +173,13 @@ pub(crate) fn reflection_notes_citing(
             ),
             RemoteFailure::Refused(text) if text.ends_with(crystalline_remote::NOT_REMOTE) => {
                 older_server_note(source)
+            }
+            RemoteFailure::Refused(text) if text == crystalline_remote::RUN_LIMIT_NOT_APPLIED => {
+                answer
+                    .older_runs
+                    .get(source)
+                    .cloned()
+                    .unwrap_or_else(|| older_server_note(source))
             }
             failure => format!(
                 "{source} {}; its sources show as unavailable until it answers.",
@@ -282,13 +300,43 @@ impl Engine {
         if self.sources().is_none() || !caller_is_owner(scope) {
             return Ok(false);
         }
-        // Any read limit closes them for now, `lifted` included. Task 8
-        // adds `read_limit::Limit::mounts`, the mounted domains a limited
-        // request may still reach; this line then reads that field.
-        if crate::read_limit::current().is_some() {
+        // A limited request reaches them only when its limit admits some
+        // (`read_limit::Limit::mounts`): a run whose every domain is
+        // owner-private. Which of them it reaches is asked per mounted
+        // domain ([`Engine::mount_admitted`]). `lifted` admits none.
+        if !crate::read_limit::admits_mounts() {
             return Ok(false);
         }
         self.owner_private(page_domain).await
+    }
+
+    /// Whether the current request may read the mounted domain `key` on
+    /// its server: always without a read limit, and under one only when
+    /// the limit admits this machine's name for it.
+    pub(crate) fn mount_admitted(&self, key: &MountedKey) -> bool {
+        if crate::read_limit::current().is_none() {
+            return true;
+        }
+        self.mounted_local(key)
+            .is_some_and(|local| crate::read_limit::admits_mount(&local))
+    }
+
+    /// The limit to forward with a call to the connected server `source`
+    /// (its name here): `None` without a read limit, else the server's own
+    /// names of the mounted domains from it the limit admits, which may be
+    /// none.
+    pub(crate) fn forwarded_run_limit(&self, source: &str) -> Option<Vec<String>> {
+        let limit = crate::read_limit::current()?;
+        let admitted = limit.mounts.clone().unwrap_or_default();
+        let sources = self.sources()?;
+        let table = sources.table();
+        let mut names: Vec<String> = table
+            .of_source(source)
+            .filter(|mount| admitted.contains(&mount.local))
+            .map(|mount| mount.remote.clone())
+            .collect();
+        names.sort();
+        Some(names)
     }
 
     /// The key of the mounted domain this machine calls `local`, from the
@@ -462,9 +510,18 @@ impl Engine {
         };
         let deadline = Duration::from_millis(self.config.read().unwrap().remote_deadline_ms());
         let records = sources.records();
+        // A run asks only the mounted domains its limit admits; the rest
+        // are left `None` with no note, as a server that is not connected
+        // is, and its limit goes with every call.
         let calls = wanted.iter().map(|(key, want)| {
-            let record: Option<SourceRecord> =
-                records.iter().find(|r| r.key() == key.server).cloned();
+            let record: Option<SourceRecord> = records
+                .iter()
+                .find(|r| r.key() == key.server)
+                .filter(|_| self.mount_admitted(key))
+                .cloned();
+            let run_limit = record
+                .as_ref()
+                .and_then(|record| self.forwarded_run_limit(&record.name));
             let sources = sources.clone();
             async move {
                 let record = record?;
@@ -473,7 +530,10 @@ impl Engine {
                     "permalinks": want.permalinks,
                     "folders": want.folders,
                 });
-                let agent = ForwardedAgent::default();
+                let agent = ForwardedAgent {
+                    run_limit,
+                    ..ForwardedAgent::default()
+                };
                 let call = sources.forward(&record.name, FACTS_TOOL, args, &agent, deadline);
                 let answer = tokio::time::timeout(deadline + FACTS_GRACE, call)
                     .await
@@ -522,6 +582,20 @@ impl Engine {
             let note = match &failure {
                 RemoteFailure::Refused(text) if text.ends_with(crystalline_remote::NOT_REMOTE) => {
                     older_server_note(&record.name)
+                }
+                RemoteFailure::Refused(text)
+                    if text == crystalline_remote::RUN_LIMIT_NOT_APPLIED =>
+                {
+                    let sentence = older_server_run_sentence(
+                        &self
+                            .mounted_local(key)
+                            .unwrap_or_else(|| key.remote.clone()),
+                        &record.name,
+                    );
+                    out.older_runs
+                        .entry(record.name.clone())
+                        .or_insert_with(|| sentence.clone());
+                    sentence
                 }
                 _ => crystalline_remote::missing_note(&crystalline_remote::missing_from(
                     &record.name,
