@@ -329,6 +329,13 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# turso's SQL parser recurses once per expression level, and at opt-level 0 a
+# level takes over 100 KiB of stack: one nested UPDATE of the link binding
+# (`reresolve_actor_references`) needs about 1.2 MiB, which overflows a 2 MiB
+# tokio worker in a test on Linux arm64. Optimised, a level takes a few KiB.
+[profile.dev.package.turso_parser]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
