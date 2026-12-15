@@ -154,13 +154,17 @@ impl BedrockProvider {
         if sdk.region().is_none() {
             return Err(IndexError::Invalid(NO_REGION.into()));
         }
-        // Resolve the credentials once now, so a pod without a role fails at
-        // start. The SDK caches what it found and refreshes it before expiry.
+        // Probe the credentials once now, so a pod without a role fails at
+        // start. This is only a check: the client resolves its credentials on
+        // its own (and caches them) when it signs a request.
         let credentials = sdk
             .credentials_provider()
             .ok_or_else(|| IndexError::Remote(NO_CREDENTIALS.into()))?;
         if let Err(e) = credentials.provide_credentials().await {
-            tracing::debug!(error = %e, "the AWS credential chain found no credentials");
+            tracing::warn!(
+                cause = %cause_chain(&e),
+                "the AWS credential chain found no credentials"
+            );
             return Err(IndexError::Remote(NO_CREDENTIALS.into()));
         }
 
@@ -178,7 +182,8 @@ impl BedrockProvider {
 
     /// Embed `texts` as `input_type`, in calls of at most
     /// [`BEDROCK_BATCH_SIZE`] texts, so a caller with a longer slice is still
-    /// served.
+    /// served. The call is all or nothing: the vectors of sub-batches already
+    /// done are dropped when a later one fails.
     async fn embed_with(&self, texts: &[String], input_type: &str) -> Result<Vec<Vec<f32>>> {
         let mut vectors = Vec::with_capacity(texts.len());
         for batch in texts.chunks(BEDROCK_BATCH_SIZE) {
@@ -296,8 +301,27 @@ fn call_error(err: SdkError<InvokeModelError, HttpResponse>, model: &str) -> Ind
             }
         }
         SdkError::ResponseError(_) => busy("unreadable response"),
-        _ => IndexError::Remote("The Bedrock request could not be built.".into()),
+        other => {
+            tracing::warn!(
+                cause = %cause_chain(&other),
+                "the Bedrock request could not be built or sent"
+            );
+            IndexError::Remote("The Bedrock request could not be built.".into())
+        }
     }
+}
+
+/// An error's Display and its source chain on one line, for the log beside a
+/// fixed sentence. The SDK's errors carry no secrets.
+fn cause_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut chain = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        chain.push_str(": ");
+        chain.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    chain
 }
 
 /// The Cohere Embed request body.
@@ -358,6 +382,8 @@ mod tests {
     use std::time::Instant;
 
     use aws_sdk_bedrockruntime::config::Credentials;
+    // `os_shim_internal` is an internal SDK seam (it fakes the environment and
+    // the file system for the credential chain); an SDK bump may break it.
     use aws_types::os_shim_internal::{Env, Fs};
     use axum::Router;
     use axum::body::Bytes;
@@ -653,6 +679,43 @@ mod tests {
             "{err}"
         );
         assert_eq!(fake.calls(), 6, "the first call and five retries");
+    }
+
+    #[tokio::test]
+    async fn service_unavailable_past_the_retries_is_busy() {
+        for (status, code, partition) in [
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ServiceUnavailableException",
+                "unavailable-always",
+            ),
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "ModelNotReadyException",
+                "not-ready-always",
+            ),
+            (
+                StatusCode::BAD_GATEWAY,
+                "SomethingUnmodelled",
+                "bad-gateway",
+            ),
+        ] {
+            let (base, fake) =
+                fake_bedrock(move |_, _| failure(status, code, "Try again later.")).await;
+            let provider = provider(&base, None, partition).await;
+
+            let err = provider.embed(&texts(1)).await.unwrap_err().to_string();
+
+            assert!(
+                err.contains("Bedrock is busy or unreachable ("),
+                "{code}: {err}"
+            );
+            assert!(
+                err.contains("the batch is tried again in the next pass."),
+                "{code}: {err}"
+            );
+            assert_eq!(fake.calls(), 6, "{code}: the first call and five retries");
+        }
     }
 
     #[tokio::test]
