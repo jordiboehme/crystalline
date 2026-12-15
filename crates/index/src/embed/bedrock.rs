@@ -1,0 +1,908 @@
+//! The Amazon Bedrock embedding provider.
+//!
+//! Calls `InvokeModel` on a Cohere Embed model (for example the US geo
+//! inference profile `us.cohere.embed-v4:0`) through the AWS SDK. The SDK's
+//! default chain finds the Region and the credentials: on EKS the pod's role
+//! through EKS Pod Identity (or IRSA), elsewhere the environment or a profile.
+//! Both are checked once when the provider is built, so a missing role fails at
+//! start and not in the middle of an embed pass.
+//!
+//! Documents go out as `search_document` and queries as `search_query`, at the
+//! configured output dimension, and every vector is L2-normalized before it is
+//! returned. Throttling and server errors are retried by the SDK in adaptive
+//! mode; what is left after that is an error, and the embed pass tries the
+//! batch again in its next pass.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use aws_config::{BehaviorVersion, ConfigLoader};
+use aws_sdk_bedrockruntime::Client;
+use aws_sdk_bedrockruntime::config::http::HttpResponse;
+use aws_sdk_bedrockruntime::config::retry::{RetryConfig, RetryPartition};
+use aws_sdk_bedrockruntime::config::timeout::TimeoutConfig;
+use aws_sdk_bedrockruntime::config::{ProvideCredentials, Region};
+use aws_sdk_bedrockruntime::error::{ProvideErrorMetadata, SdkError};
+use aws_sdk_bedrockruntime::operation::invoke_model::InvokeModelError;
+use aws_sdk_bedrockruntime::primitives::Blob;
+use crystalline_core::config::{BEDROCK_DIMENSIONS, EmbeddingsConfig};
+use serde::{Deserialize, Serialize};
+
+use super::{EmbeddingProvider, bedrock_dimensions, configured_model_id};
+use crate::error::{IndexError, Result};
+
+/// How many texts one `InvokeModel` call carries: Cohere's limit per call.
+pub const BEDROCK_BATCH_SIZE: usize = 96;
+
+/// The most attempts the SDK makes for one call, the first one included.
+const MAX_ATTEMPTS: u32 = 6;
+
+/// The SDK's first retry backoff.
+const INITIAL_BACKOFF: Duration = Duration::from_millis(500);
+
+/// How long one attempt may take.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long one call may take, all retries included.
+const OPERATION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The chunk budget in tokens. Cohere Embed v4 takes far more; chunk sizing
+/// stays the same as for the other remote provider.
+const MAX_INPUT_TOKENS: usize = 8192;
+
+/// The error when the chain finds no credentials.
+const NO_CREDENTIALS: &str = "No AWS credentials for Bedrock: give the pod an IAM role (EKS Pod Identity or IRSA) or set AWS credentials in the environment.";
+
+/// The error when neither the config nor the chain names a Region.
+const NO_REGION: &str = "No AWS Region for Bedrock: set embeddings.region or AWS_REGION.";
+
+/// An embedding provider backed by Amazon Bedrock.
+pub struct BedrockProvider {
+    client: Client,
+    /// The model or inference profile id sent to Bedrock, trimmed.
+    model: String,
+    /// The id stored against every vector: the model and its dimension.
+    model_id: String,
+    dims: usize,
+}
+
+/// The retry settings that differ between production and the tests.
+struct Tuning {
+    initial_backoff: Duration,
+    max_backoff: Option<Duration>,
+    /// The SDK keeps its retry quota and its adaptive rate limiter per
+    /// partition, shared by every client in the process. Production keeps the
+    /// SDK's own partition; each test takes one of its own.
+    partition: Option<RetryPartition>,
+}
+
+impl Tuning {
+    fn production() -> Tuning {
+        Tuning {
+            initial_backoff: INITIAL_BACKOFF,
+            max_backoff: None,
+            partition: None,
+        }
+    }
+}
+
+impl BedrockProvider {
+    /// Build a provider from its configuration. Checks the model and the
+    /// dimension, then resolves the Region and the credentials through the AWS
+    /// default chain, so a pod without a role fails here.
+    pub async fn from_config(cfg: &EmbeddingsConfig) -> Result<BedrockProvider> {
+        Self::build(
+            cfg,
+            aws_config::defaults(BehaviorVersion::latest()),
+            Tuning::production(),
+        )
+        .await
+    }
+
+    /// The constructor behind [`from_config`](Self::from_config). Takes the
+    /// config loader and the retry tuning, so the tests hand the SDK's default
+    /// chain an environment of their own and drive the backoff near zero.
+    async fn build(
+        cfg: &EmbeddingsConfig,
+        loader: ConfigLoader,
+        tuning: Tuning,
+    ) -> Result<BedrockProvider> {
+        // A config built in code skips the checks a loaded one went through.
+        let model = cfg.model.trim();
+        if model.is_empty() {
+            return Err(IndexError::Invalid(
+                "embeddings.model must name a Bedrock model, for example us.cohere.embed-v4:0"
+                    .into(),
+            ));
+        }
+        let dims = bedrock_dimensions(cfg);
+        if !BEDROCK_DIMENSIONS.contains(&dims) {
+            return Err(IndexError::Invalid(format!(
+                "embeddings.dimensions must be 256, 512, 1024 or 1536 for the bedrock provider, got {dims}"
+            )));
+        }
+
+        let mut retry = RetryConfig::adaptive()
+            .with_max_attempts(MAX_ATTEMPTS)
+            .with_initial_backoff(tuning.initial_backoff);
+        if let Some(max) = tuning.max_backoff {
+            retry = retry.with_max_backoff(max);
+        }
+        let timeouts = TimeoutConfig::builder()
+            .operation_attempt_timeout(ATTEMPT_TIMEOUT)
+            .operation_timeout(OPERATION_TIMEOUT)
+            .build();
+        let mut loader = loader.retry_config(retry).timeout_config(timeouts);
+        if let Some(region) = cfg
+            .region
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        {
+            loader = loader.region(Region::new(region.to_string()));
+        }
+        if let Some(endpoint) = cfg
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            loader = loader.endpoint_url(endpoint);
+        }
+        let sdk = loader.load().await;
+
+        if sdk.region().is_none() {
+            return Err(IndexError::Invalid(NO_REGION.into()));
+        }
+        // Resolve the credentials once now, so a pod without a role fails at
+        // start. The SDK caches what it found and refreshes it before expiry.
+        let credentials = sdk
+            .credentials_provider()
+            .ok_or_else(|| IndexError::Remote(NO_CREDENTIALS.into()))?;
+        if let Err(e) = credentials.provide_credentials().await {
+            tracing::debug!(error = %e, "the AWS credential chain found no credentials");
+            return Err(IndexError::Remote(NO_CREDENTIALS.into()));
+        }
+
+        let mut config = aws_sdk_bedrockruntime::config::Builder::from(&sdk);
+        if let Some(partition) = tuning.partition {
+            config = config.retry_partition(partition);
+        }
+        Ok(BedrockProvider {
+            client: Client::from_conf(config.build()),
+            model: model.to_string(),
+            model_id: configured_model_id(Some(cfg)),
+            dims,
+        })
+    }
+
+    /// Embed `texts` as `input_type`, in calls of at most
+    /// [`BEDROCK_BATCH_SIZE`] texts, so a caller with a longer slice is still
+    /// served.
+    async fn embed_with(&self, texts: &[String], input_type: &str) -> Result<Vec<Vec<f32>>> {
+        let mut vectors = Vec::with_capacity(texts.len());
+        for batch in texts.chunks(BEDROCK_BATCH_SIZE) {
+            vectors.extend(self.invoke(batch, input_type).await?);
+        }
+        Ok(vectors)
+    }
+
+    /// One `InvokeModel` call for at most [`BEDROCK_BATCH_SIZE`] texts.
+    async fn invoke(&self, texts: &[String], input_type: &str) -> Result<Vec<Vec<f32>>> {
+        let request = CohereRequest {
+            texts,
+            input_type,
+            embedding_types: ["float"],
+            output_dimension: self.dims,
+            truncate: "RIGHT",
+        };
+        let body = serde_json::to_vec(&request)?;
+        let output = self
+            .client
+            .invoke_model()
+            .model_id(&self.model)
+            .content_type("application/json")
+            .accept("application/json")
+            .body(Blob::new(body))
+            .send()
+            .await
+            .map_err(|e| call_error(e, &self.model))?;
+
+        let response: CohereResponse =
+            serde_json::from_slice(output.body().as_ref()).map_err(|e| {
+                IndexError::Remote(format!(
+                    "Bedrock sent an answer that is not an embedding: {e}"
+                ))
+            })?;
+        let mut vectors = match response.embeddings {
+            Embeddings::ByType { float } => float,
+            Embeddings::Bare(vectors) => vectors,
+        };
+        if vectors.len() != texts.len() {
+            return Err(IndexError::Remote(format!(
+                "Bedrock sent {} vectors for {} texts.",
+                vectors.len(),
+                texts.len()
+            )));
+        }
+        for vector in &mut vectors {
+            if vector.len() != self.dims {
+                return Err(IndexError::Remote(format!(
+                    "Bedrock sent a vector of length {}, expected {}.",
+                    vector.len(),
+                    self.dims
+                )));
+            }
+            normalize(vector);
+        }
+        Ok(vectors)
+    }
+}
+
+/// Scale `vector` to unit length. A zero vector stays as it is.
+fn normalize(vector: &mut [f32]) {
+    let norm = vector.iter().map(|x| x * x).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        for x in vector.iter_mut() {
+            *x /= norm;
+        }
+    }
+}
+
+/// The sentence for an error the SDK gave up on, after its own retries.
+fn busy(kind: &str) -> IndexError {
+    IndexError::Remote(format!(
+        "Bedrock is busy or unreachable ({kind}), the batch is tried again in the next pass."
+    ))
+}
+
+/// One plain sentence for a failed `InvokeModel` call, never the SDK's debug
+/// text.
+fn call_error(err: SdkError<InvokeModelError, HttpResponse>, model: &str) -> IndexError {
+    match err {
+        SdkError::ServiceError(context) => {
+            let status = context.raw().status().as_u16();
+            let err = context.into_err();
+            let rejected = || {
+                IndexError::Remote(format!(
+                    "Bedrock rejected the request: {}",
+                    err.message().or(err.code()).unwrap_or("no reason given")
+                ))
+            };
+            match &err {
+                InvokeModelError::AccessDeniedException(_) => IndexError::Remote(format!(
+                    "Bedrock refused access: the role needs bedrock:InvokeModel on the inference profile {model} and on the foundation model in every Region the profile routes to (for us.cohere.embed-v4:0: us-east-1, us-east-2 and us-west-2)."
+                )),
+                InvokeModelError::ValidationException(_)
+                | InvokeModelError::ResourceNotFoundException(_)
+                | InvokeModelError::ModelErrorException(_) => rejected(),
+                InvokeModelError::ThrottlingException(_) => busy("throttled"),
+                InvokeModelError::ServiceQuotaExceededException(_) => busy("quota exceeded"),
+                InvokeModelError::ModelNotReadyException(_) => busy("model not ready"),
+                InvokeModelError::ModelTimeoutException(_) => busy("model timeout"),
+                InvokeModelError::ServiceUnavailableException(_) => busy("service unavailable"),
+                InvokeModelError::InternalServerException(_) => busy("internal error"),
+                _ if status == 429 => busy("throttled"),
+                _ if status >= 500 => busy(&format!("HTTP {status}")),
+                _ => rejected(),
+            }
+        }
+        SdkError::TimeoutError(_) => busy("timeout"),
+        SdkError::DispatchFailure(failure) => {
+            if failure.is_timeout() {
+                busy("timeout")
+            } else {
+                busy("connection failed")
+            }
+        }
+        SdkError::ResponseError(_) => busy("unreadable response"),
+        _ => IndexError::Remote("The Bedrock request could not be built.".into()),
+    }
+}
+
+/// The Cohere Embed request body.
+#[derive(Serialize)]
+struct CohereRequest<'a> {
+    texts: &'a [String],
+    input_type: &'a str,
+    embedding_types: [&'a str; 1],
+    output_dimension: usize,
+    truncate: &'a str,
+}
+
+#[derive(Deserialize)]
+struct CohereResponse {
+    embeddings: Embeddings,
+}
+
+/// `embeddings.float` when the request names `embedding_types`, a bare list
+/// of vectors otherwise.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Embeddings {
+    ByType { float: Vec<Vec<f32>> },
+    Bare(Vec<Vec<f32>>),
+}
+
+#[async_trait]
+impl EmbeddingProvider for BedrockProvider {
+    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.embed_with(texts, "search_document").await
+    }
+
+    async fn embed_queries(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.embed_with(texts, "search_query").await
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
+    }
+
+    fn dims(&self) -> usize {
+        self.dims
+    }
+
+    fn max_input_tokens(&self) -> usize {
+        MAX_INPUT_TOKENS
+    }
+
+    fn batch_size(&self) -> usize {
+        BEDROCK_BATCH_SIZE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Instant;
+
+    use aws_sdk_bedrockruntime::config::Credentials;
+    use aws_types::os_shim_internal::{Env, Fs};
+    use axum::Router;
+    use axum::body::Bytes;
+    use axum::extract::{Path, State};
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::{get, post};
+    use serde_json::{Value, json};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    const MODEL: &str = "us.cohere.embed-v4:0";
+
+    /// One call the fake Bedrock received.
+    #[derive(Clone, Debug)]
+    struct Seen {
+        /// The model id from the path, percent-decoded.
+        model: String,
+        body: Value,
+        authorization: String,
+        security_token: String,
+    }
+
+    /// Decides the answer to call `n` (counted from 0) with the request body.
+    type Script = Arc<dyn Fn(usize, &Value) -> Response + Send + Sync>;
+
+    #[derive(Clone)]
+    struct Fake {
+        calls: Arc<AtomicUsize>,
+        seen: Arc<Mutex<Vec<Seen>>>,
+        script: Script,
+    }
+
+    impl Fake {
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+
+        fn seen(&self) -> Vec<Seen> {
+            self.seen.lock().unwrap().clone()
+        }
+    }
+
+    fn header(headers: &HeaderMap, name: &str) -> String {
+        headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    /// The SDK's `InvokeModel` route: `POST /model/{modelId}/invoke`.
+    async fn invoke(
+        State(fake): State<Fake>,
+        Path(model): Path<String>,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        let n = fake.calls.fetch_add(1, Ordering::SeqCst);
+        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        fake.seen.lock().unwrap().push(Seen {
+            model,
+            body: body.clone(),
+            authorization: header(&headers, "authorization"),
+            security_token: header(&headers, "x-amz-security-token"),
+        });
+        (fake.script)(n, &body)
+    }
+
+    /// Serve `router` on an ephemeral localhost port and return its base URL.
+    async fn spawn(router: Router) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    async fn fake_bedrock(
+        script: impl Fn(usize, &Value) -> Response + Send + Sync + 'static,
+    ) -> (String, Fake) {
+        let fake = Fake {
+            calls: Arc::new(AtomicUsize::new(0)),
+            seen: Arc::new(Mutex::new(Vec::new())),
+            script: Arc::new(script),
+        };
+        let app = Router::new()
+            .route("/model/{model}/invoke", post(invoke))
+            .with_state(fake.clone());
+        (spawn(app).await, fake)
+    }
+
+    /// Cohere's answer to a request: one vector per text, each as long as the
+    /// requested dimension and starting `3, 4`, so its norm is 5.
+    fn vectors_for(body: &Value, count: Option<usize>) -> Value {
+        let texts = body["texts"].as_array().map_or(0, Vec::len);
+        let dims = body["output_dimension"].as_u64().unwrap_or(4) as usize;
+        let mut vector = vec![0.0f32; dims];
+        vector[0] = 3.0;
+        vector[1] = 4.0;
+        json!(vec![vector; count.unwrap_or(texts)])
+    }
+
+    /// The success shape with `embedding_types` set: `embeddings.float`.
+    fn answer(_n: usize, body: &Value) -> Response {
+        axum::Json(json!({
+            "id": "test",
+            "embeddings": { "float": vectors_for(body, None) },
+            "texts": body["texts"],
+            "response_type": "embeddings_by_type",
+        }))
+        .into_response()
+    }
+
+    /// An error the way Bedrock sends one: the status, the error type in
+    /// `x-amzn-ErrorType` and the message in the body.
+    fn failure(status: StatusCode, kind: &str, message: &str) -> Response {
+        (
+            status,
+            [
+                ("x-amzn-errortype", kind.to_string()),
+                ("content-type", "application/json".to_string()),
+            ],
+            json!({ "message": message }).to_string(),
+        )
+            .into_response()
+    }
+
+    fn cfg(endpoint: &str, dimensions: Option<usize>) -> EmbeddingsConfig {
+        EmbeddingsConfig {
+            provider: "bedrock".to_string(),
+            model: MODEL.to_string(),
+            endpoint: Some(endpoint.to_string()),
+            api_key_env: None,
+            region: Some("us-west-2".to_string()),
+            dimensions,
+        }
+    }
+
+    /// Near-zero backoff and a retry partition of the test's own.
+    fn tuning(partition: &'static str) -> Tuning {
+        Tuning {
+            initial_backoff: Duration::from_millis(1),
+            max_backoff: Some(Duration::from_millis(1)),
+            partition: Some(RetryPartition::new(partition)),
+        }
+    }
+
+    /// The SDK's default chain over an environment and a file system of the
+    /// test's own, so the host's AWS settings and files are never read.
+    fn loader(env: &[(&str, &str)], files: &[(&str, &str)]) -> ConfigLoader {
+        aws_config::defaults(BehaviorVersion::latest())
+            .env(Env::from_slice(env))
+            .fs(Fs::from_slice(files))
+    }
+
+    /// A loader with fixed test credentials, for the tests that are not about
+    /// the credential chain.
+    fn static_loader() -> ConfigLoader {
+        loader(&[("AWS_EC2_METADATA_DISABLED", "true")], &[])
+            .credentials_provider(Credentials::new("AKIDTEST", "secret", None, None, "test"))
+    }
+
+    async fn provider(
+        base: &str,
+        dimensions: Option<usize>,
+        partition: &'static str,
+    ) -> BedrockProvider {
+        BedrockProvider::build(&cfg(base, dimensions), static_loader(), tuning(partition))
+            .await
+            .unwrap()
+    }
+
+    fn texts(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("text {i}")).collect()
+    }
+
+    #[tokio::test]
+    async fn documents_go_out_as_search_document_with_the_configured_dimension() {
+        let (base, fake) = fake_bedrock(answer).await;
+        let provider = provider(&base, Some(512), "documents").await;
+
+        let vectors = provider
+            .embed(&["a".to_string(), "b".to_string()])
+            .await
+            .unwrap();
+
+        assert_eq!(vectors.len(), 2);
+        assert!(vectors.iter().all(|v| v.len() == 512));
+        let seen = fake.seen();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].model, MODEL);
+        assert_eq!(
+            seen[0].body,
+            json!({
+                "texts": ["a", "b"],
+                "input_type": "search_document",
+                "embedding_types": ["float"],
+                "output_dimension": 512,
+                "truncate": "RIGHT",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn queries_go_out_as_search_query() {
+        let (base, fake) = fake_bedrock(answer).await;
+        let provider = provider(&base, None, "queries").await;
+
+        provider.embed_queries(&["q".to_string()]).await.unwrap();
+
+        let body = &fake.seen()[0].body;
+        assert_eq!(body["input_type"], "search_query");
+        assert_eq!(body["output_dimension"], 1024);
+    }
+
+    #[tokio::test]
+    async fn the_returned_vectors_are_unit_length() {
+        let (base, _fake) = fake_bedrock(answer).await;
+        let provider = provider(&base, Some(256), "unit-length").await;
+
+        let vectors = provider.embed(&texts(3)).await.unwrap();
+
+        for v in &vectors {
+            let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            assert!((norm - 1.0).abs() < 1e-6, "norm {norm}");
+            assert!((v[0] - 0.6).abs() < 1e-6 && (v[1] - 0.8).abs() < 1e-6);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_bare_embeddings_list_is_read_too() {
+        let (base, _fake) = fake_bedrock(|_, body| {
+            axum::Json(json!({ "embeddings": vectors_for(body, None) })).into_response()
+        })
+        .await;
+        let provider = provider(&base, Some(256), "bare-list").await;
+
+        let vectors = provider.embed(&texts(2)).await.unwrap();
+
+        assert_eq!(vectors.len(), 2);
+        assert!((vectors[1][1] - 0.8).abs() < 1e-6);
+    }
+
+    #[tokio::test]
+    async fn a_throttled_call_is_retried_and_then_succeeds() {
+        let (base, fake) = fake_bedrock(|n, body| {
+            if n < 2 {
+                failure(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "ThrottlingException",
+                    "Too many requests, please wait before trying again.",
+                )
+            } else {
+                answer(n, body)
+            }
+        })
+        .await;
+        let provider = provider(&base, None, "throttled-once").await;
+        let started = Instant::now();
+
+        let vectors = provider.embed(&texts(1)).await.unwrap();
+
+        assert_eq!(vectors.len(), 1);
+        assert_eq!(fake.calls(), 3, "two throttled calls, then the answer");
+        // The backoff is near zero here, but the adaptive mode's client rate
+        // limiter switches on with the first throttle and then holds each
+        // retry for about two seconds. That wait is production behaviour, so
+        // the test keeps it and only checks that nothing waits far longer.
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[tokio::test]
+    async fn throttling_past_the_retries_is_an_error_that_says_so() {
+        let (base, fake) = fake_bedrock(|_, _| {
+            failure(
+                StatusCode::TOO_MANY_REQUESTS,
+                "ThrottlingException",
+                "Too many requests, please wait before trying again.",
+            )
+        })
+        .await;
+        let provider = provider(&base, None, "throttled-always").await;
+
+        let err = provider.embed(&texts(1)).await.unwrap_err().to_string();
+
+        assert!(
+            err.contains(
+                "Bedrock is busy or unreachable (throttled), the batch is tried again in the next pass."
+            ),
+            "{err}"
+        );
+        assert_eq!(fake.calls(), 6, "the first call and five retries");
+    }
+
+    #[tokio::test]
+    async fn access_denied_is_not_retried_and_names_the_three_regions() {
+        let (base, fake) = fake_bedrock(|_, _| {
+            failure(
+                StatusCode::FORBIDDEN,
+                "AccessDeniedException",
+                "User is not authorized to perform: bedrock:InvokeModel",
+            )
+        })
+        .await;
+        let provider = provider(&base, None, "access-denied").await;
+
+        let err = provider.embed(&texts(1)).await.unwrap_err().to_string();
+
+        assert!(
+            err.contains(
+                "Bedrock refused access: the role needs bedrock:InvokeModel on the inference profile us.cohere.embed-v4:0 and on the foundation model in every Region the profile routes to (for us.cohere.embed-v4:0: us-east-1, us-east-2 and us-west-2)."
+            ),
+            "{err}"
+        );
+        assert_eq!(fake.calls(), 1, "access denied is never retried");
+    }
+
+    #[tokio::test]
+    async fn a_validation_error_carries_bedrocks_message_and_is_not_retried() {
+        let (base, fake) = fake_bedrock(|_, _| {
+            failure(
+                StatusCode::BAD_REQUEST,
+                "ValidationException",
+                "Malformed input request, please reformat your input and try again.",
+            )
+        })
+        .await;
+        let provider = provider(&base, None, "validation").await;
+
+        let err = provider.embed(&texts(1)).await.unwrap_err().to_string();
+
+        assert!(
+            err.contains(
+                "Bedrock rejected the request: Malformed input request, please reformat your input and try again."
+            ),
+            "{err}"
+        );
+        assert_eq!(fake.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_vector_count_is_an_error() {
+        let (base, _fake) = fake_bedrock(|_, body| {
+            axum::Json(json!({ "embeddings": { "float": vectors_for(body, Some(1)) } }))
+                .into_response()
+        })
+        .await;
+        let provider = provider(&base, None, "wrong-count").await;
+
+        let err = provider.embed(&texts(2)).await.unwrap_err().to_string();
+
+        assert!(err.contains("1 vectors for 2 texts"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_vector_of_the_wrong_length_is_an_error() {
+        let (base, _fake) = fake_bedrock(|_, _| {
+            axum::Json(json!({ "embeddings": { "float": [[3.0, 4.0, 0.0]] } })).into_response()
+        })
+        .await;
+        let provider = provider(&base, Some(256), "wrong-length").await;
+
+        let err = provider.embed(&texts(1)).await.unwrap_err().to_string();
+
+        assert!(err.contains("length 3") && err.contains("256"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn more_than_96_texts_go_out_in_calls_of_96() {
+        let (base, fake) = fake_bedrock(answer).await;
+        let provider = provider(&base, Some(256), "split").await;
+
+        let vectors = provider.embed(&texts(200)).await.unwrap();
+
+        assert_eq!(vectors.len(), 200);
+        let sizes: Vec<usize> = fake
+            .seen()
+            .iter()
+            .map(|s| s.body["texts"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(sizes, vec![96, 96, 8]);
+        assert_eq!(fake.seen()[2].body["texts"][7], "text 199");
+    }
+
+    #[tokio::test]
+    async fn model_id_dims_and_batch_size_follow_the_config() {
+        let (base, _fake) = fake_bedrock(answer).await;
+        let mut config = cfg(&base, Some(512));
+        config.model = format!("  {MODEL} ");
+        let provider = BedrockProvider::build(&config, static_loader(), tuning("model-id"))
+            .await
+            .unwrap();
+
+        assert_eq!(provider.model_id(), "us.cohere.embed-v4:0@512");
+        assert_eq!(provider.model_id(), configured_model_id(Some(&config)));
+        assert_eq!(provider.dims(), 512);
+        assert_eq!(provider.batch_size(), 96);
+        assert_eq!(provider.max_input_tokens(), 8192);
+    }
+
+    #[tokio::test]
+    async fn a_config_built_in_code_is_checked_again() {
+        let mut config = cfg("http://127.0.0.1:9", Some(300));
+        let err = BedrockProvider::build(&config, static_loader(), tuning("check-dims"))
+            .await
+            .err()
+            .expect("300 is no Bedrock dimension")
+            .to_string();
+        assert!(err.contains("256, 512, 1024 or 1536"), "{err}");
+
+        config.dimensions = None;
+        config.model = "  ".to_string();
+        let err = BedrockProvider::build(&config, static_loader(), tuning("check-model"))
+            .await
+            .err()
+            .expect("a blank model is refused")
+            .to_string();
+        assert!(err.contains("embeddings.model"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn no_credentials_fail_at_start_with_one_sentence() {
+        // No credentials in the environment, no profile files and no instance
+        // metadata: the chain has nothing to offer.
+        let started = Instant::now();
+        let err = BedrockProvider::build(
+            &cfg("http://127.0.0.1:9", None),
+            loader(&[("AWS_EC2_METADATA_DISABLED", "true")], &[]),
+            tuning("no-credentials"),
+        )
+        .await
+        .err()
+        .expect("no credentials must fail at start")
+        .to_string();
+
+        assert!(err.contains(NO_CREDENTIALS), "{err}");
+        assert!(
+            !err.contains("CredentialsNotLoaded"),
+            "no SDK debug text: {err}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn no_region_fails_at_start_with_one_sentence() {
+        let mut config = cfg("http://127.0.0.1:9", None);
+        config.region = None;
+        let err = BedrockProvider::build(
+            &config,
+            loader(&[("AWS_EC2_METADATA_DISABLED", "true")], &[]),
+            tuning("no-region"),
+        )
+        .await
+        .err()
+        .expect("no Region must fail at start")
+        .to_string();
+
+        assert!(err.contains(NO_REGION), "{err}");
+    }
+
+    #[tokio::test]
+    async fn the_region_can_come_from_the_environment() {
+        let (base, _fake) = fake_bedrock(answer).await;
+        let mut config = cfg(&base, None);
+        config.region = None;
+        let loader = loader(
+            &[
+                ("AWS_EC2_METADATA_DISABLED", "true"),
+                ("AWS_REGION", "us-west-2"),
+            ],
+            &[],
+        )
+        .credentials_provider(Credentials::new("AKIDTEST", "secret", None, None, "test"));
+
+        let provider = BedrockProvider::build(&config, loader, tuning("region-env"))
+            .await
+            .unwrap();
+
+        assert_eq!(provider.embed(&texts(1)).await.unwrap().len(), 1);
+    }
+
+    /// The Pod Identity agent's answer, served only to a caller that sends the
+    /// pod's token.
+    async fn pod_identity_agent(
+        State((token, calls)): State<(String, Arc<AtomicUsize>)>,
+        headers: HeaderMap,
+    ) -> Response {
+        calls.fetch_add(1, Ordering::SeqCst);
+        if header(&headers, "authorization") != token {
+            return (StatusCode::UNAUTHORIZED, "wrong token").into_response();
+        }
+        let expiration = crystalline_core::time::now()
+            .saturating_add(crystalline_core::time::saturating_seconds(3600))
+            .rfc3339_secs_z();
+        axum::Json(json!({
+            "AccessKeyId": "AKIDPOD",
+            "SecretAccessKey": "s",
+            "Token": "t",
+            "Expiration": expiration,
+        }))
+        .into_response()
+    }
+
+    #[tokio::test]
+    async fn credentials_come_from_a_pod_identity_endpoint() {
+        // EKS Pod Identity sets these two variables in the pod: the agent's
+        // address and the file with the pod's service account token. The
+        // agent sits on a link-local address in a cluster; the SDK allows
+        // plain HTTP to loopback too, which is where the fake runs.
+        const TOKEN_FILE: &str =
+            "/var/run/secrets/pods.eks.amazonaws.com/serviceaccount/eks-pod-identity-token";
+        const TOKEN: &str = "pod-identity-token";
+        let agent_calls = Arc::new(AtomicUsize::new(0));
+        let agent = spawn(
+            Router::new()
+                .route("/v1/credentials", get(pod_identity_agent))
+                .with_state((TOKEN.to_string(), agent_calls.clone())),
+        )
+        .await;
+        let (base, fake) = fake_bedrock(answer).await;
+        let full_uri = format!("{agent}/v1/credentials");
+        let loader = loader(
+            &[
+                ("AWS_CONTAINER_CREDENTIALS_FULL_URI", &full_uri),
+                ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", TOKEN_FILE),
+                ("AWS_EC2_METADATA_DISABLED", "true"),
+            ],
+            &[(TOKEN_FILE, TOKEN)],
+        );
+
+        let provider = BedrockProvider::build(&cfg(&base, None), loader, tuning("pod-identity"))
+            .await
+            .unwrap();
+        provider.embed(&texts(1)).await.unwrap();
+
+        assert!(agent_calls.load(Ordering::SeqCst) >= 1);
+        let seen = &fake.seen()[0];
+        assert!(
+            seen.authorization.contains("Credential=AKIDPOD/"),
+            "signed with the pod's key: {}",
+            seen.authorization
+        );
+        assert_eq!(seen.security_token, "t");
+    }
+}

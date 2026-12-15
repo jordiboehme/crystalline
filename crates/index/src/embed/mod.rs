@@ -13,6 +13,8 @@ pub mod chunk;
 pub mod models;
 mod remote;
 
+#[cfg(feature = "bedrock-embeddings")]
+mod bedrock;
 #[cfg(feature = "local-embeddings")]
 mod local;
 #[cfg(feature = "local-embeddings")]
@@ -25,6 +27,9 @@ use crystalline_core::config::EmbeddingsConfig;
 
 use crate::error::{IndexError, Result};
 use crate::store::{ChunkJob, ChunkTable, EmbeddingRow, Store};
+
+#[cfg(feature = "bedrock-embeddings")]
+pub use bedrock::{BEDROCK_BATCH_SIZE, BedrockProvider};
 
 pub use chunk::{
     ChunkParams, DEFAULT_MAX_TOKENS, DEFAULT_MODEL_ID, chunk_engram, chunk_engram_with,
@@ -98,7 +103,10 @@ pub trait EmbeddingProvider: Send + Sync {
 /// entry's canonical short id, so the three legal spellings of one local model
 /// (the short id, the repository id, either of them padded) key their vectors
 /// the same way and agree with what [`EmbeddingProvider::model_id`] reports.
-/// Every other provider's id is passed through as written, trimmed of nothing,
+/// A `bedrock` provider's id is its trimmed model and its output dimension,
+/// `<model>@<dimensions>`, because vectors of one model at two dimensions are
+/// not comparable. Every other provider's id is passed through as written,
+/// trimmed of nothing,
 /// and that includes an id this table happens to know: an endpoint may serve
 /// one of these models under the repository id it names it by, and the remote
 /// provider echoes the configured string, so resolving it here would key the
@@ -106,7 +114,7 @@ pub trait EmbeddingProvider: Send + Sync {
 pub fn configured_model_id(cfg: Option<&EmbeddingsConfig>) -> String {
     match cfg {
         Some(c) if c.provider.trim() == "bedrock" && !c.model.trim().is_empty() => {
-            format!("{}@{}", c.model, bedrock_dimensions(c))
+            format!("{}@{}", c.model.trim(), bedrock_dimensions(c))
         }
         Some(c) if !c.model.trim().is_empty() => match local_model(&c.model) {
             Some(m) if c.provider.trim() == "local" => m.id.to_string(),
@@ -130,15 +138,28 @@ pub fn bedrock_dimensions(cfg: &EmbeddingsConfig) -> usize {
 /// API key. A `local` provider on a build without the `local-embeddings` feature
 /// is an [`IndexError::Unsupported`].
 pub async fn provider_from_config(cfg: &EmbeddingsConfig) -> Result<Box<dyn EmbeddingProvider>> {
-    match cfg.provider.as_str() {
+    match cfg.provider.trim() {
         "local" => build_local(cfg).await,
         "openai-compatible" | "openai" | "remote" => {
             Ok(Box::new(remote::RemoteProvider::from_config(cfg)?))
         }
+        "bedrock" => build_bedrock(cfg).await,
         other => Err(IndexError::Invalid(format!(
-            "unknown embeddings provider '{other}' (expected 'local' or 'openai-compatible')"
+            "unknown embeddings provider '{other}' (expected 'local', 'openai-compatible' or 'bedrock')"
         ))),
     }
+}
+
+#[cfg(feature = "bedrock-embeddings")]
+async fn build_bedrock(cfg: &EmbeddingsConfig) -> Result<Box<dyn EmbeddingProvider>> {
+    Ok(Box::new(bedrock::BedrockProvider::from_config(cfg).await?))
+}
+
+#[cfg(not(feature = "bedrock-embeddings"))]
+async fn build_bedrock(_cfg: &EmbeddingsConfig) -> Result<Box<dyn EmbeddingProvider>> {
+    Err(IndexError::Unsupported(
+        "this build has no Bedrock embedding support; rebuild with the 'bedrock-embeddings' feature".into(),
+    ))
 }
 
 #[cfg(feature = "local-embeddings")]
@@ -352,6 +373,52 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn an_unknown_provider_names_all_three() {
+        let mut cfg = cfg("bge-small-en-v1.5");
+        cfg.provider = "sagemaker".to_string();
+        let err = provider_from_config(&cfg)
+            .await
+            .err()
+            .expect("an unknown provider is refused")
+            .to_string();
+        assert!(
+            err.contains("expected 'local', 'openai-compatible' or 'bedrock'"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_padded_provider_name_is_matched_trimmed() {
+        // Load validation trims the name, so the match must too: a padded
+        // `openai-compatible` reaches the remote provider, not the unknown arm.
+        let mut cfg = remote_cfg("text-embedding-3-small");
+        cfg.provider = " openai-compatible ".to_string();
+        let provider = provider_from_config(&cfg)
+            .await
+            .expect("a padded name is known");
+        assert_eq!(provider.model_id(), "text-embedding-3-small");
+    }
+
+    #[cfg(not(feature = "bedrock-embeddings"))]
+    #[tokio::test]
+    async fn without_the_feature_bedrock_names_the_feature() {
+        let cfg = EmbeddingsConfig {
+            provider: "bedrock".into(),
+            model: "us.cohere.embed-v4:0".into(),
+            endpoint: None,
+            api_key_env: None,
+            region: Some("us-west-2".into()),
+            dimensions: None,
+        };
+        let err = provider_from_config(&cfg)
+            .await
+            .err()
+            .expect("no Bedrock in this build");
+        assert!(matches!(err, IndexError::Unsupported(_)));
+        assert!(err.to_string().contains("'bedrock-embeddings'"), "{err}");
+    }
+
     #[test]
     fn a_bedrock_model_id_carries_its_dimension() {
         let mut cfg = EmbeddingsConfig {
@@ -366,6 +433,8 @@ mod tests {
         cfg.dimensions = Some(512);
         assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@512");
         assert_eq!(bedrock_dimensions(&cfg), 512);
+        cfg.model = "  us.cohere.embed-v4:0 ".into();
+        assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@512");
     }
 
     #[test]

@@ -111,6 +111,17 @@ serde_json = "1.0.154"
 jsonc-parser = { version = "0.34.0", default-features = false, features = ["cst", "serde_json"] }
 indexmap = "2.15.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+# The Amazon Bedrock embedding provider (crates/index `embed/bedrock.rs`,
+# feature `bedrock-embeddings`). No default features: no credential process,
+# no SSO, only the default HTTPS client on the Tokio runtime, so the
+# credentials come from the environment, a profile, web identity, the
+# container endpoint (EKS Pod Identity) or IMDS.
+aws-config = { version = "1.15.0", default-features = false, features = ["behavior-version-latest", "rt-tokio", "default-https-client"] }
+aws-sdk-bedrockruntime = { version = "1.161.0", default-features = false, features = ["behavior-version-latest", "rt-tokio", "default-https-client"] }
+# The SDK's environment and file system shims, for the Bedrock tests only:
+# they hand the default credential chain a fake environment instead of the
+# process's own.
+aws-types = "1.8.0"
 fs4 = "1.1.0"
 same-file = "1.0.6"
 axum = { version = "0.8.9", features = ["ws"] }
