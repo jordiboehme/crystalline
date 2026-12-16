@@ -475,7 +475,21 @@ flowchart LR
 
 ## Embeddings through Amazon Bedrock
 
-A server can compute its search vectors with a model on Amazon Bedrock instead of the local model. This suits a pod with no GPU and a small CPU limit. Set it in `config.yaml`:
+A server can compute its search vectors with a model on Amazon Bedrock instead of the local model. This suits a pod with no GPU and a small CPU limit. A pod that is set up through the environment sets it with environment variables:
+
+```yaml
+          env:
+            - name: CRYSTALLINE_EMBEDDINGS_PROVIDER
+              value: bedrock
+            - name: CRYSTALLINE_EMBEDDINGS_MODEL
+              value: us.cohere.embed-v4:0
+            - name: CRYSTALLINE_EMBEDDINGS_REGION
+              value: us-west-2
+            - name: CRYSTALLINE_EMBEDDINGS_DIMENSIONS
+              value: "1024"
+```
+
+The same in `config.yaml`:
 
 ```yaml
 embeddings:
@@ -485,7 +499,7 @@ embeddings:
   dimensions: 1024
 ```
 
-`dimensions` is 256, 512, 1024 or 1536. `endpoint` is optional and takes the URL of a VPC endpoint for `bedrock-runtime`. These keys are not in the settings registry, so they live in `config.yaml` only. There is no environment variable for them.
+`dimensions` is 256, 512, 1024 or 1536. `endpoint` is optional and takes the URL of a VPC endpoint for `bedrock-runtime`. Each key of the `embeddings` block has its own variable, `CRYSTALLINE_EMBEDDINGS_` plus the key in capitals (see [Configure through environment variables](#configure-through-environment-variables)). A variable wins over the same key in `config.yaml`. Without an `embeddings` block in `config.yaml`, set both the provider and the model. The server reads them at start and checks them like the file. A wrong value stops the start, and the message names the variable. These keys are not in the settings registry, so `crystalline config set`, `configure` and the web UI do not change them: a new model means that every engram is embedded again.
 
 The text of your engrams goes to Bedrock, in the Regions of your AWS account. The default provider is local and sends nothing.
 
@@ -499,7 +513,7 @@ Crystalline reads its credentials from the standard AWS chain. On EKS the way to
 
 IRSA, environment variables and `~/.aws` work through the same chain. Never put keys in `config.yaml`. Long-term Bedrock API keys are not used.
 
-Pod Identity does not set a Region. Set `embeddings.region` or the environment variable `AWS_REGION`.
+Pod Identity does not set a Region. Set `embeddings.region` (`CRYSTALLINE_EMBEDDINGS_REGION`) or the environment variable `AWS_REGION`.
 
 ### The IAM policy
 
@@ -525,7 +539,7 @@ The `us.` model ID is an inference profile. A call to it can run in any of three
 
 Replace `<account>` with your account ID. If a service control policy limits Regions, it must allow all three.
 
-When the pod has no internet route, create a VPC endpoint for `bedrock-runtime` and set its URL as `embeddings.endpoint`.
+When the pod has no internet route, create a VPC endpoint for `bedrock-runtime` and set its URL as `embeddings.endpoint` (`CRYSTALLINE_EMBEDDINGS_ENDPOINT`).
 
 ```mermaid
 flowchart LR
@@ -542,7 +556,7 @@ flowchart LR
 
 The Bedrock quota counts requests per minute. One request carries up to 96 chunks.
 
-Background embedding has its own cap, `embeddings.background_requests_per_minute`, a positive whole number. When it is absent there is no cap, except for `provider: bedrock`, where it means 30. The cap counts per instance, so with N pods Bedrock sees up to N times the value. A search query never counts against it and never waits.
+Background embedding has its own cap, `embeddings.background_requests_per_minute` (`CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE`), a positive whole number. When it is absent there is no cap, except for `provider: bedrock`, where it means 30. The cap counts per instance, so with N pods Bedrock sees up to N times the value. A search query never counts against it and never waits.
 
 To choose a value, read the quota of the model in AWS Service Quotas (requests per minute). Divide it by the number of pods and take about half, so searches keep room.
 
@@ -940,6 +954,13 @@ An immutable image with no `config.yaml` to mount or edit configures purely thro
 | `CRYSTALLINE_SECRET_KEY` | n/a, environment only | the 32 byte key the secrets are sealed with on PostgreSQL, as base64 (`openssl rand -base64 32`) or as 64 hex characters. Required with `database.backend: postgres`: a `serve` without it does not start. Ignored on the embedded backend, with one warning. Never logged; only its id (the first 16 hex characters of its SHA-256) is. See [Run on PostgreSQL](#run-on-postgresql) |
 | `CRYSTALLINE_SECRET_KEY_FILE` | n/a, environment only | a path to a file holding that key (a Docker or Kubernetes secret); set one of the two, never both. Surrounding whitespace is dropped |
 | `CRYSTALLINE_DATABASE_SCHEMA` | `database.schema` | the Postgres schema every connection uses, a plain lowercase identifier (letters, digits and `_`, not starting with a digit, at most 63 bytes); unset means the database default. Ignored on the embedded backend. Use it, not URL `options` or a role default `search_path`, to keep several teams apart on one database |
+| `CRYSTALLINE_EMBEDDINGS_PROVIDER` | `embeddings.provider` | `local` (the default when no provider is set), `openai-compatible` or `bedrock`. Like the other six `CRYSTALLINE_EMBEDDINGS_*` variables it is no settings key: it is read at start and wins over the same key in `config.yaml`. Without an `embeddings` block in `config.yaml`, set the provider and the model together. A block that fails the checks of `config.yaml` stops the start, and the message names the variables. See [Embeddings through Amazon Bedrock](#embeddings-through-amazon-bedrock) |
+| `CRYSTALLINE_EMBEDDINGS_MODEL` | `embeddings.model` | the model ID, for example `us.cohere.embed-v4:0` for Bedrock. A new model means that every engram is embedded again |
+| `CRYSTALLINE_EMBEDDINGS_ENDPOINT` | `embeddings.endpoint` | the endpoint of a remote provider, or the URL of a VPC endpoint for `bedrock-runtime` |
+| `CRYSTALLINE_EMBEDDINGS_API_KEY_ENV` | `embeddings.api_key_env` | the name of the environment variable that holds the API key of an `openai-compatible` provider. It names a variable and holds no key, so `crystalline doctor` shows it |
+| `CRYSTALLINE_EMBEDDINGS_REGION` | `embeddings.region` | the AWS Region of the Bedrock endpoint. Unset means the AWS chain decides (`AWS_REGION`, then the profile) |
+| `CRYSTALLINE_EMBEDDINGS_DIMENSIONS` | `embeddings.dimensions` | a whole number. For `bedrock` 256, 512, 1024 or 1536, default 1024. The other providers ignore it. A value that is not a number stops the start |
+| `CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE` | `embeddings.background_requests_per_minute` | a positive whole number: the most provider calls a minute the background embedding pass may make on this instance. Unset means no cap, except for `bedrock`, where it means 30. A value that is not a positive whole number stops the start |
 | `CRYSTALLINE_GITHUB_ENABLED` and the other `github.*` keys | `github.enabled`, `github.poll_secs`, `github.api_url`, `github.oauth_client_id` | `github.stacks`, `github.share_identity` and `github.agent_identity` are `github.*` keys too and have their own rows below |
 | `CRYSTALLINE_GITHUB_STACKS` | `github.stacks` | `true` (default) lets a share stack a new proposal on the domain's open one where the forge serves stacked pull requests, so each share gets its own focused review and reviewers merge the chain bottom-up; `false` keeps one proposal per domain, updated in place |
 | `CRYSTALLINE_GITHUB_SHARE_IDENTITY` | `github.share_identity` | `instance` credentials everything with the one connected instance token or the GitHub App; `personal` credentials every origin write with the acting person's own connected GitHub identity, while pulling stays on the instance credential. Unset: `personal` with a GitHub App configured, `instance` without one. On a server with an App and no key, a scheduled reflect or evolve run with no account goes through the App, so its bot opens the proposal. With an explicit `personal` such a run needs `crystalline connect github --personal`, and `crystalline doctor` says when that is missing. A value this variable sets that this build does not know stops the daemon at startup naming the variable, the same check `config set` makes. Only a hand-edited value in `config.yaml` that this build does not know reads as `instance`, so a typo there never flips the mode |

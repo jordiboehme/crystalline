@@ -1890,21 +1890,6 @@ impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
     type Error = String;
 
     fn try_from(raw: EmbeddingsConfigRaw) -> Result<Self, String> {
-        if raw.provider.trim() == "bedrock" {
-            if raw.model.trim().is_empty() {
-                return Err(
-                    "embeddings.model must name a Bedrock model, for example us.cohere.embed-v4:0"
-                        .to_string(),
-                );
-            }
-            if let Some(d) = raw.dimensions
-                && !BEDROCK_DIMENSIONS.contains(&d)
-            {
-                return Err(format!(
-                    "embeddings.dimensions must be 256, 512, 1024 or 1536 for the bedrock provider, got {d}"
-                ));
-            }
-        }
         let background_requests_per_minute = match raw.background_requests_per_minute {
             None | Some(serde_json::Value::Null) => None,
             Some(value) => Some(
@@ -1919,7 +1904,7 @@ impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
                     })?,
             ),
         };
-        Ok(EmbeddingsConfig {
+        let config = EmbeddingsConfig {
             provider: raw.provider,
             model: raw.model,
             endpoint: raw.endpoint,
@@ -1927,7 +1912,41 @@ impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
             region: raw.region,
             dimensions: raw.dimensions,
             background_requests_per_minute,
-        })
+        };
+        config.check()?;
+        Ok(config)
+    }
+}
+
+impl EmbeddingsConfig {
+    /// The checks a block passes before it is used, wherever it came from:
+    /// `config.yaml` runs them when it loads, and the environment overlay runs
+    /// them on the block it makes from `CRYSTALLINE_EMBEDDINGS_*`. A `bedrock`
+    /// provider needs a model and one of [`BEDROCK_DIMENSIONS`], and
+    /// `background_requests_per_minute` is never 0.
+    pub fn check(&self) -> Result<(), String> {
+        if self.provider.trim() == "bedrock" {
+            if self.model.trim().is_empty() {
+                return Err(
+                    "embeddings.model must name a Bedrock model, for example us.cohere.embed-v4:0"
+                        .to_string(),
+                );
+            }
+            if let Some(d) = self.dimensions
+                && !BEDROCK_DIMENSIONS.contains(&d)
+            {
+                return Err(format!(
+                    "embeddings.dimensions must be 256, 512, 1024 or 1536 for the bedrock provider, got {d}"
+                ));
+            }
+        }
+        if self.background_requests_per_minute == Some(0) {
+            return Err(
+                "embeddings.background_requests_per_minute must be a positive whole number, got 0"
+                    .to_string(),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -3813,6 +3832,37 @@ mod tests {
             );
             assert!(msg.contains("positive whole number"), "{bad}: {msg}");
         }
+    }
+
+    /// The checks run on a block made in code too, the way the environment
+    /// overlay makes one, and say the same as a file load.
+    #[test]
+    fn check_refuses_what_a_file_load_refuses() {
+        let block = |provider: &str, model: &str| EmbeddingsConfig {
+            provider: provider.to_string(),
+            model: model.to_string(),
+            endpoint: None,
+            api_key_env: None,
+            region: None,
+            dimensions: None,
+            background_requests_per_minute: None,
+        };
+        assert!(block("bedrock", "us.cohere.embed-v4:0").check().is_ok());
+        let msg = block("bedrock", " ").check().unwrap_err();
+        assert!(msg.contains("embeddings.model"), "{msg}");
+        let mut wrong = block("bedrock", "us.cohere.embed-v4:0");
+        wrong.dimensions = Some(384);
+        let msg = wrong.check().unwrap_err();
+        assert!(msg.contains("embeddings.dimensions"), "{msg}");
+        let mut other = block("openai-compatible", "m");
+        other.dimensions = Some(384);
+        assert!(other.check().is_ok());
+        other.background_requests_per_minute = Some(0);
+        let msg = other.check().unwrap_err();
+        assert!(
+            msg.contains("embeddings.background_requests_per_minute"),
+            "{msg}"
+        );
     }
 
     #[test]
