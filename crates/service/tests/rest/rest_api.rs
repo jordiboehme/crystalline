@@ -704,9 +704,11 @@ async fn a_500_logs_one_error_line_with_request_id_route_and_cause_chain() {
     );
     assert!(line.contains("status=500"), "{line}");
     assert!(line.contains("account=\"root\""), "{line}");
+    // The field is quoted, so a Windows path shows its backslashes doubled.
     let blocked = fixture._tmp.path().join("eng").join("assets");
+    let blocked = blocked.to_string_lossy().replace('\\', "\\\\");
     assert!(
-        line.contains("error=") && line.contains(&*blocked.to_string_lossy()),
+        line.contains("error=") && line.contains(&blocked),
         "the cause names what failed where: {line}"
     );
 }
