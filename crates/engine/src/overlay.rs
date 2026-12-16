@@ -128,6 +128,96 @@ pub const GITHUB_APP_PRIVATE_KEY_ENV: &str = "CRYSTALLINE_GITHUB_APP_PRIVATE_KEY
 /// See [`GITHUB_APP_ID_ENV`].
 pub const GITHUB_APP_WEBHOOK_SECRET_ENV: &str = "CRYSTALLINE_GITHUB_APP_WEBHOOK_SECRET";
 
+/// The variables that set the `embeddings` block, each with the key it sets.
+/// Like the `database` block they are not settings-registry keys: the block
+/// is read at start, never stored by `config set`, `configure` or Fluid,
+/// because a new model means embedding everything again. Each variable wins
+/// over the same key of the block the configuration carries; see
+/// [`EnvOverlay::embeddings_over`].
+pub const EMBEDDINGS_ENVS: [(&str, &str); 7] = [
+    ("CRYSTALLINE_EMBEDDINGS_PROVIDER", "provider"),
+    ("CRYSTALLINE_EMBEDDINGS_MODEL", "model"),
+    ("CRYSTALLINE_EMBEDDINGS_ENDPOINT", "endpoint"),
+    ("CRYSTALLINE_EMBEDDINGS_API_KEY_ENV", "api_key_env"),
+    ("CRYSTALLINE_EMBEDDINGS_REGION", "region"),
+    ("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", "dimensions"),
+    (
+        "CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE",
+        "background_requests_per_minute",
+    ),
+];
+
+/// The `CRYSTALLINE_EMBEDDINGS_*` values that were set and not empty, the
+/// two numbers already read as numbers. Nothing here is secret:
+/// `api_key_env` names a variable, not a key.
+#[derive(Debug, Clone, Default)]
+struct EnvEmbeddings {
+    provider: Option<String>,
+    model: Option<String>,
+    endpoint: Option<String>,
+    api_key_env: Option<String>,
+    region: Option<String>,
+    dimensions: Option<usize>,
+    background_requests_per_minute: Option<u32>,
+    /// Every variable that was set, as (variable, key, value), in
+    /// [`EMBEDDINGS_ENVS`] order.
+    set: Vec<(&'static str, &'static str, String)>,
+}
+
+impl EnvEmbeddings {
+    /// Read the variables found in the environment. A number variable that is
+    /// not a number stops the parse, naming the variable.
+    fn from_vars(vars: &HashMap<&'static str, String>) -> Result<EnvEmbeddings, OverlayError> {
+        let mut out = EnvEmbeddings::default();
+        for (var, key) in EMBEDDINGS_ENVS {
+            let Some(value) = vars.get(var) else {
+                continue;
+            };
+            let text = Some(value.clone());
+            match key {
+                "provider" => out.provider = text,
+                "model" => out.model = text,
+                "endpoint" => out.endpoint = text,
+                "api_key_env" => out.api_key_env = text,
+                "region" => out.region = text,
+                "dimensions" => {
+                    out.dimensions = Some(value.parse::<usize>().map_err(|_| {
+                        OverlayError(format!(
+                            "invalid environment variable {var}: must be a whole number, got {value}"
+                        ))
+                    })?);
+                }
+                _ => {
+                    out.background_requests_per_minute = Some(
+                        value
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|n| *n > 0)
+                            .ok_or_else(|| {
+                                OverlayError(format!(
+                                    "invalid environment variable {var}: must be a positive whole number, got {value}"
+                                ))
+                            })?,
+                    );
+                }
+            }
+            out.set.push((var, key, value.clone()));
+        }
+        Ok(out)
+    }
+
+    /// The variables that were set, for a message: "variable X" or
+    /// "variables X, Y and Z".
+    fn named(&self) -> String {
+        let vars: Vec<&str> = self.set.iter().map(|(var, _, _)| *var).collect();
+        match vars.as_slice() {
+            [one] => format!("variable {one}"),
+            [rest @ .., last] => format!("variables {} and {last}", rest.join(", ")),
+            [] => "variables".to_string(),
+        }
+    }
+}
+
 /// The install-channel marker env var. The mcpb manifest sets it to "mcpb".
 pub use crystalline_core::desktop_extension::CHANNEL_ENV;
 
@@ -356,6 +446,8 @@ pub struct EnvOverlay {
     /// The config file path from [`CONFIG_PATH_ENV`], tilde-expanded. `None`
     /// when the variable is absent or empty.
     config_path: Option<PathBuf>,
+    /// The `CRYSTALLINE_EMBEDDINGS_*` values ([`EMBEDDINGS_ENVS`]).
+    embeddings: EnvEmbeddings,
     /// The secrets that came from a `_FILE` variable, as (plain variable,
     /// file variable). [`EnvOverlay::active_overrides`] names the file
     /// variable for these, because that is the one set in the environment.
@@ -397,6 +489,7 @@ impl std::fmt::Debug for EnvOverlay {
             )
             .field("github_app", &self.github_app)
             .field("config_path", &self.config_path)
+            .field("embeddings", &self.embeddings)
             .field("file_sourced", &self.file_sourced)
             .finish()
     }
@@ -464,6 +557,7 @@ impl EnvOverlay {
         let mut config_path = None;
         let mut github_token = None;
         let mut app_vars: HashMap<&'static str, String> = HashMap::new();
+        let mut embeddings_vars: HashMap<&'static str, String> = HashMap::new();
         // A scratch config the setting values are applied to as they parse, so
         // the combined database check below sees every applied value at once.
         let mut scratch = GlobalConfig::default();
@@ -495,6 +589,12 @@ impl EnvOverlay {
             if let Some(field) = GITHUB_APP_ENVS.iter().find(|(var, _)| *var == name) {
                 if !value.is_empty() {
                     app_vars.insert(field.0, value);
+                }
+                continue;
+            }
+            if let Some((var, _)) = EMBEDDINGS_ENVS.iter().find(|(var, _)| *var == name) {
+                if !value.is_empty() {
+                    embeddings_vars.insert(var, value);
                 }
                 continue;
             }
@@ -568,6 +668,11 @@ impl EnvOverlay {
             ))
         })?;
 
+        // Only the numbers are checked here: whether the block is whole and
+        // passes the file's checks depends on the configuration it lands
+        // on, so that check runs where the two meet (see `embeddings_over`).
+        let embeddings = EnvEmbeddings::from_vars(&embeddings_vars)?;
+
         let domains = resolve_env_domains(domain_vars, origin_vars, review_vars, readers_vars)?;
 
         let github_app = github_app_from(&app_vars)?;
@@ -584,6 +689,7 @@ impl EnvOverlay {
             github_app,
             github_app_vars,
             config_path,
+            embeddings,
             file_sourced,
         })
     }
@@ -595,7 +701,7 @@ impl EnvOverlay {
     }
 
     /// Whether the overlay carries nothing: no setting override, no env
-    /// domain, no GitHub token and no config path. A no-op overlay leaves the
+    /// domain, no GitHub token, no config path and no embeddings variable. A no-op overlay leaves the
     /// file config untouched.
     pub fn is_empty(&self) -> bool {
         self.settings.is_empty()
@@ -603,6 +709,7 @@ impl EnvOverlay {
             && self.github_token.is_none()
             && self.github_app.is_none()
             && self.config_path.is_none()
+            && self.embeddings.set.is_empty()
     }
 
     /// Apply the overlay to a file config, returning the effective config.
@@ -621,6 +728,12 @@ impl EnvOverlay {
                 );
             }
         }
+        // The load refused a block the variables cannot make, so this only
+        // fails when the file changed under a running process. Then the
+        // file's own block stays, as if the variables were not there.
+        if let Ok(embeddings) = self.embeddings_over(effective.embeddings.as_ref()) {
+            effective.embeddings = embeddings;
+        }
         for (name, env_domain) in &self.domains {
             effective
                 .domains
@@ -632,6 +745,67 @@ impl EnvOverlay {
         // `apply` runs on every re-read: the line is said once, at load.
         settings::drop_unusable_public_url(&mut effective);
         effective
+    }
+
+    /// The `embeddings` block the `CRYSTALLINE_EMBEDDINGS_*` variables make
+    /// over `file`, the block the configuration carries. Each variable wins
+    /// over the same key; a key no variable sets keeps the file's value. With
+    /// no file block the variables make the block alone, so the provider and
+    /// the model must both be set. The result goes through the same checks a
+    /// file block does ([`config::EmbeddingsConfig::check`]), and a refusal
+    /// names the variables that were set. No variable set returns `file` as
+    /// it is.
+    pub fn embeddings_over(
+        &self,
+        file: Option<&config::EmbeddingsConfig>,
+    ) -> Result<Option<config::EmbeddingsConfig>, OverlayError> {
+        let env = &self.embeddings;
+        if env.set.is_empty() {
+            return Ok(file.cloned());
+        }
+        let mut block = match (file, &env.provider, &env.model) {
+            (Some(file), _, _) => file.clone(),
+            (None, Some(provider), Some(model)) => config::EmbeddingsConfig {
+                provider: provider.clone(),
+                model: model.clone(),
+                endpoint: None,
+                api_key_env: None,
+                region: None,
+                dimensions: None,
+                background_requests_per_minute: None,
+            },
+            (None, _, _) => {
+                return Err(OverlayError(format!(
+                    "invalid environment {}: the configuration has no embeddings block, so CRYSTALLINE_EMBEDDINGS_PROVIDER and CRYSTALLINE_EMBEDDINGS_MODEL must both be set",
+                    env.named()
+                )));
+            }
+        };
+        if let Some(provider) = &env.provider {
+            block.provider = provider.clone();
+        }
+        if let Some(model) = &env.model {
+            block.model = model.clone();
+        }
+        if env.endpoint.is_some() {
+            block.endpoint = env.endpoint.clone();
+        }
+        if env.api_key_env.is_some() {
+            block.api_key_env = env.api_key_env.clone();
+        }
+        if env.region.is_some() {
+            block.region = env.region.clone();
+        }
+        if env.dimensions.is_some() {
+            block.dimensions = env.dimensions;
+        }
+        if env.background_requests_per_minute.is_some() {
+            block.background_requests_per_minute = env.background_requests_per_minute;
+        }
+        block
+            .check()
+            .map_err(|e| OverlayError(format!("invalid environment {}: {e}", env.named())))?;
+        Ok(Some(block))
     }
 
     /// Whether an environment variable currently overrides `key`.
@@ -701,7 +875,8 @@ impl EnvOverlay {
 
     /// Every active override as `(variable, key, display value)`, for surfacing
     /// in `doctor` and the like: first the setting overrides, then the
-    /// env-defined domains (keyed `domain.<name>`, their path as the display
+    /// `CRYSTALLINE_EMBEDDINGS_*` variables (keyed `embeddings.<key>`, shown
+    /// as set, since none is secret), then the env-defined domains (keyed `domain.<name>`, their path as the display
     /// value), then the GitHub token, if set (keyed `github.token`).
     ///
     /// Every credential is rendered as `(set)` rather than shown: which keys
@@ -724,6 +899,13 @@ impl EnvOverlay {
                 (self.shown_var(env_var_for(key)), key.clone(), display)
             })
             .collect();
+        for (var, key, value) in &self.embeddings.set {
+            out.push((
+                (*var).to_string(),
+                format!("embeddings.{key}"),
+                value.clone(),
+            ));
+        }
         for (name, env_domain) in &self.domains {
             let path = env_domain
                 .entry
@@ -1131,13 +1313,16 @@ impl LoadedConfig {
             None => GlobalConfig::default(),
         };
         // A second attach replaces the document and keeps the base it had.
+        let merged = crate::persisted::merge(self.base.as_ref().unwrap_or(&self.file), &document)?;
+        // The embeddings check `load` leaves to this point in document mode,
+        // where the document may carry the block the variables land on. It
+        // runs before anything moves, so a refusal attaches nothing.
+        self.overlay.embeddings_over(merged.embeddings.as_ref())?;
         let base = match self.base.take() {
             Some(base) => base,
             None => std::mem::take(&mut self.file),
         };
-        self.effective = self
-            .overlay
-            .apply(&crate::persisted::merge(&base, &document)?);
+        self.effective = self.overlay.apply(&merged);
         self.file = document;
         self.base = Some(base);
         self.document = Some(doc);
@@ -1197,7 +1382,11 @@ impl LoadedConfig {
 /// database here; a caller that needs the document attaches it with
 /// [`LoadedConfig::attach_document`].
 pub fn load(flag: Option<&Path>) -> anyhow::Result<LoadedConfig> {
-    let overlay = EnvOverlay::from_process_env()?;
+    load_with_overlay(flag, EnvOverlay::from_process_env()?)
+}
+
+/// [`load`] with the overlay already parsed, the seam the tests use.
+fn load_with_overlay(flag: Option<&Path>, overlay: EnvOverlay) -> anyhow::Result<LoadedConfig> {
     let path = resolve_config_path(flag, overlay.config_path())?;
     let file = load_file(&path)?;
     // The file's own copy of the key, which no validator saw on its way in.
@@ -1210,6 +1399,12 @@ pub fn load(flag: Option<&Path>) -> anyhow::Result<LoadedConfig> {
     }
     let effective = overlay.apply(&file);
     let mode = config_mode(&effective);
+    // A block the embeddings variables cannot make stops the start, naming
+    // them. In document mode the document may carry the block, so the check
+    // waits for `attach_document`.
+    if mode == ConfigMode::File {
+        overlay.embeddings_over(file.embeddings.as_ref())?;
+    }
     Ok(LoadedConfig {
         path,
         file,
@@ -2757,5 +2952,272 @@ mod tests {
     fn the_setup_token_variables_are_reserved() {
         assert!(is_reserved("CRYSTALLINE_SETUP_TOKEN"));
         assert!(is_reserved("CRYSTALLINE_SETUP_TOKEN_FILE"));
+    }
+
+    // --- the `CRYSTALLINE_EMBEDDINGS_*` variables ------------------------------
+
+    fn bedrock_file_block() -> config::EmbeddingsConfig {
+        config::EmbeddingsConfig {
+            provider: "bedrock".to_string(),
+            model: "us.cohere.embed-v4:0".to_string(),
+            endpoint: None,
+            api_key_env: None,
+            region: Some("us-east-1".to_string()),
+            dimensions: Some(512),
+            background_requests_per_minute: Some(30),
+        }
+    }
+
+    /// Each variable sets its own key of the `embeddings` block.
+    #[test]
+    fn each_embeddings_variable_sets_its_key() {
+        let ov = overlay(&[
+            ("CRYSTALLINE_EMBEDDINGS_PROVIDER", "openai-compatible"),
+            ("CRYSTALLINE_EMBEDDINGS_MODEL", "text-embedding-3-small"),
+            ("CRYSTALLINE_EMBEDDINGS_ENDPOINT", "https://llm.example/v1"),
+            ("CRYSTALLINE_EMBEDDINGS_API_KEY_ENV", "LLM_KEY"),
+            ("CRYSTALLINE_EMBEDDINGS_REGION", "eu-central-1"),
+            ("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", "768"),
+            (
+                "CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE",
+                "45",
+            ),
+        ])
+        .unwrap();
+        assert!(!ov.is_empty());
+        let e = ov.apply(&GlobalConfig::default()).embeddings.unwrap();
+        assert_eq!(e.provider, "openai-compatible");
+        assert_eq!(e.model, "text-embedding-3-small");
+        assert_eq!(e.endpoint.as_deref(), Some("https://llm.example/v1"));
+        assert_eq!(e.api_key_env.as_deref(), Some("LLM_KEY"));
+        assert_eq!(e.region.as_deref(), Some("eu-central-1"));
+        assert_eq!(e.dimensions, Some(768));
+        assert_eq!(e.background_requests_per_minute, Some(45));
+    }
+
+    /// A variable wins over the same key in the file, and a key no variable
+    /// sets keeps the file's value.
+    #[test]
+    fn an_embeddings_variable_wins_over_the_file_key_by_key() {
+        let file = GlobalConfig {
+            embeddings: Some(bedrock_file_block()),
+            ..Default::default()
+        };
+        let ov = overlay(&[
+            ("CRYSTALLINE_EMBEDDINGS_REGION", "us-west-2"),
+            ("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", "1024"),
+        ])
+        .unwrap();
+        let e = ov.apply(&file).embeddings.unwrap();
+        assert_eq!(e.region.as_deref(), Some("us-west-2"));
+        assert_eq!(e.dimensions, Some(1024));
+        assert_eq!(e.provider, "bedrock");
+        assert_eq!(e.model, "us.cohere.embed-v4:0");
+        assert_eq!(e.background_requests_per_minute, Some(30));
+        // The file itself is never touched.
+        assert_eq!(file.embeddings.unwrap().dimensions, Some(512));
+    }
+
+    /// With no file block, the provider and the model alone make one: the
+    /// shape a pod configured only through the environment uses.
+    #[test]
+    fn the_environment_alone_makes_a_bedrock_block() {
+        let ov = overlay(&[
+            ("CRYSTALLINE_EMBEDDINGS_PROVIDER", "bedrock"),
+            ("CRYSTALLINE_EMBEDDINGS_MODEL", "us.cohere.embed-v4:0"),
+        ])
+        .unwrap();
+        assert!(ov.embeddings_over(None).unwrap().is_some());
+        let e = ov.apply(&GlobalConfig::default()).embeddings.unwrap();
+        assert_eq!(e.provider, "bedrock");
+        assert_eq!(e.model, "us.cohere.embed-v4:0");
+        assert_eq!(e.dimensions, None);
+        assert_eq!(e.region, None);
+    }
+
+    /// No variable set leaves the file's block exactly as it is.
+    #[test]
+    fn no_embeddings_variable_leaves_the_file_block_alone() {
+        let ov = overlay(&[]).unwrap();
+        let block = bedrock_file_block();
+        assert_eq!(ov.embeddings_over(Some(&block)).unwrap(), Some(block));
+        assert_eq!(ov.embeddings_over(None).unwrap(), None);
+    }
+
+    /// With no file block, a provider without a model cannot make a block,
+    /// and the refusal names both variables.
+    #[test]
+    fn a_provider_without_a_model_is_refused_naming_the_variables() {
+        let ov = overlay(&[("CRYSTALLINE_EMBEDDINGS_PROVIDER", "bedrock")]).unwrap();
+        let msg = ov.embeddings_over(None).unwrap_err().to_string();
+        assert!(msg.contains("CRYSTALLINE_EMBEDDINGS_PROVIDER"), "{msg}");
+        assert!(msg.contains("CRYSTALLINE_EMBEDDINGS_MODEL"), "{msg}");
+        // A file block that has the model makes the same variable fine.
+        let file = bedrock_file_block();
+        let e = ov.embeddings_over(Some(&file)).unwrap().unwrap();
+        assert_eq!(e.model, "us.cohere.embed-v4:0");
+    }
+
+    /// The merged block goes through the file's checks, and a refusal names
+    /// the variable.
+    #[test]
+    fn bedrock_dimensions_from_the_environment_are_checked_naming_the_variable() {
+        let ov = overlay(&[
+            ("CRYSTALLINE_EMBEDDINGS_PROVIDER", "bedrock"),
+            ("CRYSTALLINE_EMBEDDINGS_MODEL", "us.cohere.embed-v4:0"),
+            ("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", "384"),
+        ])
+        .unwrap();
+        let msg = ov.embeddings_over(None).unwrap_err().to_string();
+        assert!(msg.contains("CRYSTALLINE_EMBEDDINGS_DIMENSIONS"), "{msg}");
+        assert!(msg.contains("256, 512, 1024 or 1536"), "{msg}");
+        // The same value over a file block with bedrock is refused too.
+        let only = overlay(&[("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", "384")]).unwrap();
+        let msg = only
+            .embeddings_over(Some(&bedrock_file_block()))
+            .unwrap_err()
+            .to_string();
+        assert!(msg.contains("CRYSTALLINE_EMBEDDINGS_DIMENSIONS"), "{msg}");
+    }
+
+    /// A value that is not a number where a number is wanted stops the
+    /// parse, naming the variable.
+    #[test]
+    fn a_number_variable_that_is_not_a_number_is_refused_naming_it() {
+        for (var, bad) in [
+            ("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", "large"),
+            ("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", "-1"),
+            (
+                "CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE",
+                "fast",
+            ),
+            ("CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE", "0"),
+            (
+                "CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE",
+                "2.5",
+            ),
+        ] {
+            let msg = overlay(&[(var, bad)]).unwrap_err().to_string();
+            assert!(msg.contains(var), "{var}={bad}: {msg}");
+        }
+    }
+
+    /// An empty value counts as unset, as for every other variable.
+    #[test]
+    fn an_empty_embeddings_variable_counts_as_unset() {
+        let ov = overlay(&[
+            ("CRYSTALLINE_EMBEDDINGS_PROVIDER", ""),
+            ("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", ""),
+        ])
+        .unwrap();
+        assert!(ov.is_empty());
+        assert!(ov.active_overrides().is_empty());
+        let block = bedrock_file_block();
+        assert_eq!(ov.embeddings_over(Some(&block)).unwrap(), Some(block));
+    }
+
+    /// `crystalline doctor` and `status` see the environment as the source.
+    /// Nothing among these is secret, so every value is shown.
+    #[test]
+    fn active_overrides_lists_the_embeddings_variables() {
+        let ov = overlay(&[
+            ("CRYSTALLINE_EMBEDDINGS_PROVIDER", "bedrock"),
+            ("CRYSTALLINE_EMBEDDINGS_MODEL", "us.cohere.embed-v4:0"),
+            ("CRYSTALLINE_EMBEDDINGS_API_KEY_ENV", "LLM_KEY"),
+            (
+                "CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE",
+                "60",
+            ),
+        ])
+        .unwrap();
+        let overrides = ov.active_overrides();
+        for (var, key, value) in [
+            (
+                "CRYSTALLINE_EMBEDDINGS_PROVIDER",
+                "embeddings.provider",
+                "bedrock",
+            ),
+            (
+                "CRYSTALLINE_EMBEDDINGS_MODEL",
+                "embeddings.model",
+                "us.cohere.embed-v4:0",
+            ),
+            (
+                "CRYSTALLINE_EMBEDDINGS_API_KEY_ENV",
+                "embeddings.api_key_env",
+                "LLM_KEY",
+            ),
+            (
+                "CRYSTALLINE_EMBEDDINGS_BACKGROUND_REQUESTS_PER_MINUTE",
+                "embeddings.background_requests_per_minute",
+                "60",
+            ),
+        ] {
+            assert!(
+                overrides
+                    .iter()
+                    .any(|(v, k, d)| v == var && k == key && d == value),
+                "{var} missing from {overrides:?}"
+            );
+        }
+        assert_eq!(overrides.len(), 4, "{overrides:?}");
+    }
+
+    /// The load chokepoint stops on a block the variables cannot make, so a
+    /// pod with a bad setting does not start, and takes the merged block when
+    /// they can.
+    #[test]
+    fn load_refuses_a_bad_embeddings_merge_and_applies_a_good_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        let bad = overlay(&[("CRYSTALLINE_EMBEDDINGS_PROVIDER", "bedrock")]).unwrap();
+        let msg = load_with_overlay(Some(&path), bad)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(msg.contains("CRYSTALLINE_EMBEDDINGS_MODEL"), "{msg}");
+
+        std::fs::write(
+            &path,
+            "embeddings:\n  provider: bedrock\n  model: us.cohere.embed-v4:0\n",
+        )
+        .unwrap();
+        let good = overlay(&[("CRYSTALLINE_EMBEDDINGS_REGION", "us-west-2")]).unwrap();
+        let loaded = load_with_overlay(Some(&path), good).unwrap();
+        let e = loaded.effective.embeddings.unwrap();
+        assert_eq!(e.region.as_deref(), Some("us-west-2"));
+        assert_eq!(loaded.file.embeddings.unwrap().region, None);
+    }
+
+    /// In document mode the check runs on the base and the document merged,
+    /// where an embeddings block from either one counts.
+    #[test]
+    fn attach_document_checks_the_embeddings_merge() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.yaml");
+        std::fs::write(
+            &path,
+            "database:\n  backend: postgres\n  url: postgres://h/db\n",
+        )
+        .unwrap();
+        let ov = overlay(&[("CRYSTALLINE_EMBEDDINGS_DIMENSIONS", "384")]).unwrap();
+        let mut loaded = load_with_overlay(Some(&path), ov).unwrap();
+        let doc = std::sync::Arc::new(crate::persisted::MemoryDocument::default());
+        let err = loaded
+            .attach_document(
+                doc,
+                Some(serde_json::json!({
+                    "embeddings": { "provider": "bedrock", "model": "us.cohere.embed-v4:0" }
+                })),
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("CRYSTALLINE_EMBEDDINGS_DIMENSIONS"),
+            "{err}"
+        );
+        // Nothing was attached and the base is still the file.
+        assert!(loaded.document.is_none() && loaded.base.is_none());
+        assert!(loaded.file.database.is_some());
     }
 }
