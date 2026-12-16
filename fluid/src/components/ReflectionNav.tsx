@@ -35,7 +35,6 @@ import {
 import type { ReactElement } from "react";
 import { Link, useLocation } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type { TreeNode } from "../api/reflection";
 import {
   fetchReflectionTree,
@@ -54,6 +53,7 @@ import { useRetiredPagesShown } from "../retiredPages";
 import { FOCUS_RING, SIDE } from "./primitives";
 import { useFolderOpen, useSidebarState } from "./sidebarState";
 import { WritePact } from "./WritePact";
+import { ProblemNotice } from "./ProblemNotice";
 
 const INDENT_LEVELS = 6;
 
@@ -186,9 +186,11 @@ export function ReflectionNav({
       </div>
       <h2 className={SIDE.label}>Pages</h2>
       {tree.error && (
-        <p className="rounded bg-red-50 px-2.5 py-1.5 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
-          {problemDetail(tree.error)}
-        </p>
+        <ProblemNotice
+          error={tree.error}
+          alert={false}
+          className="rounded bg-red-50 px-2.5 py-1.5 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
+        />
       )}
       {tree.data && (
         <ul className="flex flex-col gap-0.5">

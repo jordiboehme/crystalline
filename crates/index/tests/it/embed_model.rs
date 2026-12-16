@@ -47,6 +47,9 @@ fn local_config() -> EmbeddingsConfig {
         model: "granite-embedding-97m-multilingual-r2".to_string(),
         endpoint: None,
         api_key_env: None,
+        region: None,
+        dimensions: None,
+        background_requests_per_minute: None,
     }
 }
 

@@ -3164,6 +3164,49 @@ describe("the engram editor with no session to join", () => {
     expect(putBody(0)).toEqual({ content: CONTENT });
   });
 
+  it("says why it edits alone: the access changed, the engram is gone, or the connection failed", async () => {
+    for (const [closeCode, words] of [
+      [4403, /no longer have access/],
+      [4404, /engram was deleted/],
+      [1006, /connection failed \(close code 1006\)/],
+    ] as const) {
+      collabMock.mockReturnValue({
+        ...soloCollabSession(),
+        mode: "solo",
+        status: "failed",
+        closeCode,
+      });
+      serveEditor();
+      const { unmount } = renderApp("/d/eng/edit/alpha");
+      expect(await screen.findByText(words)).toHaveAttribute("role", "status");
+      unmount();
+    }
+  });
+
+  it("reads the engram once after a 1006 and says when it is gone", async () => {
+    collabMock.mockReturnValue({
+      ...soloCollabSession(),
+      mode: "solo",
+      status: "failed",
+      closeCode: 1006,
+    });
+    let reads = 0;
+    serveEditor({
+      "/domains/eng/engrams/alpha": () => {
+        reads += 1;
+        if (reads > 1) {
+          throw new ApiProblem(404, "not found", "no such engram");
+        }
+        return detailResponse();
+      },
+    });
+    renderApp("/d/eng/edit/alpha");
+    expect(
+      await screen.findByText("Editing solo. This engram was deleted."),
+    ).toHaveAttribute("role", "status");
+    expect(reads).toBe(2);
+  });
+
   it("says nothing about solo when no session was ever attempted", async () => {
     collabMock.mockReturnValue({
       ...soloCollabSession(),
@@ -3534,6 +3577,22 @@ describe("the engram editor resolving a session conflict", () => {
         ),
       ).toBe(true);
     });
+  });
+
+  it("says the access ended when a join into somebody's draft ended", async () => {
+    joinedSession({ closed: true, closedReason: "left" });
+    serveEditor({
+      "/domains/eng/manifest": () => ({ content: "# eng\n" }),
+      "/domains/eng/tree": () => ({ folders: [], engrams: [] }),
+      "/domains/eng/tags": () => ({ tags: [] }),
+      "/domains/eng/engrams": () => ({ engrams: [], total: 0 }),
+    });
+    renderApp("/d/eng/edit/alpha");
+    expect(
+      await screen.findByText(
+        "Your access to this draft ended. Your text is kept as a draft.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("a session that ended for another reason does not claim a deletion", async () => {

@@ -32,7 +32,6 @@ import { Link, useNavigate, useParams } from "react-router";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import * as Y from "yjs";
 
-import { problemDetail } from "../api/client";
 import type { AssetHome } from "../api/files";
 import { changedVersions } from "../api/assetVersions";
 import {
@@ -110,6 +109,7 @@ import { movePageDrafts } from "../reflectionPageDrafts";
 import { firstTitle, roomText, stripIdLines } from "../reflectionText";
 import { useTheme } from "../theme/context";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 const LINK =
   "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
@@ -179,9 +179,7 @@ function PageEditor({
       return status.isPending ? (
         <Loading label="Loading the page" subject={path} />
       ) : (
-        <p role="alert" className={ALERT}>
-          {problemDetail(status.error)}
-        </p>
+        <ProblemNotice error={status.error} className={ALERT} />
       );
     }
     if (data.state !== "on") {
@@ -206,9 +204,7 @@ function PageEditor({
     <UploadScreenContext.Provider value={uploadScreen}>
       <div className="flex flex-col gap-4">
         {status.error !== null ? (
-          <p role="alert" className={ALERT}>
-            {problemDetail(status.error)}
-          </p>
+          <ProblemNotice error={status.error} className={ALERT} />
         ) : (
           data !== undefined &&
           data.state !== "on" && <ReflectionStateNotice status={data} />
@@ -961,15 +957,9 @@ function Surface({
           Not saved yet. Your text is kept as a draft on this device.
         </p>
       )}
-      {refusal !== null && (
-        <p role="alert" className={ALERT}>
-          {refusal}
-        </p>
-      )}
+      {refusal !== null && <ProblemNotice error={refusal} className={ALERT} />}
       {attachError !== null && (
-        <p role="alert" className={ALERT}>
-          {attachError}
-        </p>
+        <ProblemNotice error={attachError} className={ALERT} />
       )}
       {/*
         Mounted from the start and filled when the room ends, so a screen

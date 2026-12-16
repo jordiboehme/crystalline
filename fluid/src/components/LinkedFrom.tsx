@@ -36,6 +36,7 @@ import { inboundTitlesQuery } from "../api/inboundTitles";
 import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { engramRoute } from "../paths";
 import { BUTTON, FOCUS_RING, RAIL_LABEL } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** How many rows show before "Show all N". */
 export const LINKED_FROM_SHOWN = 5;
@@ -147,17 +148,14 @@ export function LinkedFrom({
       {inboundCount > 0 && inbound.isPending ? (
         <p className="text-muted">Looking for what points here</p>
       ) : inbound.error ? (
-        <p
-          role="alert"
+        // What the reader lost, then the server's own words for why: the
+        // detail is the only part of this that says anything specific, and
+        // every other error surface in this app prints it verbatim.
+        <ProblemNotice
+          error={inbound.error}
+          message={`What points here is unknown: ${problemDetail(inbound.error)}`}
           className="rounded bg-red-50 px-2 py-1 text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {/*
-            What the reader lost, then the server's own words for why: the
-            detail is the only part of this that says anything specific, and
-            every other error surface in this app prints it verbatim.
-          */}
-          What points here is unknown: {problemDetail(inbound.error)}
-        </p>
+        />
       ) : rows.length === 0 ? (
         <p className="text-muted">
           {filtering ? "No match." : "Nothing links here yet."}

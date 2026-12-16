@@ -26,7 +26,6 @@ import type { ReactElement } from "react";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { engramDetailKey } from "../api/engram";
 import type { EngramDetail } from "../api/engram";
@@ -46,6 +45,7 @@ import { engramsRoute } from "../paths";
 import { RETIREMENT_STATUSES } from "../retirement";
 import type { RetireDialogProps } from "./RetireDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
@@ -78,7 +78,7 @@ export default function RetireDialogBody({
   const [term, setTerm] = useState("");
   const [validTo, setValidTo] = useState("");
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
 
   useEffect(() => {
     const pending = successorQuery.trim();
@@ -138,7 +138,7 @@ export default function RetireDialogBody({
           context.before,
         );
       }
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
     onSuccess: () => {
       onClose();
@@ -200,7 +200,7 @@ export default function RetireDialogBody({
     onError: (error: Error) => {
       // A conflict here is reported, never retried: the engram changed since
       // this dialog read it, and the person re-reads and decides again.
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -227,12 +227,10 @@ export default function RetireDialogBody({
               : "Kept for the record rather than as current knowledge, with the successor named where there is one."}
           </Dialog.Description>
           {problem && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={problem}
               className="mt-3 rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problem}
-            </p>
+            />
           )}
           {confirmingDelete ? (
             <DeleteWarning

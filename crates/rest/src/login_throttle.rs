@@ -76,6 +76,8 @@ struct Failures {
 #[derive(Debug)]
 pub struct LoginThrottle {
     names: Mutex<HashMap<String, Failures>>,
+    /// The pause of a name is logged once per name per ten minutes.
+    pauses: crystalline_core::log_limit::OncePer,
     sleepers: Semaphore,
     free_attempts: u32,
     max_delay: Duration,
@@ -88,6 +90,7 @@ impl LoginThrottle {
     pub fn new(free_attempts: u32, max_delay: Duration) -> LoginThrottle {
         LoginThrottle {
             names: Mutex::new(HashMap::new()),
+            pauses: crystalline_core::log_limit::OncePer::default(),
             sleepers: Semaphore::new(MAX_SLEEPERS),
             free_attempts,
             max_delay,
@@ -194,6 +197,12 @@ impl LoginThrottle {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(key);
+    }
+
+    /// Whether the pause of `key` may be logged now: `Some` with the pauses
+    /// left out since the last line, or `None`.
+    pub fn pause_line(&self, key: &str) -> Option<u64> {
+        self.pauses.decide_now(key)
     }
 
     /// A permit to nap, or `None` when too many already are.

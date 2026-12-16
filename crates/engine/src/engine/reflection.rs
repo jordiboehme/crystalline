@@ -890,7 +890,7 @@ impl Engine {
         let Some(host) = host.filter(|host| self.foreign_holder(host)) else {
             return Ok(None);
         };
-        tracing::warn!("lost the host lock for domain '{domain}'; another instance took over");
+        super::log_lost_host_lock(domain, &host.label, &self.own_label());
         if self.hosted.write().unwrap().remove(domain).is_some() {
             self.announce_host_moved(domain);
         }
@@ -1308,7 +1308,9 @@ pub(crate) fn source_state(src: &r::SourceRef, facts: &SourceFacts) -> (&'static
 
 /// A source as the answers show it; `domain` only for a source of another
 /// domain than the page's, by the local name a reader reaches it by here
-/// ([`SourceFacts::shown_domain`]). `status` is the cited engram's status as
+/// ([`SourceFacts::shown_domain`]). An `unavailable` source carries
+/// `reason` (`not_registered`, `not_asked`, `no_answer` or `cut`) and
+/// `note`, the reason in one sentence. `status` is the cited engram's status as
 /// it writes it, so a reader sees a section that rests on a draft or a
 /// proposal; absent when the engram is missing or cannot be checked here.
 /// A connected source carries `web_url`, its page on its server, when that
@@ -1316,6 +1318,15 @@ pub(crate) fn source_state(src: &r::SourceRef, facts: &SourceFacts) -> (&'static
 pub(crate) fn source_view(src: &r::SourceRef, facts: &SourceFacts) -> Value {
     let (state, title) = source_state(src, facts);
     let mut view = json!({ "permalink": src.engram, "title": title, "state": state });
+    // An unavailable source says why, by its code and in one sentence.
+    if let Some(why) = facts.unavailable_why(src) {
+        let shown = facts
+            .shown_domain(src)
+            .or(src.domain.as_deref())
+            .unwrap_or_default();
+        view["reason"] = json!(why.code());
+        view["note"] = json!(why.sentence(shown));
+    }
     if !facts.unavailable(src)
         && let Some(fact) = facts.fact(src)
     {
@@ -2346,10 +2357,14 @@ impl Engine {
         let changed_ids = changed.clone();
         // The provenance as stored, before this write: what a connected
         // source keeps while its server does not answer.
-        let stored_prov = current
+        let mut stored_prov = current
             .as_deref()
             .map(r::read_provenance)
             .unwrap_or_default();
+        // A source from before its domain was connected is stored in the
+        // connected form by this write, and matched in that form.
+        self.connect_stored_sources(&mut stored_prov).await;
+        self.connect_stored_sources(&mut prov).await;
         let mut advanced: Vec<String> = Vec::new();
         // Each section and source domain this write carries on a person's
         // confirmation.
@@ -2721,10 +2736,7 @@ impl Engine {
                     "reason": format!(
                         "{}: {}",
                         r::COVERS_NOT_PERSONAL,
-                        why.sentence(
-                            &p.domain,
-                            super::personal::owner_account(&caller.scope)
-                        )
+                        why.sentence(&p.domain, &self.owner_accounts(&caller.scope).await)
                     ),
                 }));
             }
@@ -3400,32 +3412,42 @@ impl Engine {
         // The engrams the page cites on connected servers, asked of all
         // their servers in one call, and only for a page that may reach
         // them, read by the owner through a door that does.
+        // A source written while its domain was local, whose name is a
+        // mount now, is one of them ([`Engine::source_mount`]).
+        let table = self.name_table_now().await;
         let mounted_cited = || {
             prov.values()
                 .flat_map(|record| record.sources.iter())
-                .filter(|src| src.server.is_some() && sees(src))
+                .filter(|src| self.source_mount(&table, src).is_some() && sees(src))
         };
-        let remote = if access.engrams_visible
-            && mounted_cited().next().is_some()
-            && self
-                .asks_mounts(domain, &caller.scope, caller.reaches_mounts)
+        let cites_mounts = access.engrams_visible && mounted_cited().next().is_some();
+        let not_asked = if cites_mounts {
+            self.why_mounts_not_asked(domain, &caller.scope, caller.reaches_mounts)
                 .await?
-        {
+        } else {
+            None
+        };
+        let remote = if cites_mounts && not_asked.is_none() {
             Some(self.cited_remote_facts(mounted_cited()).await)
         } else {
             None
         };
         let facts = if access.engrams_visible {
-            self.source_facts(
-                domain,
-                access.domain_id,
-                None,
-                prov.values()
-                    .flat_map(|record| record.sources.iter())
-                    .filter(|src| sees(src)),
-                remote.as_ref(),
-            )
-            .await?
+            let mut facts = self
+                .source_facts(
+                    domain,
+                    access.domain_id,
+                    None,
+                    prov.values()
+                        .flat_map(|record| record.sources.iter())
+                        .filter(|src| sees(src)),
+                    remote.as_ref(),
+                )
+                .await?;
+            if let Some(why) = &not_asked {
+                facts.not_asked_because(why);
+            }
+            facts
         } else {
             SourceFacts::default()
         };
@@ -3651,25 +3673,35 @@ impl Engine {
         if mode != SearchMode::Text
             && let Some(provider) = &provider
         {
-            let qvec = provider
-                .embed_queries(&[query.to_string()])
-                .await
-                .map_err(|e| EngineError::Internal(e.to_string()))?
-                .into_iter()
-                .next()
-                .unwrap_or_default();
-            let store = self.store.lock().await;
-            match store
-                .reflection_vector_hits(access.domain_id, &qvec, &self.model_id)
-                .await
+            let paused = self.embed_paused().is_some();
+            match crate::query_embed::embed_query(
+                provider.as_ref(),
+                query,
+                paused,
+                "reflection search",
+            )
+            .await
             {
-                Ok(v) => vectors = v,
-                // Vectors of another model or width: text until the worker
-                // has re-embedded the pages (R57).
-                Err(crystalline_index::IndexError::StaleEmbeddings { .. }) => {
-                    mode = SearchMode::Text
+                // No vector hits when the query cannot be embedded: the page
+                // ranking falls back to its text score.
+                None => {
+                    mode = SearchMode::Text;
                 }
-                Err(e) => return Err(e.into()),
+                Some(qvec) => {
+                    let store = self.store.lock().await;
+                    match store
+                        .reflection_vector_hits(access.domain_id, &qvec, &self.model_id)
+                        .await
+                    {
+                        Ok(v) => vectors = v,
+                        // Vectors of another model or width: text until the worker
+                        // has re-embedded the pages (R57).
+                        Err(crystalline_index::IndexError::StaleEmbeddings { .. }) => {
+                            mode = SearchMode::Text
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
             }
         }
         let floor = f64::from(crystalline_index::rank::DEFAULT_MIN_SIMILARITY);
@@ -4578,7 +4610,10 @@ impl Engine {
             && super::personal::caller_is_owner(&caller.scope)
         {
             let before = read_opt(&abs)?.unwrap_or_default();
-            let prov = r::read_provenance(&before);
+            let mut prov = r::read_provenance(&before);
+            // A source from before its domain was connected is asked of
+            // its server as well.
+            self.connect_stored_sources(&mut prov).await;
             // No ids settles the whole page.
             let mounted: Vec<r::SourceRef> = prov
                 .sections
@@ -4622,6 +4657,9 @@ impl Engine {
         };
         let ids = ids.as_slice();
         let mut prov = r::read_provenance(&text);
+        // A settle stores the page's sources again: one from before its
+        // domain was connected goes in the connected form.
+        self.connect_stored_sources(&mut prov).await;
         // A take-in reads the facts of the settled sections' sources only,
         // from the page as it stands under the file lock. The store lock is
         // taken inside the file lock, the order `index_reflection` below

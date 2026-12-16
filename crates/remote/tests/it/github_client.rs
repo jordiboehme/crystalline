@@ -18,7 +18,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use crystalline_remote::github::GitHubProvider;
 use crystalline_remote::{
     ChangeKind, CommitIdentities, CommitIdentity, HeadProbe, OriginSpec, ProposalRequest,
-    ProposalState, Provider, RemoteError, TreeWrite,
+    ProposalState, Provider, RemoteError, TreeContent, TreeWrite, git_blob_sha,
 };
 use tokio::net::TcpListener;
 
@@ -327,11 +327,20 @@ async fn create_blob_tree_commit_and_branch_send_the_documented_bodies() {
             &[
                 TreeWrite {
                     path: "a.md".to_string(),
-                    blob_sha: Some(blob_sha.clone()),
+                    write: TreeContent::Blob {
+                        blob_sha: blob_sha.clone(),
+                    },
                 },
                 TreeWrite {
                     path: "b.md".to_string(),
-                    blob_sha: None,
+                    write: TreeContent::Delete,
+                },
+                TreeWrite {
+                    path: "c.md".to_string(),
+                    write: TreeContent::Text {
+                        content: "inline\n".to_string(),
+                        blob_sha: git_blob_sha(b"inline\n"),
+                    },
                 },
             ],
         )
@@ -369,6 +378,12 @@ async fn create_blob_tree_commit_and_branch_send_the_documented_bodies() {
     assert!(
         tree_body["tree"][1]["sha"].is_null(),
         "deleting a path serializes sha: null rather than omitting it"
+    );
+    assert_eq!(tree_body["tree"][2]["path"], "c.md");
+    assert_eq!(tree_body["tree"][2]["content"], "inline\n");
+    assert!(
+        tree_body["tree"][2].get("sha").is_none(),
+        "inline text names no sha, a null one would delete the path"
     );
 
     let commit_body = state.commit_body.lock().unwrap().clone().unwrap();
@@ -467,7 +482,9 @@ async fn a_root_tree_is_posted_without_a_base_tree() {
             &origin(),
             &[TreeWrite {
                 path: "reflections/a.md".to_string(),
-                blob_sha: Some("blobsha1".to_string()),
+                write: TreeContent::Blob {
+                    blob_sha: "blobsha1".to_string(),
+                },
             }],
         )
         .await
@@ -586,7 +603,7 @@ async fn unauthorized_maps_to_auth_expired_with_a_token_and_not_connected_withou
 
     let with_token = GitHubProvider::new(Some(base.clone()), Some("tok".to_string()));
     let err = with_token.current_user().await.unwrap_err();
-    assert!(matches!(err, RemoteError::AuthExpired), "{err:?}");
+    assert!(matches!(err, RemoteError::AuthExpired { .. }), "{err:?}");
 
     let without_token = GitHubProvider::new(Some(base), None);
     let err = without_token.current_user().await.unwrap_err();
@@ -600,7 +617,7 @@ async fn rate_limit_headers_map_to_rate_limited_with_a_parsed_reset() {
             StatusCode::FORBIDDEN,
             [
                 ("x-ratelimit-remaining", "0"),
-                ("x-ratelimit-reset", "1700000000"),
+                ("x-ratelimit-reset", "4102444800"),
             ],
             Json(serde_json::json!({"message": "rate limit exceeded"})),
         )
@@ -615,10 +632,10 @@ async fn rate_limit_headers_map_to_rate_limited_with_a_parsed_reset() {
 
     let err = provider.branch_head(&origin(), None).await.unwrap_err();
     match err {
-        RemoteError::RateLimited { reset } => {
+        RemoteError::RateLimited { reset, .. } => {
             assert_eq!(
                 reset,
-                crystalline_core::time::Stamp::from_unix(1_700_000_000, 0)
+                crystalline_core::time::Stamp::from_unix(4_102_444_800, 0)
             );
         }
         other => panic!("expected RateLimited, got {other:?}"),
@@ -630,7 +647,7 @@ async fn retry_after_alone_still_maps_to_rate_limited() {
     async fn handler() -> Response {
         (
             StatusCode::TOO_MANY_REQUESTS,
-            [("retry-after", "30")],
+            [("retry-after", "300")],
             Json(serde_json::json!({"message": "slow down"})),
         )
             .into_response()
@@ -645,7 +662,10 @@ async fn retry_after_alone_still_maps_to_rate_limited() {
     let before = crystalline_core::time::now();
     let err = provider.branch_head(&origin(), None).await.unwrap_err();
     match err {
-        RemoteError::RateLimited { reset: Some(reset) } => {
+        RemoteError::RateLimited {
+            reset: Some(reset),
+            answer: Some(_),
+        } => {
             assert!(
                 reset >= before,
                 "the reset is computed from now + retry-after"
@@ -672,7 +692,7 @@ async fn not_found_on_a_repo_scoped_endpoint_maps_to_repo_not_found() {
 
     let err = provider.branch_head(&origin(), None).await.unwrap_err();
     match err {
-        RemoteError::RepoNotFound { repo } => assert_eq!(repo, "acme/brand-knowledge"),
+        RemoteError::RepoNotFound { repo, .. } => assert_eq!(repo, "acme/brand-knowledge"),
         other => panic!("expected RepoNotFound, got {other:?}"),
     }
 }
@@ -710,7 +730,7 @@ async fn default_branch_of_a_missing_repository_is_repo_not_found() {
     let provider = GitHubProvider::new(Some(base), None);
 
     match provider.default_branch("acme/brand-knowledge").await {
-        Err(RemoteError::RepoNotFound { repo }) => assert_eq!(repo, "acme/brand-knowledge"),
+        Err(RemoteError::RepoNotFound { repo, .. }) => assert_eq!(repo, "acme/brand-knowledge"),
         other => panic!("expected RepoNotFound, got {other:?}"),
     }
 }
@@ -851,7 +871,9 @@ async fn an_unrelated_403_stays_a_plain_api_error() {
 
     let err = provider.branch_head(&origin(), None).await.unwrap_err();
     match err {
-        RemoteError::Api { status, message } => {
+        RemoteError::Api {
+            status, message, ..
+        } => {
             assert_eq!(status, 403);
             assert_eq!(message, "Resource not accessible by personal access token");
         }
@@ -868,7 +890,7 @@ async fn a_rate_limited_403_stays_rate_limited_whatever_the_body_says() {
             StatusCode::FORBIDDEN,
             [
                 ("x-ratelimit-remaining", "0"),
-                ("x-ratelimit-reset", "1700000000"),
+                ("x-ratelimit-reset", "4102444800"),
             ],
             Json(serde_json::json!({"message": SAML_BODY})),
         )
@@ -879,10 +901,10 @@ async fn a_rate_limited_403_stays_rate_limited_whatever_the_body_says() {
 
     let err = provider.branch_head(&origin(), None).await.unwrap_err();
     match err {
-        RemoteError::RateLimited { reset } => {
+        RemoteError::RateLimited { reset, .. } => {
             assert_eq!(
                 reset,
-                crystalline_core::time::Stamp::from_unix(1_700_000_000, 0)
+                crystalline_core::time::Stamp::from_unix(4_102_444_800, 0)
             );
         }
         other => panic!("expected RateLimited, got {other:?}"),
@@ -899,7 +921,7 @@ async fn connection_refused_maps_to_offline() {
 
     let provider = GitHubProvider::new(Some(format!("http://{addr}")), None);
     let err = provider.current_user().await.unwrap_err();
-    assert!(matches!(err, RemoteError::Offline), "{err:?}");
+    assert!(matches!(err, RemoteError::Offline { .. }), "{err:?}");
 }
 
 // --- auth header presence -------------------------------------------------
@@ -1525,7 +1547,9 @@ async fn extend_stack_gives_up_after_three_conflicts() {
         .await
         .unwrap_err();
     match err {
-        RemoteError::Api { status, message } => {
+        RemoteError::Api {
+            status, message, ..
+        } => {
             assert_eq!(status, 409);
             assert_eq!(message, "Stack is being modified");
         }
@@ -1577,7 +1601,9 @@ async fn create_stack_422_surfaces_githubs_message() {
 
     let err = provider.create_stack(&origin(), &[6, 8]).await.unwrap_err();
     match err {
-        RemoteError::Api { status, message } => {
+        RemoteError::Api {
+            status, message, ..
+        } => {
             assert_eq!(status, 422);
             assert!(
                 message.contains("must form a stack"),
@@ -1637,4 +1663,380 @@ async fn dissolve_stack_404_names_the_missing_stack() {
         matches!(err, RemoteError::Api { status: 404, .. }),
         "{err:?}"
     );
+}
+
+// --- what GitHub said --------------------------------------------------------
+
+/// A writer into a shared buffer, for a scoped `fmt` subscriber.
+struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedSink {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A host that never resolves (`.invalid` is reserved for that), so the
+/// request fails before it leaves this machine. The error names the host and
+/// the DNS failure, and never the path or a query string.
+#[tokio::test]
+async fn a_dns_failure_keeps_its_cause() {
+    let provider = GitHubProvider::new(
+        Some("http://crystalline-test.invalid".to_string()),
+        Some("tok-secret".to_string()),
+    );
+    let err = provider.list_open_proposals(&origin()).await.unwrap_err();
+    let RemoteError::Offline { host, cause } = &err else {
+        panic!("expected Offline, got {err:?}");
+    };
+    assert_eq!(host, "crystalline-test.invalid");
+    assert!(cause.contains("dns"), "{cause}");
+    let text = err.to_string();
+    assert!(
+        text.starts_with("Could not reach GitHub at crystalline-test.invalid: "),
+        "{text}"
+    );
+    assert!(
+        text.ends_with(". Check this server's network, proxy and TLS settings."),
+        "{text}"
+    );
+    assert!(!text.contains('?'), "no query string: {text}");
+    assert!(!text.contains("/repos"), "no path: {text}");
+    assert!(!text.contains("tok-secret"), "no token: {text}");
+}
+
+/// Every mapped error answer keeps GitHub's status, its message and the
+/// `x-github-request-id` that GitHub support asks for.
+#[tokio::test]
+async fn an_error_answer_keeps_status_message_and_github_request_id() {
+    fn answer(status: StatusCode, id: &'static str, message: &'static str) -> Response {
+        (
+            status,
+            [("x-github-request-id", id)],
+            Json(serde_json::json!({ "message": message })),
+        )
+            .into_response()
+    }
+    let app = Router::new()
+        .route(
+            "/repos/acme/brand-knowledge/git/ref/heads/main",
+            get(|| async {
+                answer(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "AAAA:1",
+                    "Validation Failed",
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/brand-knowledge/pulls",
+            get(|| async { answer(StatusCode::NOT_FOUND, "BBBB:2", "Not Found") }),
+        )
+        .route(
+            "/user",
+            get(|| async { answer(StatusCode::UNAUTHORIZED, "CCCC:3", "Bad credentials") }),
+        );
+    let base = spawn(app).await;
+    let provider = GitHubProvider::new(Some(base), Some("tok".to_string()));
+
+    match provider.branch_head(&origin(), None).await.unwrap_err() {
+        RemoteError::Api {
+            status,
+            message,
+            request_id,
+        } => {
+            assert_eq!(status, 422);
+            assert_eq!(message, "Validation Failed");
+            assert_eq!(request_id.as_deref(), Some("AAAA:1"));
+        }
+        other => panic!("expected Api, got {other:?}"),
+    }
+
+    let missing = provider.list_open_proposals(&origin()).await.unwrap_err();
+    assert!(
+        matches!(missing, RemoteError::RepoNotFound { .. }),
+        "{missing:?}"
+    );
+    let said = missing.github_answer().expect("the 404 keeps its answer");
+    assert_eq!(said.status, 404);
+    assert_eq!(said.message, "Not Found");
+    assert_eq!(said.request_id.as_deref(), Some("BBBB:2"));
+
+    let expired = provider.current_user().await.unwrap_err();
+    assert!(
+        matches!(expired, RemoteError::AuthExpired { .. }),
+        "{expired:?}"
+    );
+    let said = expired.github_answer().expect("the 401 keeps its answer");
+    assert_eq!(said.status, 401);
+    assert_eq!(said.message, "Bad credentials");
+    assert_eq!(said.request_id.as_deref(), Some("CCCC:3"));
+}
+
+/// An error answer is one WARN line that carries what an operator needs:
+/// the method, the path without its query string, the status, GitHub's
+/// message, its request id and the rate limit it reported.
+#[tokio::test]
+async fn an_error_answer_logs_one_warn_line_with_the_request_id() {
+    let app = Router::new().route(
+        "/repos/acme/brand-knowledge/pulls",
+        get(|| async {
+            (
+                StatusCode::BAD_GATEWAY,
+                [
+                    ("x-github-request-id", "DDDD:4"),
+                    ("x-ratelimit-remaining", "4999"),
+                    ("x-ratelimit-resource", "core"),
+                ],
+                Json(serde_json::json!({ "message": "Server Error" })),
+            )
+        }),
+    );
+    let base = spawn(app).await;
+    let provider = GitHubProvider::new(Some(base), Some("tok-secret".to_string()));
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let err = provider.list_open_proposals(&origin()).await.unwrap_err();
+    assert!(
+        matches!(err, RemoteError::Api { status: 502, .. }),
+        "{err:?}"
+    );
+
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("GitHub answered an error"))
+        .collect();
+    assert_eq!(lines.len(), 1, "{text}");
+    let line = lines[0];
+    assert!(line.contains("WARN"), "{line}");
+    assert!(line.contains("method=GET"), "{line}");
+    assert!(
+        line.contains("path=/repos/acme/brand-knowledge/pulls "),
+        "{line}"
+    );
+    assert!(line.contains("status=502"), "{line}");
+    assert!(line.contains("github_message=Server Error"), "{line}");
+    assert!(line.contains("github_request_id=\"DDDD:4\""), "{line}");
+    assert!(line.contains("ratelimit_remaining=\"4999\""), "{line}");
+    assert!(line.contains("ratelimit_resource=\"core\""), "{line}");
+    assert!(!line.contains('?'), "no query string: {line}");
+    assert!(!line.contains("tok-secret"), "no token: {line}");
+}
+
+/// Inside a background job that keeps its own record of failures, an error
+/// answer is logged at DEBUG: the job's own WARN carries the same facts once,
+/// not on every poll.
+#[tokio::test]
+async fn an_error_answer_inside_a_background_job_is_logged_at_debug() {
+    let app = Router::new().route(
+        "/repos/acme/brand-knowledge/pulls",
+        get(|| async {
+            (
+                StatusCode::BAD_GATEWAY,
+                [("x-github-request-id", "EEEE:5")],
+                Json(serde_json::json!({ "message": "Server Error" })),
+            )
+        }),
+    );
+    let base = spawn(app).await;
+    let provider = GitHubProvider::new(Some(base), Some("tok-secret".to_string()));
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let err =
+        crystalline_remote::github::answers_logged_quietly(provider.list_open_proposals(&origin()))
+            .await
+            .unwrap_err();
+    assert!(
+        matches!(err, RemoteError::Api { status: 502, .. }),
+        "{err:?}"
+    );
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains("WARN"), "{text}");
+    let line = text
+        .lines()
+        .find(|line| line.contains("GitHub answered an error"))
+        .unwrap_or_else(|| panic!("the answer is still logged: {text}"));
+    assert!(line.contains("DEBUG"), "{line}");
+    assert!(line.contains("github_request_id=\"EEEE:5\""), "{line}");
+
+    // Outside the scope the same answer is a WARN again.
+    let _ = provider.list_open_proposals(&origin()).await;
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("WARN"), "{text}");
+}
+
+/// Two answers that say "already gone" are normal and write no WARN line:
+/// a branch GitHub already deleted (422 "Reference does not exist") and a
+/// stack that is already dissolved (404).
+#[tokio::test]
+async fn an_already_gone_answer_writes_no_warn_line() {
+    let app = Router::new()
+        .route(
+            "/repos/acme/brand-knowledge/git/refs/heads/crystalline-share-1",
+            delete(|| async {
+                (
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    Json(serde_json::json!({ "message": "Reference does not exist" })),
+                )
+            }),
+        )
+        .route(
+            "/repos/acme/brand-knowledge/stacks/7/unstack",
+            post(|| async {
+                (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({ "message": "Not Found" })),
+                )
+            }),
+        );
+    let base = spawn(app).await;
+    let provider = GitHubProvider::new(Some(base), Some("tok".to_string()));
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    provider
+        .delete_branch(&origin(), "crystalline-share-1")
+        .await
+        .expect("a branch that is already gone is deleted");
+    let dissolved = provider.dissolve_stack(&origin(), 7).await.unwrap_err();
+    assert!(
+        matches!(dissolved, RemoteError::Api { status: 404, .. }),
+        "{dissolved:?}"
+    );
+
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains("WARN"), "{text}");
+}
+
+/// A 422 from a branch delete that does not say the ref is gone is a real
+/// refusal: it fails and writes its WARN line.
+#[tokio::test]
+async fn another_422_on_a_branch_delete_still_warns_and_fails() {
+    let app = Router::new().route(
+        "/repos/acme/brand-knowledge/git/refs/heads/crystalline-share-1",
+        delete(|| async {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(serde_json::json!({ "message": "Cannot delete a protected branch" })),
+            )
+        }),
+    );
+    let base = spawn(app).await;
+    let provider = GitHubProvider::new(Some(base), Some("tok".to_string()));
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let err = provider
+        .delete_branch(&origin(), "crystalline-share-1")
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, RemoteError::Api { status: 422, .. }),
+        "{err:?}"
+    );
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    let warns: Vec<&str> = text
+        .lines()
+        .filter(|line| line.contains("WARN") && line.contains("GitHub answered an error"))
+        .collect();
+    assert_eq!(warns.len(), 1, "{text}");
+    assert!(warns[0].contains("status=422"), "{text}");
+}
+
+/// A server that answers the tarball and the file reads with a redirect to
+/// a download URL holding a token, as GitHub does for a private repository,
+/// and then cuts the download: it promises more bytes than it sends.
+async fn spawn_cut_download() -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let answer = if head.starts_with("GET /download") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: 100000\r\n\r\npartial"
+                        .to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/download?token=secret-download-token\r\nContent-Length: 0\r\n\r\n"
+                    )
+                };
+                let _ = socket.write_all(answer.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    format!("http://{addr}")
+}
+
+/// A cut download is a fault (status 0), and neither the error nor a log
+/// line names the redirect's URL with its temporary token.
+#[tokio::test]
+async fn a_cut_download_names_no_token() {
+    let base = spawn_cut_download().await;
+    let provider = GitHubProvider::new(Some(base), None);
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let tarball = provider.tarball(&origin(), "deadbeef").await.unwrap_err();
+    let file = provider
+        .read_file(&origin(), "main", "a.md")
+        .await
+        .unwrap_err();
+    for err in [&tarball, &file] {
+        assert!(
+            matches!(err, RemoteError::Api { status: 0, .. }),
+            "a cut body read is a fault: {err:?}"
+        );
+        assert!(!err.to_string().contains("token"), "{err}");
+        assert!(!format!("{err:?}").contains("token"), "{err:?}");
+        assert!(err.to_string().contains("body"), "{err}");
+    }
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    assert!(!text.contains("secret-download-token"), "{text}");
 }

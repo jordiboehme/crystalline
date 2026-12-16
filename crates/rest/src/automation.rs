@@ -147,7 +147,7 @@ fn parse<T: serde::de::DeserializeOwned>(entry: &Value, key: &str) -> Result<Opt
     match entry.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) => serde_json::from_value(v.clone()).map(Some).map_err(|e| {
-            ApiError::internal(format!("the automation state's {key} is unreadable: {e}"))
+            ApiError::hidden(format!("the automation state's {key} is unreadable: {e}"))
         }),
     }
 }

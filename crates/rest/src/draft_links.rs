@@ -351,7 +351,7 @@ pub async fn mint(
         .auth
         .mint_overlay_grant(&domain, &body.path, &user.name, body.expires_at)
         .await
-        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+        .map_err(ApiError::store_failure)?;
     Ok(Json(MintedLinkResponse {
         id: minted.id,
         token: minted.token,
@@ -413,7 +413,7 @@ pub async fn list(
         .auth
         .overlay_grants_of(&user.name, &domain, &query.path)
         .await
-        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+        .map_err(ApiError::store_failure)?;
     let displays = super::display_names::lookup(
         &state.auth,
         grants.iter().filter_map(|g| g.grantee.as_deref()),
@@ -502,7 +502,7 @@ pub async fn revoke(
         .auth
         .revoke_overlay_grant(&user.name, id, user.role == Role::Admin)
         .await
-        .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+        .map_err(ApiError::store_failure)?;
     let Some(ended) = removed else {
         return Err(ApiError::not_found(
             "you minted no draft share-link with that id",
@@ -757,7 +757,7 @@ async fn open_link(
         .auth
         .overlay_grant_domain(token)
         .await
-        .map_err(|e| ApiError::internal(format!("{e:#}")))?
+        .map_err(ApiError::store_failure)?
         .ok_or_else(dead_link)?;
     require_domain_read(state, identity, &named)
         .await
@@ -766,7 +766,7 @@ async fn open_link(
         .auth
         .redeem_overlay_grant(token, &user.name)
         .await
-        .map_err(|e| ApiError::internal(format!("{e:#}")))?
+        .map_err(ApiError::store_failure)?
         .ok_or_else(dead_link)?;
     let draft = state
         .engine
@@ -784,9 +784,7 @@ async fn open_link(
         .access
         .write_right(&identity.scope(), &grant.domain)
         .await
-        .map_err(|e| {
-            ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
-        })?;
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
     let editable = right >= DomainRight::Write;
     // An account whose write list leaves the domain out is told that, not a
     // level it would hold without the list.
@@ -798,7 +796,7 @@ async fn open_link(
             .write_list_excludes(&identity.scope(), &grant.domain)
             .await
             .map_err(|e| {
-                ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
+                ApiError::hidden(format!("this domain's membership is unreadable: {e:#}"))
             })?
     };
     let reason = (!editable).then(|| match listed {

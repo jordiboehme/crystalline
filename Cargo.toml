@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.39.0"
+version = "0.40.0"
 authors = ["Jordi Böhme <jordi@boehme-lopez.de>"]
 edition = "2024"
 license = "MPL-2.0"
@@ -85,6 +85,9 @@ pgvector = { version = "0.4.2", default-features = false, features = ["sqlx"] }
 notify = "9.0.0"
 interprocess = "2.4.11"
 sha2 = "0.11.3"
+# The git blob sha of a file a share sends inline in a tree write
+# (`crystalline_remote::git_blob_sha`), on the same digest line as sha2.
+sha1 = "0.11.0"
 # The webhook signature (`crystalline_core::automation::webhook_signature`):
 # HMAC-SHA256 over the same sha2 line.
 hmac = "0.13.0"
@@ -111,6 +114,21 @@ serde_json = "1.0.154"
 jsonc-parser = { version = "0.34.0", default-features = false, features = ["cst", "serde_json"] }
 indexmap = "2.15.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
+# The Amazon Bedrock embedding provider (crates/index `embed/bedrock.rs`,
+# feature `bedrock-embeddings`). No default features: no credential process,
+# no SSO, only the default HTTPS client on the Tokio runtime, so the
+# credentials come from the environment, a profile, web identity, the
+# container endpoint (EKS Pod Identity) or IMDS.
+aws-config = { version = "1.15.0", default-features = false, features = ["behavior-version-latest", "rt-tokio", "default-https-client"] }
+aws-sdk-bedrockruntime = { version = "1.161.0", default-features = false, features = ["behavior-version-latest", "rt-tokio", "default-https-client"] }
+# The credentials error type, so a Bedrock call that failed to get
+# credentials is told apart from a network failure. Already in the tree
+# through the SDK.
+aws-credential-types = "1.4.0"
+# The SDK's environment and file system shims, for the Bedrock tests only:
+# they hand the default credential chain a fake environment instead of the
+# process's own.
+aws-types = "1.8.0"
 fs4 = "1.1.0"
 same-file = "1.0.6"
 axum = { version = "0.8.9", features = ["ws"] }

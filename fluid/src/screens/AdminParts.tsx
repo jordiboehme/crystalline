@@ -8,6 +8,7 @@ import { useEffect, useId, useRef } from "react";
 
 import { BUTTON, CONTROL_HEIGHT, FIELD } from "../components/primitives";
 import { copyText, useSaid } from "../components/useSaid";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** A page heading with the one line under it that says what the page is for. */
 export function PageHeader({
@@ -105,18 +106,26 @@ export function ShownOnce({
 export function NoticeLine({
   kind,
   text,
+  error,
 }: {
   kind: "problem" | "done";
   text: string;
+  /** The failure behind a problem, so it can be reported. */
+  error?: Error | undefined;
 }) {
+  if (kind === "problem") {
+    return (
+      <ProblemNotice
+        error={error ?? text}
+        message={text}
+        className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
+      />
+    );
+  }
   return (
     <p
-      role={kind === "problem" ? "alert" : "status"}
-      className={
-        kind === "problem"
-          ? "rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-          : "rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
-      }
+      role="status"
+      className="rounded border border-slate-200 bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300"
     >
       {text}
     </p>

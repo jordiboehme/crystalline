@@ -14,7 +14,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
 
-import { problemDetail } from "../api/client";
 import {
   membersKey,
   removeReflectionCollaborator,
@@ -26,6 +25,7 @@ import { DestructiveAction } from "./DestructiveAction";
 import { BUTTON, FIELD, Field } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PersonName } from "./PersonName";
+import { ProblemNotice } from "./ProblemNotice";
 
 type GrantLevel = "reader" | "contributor";
 
@@ -42,7 +42,7 @@ export function ReflectionCollaborators({
 }): ReactElement {
   const queryClient = useQueryClient();
   const headingId = useId();
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const invalidate = () =>
     refreshAfterWrite(queryClient, { queryKey: membersKey(domain) });
 
@@ -54,7 +54,7 @@ export function ReflectionCollaborators({
       void invalidate();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
   const remove = useMutation({
@@ -65,7 +65,7 @@ export function ReflectionCollaborators({
       void invalidate();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -79,12 +79,10 @@ export function ReflectionCollaborators({
         its engrams.
       </p>
       {problem !== null && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={problem}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problem}
-        </p>
+        />
       )}
       {grants.length === 0 ? (
         <p className="text-sm text-slate-500 dark:text-slate-400">

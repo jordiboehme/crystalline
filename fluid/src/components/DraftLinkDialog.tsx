@@ -19,7 +19,6 @@ import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 import { useState } from "react";
 
-import { problemDetail } from "../api/client";
 import { absoluteUrl } from "../base";
 import {
   draftLinksKey,
@@ -29,6 +28,7 @@ import {
 } from "../api/draftLinks";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { ProblemNotice } from "./ProblemNotice";
 
 export interface DraftLinkDialogProps {
   /** The domain the draft lives in. */
@@ -48,7 +48,7 @@ export function DraftLinkDialog({
 }: DraftLinkDialogProps): ReactElement {
   const queryClient = useQueryClient();
   const [minted, setMinted] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
 
   const links = useQuery({
     queryKey: draftLinksKey(domain, path),
@@ -72,7 +72,7 @@ export function DraftLinkDialog({
       refresh();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -80,7 +80,7 @@ export function DraftLinkDialog({
     mutationFn: (id: number) => revokeDraftLink(id),
     onSuccess: refresh,
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -105,12 +105,10 @@ export function DraftLinkDialog({
           </Dialog.Description>
 
           {problem && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={problem}
               className="mt-3 rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problem}
-            </p>
+            />
           )}
 
           {minted && (
@@ -137,12 +135,10 @@ export function DraftLinkDialog({
               </p>
             )}
             {links.isError && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={links.error}
                 className="mt-1 text-sm text-red-700 dark:text-red-300"
-              >
-                {problemDetail(links.error)}
-              </p>
+              />
             )}
             {links.data?.length === 0 && (
               <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">

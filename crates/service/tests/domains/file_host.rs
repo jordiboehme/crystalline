@@ -181,9 +181,26 @@ async fn a_refused_claim_leaves_the_hosts_path_on_postgres() {
         "the fixture paths differ"
     );
 
+    let (logs, guard) = crate::support::capture_logs();
     p.beta.sync(Some("eng")).await.unwrap_err();
     p.beta.sync(None).await.unwrap();
+    drop(guard);
     assert_eq!(path().await, hosts, "the refused instance wrote no path");
+    // A domain another instance hosts is passed over on every sync tick, so
+    // the line that says so is DEBUG, never under the default filter.
+    let lines = logs.lines();
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.starts_with("DEBUG") && l.contains("sync skipped")),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("INFO") && l.contains("sync skipped")),
+        "{lines:#?}"
+    );
 
     // Taking the lock over is what moves the row to the taker's path.
     p.beta.sync_take_over(Some("eng"), true).await.unwrap();

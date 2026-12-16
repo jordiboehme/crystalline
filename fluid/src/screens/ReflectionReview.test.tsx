@@ -752,7 +752,8 @@ describe("the review screen", () => {
             age_secs: 3600,
             source_domain: "elsewhere",
             count: 2,
-            note: "sources in elsewhere cannot be checked here",
+            reason: "not_registered",
+            note: "elsewhere is not registered here; keep these sources",
           },
         ],
       },
@@ -770,7 +771,9 @@ describe("the review screen", () => {
     ).toBeVisible();
     expect(within(queue).getByText("Sources not checked here")).toBeVisible();
     expect(
-      within(queue).getByText("2 sources in elsewhere cannot be checked here."),
+      within(queue).getByText(
+        "2 sources in elsewhere cannot be checked here. elsewhere is not registered here.",
+      ),
     ).toBeVisible();
   });
 

@@ -14,12 +14,12 @@ import type { ReactElement } from "react";
 import { useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { saveReflection } from "../api/reflection";
 import { invalidateReflection } from "../api/reflectionDomains";
 import { reflectionEditRoute } from "../paths";
 import { pathPermalink } from "../permalink";
 import { BUTTON, FIELD } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 // eslint-disable-next-line react-refresh/only-export-components
 export function newPagePath(folder: string, title: string): string {
@@ -123,12 +123,10 @@ export function NewReflectionDialog({
               className={FIELD}
             />
             {create.error && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={create.error}
                 className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {problemDetail(create.error)}
-              </p>
+              />
             )}
             <div className="flex justify-end gap-2">
               <button type="button" onClick={onClose} className={BUTTON.ghost}>

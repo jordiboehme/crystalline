@@ -132,6 +132,14 @@ function reads(path: string): number {
   return requested().filter((asked) => asked === path).length;
 }
 
+/** How many shares were started: the POSTs, not the status reads. */
+function shareRequests(): number {
+  return apiMock.mock.calls.filter(
+    ([path, init]) =>
+      path === "/domains/eng/sync/share" && init?.method === "POST",
+  ).length;
+}
+
 /** The body of the request the app sent to `path` with `method`, parsed. */
 function sentBody(path: string, method: string): unknown {
   const call = apiMock.mock.calls.find(
@@ -1241,6 +1249,373 @@ describe("the share dialog", () => {
     ).toBeInTheDocument();
   });
 
+  describe("a share that runs long", () => {
+    const planRoute = () => ({
+      action: "create",
+      effective_title: "Share 1 new engram from eng",
+      changes: [{ path: "notes/a.md", kind: "added" }],
+    });
+    const running = (sent: number) => ({
+      id: "1-1",
+      domain: "eng",
+      actor: "ada",
+      started: "2026-12-15T10:00:00Z",
+      state: "running",
+      step: "uploading",
+      files_total: 3000,
+      files_sent: sent,
+    });
+    const jobReads = () =>
+      apiMock.mock.calls.filter(
+        ([path, init]) =>
+          path === "/domains/eng/sync/share" &&
+          (init?.method ?? "GET") === "GET",
+      ).length;
+    const posts = () =>
+      apiMock.mock.calls.filter(
+        ([path, init]) =>
+          path === "/domains/eng/sync/share" && init?.method === "POST",
+      ).length;
+
+    async function clickShare(dialog: HTMLElement) {
+      await waitFor(() => {
+        expect(
+          within(dialog).getByRole("button", { name: "Share" }),
+        ).toBeEnabled();
+      });
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: "Share" }),
+      );
+    }
+
+    it("shows the progress of a 202 and ends on today's success when the job is done", async () => {
+      let reads202 = 0;
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) => {
+          if (init?.method === "POST") {
+            return running(120);
+          }
+          reads202 += 1;
+          return reads202 === 1
+            ? null
+            : {
+                id: "1-1",
+                domain: "eng",
+                actor: "ada",
+                started: "2026-12-15T10:00:00Z",
+                state: "done",
+                result: {
+                  outcome: "proposed",
+                  number: 7,
+                  url: "https://github.com/acme/knowledge/pull/7",
+                },
+              };
+        },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(/Sharing 120 of 3000 changes/),
+      ).toBeInTheDocument();
+      expect(within(dialog).getByRole("status")).toHaveTextContent(
+        /uploading/i,
+      );
+      // The visible sentence and the live region's copy of it.
+      expect(
+        await within(dialog).findAllByText(
+          acrossElements(/opened proposal #7/i),
+          {},
+          {
+            timeout: 6000,
+          },
+        ),
+      ).toHaveLength(2);
+      expect(posts()).toBe(1);
+      // The end is announced once, by the one live region, with the same
+      // sentence the outcome shows.
+      const live = within(dialog).getByRole("status");
+      expect(live).toHaveTextContent(/opened proposal #7/i);
+      expect(within(dialog).getAllByRole("status")).toHaveLength(1);
+    });
+
+    it("shows the job's message when it failed", async () => {
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) =>
+          init?.method === "POST"
+            ? running(5)
+            : {
+                id: "1-1",
+                domain: "eng",
+                actor: "ada",
+                started: "2026-12-15T10:00:00Z",
+                state: "failed",
+                step: "uploading",
+                files_sent: 5,
+                message: "GitHub refused the upload of notes/a.md",
+              },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(
+          /GitHub refused the upload of notes\/a\.md/,
+          {},
+          { timeout: 6000 },
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("names the job, its step, the files sent and the request that started it", async () => {
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) =>
+          init?.method === "POST"
+            ? running(5)
+            : {
+                id: "1-1",
+                domain: "eng",
+                actor: "ada",
+                started: "2026-12-15T10:00:00Z",
+                request_id: "req-9",
+                state: "failed",
+                step: "uploading",
+                files_sent: 5,
+                files_total: 3000,
+                message: "GitHub refused the upload of notes/a.md",
+              },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(
+          /^job 1-1 - uploading - 5 of 3000 files sent - \d\d:\d\d:\d\d - request req-9$/,
+          {},
+          { timeout: 6000 },
+        ),
+      ).toBeInTheDocument();
+      expect(
+        within(dialog).getByRole("button", { name: "Copy details" }),
+      ).toBeVisible();
+    });
+
+    it("does not take another share's end for the one it followed", async () => {
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) =>
+          init?.method === "POST"
+            ? { ...running(5), request_id: "req-A" }
+            : {
+                id: "2-2",
+                domain: "eng",
+                actor: "bob",
+                started: "2026-12-15T10:05:00Z",
+                state: "failed",
+                step: "committing",
+                files_sent: 1,
+                message: "bob's share failed",
+              },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(
+          /The share this dialog followed has ended, and another share of this domain started/,
+          {},
+          { timeout: 6000 },
+        ),
+      ).toBeInTheDocument();
+      expect(within(dialog).queryByText(/bob's share failed/)).toBeNull();
+      expect(within(dialog).queryByText(/job 2-2/)).toBeNull();
+    });
+
+    it.each([
+      [504, "gateway timeout"],
+      [409, "a share of this domain is already running"],
+    ])(
+      "follows the running job when the POST answers %i, without a second share",
+      async (status, detail) => {
+        let posted = false;
+        serve({
+          "/domains/eng/sync/changes": planRoute,
+          "/domains/eng/sync/share": (_path, init) => {
+            if (init?.method === "POST") {
+              posted = true;
+              throw new ApiProblem(status, "failed", detail);
+            }
+            // No share ran when the dialog opened; one runs after the POST.
+            return posted ? running(40) : null;
+          },
+        });
+
+        renderApp("/d/eng");
+        const dialog = await openShareDialog();
+        await clickShare(dialog);
+
+        expect(
+          await within(dialog).findByText(/Sharing 40 of 3000 changes/),
+        ).toBeInTheDocument();
+        expect(within(dialog).queryByRole("alert")).toBeNull();
+        expect(
+          within(dialog).queryByRole("button", { name: "Share" }),
+        ).toBeNull();
+        expect(posts()).toBe(1);
+      },
+    );
+
+    it("follows the running job when the POST was cut off with no answer at all", async () => {
+      let posted = false;
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) => {
+          if (init?.method === "POST") {
+            posted = true;
+            throw new ApiProblem(0, "network error", "could not reach");
+          }
+          return posted ? running(70) : null;
+        },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(/Sharing 70 of 3000 changes/),
+      ).toBeInTheDocument();
+      expect(posts()).toBe(1);
+    });
+
+    it("keeps the count out of the live region", async () => {
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": () => running(900),
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await within(dialog).findByText(/Sharing 900 of 3000 changes/);
+
+      const live = within(dialog).getByRole("status");
+      expect(live).toHaveTextContent("Uploading the files.");
+      expect(live).not.toHaveTextContent(/900/);
+    });
+
+    it("ends the wait with a plain sentence when the server loses the share", async () => {
+      let reads = 0;
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) => {
+          if (init?.method === "POST") {
+            return running(5);
+          }
+          reads += 1;
+          return null;
+        },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      expect(
+        await within(dialog).findByText(
+          "The server lost track of this share, maybe because it restarted. Open the changes again to see what is still unshared.",
+          {},
+          { timeout: 6000 },
+        ),
+      ).toBeInTheDocument();
+      expect(within(dialog).queryByText(/Sharing 5 of/)).toBeNull();
+      const after = reads;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2600));
+      });
+      expect(reads).toBe(after);
+    });
+
+    it("stops after three failed status reads in a row and says what the last one said", async () => {
+      let reads = 0;
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": (_path, init) => {
+          if (init?.method === "POST") {
+            return running(5);
+          }
+          reads += 1;
+          if (reads === 1) {
+            return null;
+          }
+          throw new ApiProblem(500, "boom", "the status broke");
+        },
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await clickShare(dialog);
+
+      // The first poll answers 404 only if it is the first read after the
+      // POST, so the opening read above is the one that returned null.
+      expect(
+        await within(dialog).findByText(
+          /the status broke/,
+          {},
+          { timeout: 10000 },
+        ),
+      ).toBeInTheDocument();
+      expect(reads).toBe(4);
+    });
+
+    it("follows a share that is already running when the dialog opens", async () => {
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": () => running(900),
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+
+      expect(
+        await within(dialog).findByText(/Sharing 900 of 3000 changes/),
+      ).toBeInTheDocument();
+      expect(posts()).toBe(0);
+    });
+
+    it("stops asking for the status when the dialog closes", async () => {
+      serve({
+        "/domains/eng/sync/changes": planRoute,
+        "/domains/eng/sync/share": () => running(900),
+      });
+
+      renderApp("/d/eng");
+      const dialog = await openShareDialog();
+      await within(dialog).findByText(/Sharing 900 of 3000 changes/);
+      await userEvent.click(
+        within(dialog).getByRole("button", { name: /close|cancel/i }),
+      );
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog", { name: /share/i })).toBeNull();
+      });
+      const after = jobReads();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 4500));
+      });
+      expect(jobReads()).toBe(after);
+    });
+  });
+
   it("says what a read-only instance refused rather than showing an empty plan", async () => {
     serve({
       "/domains/eng/sync/changes": () => {
@@ -1814,6 +2189,10 @@ describe("the share dialog", () => {
       "/domains/eng/sync": () => syncResponse({ sharing: "direct" }),
       "/domains/eng/sync/changes": directPlan,
       "/domains/eng/sync/share": (_path, init) => {
+        // The status read on opening is a GET and answers no share.
+        if (init?.method !== "POST") {
+          return null;
+        }
         const body = JSON.parse(
           typeof init?.body === "string" ? init.body : "{}",
         ) as Record<string, unknown>;
@@ -1860,6 +2239,10 @@ describe("the share dialog", () => {
       "/domains/eng/sync": () => syncResponse({ sharing: "direct" }),
       "/domains/eng/sync/changes": directPlan,
       "/domains/eng/sync/share": (_path, init) => {
+        // The status read on opening is a GET and answers no share.
+        if (init?.method !== "POST") {
+          return null;
+        }
         const body = JSON.parse(
           typeof init?.body === "string" ? init.body : "{}",
         ) as Record<string, unknown>;
@@ -1899,7 +2282,7 @@ describe("the share dialog", () => {
     expect(
       within(dialog).getByRole("button", { name: "Share as a proposal" }),
     ).toBeEnabled();
-    expect(reads("/domains/eng/sync/share")).toBe(2);
+    expect(shareRequests()).toBe(2);
   });
 
   it("holds the proposal button down while that share is in flight", async () => {
@@ -1913,6 +2296,9 @@ describe("the share dialog", () => {
       "/domains/eng/sync": () => syncResponse({ sharing: "direct" }),
       "/domains/eng/sync/changes": directPlan,
       "/domains/eng/sync/share": async (_path, init) => {
+        if (init?.method !== "POST") {
+          return null;
+        }
         const body = JSON.parse(
           typeof init?.body === "string" ? init.body : "{}",
         ) as Record<string, unknown>;
@@ -1950,7 +2336,7 @@ describe("the share dialog", () => {
     await waitFor(() => {
       expect(offer).toBeDisabled();
     });
-    expect(reads("/domains/eng/sync/share")).toBe(2);
+    expect(shareRequests()).toBe(2);
 
     await act(async () => {
       land();
@@ -1959,7 +2345,7 @@ describe("the share dialog", () => {
     expect(
       await within(dialog).findByRole("link", { name: "#12" }),
     ).toBeVisible();
-    expect(reads("/domains/eng/sync/share")).toBe(2);
+    expect(shareRequests()).toBe(2);
   });
 
   it("says when a share fell back to a proposal", async () => {

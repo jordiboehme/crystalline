@@ -131,27 +131,42 @@ impl Engine {
                 }));
             }
         }
+        let mut effective = effective;
+        let mut notice = None;
         if matches!(effective, SearchMode::Semantic | SearchMode::Hybrid)
             && let Some(provider) = &provider
         {
             let q = text.clone().unwrap_or_default();
-            let vecs = provider
-                .embed_queries(&[q])
-                .await
-                .map_err(|e| EngineError::Internal(e.to_string()))?;
-            query.query_embedding = vecs.into_iter().next();
-            query.active_model = Some(self.model_id.clone());
+            let paused = self.embed_paused().is_some();
+            match crate::query_embed::embed_query(provider.as_ref(), &q, paused, "search").await {
+                Some(vector) => {
+                    query.query_embedding = Some(vector);
+                    query.active_model = Some(self.model_id.clone());
+                }
+                // The provider is paused, down, throttled past its retries or
+                // too slow: answer as a text search and say so, instead of
+                // failing or hanging the call.
+                None => {
+                    notice = Some(crate::query_embed::NOTICE.to_string());
+                    effective = SearchMode::Text;
+                    query.mode = SearchMode::Text;
+                }
+            }
         }
 
         let page = self.reader().search(&query).await?;
-        Ok(json!({
+        let mut answer = json!({
             "mode": mode_str(effective),
             "total": page.total,
             "page": page.page,
             "limit": page.limit,
             "count": page.items.len(),
             "hits": serde_json::to_value(&page.items).unwrap_or(Value::Null),
-        }))
+        });
+        if let Some(notice) = notice {
+            answer["notice"] = Value::String(notice);
+        }
+        Ok(answer)
     }
 
     /// The nearest current engrams to `probe_text` that `scope` may see: the
@@ -223,10 +238,15 @@ impl Engine {
         if !matches!(effective, SearchMode::Semantic) {
             return Ok(Vec::new());
         }
-        let vecs = provider
-            .embed_queries(&[probe_text.to_string()])
-            .await
-            .map_err(|e| EngineError::Internal(e.to_string()))?;
+        // A provider that cannot embed the probe leaves the receipt without a
+        // similar list; the write it belongs to has already succeeded.
+        let vecs = match provider.embed_queries(&[probe_text.to_string()]).await {
+            Ok(vecs) => vecs,
+            Err(e) => {
+                crate::query_embed::log_failure(&e, "similar probe");
+                return Ok(Vec::new());
+            }
+        };
         let Some(embedding) = vecs.into_iter().next() else {
             return Ok(Vec::new());
         };
@@ -382,9 +402,11 @@ impl Engine {
     }
 
     /// Wait, at most `budget`, for the embed worker to clear the backlog.
-    /// Without a worker there is nothing to wait for and no wait happens.
+    /// Without a worker there is nothing to wait for and no wait happens; nor
+    /// while background embedding is paused, since the backlog does not move
+    /// then and every write would pay the whole budget.
     async fn await_embed_backlog(&self, budget: std::time::Duration) {
-        if self.embed_tx.is_none() {
+        if self.embed_tx.is_none() || self.embed_paused().is_some() {
             return;
         }
         let deadline = tokio::time::Instant::now() + budget;

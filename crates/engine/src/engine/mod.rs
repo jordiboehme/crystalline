@@ -72,6 +72,7 @@ use crate::changes::{
 };
 use crate::collab::session::AgentPeer;
 use crate::domain_view::{DomainView, shown};
+use crate::failure_watch::FailureWatch;
 use crate::origin;
 use crate::overlay::{self, EnvOverlay, LoadedConfig};
 use crate::params::*;
@@ -98,9 +99,6 @@ where
 {
     Box::pin(make())
 }
-
-/// How many chunks are embedded per background batch.
-const EMBED_BATCH: usize = 16;
 
 /// How many seed ids one [`ReadStore::neighbors`] call takes during a consolidation
 /// sweep. The backends inline the seed list into an SQL `IN (...)`, so a whole
@@ -435,6 +433,12 @@ pub enum EngineError {
     /// An error from the storage or parse layer.
     #[error("{0}")]
     Internal(String),
+    /// The database had no connection ready in time: it was busy, or it did
+    /// not answer. The request did nothing,
+    /// so the caller may try again; the message says so in plain words and
+    /// reaches the person (REST answers it with 503).
+    #[error("{0}")]
+    Busy(String),
     /// A configuration document save whose commit went out and whose outcome
     /// is unknown: the document may or may not be stored. The caller reads the
     /// document again instead of assuming either outcome.
@@ -624,6 +628,10 @@ impl From<crystalline_index::IndexError> for EngineError {
             // expected_replacements ergonomics: re-read and retry.
             crystalline_index::IndexError::StaleEdit { expected, found } => {
                 EngineError::Conflict(stale_edit_message(&expected, &found))
+            }
+            busy @ (crystalline_index::IndexError::Busy { .. }
+            | crystalline_index::IndexError::Unreachable { .. }) => {
+                EngineError::Busy(busy.to_string())
             }
             other => EngineError::Internal(other.to_string()),
         }
@@ -989,6 +997,9 @@ pub struct Engine {
     // One embedding pass at a time, whoever asks: the worker, a verb that just
     // wrote, the daemon's startup task or the self-heal tick. See [`EmbedGate`].
     embed_gate: Arc<std::sync::Mutex<EmbedGate>>,
+    // The background embedding pass's breaker and rate cap. See
+    // [`crate::embed_pace`].
+    embed_pace: Arc<std::sync::Mutex<crate::embed_pace::Pace>>,
     // The channel the contradiction worker listens on. `None` outside the
     // daemon, where nothing scores.
     contradiction_tx: Option<tokio::sync::mpsc::UnboundedSender<()>>,
@@ -1084,9 +1095,10 @@ pub struct Engine {
     // `EngineError::ReadOnly`. Set at construction from the effective mode
     // (explicit flag or `service.read_only`). Index maintenance is unaffected.
     read_only: bool,
-    /// `auth.mcp` as the HTTP MCP door read it when the daemon started, or
-    /// `None` for an engine with no door (the CLI, tests that never pin it).
-    auth_mcp_pinned: Option<bool>,
+    /// The effective `auth.mcp` the daemon resolved from the address its HTTP
+    /// endpoint binds, or `None` for an engine with no door (the CLI, tests
+    /// that never pin it), which answers from the configured address.
+    auth_mcp_pinned: Option<crystalline_core::config::McpAuth>,
     // A test seam: when armed, the next source edit fails on its far side,
     // once. See `Engine::fail_next_source_edit`.
     // Compiled only into a test build (`cfg(test)` for this crate's unit tests,
@@ -1280,6 +1292,13 @@ pub struct Engine {
     // whole call rather than reasoning about which sub-step actually needs
     // it, simplest and cheap since these calls are already rare and short.
     origin_locks: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    // The share of each domain this process ran last, running or ended, by
+    // domain name: one share per domain at a time. In memory only, so a
+    // restart forgets them. See `share_job`.
+    share_jobs: std::sync::Mutex<HashMap<String, share_job::JobSlot>>,
+    // How long `POST /sync/share` waits for its share before it answers
+    // 202. `share_job::SHARE_WAIT` unless a test chose another.
+    share_wait: std::time::Duration,
     // Per-file lock serializing the checksum-guarded verbs against each other
     // for one file on disk, keyed by absolute path. See `Engine::write_lock`
     // for what it protects and why a compare-then-write without it is a race
@@ -1332,6 +1351,16 @@ pub struct Engine {
     // before a due backup loses the mark, and the next change marks it again
     // and commits both (the backup diffs the whole folder).
     backup_marks: crate::reflection_backup::BackupMarks,
+    // The background jobs that fail for a while, by domain: one WARN when a
+    // domain starts failing, an hourly reminder, one INFO when it recovers.
+    origin_poll_failures: FailureWatch,
+    backup_failures: FailureWatch,
+    host_renew_failures: FailureWatch,
+    pub(crate) coedit_save_failures: FailureWatch,
+    // The engram files the syncs could not read, by domain and path, so a
+    // broken file warns once while it stays broken, not on every sync
+    // (`SyncReport::log_failed`).
+    unreadable_engrams: crystalline_core::log_limit::FailureTrack,
     // Per domain, the pages its last backup held back because they cite a
     // domain fewer people may read (`Engine::reflection_backup_held_back`).
     backup_held: std::sync::Mutex<HashMap<String, Vec<String>>>,
@@ -2136,8 +2165,12 @@ fn is_personal_token_missing(e: &EngineError) -> bool {
 /// machine-wide connect. Every other error passes through: an offline machine
 /// or a rate limit is the same event whoever was acting.
 ///
-/// The collaborator rewrite is deliberately keyed to `Api { status: 403 }`
-/// alone. An organization-policy refusal ([`RemoteError::SsoAuthorizationRequired`],
+/// The collaborator rewrite is keyed to an `Api { status: 403 }` whose
+/// message is a permission refusal ([`is_permission_refusal`]). Any other
+/// 403 (an archived repository, a ruleset, a secondary rate limit) says
+/// what GitHub said, with the repository ([`refused_write`]): adding a
+/// collaborator would not clear it. An organization-policy refusal
+/// ([`RemoteError::SsoAuthorizationRequired`],
 /// [`RemoteError::OauthAppRestricted`]) is also a 403 upstream, but the
 /// provider has already turned it into the accurate instruction, and adding
 /// a collaborator would not clear either of them.
@@ -2146,10 +2179,15 @@ fn enrich_write_error(e: RemoteError, login: Option<&str>, repo: &str) -> Remote
         return e;
     };
     match e {
+        RemoteError::Api {
+            status: 403,
+            message,
+            ..
+        } if !is_permission_refusal(&message) => refused_write(repo, &message),
         RemoteError::Api { status: 403, .. } => RemoteError::Refused(format!(
             "your GitHub account @{login} needs write access to {repo} - ask a maintainer to add you as a collaborator."
         )),
-        RemoteError::AuthExpired => RemoteError::Refused(format!(
+        RemoteError::AuthExpired { .. } => RemoteError::Refused(format!(
             "the GitHub connection for @{login} has expired or was revoked - reconnect your GitHub identity in your profile, or from the command line if you share from there."
         )),
         other => other,
@@ -2158,17 +2196,46 @@ fn enrich_write_error(e: RemoteError, login: Option<&str>, repo: &str) -> Remote
 
 /// [`enrich_write_error`] for a share, plus the one failure a share on the
 /// instance credential reads badly raw: GitHub refusing the blob or the
-/// commit with a plain 403 means the account cannot write the repository at
-/// all, so neither a direct commit nor a proposal can be made. The two
+/// commit with a permission 403 ([`is_permission_refusal`]) means the
+/// account cannot write the repository at all, so neither a direct commit
+/// nor a proposal can be made. Any other 403 says what GitHub said
+/// ([`refused_write`]). The two
 /// organization-policy refusals are their own variants by now and pass
 /// unchanged, and personal mode keeps the words `enrich_write_error` gives it.
 fn share_write_error(e: RemoteError, login: Option<&str>, repo: &str) -> RemoteError {
     match (e, login) {
-        (RemoteError::Api { status: 403, .. }, None) => {
-            RemoteError::Refused(crystalline_remote::error::no_write_access_guidance(repo))
+        (
+            RemoteError::Api {
+                status: 403,
+                message,
+                ..
+            },
+            None,
+        ) => {
+            if is_permission_refusal(&message) {
+                RemoteError::Refused(crystalline_remote::error::no_write_access_guidance(repo))
+            } else {
+                refused_write(repo, &message)
+            }
         }
         (e, login) => enrich_write_error(e, login, repo),
     }
+}
+
+/// Whether GitHub's message for a 403 says the account may not write:
+/// "Resource not accessible", "Must have push access" or
+/// "Permission to ... denied", in any case.
+fn is_permission_refusal(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("resource not accessible")
+        || message.contains("must have push access")
+        || (message.contains("permission to") && message.contains("denied"))
+}
+
+/// A write GitHub refused for a reason other than a missing permission,
+/// with GitHub's own message.
+fn refused_write(repo: &str, message: &str) -> RemoteError {
+    RemoteError::Refused(format!("GitHub refused the write to {repo}: {message}"))
 }
 
 /// The engine's observable activity: what is running now and what finished
@@ -2290,6 +2357,15 @@ pub enum EmbedOutcome {
     /// it: that pass walks the backlog again and covers whatever this caller
     /// had just written. Nothing was dropped and nothing needs re-asking.
     AlreadyRunning,
+    /// Background embedding is paused because the provider failed as `kind`:
+    /// either the pause held this pass back (`chunks` is `0`), or a batch of
+    /// this pass failed and ended it after `chunks` chunks. The next pass may
+    /// start in `retry_in`; the embed worker starts it then by itself.
+    Paused {
+        chunks: usize,
+        retry_in: std::time::Duration,
+        kind: crystalline_index::EmbedErrorKind,
+    },
 }
 
 impl EmbedOutcome {
@@ -2297,7 +2373,7 @@ impl EmbedOutcome {
     /// reading as zero.
     pub fn embedded(self) -> usize {
         match self {
-            EmbedOutcome::Embedded { chunks, .. } => chunks,
+            EmbedOutcome::Embedded { chunks, .. } | EmbedOutcome::Paused { chunks, .. } => chunks,
             EmbedOutcome::AlreadyRunning => 0,
         }
     }
@@ -2679,6 +2755,7 @@ impl Engine {
             watch_tx: None,
             embed_tx: None,
             embed_gate: Arc::default(),
+            embed_pace: Arc::default(),
             contradiction_tx: None,
             contradiction_gate: Arc::default(),
             contradiction_state: std::sync::Mutex::default(),
@@ -2778,6 +2855,8 @@ impl Engine {
             last_synced: std::sync::Mutex::new(HashMap::new()),
             index_memos: std::sync::Mutex::new(HashMap::new()),
             origin_locks: std::sync::Mutex::new(HashMap::new()),
+            share_jobs: std::sync::Mutex::new(HashMap::new()),
+            share_wait: share_job::SHARE_WAIT,
             write_locks: std::sync::Mutex::new(WriteLocks::default()),
             move_lock: tokio::sync::Mutex::new(()),
             #[cfg(any(test, feature = "testing"))]
@@ -2791,6 +2870,11 @@ impl Engine {
             #[cfg(any(test, feature = "testing"))]
             app_store_lookup: None,
             backup_marks: Default::default(),
+            origin_poll_failures: FailureWatch::new("origin poll"),
+            backup_failures: FailureWatch::new("reflection backup"),
+            host_renew_failures: FailureWatch::new("host lock renewal"),
+            coedit_save_failures: FailureWatch::new("co-editing save"),
+            unreadable_engrams: Default::default(),
             backup_held: Default::default(),
             backup_archived_logged: Default::default(),
             backup_full_logged: Default::default(),
@@ -4871,12 +4955,14 @@ impl Engine {
         self.read_only
     }
 
-    /// Pin `auth.mcp` to the value the daemon starts with. The HTTP MCP door
-    /// reads the setting once, when it is built, and the open tier, the agent
-    /// checks and the ctl route must answer as that door does: a `config set
+    /// Pin the effective `auth.mcp` to the value the daemon starts with,
+    /// resolved once from the address its HTTP endpoint binds
+    /// ([`crystalline_core::config::McpAuth::resolve`]). The HTTP MCP door
+    /// reads it once, when it is built, and the open tier, the agent checks,
+    /// OAuth and the ctl route must answer as that door does: a `config set
     /// auth.mcp` on a running daemon changes the file and applies at the next
     /// start, for every reader at once.
-    pub fn with_auth_mcp_pinned(mut self, auth_mcp: bool) -> Engine {
+    pub fn with_auth_mcp_pinned(mut self, auth_mcp: crystalline_core::config::McpAuth) -> Engine {
         self.auth_mcp_pinned = Some(auth_mcp);
         self
     }
@@ -5017,7 +5103,8 @@ impl Engine {
     /// on file (a debug line says so at most once an hour). A rate limit
     /// starts the shared pause and ends the pass. Any other failure keeps
     /// the mark and waits a minute, twice as long after each further failure
-    /// in a row (up to an hour); only the first of a row is logged at warn.
+    /// in a row (up to an hour); it is logged at warn when the domain starts
+    /// failing, once an hour while it lasts and at info when it recovers.
     pub async fn reflection_backup_tick(
         &self,
         now: std::time::Instant,
@@ -5076,6 +5163,7 @@ impl Engine {
             }
             if !self.backs_up_reflection_here(&domain).await {
                 self.backup_marks.clear(&domain);
+                self.backup_failures.forget(&domain);
                 continue;
             }
             // A page that cites a domain fewer people may read than this one
@@ -5084,7 +5172,10 @@ impl Engine {
             // by this domain's readers.
             let mut held_pages: Vec<String> = Vec::new();
             let mut sent_under_full: Vec<String> = Vec::new();
-            let attempt: Result<crystalline_remote::reflections_backup::BackupOutcome> = async {
+            // The backup writes its own WARN while a domain fails, with
+            // GitHub's answer in it, so each answer is logged at DEBUG.
+            let attempt: Result<crystalline_remote::reflections_backup::BackupOutcome> =
+                crystalline_remote::github::answers_logged_quietly(async {
                 let (spec, root, state_dir) = self.origin_spec_for_domain(&domain)?;
                 // Decided from the bytes that go out as well as from the
                 // index: a file edited on disk before the index read it is
@@ -5129,11 +5220,12 @@ impl Engine {
                     &held,
                 )
                 .await?)
-            }
+            })
             .await;
             let mut paused = false;
             match &attempt {
                 Ok(_) => {
+                    self.backup_failures.succeeded(&domain);
                     self.backup_marks.clear_if_unchanged(&domain, now);
                     for page in sent_under_full {
                         let new = self
@@ -5166,7 +5258,7 @@ impl Engine {
                         }
                     }
                 }
-                Err(EngineError::Remote(RemoteError::RateLimited { reset })) => {
+                Err(EngineError::Remote(RemoteError::RateLimited { reset, .. })) => {
                     // GitHub limits the token, not the repository: every
                     // domain waits, the origin poller's pulls included.
                     let until = reset.unwrap_or_else(|| wall_now + time::hours(1));
@@ -5179,16 +5271,11 @@ impl Engine {
                     paused = true;
                 }
                 Err(e) => {
-                    if self.backup_marks.failed(&domain, now) == 1 {
-                        // At warn once, so an operator sees a backup that
-                        // fails; the retries that follow stay at debug.
-                        tracing::warn!(
-                            domain = %domain,
-                            "reflection backup failed, retrying with a growing wait: {e}"
-                        );
-                    } else {
-                        tracing::debug!(domain = %domain, "reflection backup failed again: {e}");
-                    }
+                    // Retried with a growing wait; logged at WARN when the
+                    // domain starts failing and once an hour while it lasts.
+                    self.backup_marks.failed(&domain, now);
+                    self.backup_failures
+                        .failed(&domain, &crate::failure_watch::job_error(e), now);
                 }
             }
             out.push((domain, attempt.map_err(|e| e.to_string())));
@@ -5444,9 +5531,32 @@ impl Engine {
     /// so a runtime change waits for the restart, as the door does. An engine
     /// with no pin reads the live config.
     pub fn auth_mcp(&self) -> bool {
-        match self.auth_mcp_pinned {
-            Some(pinned) => pinned,
-            None => self.config.read().unwrap().auth_mcp(),
+        match &self.auth_mcp_pinned {
+            Some(pinned) => pinned.on,
+            None => self.config.read().unwrap().auth_mcp_configured().on,
+        }
+    }
+
+    /// The effective `auth.mcp` in full: the value, whether it was set, and
+    /// the address it was resolved from. The pinned value on a daemon, the
+    /// configured address's answer on an engine with no door.
+    pub fn auth_mcp_state(&self) -> crystalline_core::config::McpAuth {
+        match &self.auth_mcp_pinned {
+            Some(pinned) => pinned.clone(),
+            None => self.config.read().unwrap().auth_mcp_configured(),
+        }
+    }
+
+    /// Whether OAuth is served for MCP clients: `auth.oauth` when set, else
+    /// the effective [`Engine::auth_mcp`] where the UI is served. Every
+    /// reader of "is OAuth on" on a daemon asks this, so the gate, the
+    /// well-known documents, the OAuth server and the REST auth settings
+    /// give one answer.
+    pub fn auth_oauth(&self) -> bool {
+        let config = self.config.read().unwrap();
+        match &self.auth_mcp_pinned {
+            Some(pinned) => pinned.oauth(&config),
+            None => config.auth_mcp_configured().oauth(&config),
         }
     }
 
@@ -6187,11 +6297,19 @@ impl Engine {
             .await
         {
             Ok(label) => {
+                self.host_renew_failures.succeeded(LABEL_KEY);
                 *self.resolved_label.lock().unwrap() = Some(label.clone());
                 label
             }
             Err(e) => {
-                tracing::warn!("could not resolve this instance's label: {e}");
+                self.host_renew_failures.failed(
+                    LABEL_KEY,
+                    &format!(
+                        "could not resolve this instance's label: {}",
+                        crate::request_id::error_chain(&e)
+                    ),
+                    Instant::now(),
+                );
                 self.resolved_label
                     .lock()
                     .unwrap()
@@ -6199,22 +6317,45 @@ impl Engine {
                     .unwrap_or_default()
             }
         };
+        let beat = Instant::now();
         for (name, id) in hosted {
             match store
                 .renew_domain_host(id, &self.instance_id, &label, &now)
                 .await
             {
-                Ok(true) => {}
+                Ok(true) => self.host_renew_failures.succeeded(&name),
                 Ok(false) => {
-                    tracing::warn!(
-                        "lost the host lock for domain '{name}'; another instance took over"
-                    );
+                    let holder = match store.domain_host(id).await {
+                        Ok(Some(host)) => host.label,
+                        Ok(None) => "nobody".to_string(),
+                        Err(_) => "unknown".to_string(),
+                    };
+                    log_lost_host_lock(&name, &holder, &self.own_label());
+                    self.host_renew_failures.forget(&name);
                     self.hosted.write().unwrap().remove(&name);
                     self.announce_host_moved(&name);
                 }
-                Err(e) => tracing::warn!("failed to renew the host lock for '{name}': {e}"),
+                Err(e) => self.host_renew_failures.failed(
+                    &name,
+                    &crate::request_id::error_chain(&e),
+                    beat,
+                ),
             }
         }
+        // A domain this instance stopped hosting leaves no failure behind.
+        let hosted = self.hosted.read().unwrap();
+        self.host_renew_failures
+            .retain(|name| name == LABEL_KEY || hosted.contains_key(name));
+    }
+
+    /// The label this instance records with its host locks: the one its
+    /// latest claim or heartbeat resolved, else the name it was given.
+    pub(crate) fn own_label(&self) -> String {
+        self.resolved_label
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| self.label.clone())
     }
 
     /// Release every host lock this instance holds, for a graceful shutdown, so a
@@ -6534,9 +6675,7 @@ impl Engine {
         {
             drop(store);
             if self.hosted.write().unwrap().remove(name).is_some() {
-                tracing::warn!(
-                    "lost the host lock for domain '{name}'; another instance took over"
-                );
+                log_lost_host_lock(name, &host.label, &self.own_label());
                 self.announce_host_moved(name);
             }
             return Err(file_host_refusal(
@@ -9365,6 +9504,12 @@ impl Engine {
     /// daemon's sweep. A reindex is never the remedy for a row.
     pub fn forget_domain(&self, name: &str) {
         self.forget_contradiction_domain(name);
+        // Its background failures go with it, with no recovery line.
+        crystalline_index::forget_unreadable(&self.unreadable_engrams, name);
+        self.origin_poll_failures.forget(name);
+        self.backup_failures.forget(name);
+        self.host_renew_failures.forget(name);
+        self.coedit_save_failures.forget(name);
         self.last_synced.lock().unwrap().remove(name);
         self.index_memos.lock().unwrap().remove(name);
         self.bump_reflection_generation(name);
@@ -9990,6 +10135,7 @@ mod reflect;
 pub use reflect::{REFLECT_GUIDANCE, STRUCTURE_HINT};
 mod reflection;
 mod reflection_assets;
+pub(crate) mod share_job;
 pub use fence::KEPT_HERE;
 pub use reflection::{
     ANONYMOUS_COMMENT, ANOTHER_INSTANCE, REFUSED_ELSEWHERE_START, REFUSED_HOMELESS,
@@ -9999,6 +10145,9 @@ pub use reflection::{
     ReflectionSearch, SectionAuthors, TARGET_TAKEN,
 };
 pub use reflection_assets::WrittenReflectionAsset;
+pub use share_job::{
+    SHARE_SHUTDOWN_WAIT, SHARE_WAIT, ShareJob, ShareJobState, ShareRequest, ShareRun, ShareStep,
+};
 mod manifest_rename;
 mod rename_domain;
 mod root_pin;
@@ -11109,6 +11258,9 @@ pub async fn build_provider(config: &GlobalConfig) -> Option<Arc<dyn EmbeddingPr
                 model: crystalline_index::embed::DEFAULT_MODEL_ID.to_string(),
                 endpoint: None,
                 api_key_env: None,
+                region: None,
+                dimensions: None,
+                background_requests_per_minute: None,
             });
     match provider_from_config(&ecfg).await {
         Ok(p) => Some(Arc::from(p)),
@@ -11123,21 +11275,44 @@ pub async fn build_provider(config: &GlobalConfig) -> Option<Arc<dyn EmbeddingPr
 /// burst coalesced so queued signals never stack redundant passes. Ends
 /// when every sender is gone, which only happens alongside the engine
 /// itself going away.
+///
+/// While background embedding is paused (the provider failed, see
+/// `embed_pace`) a request starts no pass: the work stays pending
+/// and the worker starts one pass by itself when the pause ends, whether or
+/// not anything was written since. That pass's first batch is the probe.
 pub async fn run_embed_worker(
     engine: Arc<Engine>,
     mut rx: tokio::sync::mpsc::UnboundedReceiver<()>,
 ) {
-    while rx.recv().await.is_some() {
+    // When the pass the pause holds back is due.
+    let mut resume_at: Option<tokio::time::Instant> = None;
+    loop {
+        match resume_at {
+            Some(at) => {
+                tokio::select! {
+                    got = rx.recv() => {
+                        if got.is_none() {
+                            return;
+                        }
+                    }
+                    _ = tokio::time::sleep_until(at) => {}
+                }
+            }
+            None => {
+                if rx.recv().await.is_none() {
+                    return;
+                }
+            }
+        }
         while rx.try_recv().is_ok() {}
+        if let Some((left, _)) = engine.embed_paused() {
+            resume_at = Some(tokio::time::Instant::now() + left);
+            continue;
+        }
+        resume_at = None;
         match engine.embed_pending_outcome().await {
             Ok(EmbedOutcome::Embedded { chunks, .. }) => {
                 if chunks > 0 {
-                    // The count the daemon's startup pass used to log itself.
-                    // It belongs here now that every pass comes through the
-                    // worker, and stays at info: the worker coalesces a burst
-                    // of requests into one pass, so a large first index is
-                    // one line, not thousands.
-                    tracing::info!("embedded {chunks} chunk(s)");
                     // The engine passive-checkpoints on its own past a
                     // hardcoded un-backfilled-frame threshold, so this is disk
                     // reclamation of the post-bulk-embed high-water mark, not
@@ -11153,6 +11328,17 @@ pub async fn run_embed_worker(
                 // skipped by its settled digest, so asking after every pass
                 // stays cheap.
                 engine.request_contradictions();
+            }
+            Ok(EmbedOutcome::Paused {
+                chunks, retry_in, ..
+            }) => {
+                if chunks > 0 {
+                    engine.checkpoint_wal().await;
+                }
+                // No contradiction pass: it would embed observation lines
+                // through the same provider. The pass after the pause hands
+                // over.
+                resume_at = Some(tokio::time::Instant::now() + retry_in);
             }
             Ok(EmbedOutcome::AlreadyRunning) => {}
             Err(e) => tracing::warn!("background embed failed: {e}"),
@@ -11285,6 +11471,21 @@ fn yaml_number(value: Option<&YamlValue>) -> Option<f64> {
 
 /// Why an engine with no instance id walks no file domain of a shared
 /// database (see `Engine::walks_no_file_domain`).
+/// The key of the heartbeat's own label lookup in the host lock renewal's
+/// [`FailureWatch`], beside the domains it renews. No domain is named so.
+const LABEL_KEY: &str = "(this instance's label)";
+
+/// The WARN of a host lock this instance lost: `holder` is the instance
+/// that holds it now, `instance` this one.
+pub(crate) fn log_lost_host_lock(domain: &str, holder: &str, instance: &str) {
+    tracing::warn!(
+        domain = %domain,
+        holder = %holder,
+        instance = %instance,
+        "lost the host lock for domain '{domain}'; {holder} took it over"
+    );
+}
+
 pub const REFUSED_ANONYMOUS_WALK: &str = "this process does not sync file domains on a shared database: it has no instance id, so it cannot hold a domain's host lock. Start the daemon (crystalline serve), or run crystalline sync";
 
 /// A host lock a command without a daemon claimed, kept until the process
@@ -11689,7 +11890,7 @@ fn name_taken_by_other(name: &str, canonical: &Path, cfg: &GlobalConfig) -> bool
 /// Never a fall back to `main`.
 fn default_branch_refusal(repo: &str, e: RemoteError) -> EngineError {
     match e {
-        RemoteError::AuthExpired
+        RemoteError::AuthExpired { .. }
         | RemoteError::NotConnected
         | RemoteError::SsoAuthorizationRequired { .. }
         | RemoteError::OauthAppRestricted { .. }
@@ -13761,7 +13962,7 @@ impl ReindexHooks for DaemonReindexHooks<'_> {
             .engine
             .claim_file_host(store, name, root, false)
             .await
-            .map_err(|e| IndexError::Db(e.to_string()))?;
+            .map_err(|e| IndexError::db(e.to_string()))?;
         match claim {
             HostClaim::Acquired { .. } => Ok(true),
             HostClaim::HeldByOther(host) => {
@@ -14266,6 +14467,177 @@ mod lock_tests {
         let engine = Arc::new(Engine::new(Arc::new(Mutex::new(store)), config, None, None));
         engine.sync(None).await.unwrap();
         engine
+    }
+
+    /// An engram the sync cannot read is not skipped in silence: a WARN
+    /// names the domain, the path and the cause.
+    #[tokio::test]
+    async fn an_unreadable_engram_is_logged_with_its_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(
+            root.join("notes/good.md"),
+            engram("Good", "notes/good", "Fine."),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("notes/broken.md"),
+            "---\ntitle: [unclosed\ntype: engram\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        let engine = file_engine(&root).await;
+        let synced = engine.sync(None).await.unwrap();
+        assert!(
+            synced.to_string().contains("notes/broken.md"),
+            "the broken file is a failed one: {synced}"
+        );
+        let warns: Vec<String> = lines
+            .take()
+            .into_iter()
+            .filter(|l| l.contains("WARN") && l.contains("engram could not be read"))
+            .collect();
+        // Two syncs, one line: the second sync finds the same file still
+        // broken and says so at DEBUG only.
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].contains("domain=eng"), "{warns:?}");
+        assert!(warns[0].contains("path=notes/broken.md"), "{warns:?}");
+        assert!(warns[0].contains("error="), "{warns:?}");
+    }
+
+    /// A file that was unreadable and is fixed is named once at INFO by the
+    /// next full sync, and a later break of it warns again.
+    #[tokio::test]
+    async fn an_engram_readable_again_is_logged_at_info() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        let broken = "---\ntitle: [unclosed\ntype: engram\n---\n\nBody.\n";
+        std::fs::write(root.join("notes/broken.md"), broken).unwrap();
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        let engine = file_engine(&root).await;
+        std::fs::write(
+            root.join("notes/broken.md"),
+            engram("Fixed", "notes/broken", "Fine now."),
+        )
+        .unwrap();
+        engine.sync(None).await.unwrap();
+        let taken = lines.take();
+        let again: Vec<&String> = taken
+            .iter()
+            .filter(|l| l.contains("INFO") && l.contains("engram readable again"))
+            .collect();
+        assert_eq!(again.len(), 1, "{taken:?}");
+        assert!(again[0].contains("domain=eng"), "{again:?}");
+        assert!(again[0].contains("path=notes/broken.md"), "{again:?}");
+
+        // A full sync after that says nothing more about it.
+        engine.sync(None).await.unwrap();
+        assert!(
+            !lines.take().iter().any(|l| l.contains("readable again")),
+            "one line per recovery"
+        );
+
+        // Broken again: a new run, a new WARN.
+        std::fs::write(root.join("notes/broken.md"), broken).unwrap();
+        engine.sync(None).await.unwrap();
+        assert_eq!(
+            lines
+                .take()
+                .iter()
+                .filter(|l| l.contains("WARN") && l.contains("engram could not be read"))
+                .count(),
+            1
+        );
+    }
+
+    /// A broken file that is deleted is not called readable again: the next
+    /// full sync says it is gone.
+    #[tokio::test]
+    async fn a_deleted_unreadable_engram_is_gone_not_readable_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(
+            root.join("notes/broken.md"),
+            "---\ntitle: [unclosed\ntype: engram\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        let engine = file_engine(&root).await;
+        std::fs::remove_file(root.join("notes/broken.md")).unwrap();
+        engine.sync(None).await.unwrap();
+        let taken = lines.take();
+        assert!(
+            !taken.iter().any(|l| l.contains("readable again")),
+            "{taken:?}"
+        );
+        let gone: Vec<&String> = taken
+            .iter()
+            .filter(|l| l.contains("INFO") && l.contains("unreadable engram gone"))
+            .collect();
+        assert_eq!(gone.len(), 1, "{taken:?}");
+        assert!(gone[0].contains("domain=eng"), "{gone:?}");
+        assert!(gone[0].contains("path=notes/broken.md"), "{gone:?}");
+        assert_eq!(engine.unreadable_engrams.failing(), 0);
+    }
+
+    /// A removed domain leaves no unreadable file behind.
+    #[tokio::test]
+    async fn forgetting_a_domain_drops_its_unreadable_engrams() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(root.join("notes")).unwrap();
+        std::fs::write(
+            root.join("notes/broken.md"),
+            "---\ntitle: [unclosed\ntype: engram\n---\n\nBody.\n",
+        )
+        .unwrap();
+        let engine = file_engine(&root).await;
+        assert_eq!(engine.unreadable_engrams.failing(), 1);
+        engine.forget_domain("eng");
+        assert_eq!(engine.unreadable_engrams.failing(), 0);
+    }
+
+    /// A heartbeat that finds its lock taken names who holds it now and
+    /// which instance lost it.
+    #[tokio::test]
+    async fn a_lost_host_lock_names_the_holder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("eng");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.md"), engram("A", "a", "Body.")).unwrap();
+        let store = TursoStore::open_in_memory().await.unwrap();
+        let mut config = GlobalConfig::default();
+        config
+            .domains
+            .insert("eng".to_string(), DomainEntry::file(&root));
+        let engine = Engine::new(Arc::new(Mutex::new(store)), config, None, None)
+            .with_instance_id("inst-a".to_string());
+        engine.sync(None).await.unwrap();
+        assert!(engine.hosted.read().unwrap().contains_key("eng"));
+        {
+            let store = engine.store.lock().await;
+            let id = store.domain_id("eng").await.unwrap().unwrap();
+            let beat = now_offset().rfc3339();
+            store
+                .claim_domain_host(id, "inst-b", "beta", &beat, &beat, true)
+                .await
+                .unwrap();
+        }
+        let (lines, _guard) = crate::failure_watch::tests::capture();
+        engine.renew_hosts().await;
+        let lost: Vec<String> = lines
+            .take()
+            .into_iter()
+            .filter(|l| l.contains("WARN") && l.contains("lost the host lock"))
+            .collect();
+        assert_eq!(lost.len(), 1, "{lost:?}");
+        assert!(lost[0].contains("domain=eng"), "{lost:?}");
+        assert!(lost[0].contains("holder=beta"), "{lost:?}");
+        assert!(lost[0].contains("instance=inst-a"), "{lost:?}");
+        assert!(!engine.hosted.read().unwrap().contains_key("eng"));
     }
 
     /// An engram renamed only by letter case keeps its text and ends up with
@@ -15863,10 +16235,10 @@ mod share_actor_tests {
     #[test]
     fn a_personal_403_teaches_the_collaborator_requirement() {
         let err = enrich_write_error(
-            RemoteError::Api {
-                status: 403,
-                message: "Resource not accessible by personal access token".to_string(),
-            },
+            RemoteError::api(
+                403,
+                "Resource not accessible by personal access token".to_string(),
+            ),
             Some("alice"),
             "team/knowledge",
         );
@@ -15876,15 +16248,82 @@ mod share_actor_tests {
         );
     }
 
+    /// A 403 that is no permission refusal (an archived repository, a
+    /// ruleset, a secondary rate limit) gets GitHub's own message with the
+    /// repository, never the collaborator advice: adding a collaborator
+    /// would not clear it.
+    #[test]
+    fn an_archived_repo_403_is_not_collaborator_advice() {
+        let archived = || RemoteError::api(403, "Repository was archived so is read-only.");
+        let expected =
+            "GitHub refused the write to acme/kb: Repository was archived so is read-only.";
+        for login in [Some("alice"), None] {
+            assert_eq!(
+                share_write_error(archived(), login, "acme/kb").to_string(),
+                expected,
+                "{login:?}"
+            );
+        }
+        assert_eq!(
+            enrich_write_error(archived(), Some("alice"), "acme/kb").to_string(),
+            expected
+        );
+        let ruleset = RemoteError::api(403, "Repository rule violations found");
+        let text = share_write_error(ruleset, None, "acme/kb").to_string();
+        assert!(!text.contains("write access"), "{text}");
+        assert!(text.contains("Repository rule violations found"), "{text}");
+    }
+
+    /// A secondary limit reaches the share as a rate limit and passes both
+    /// rewrites unchanged: it is no refusal of the write.
+    #[test]
+    fn a_secondary_limit_is_no_refusal_of_the_write() {
+        let limited = || RemoteError::RateLimited {
+            reset: None,
+            answer: None,
+        };
+        for login in [Some("alice"), None] {
+            assert!(
+                matches!(
+                    share_write_error(limited(), login, "acme/kb"),
+                    RemoteError::RateLimited { .. }
+                ),
+                "{login:?}"
+            );
+        }
+    }
+
+    /// GitHub's three permission refusals still teach the collaborator
+    /// requirement, whatever their case.
+    #[test]
+    fn a_permission_403_still_is() {
+        for message in [
+            "Resource not accessible by integration",
+            "Must have push access to repository",
+            "Permission to acme/kb.git denied to alice.",
+            "resource NOT accessible by personal access token",
+        ] {
+            assert!(
+                share_write_error(RemoteError::api(403, message), Some("alice"), "acme/kb")
+                    .to_string()
+                    .contains("@alice needs write access to acme/kb"),
+                "{message}"
+            );
+            assert_eq!(
+                share_write_error(RemoteError::api(403, message), None, "acme/kb").to_string(),
+                crystalline_remote::error::no_write_access_guidance("acme/kb"),
+                "{message}"
+            );
+        }
+    }
+
     /// A share on the instance credential that GitHub refuses with a plain
     /// 403 says the account cannot write the repository; personal mode keeps
     /// its own words, and the organization-policy refusals pass unchanged.
     #[test]
     fn a_share_403_on_the_instance_credential_says_the_account_cannot_write() {
-        let forbidden = || RemoteError::Api {
-            status: 403,
-            message: "Resource not accessible by integration".to_string(),
-        };
+        let forbidden =
+            || RemoteError::api(403, "Resource not accessible by integration".to_string());
         assert_eq!(
             share_write_error(forbidden(), None, "acme/kb").to_string(),
             "Your GitHub account cannot write to acme/kb, so neither a direct commit nor a proposal can be made. Ask the repository's admins for write access."
@@ -15936,7 +16375,7 @@ mod share_actor_tests {
     /// whose own connection lapsed.
     #[test]
     fn an_expired_personal_token_names_the_reconnect_flow() {
-        let err = enrich_write_error(RemoteError::AuthExpired, Some("alice"), "team/knowledge");
+        let err = enrich_write_error(RemoteError::auth_expired(), Some("alice"), "team/knowledge");
         assert!(
             err.to_string().contains("reconnect your GitHub identity"),
             "{err}"
@@ -16103,17 +16542,21 @@ mod share_actor_tests {
     #[test]
     fn instance_failures_and_other_errors_pass_through_untouched() {
         let untouched = enrich_write_error(
-            RemoteError::Api {
-                status: 403,
-                message: "nope".to_string(),
-            },
+            RemoteError::api(403, "nope".to_string()),
             None,
             "team/knowledge",
         );
         assert!(untouched.to_string().contains("403"), "{untouched}");
 
-        let offline = enrich_write_error(RemoteError::Offline, Some("alice"), "team/knowledge");
-        assert_eq!(offline.to_string(), RemoteError::Offline.to_string());
+        let offline = enrich_write_error(
+            RemoteError::offline("api.github.com", "connection refused"),
+            Some("alice"),
+            "team/knowledge",
+        );
+        assert_eq!(
+            offline.to_string(),
+            RemoteError::offline("api.github.com", "connection refused").to_string()
+        );
     }
 }
 

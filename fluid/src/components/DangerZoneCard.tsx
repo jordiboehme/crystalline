@@ -41,7 +41,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { unregisterDomain } from "../api/admin";
-import { problemDetail } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import {
   fetchMembers,
@@ -57,6 +56,7 @@ import {
   RENAMING_REASON,
 } from "./DestructiveAction";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 export function DangerZoneCard({
   domain,
@@ -78,7 +78,7 @@ export function DangerZoneCard({
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const headingId = useId();
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const card = useRef<HTMLElement>(null);
 
@@ -104,7 +104,7 @@ export function DangerZoneCard({
     },
     onError: (error: Error) => {
       onConfirmingChange(false);
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -122,7 +122,7 @@ export function DangerZoneCard({
       void refreshAfterWrite(queryClient, { queryKey: membersKey(domain) });
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -200,12 +200,10 @@ export function DangerZoneCard({
       </p>
 
       {problem !== null && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={problem}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problem}
-        </p>
+        />
       )}
       {notice !== null && (
         <p

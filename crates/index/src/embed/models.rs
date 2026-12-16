@@ -1856,6 +1856,9 @@ mod tests {
             model: String::new(),
             endpoint: None,
             api_key_env: None,
+            region: None,
+            dimensions: None,
+            background_requests_per_minute: None,
         };
         assert_eq!(
             line_similarity_floor(&crate::embed::configured_model_id(Some(&local))),
@@ -1866,6 +1869,9 @@ mod tests {
             model: "text-embedding-3-small".to_string(),
             endpoint: Some("http://127.0.0.1:9".to_string()),
             api_key_env: None,
+            region: None,
+            dimensions: None,
+            background_requests_per_minute: None,
         };
         assert_eq!(
             line_similarity_floor(&crate::embed::configured_model_id(Some(&remote))),

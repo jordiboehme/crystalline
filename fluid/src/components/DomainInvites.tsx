@@ -19,7 +19,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
-import { problemDetail } from "../api/client";
 import {
   INVITES_KEY,
   createInvite,
@@ -34,6 +33,7 @@ import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ShownOnce } from "../screens/AdminParts";
 import { DestructiveAction } from "./DestructiveAction";
 import { BUTTON, CONTROL_HEIGHT, FIELD } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** The levels a link may give here. */
 const LEVELS: readonly { value: MemberLevel; label: string }[] = [
@@ -68,7 +68,7 @@ export function DomainInvites({
   const ids = useId();
   const queryClient = useQueryClient();
   const [link, setLink] = useState<string | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const [level, setLevel] = useState<MemberLevel>("viewer");
   const [label, setLabel] = useState("");
   const [days, setDays] = useState("7");
@@ -101,7 +101,7 @@ export function DomainInvites({
       void refresh();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -112,7 +112,7 @@ export function DomainInvites({
       void refresh();
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -138,12 +138,10 @@ export function DomainInvites({
         only the domains they are invited into.
       </p>
       {problem !== null && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={problem}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problem}
-        </p>
+        />
       )}
       {link !== null && (
         <ShownOnce

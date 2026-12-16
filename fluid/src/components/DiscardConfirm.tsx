@@ -9,6 +9,7 @@
 import type { ReactElement } from "react";
 
 import { BUTTON } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 const ALERT_CLASSES =
   "rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200";
@@ -24,7 +25,7 @@ export function DiscardConfirm({
   question: string;
   pending: boolean;
   /** A refusal to show in the strip, when the last attempt was refused. */
-  problem: string | null;
+  problem: Error | string | null;
   onConfirm: () => void;
   onCancel: () => void;
 }): ReactElement {
@@ -45,9 +46,7 @@ export function DiscardConfirm({
     >
       <p className="text-sm">{`${question} Their changes are put back the way the team has them.`}</p>
       {problem !== null && (
-        <p role="alert" className={ALERT_CLASSES}>
-          {problem}
-        </p>
+        <ProblemNotice error={problem} className={ALERT_CLASSES} />
       )}
       <div className="flex flex-wrap justify-end gap-2">
         <button

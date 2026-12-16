@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::error::RemoteError;
-use crate::provider::{OriginSpec, Provider, TreeWrite};
+use crate::provider::{OriginSpec, Provider, TreeContent, TreeWrite};
 
 /// The branch a Reflection is backed up to. It shares the `crystalline/`
 /// prefix with the share branches, so a cleanup that ever deletes branches
@@ -286,7 +286,7 @@ pub async fn backup_collected(
         if fresh {
             writes.push(TreeWrite {
                 path: path.clone(),
-                blob_sha: Some(provider.create_blob(spec, bytes).await?),
+                write: crate::ops::tree_content(provider, spec, bytes).await?,
             });
         }
     }
@@ -324,7 +324,7 @@ pub async fn backup_collected(
             for path in gone {
                 writes.push(TreeWrite {
                     path,
-                    blob_sha: None,
+                    write: TreeContent::Delete,
                 });
             }
             if writes.is_empty() {

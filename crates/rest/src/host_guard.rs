@@ -28,10 +28,13 @@
 //! `Host` freely; the guard keeps a web page in somebody's browser out, and
 //! sign-in keeps everybody else out.
 
+use std::sync::Arc;
+
 use axum::extract::{Request, State};
 use axum::http::header;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use crystalline_core::log_limit::OncePer;
 
 use crate::error::ApiError;
 use crate::oauth::{ALWAYS_ALLOWED_HOSTS, AllowedHost};
@@ -42,6 +45,9 @@ use crate::oauth::{ALWAYS_ALLOWED_HOSTS, AllowedHost};
 pub struct HostGuard {
     /// The hosts a request may name, or `None` for any host (a single `*`).
     allowed: Option<Vec<AllowedHost>>,
+    /// The refusal is logged once per host per ten minutes: a misrouted
+    /// ingress sends every request with the wrong host.
+    refusals: Arc<OncePer>,
 }
 
 impl HostGuard {
@@ -55,6 +61,7 @@ impl HostGuard {
                     .filter_map(|host| AllowedHost::entry(host))
                     .collect()
             }),
+            refusals: Arc::new(OncePer::default()),
         }
     }
 
@@ -169,10 +176,18 @@ pub async fn check(State(guard): State<HostGuard>, request: Request, next: Next)
     if guard.admits(host) {
         return next.run(request).await;
     }
-    tracing::warn!(
-        host = host.unwrap_or_default(),
-        "refused a JSON API request whose Host is not allowed (possible DNS rebinding)"
-    );
+    let host = host.unwrap_or_default();
+    // Debug-formatted: the host and the path come from the client, and a
+    // newline in them must not start a log line of its own.
+    if let Some(suppressed) = guard.refusals.decide_now(host) {
+        tracing::warn!(
+            host = ?host,
+            path = ?request.uri().path(),
+            peer = %peer_of(&request),
+            suppressed,
+            "refused a JSON API request whose Host is not allowed (possible DNS rebinding)"
+        );
+    }
     // The refusal names the setting and never the entries in it, like the
     // OAuth documents' own refusal.
     ApiError::forbidden(
@@ -182,12 +197,61 @@ pub async fn check(State(guard): State<HostGuard>, request: Request, next: Next)
     .into_response()
 }
 
+/// The address a request came from, as a log field: `-` when the router
+/// was served without connection info.
+fn peer_of(request: &Request) -> String {
+    request
+        .extensions()
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        .map_or_else(|| "-".to_string(), |info| info.0.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn hosts(list: &[&str]) -> Vec<String> {
         list.iter().map(|h| h.to_string()).collect()
+    }
+
+    /// A refused Host is named once per host per ten minutes, with the path
+    /// and the peer, so a misrouted ingress does not write a line for every
+    /// request. Another host is named on its own.
+    #[tokio::test]
+    async fn a_refused_host_is_named_once_per_host() {
+        use tower_service::Service as _;
+        let (lines, _guard) = crate::test_logs::capture();
+        let router = axum::Router::new()
+            .route("/api/v1/x", axum::routing::get(|| async { "ok" }))
+            .layer(axum::middleware::from_fn_with_state(
+                HostGuard::new(&[], None),
+                check,
+            ));
+        let send = |host: &'static str| {
+            let mut router = router.clone();
+            async move {
+                let mut request = axum::http::Request::get("/api/v1/x")
+                    .header(header::HOST, host)
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                request.extensions_mut().insert(axum::extract::ConnectInfo(
+                    std::net::SocketAddr::from(([10, 0, 0, 7], 4711)),
+                ));
+                router.call(request).await.unwrap().status()
+            }
+        };
+        for _ in 0..3 {
+            assert_eq!(send("evil.test").await, 403);
+        }
+        assert_eq!(send("other.test").await, 403);
+        let written = lines.take();
+        let warned: Vec<&String> = written.iter().filter(|l| l.contains("WARN")).collect();
+        assert_eq!(warned.len(), 2, "{written:#?}");
+        assert!(warned[0].contains("host=\"evil.test\""), "{warned:?}");
+        assert!(warned[0].contains("path=\"/api/v1/x\""), "{warned:?}");
+        assert!(warned[0].contains("peer=10.0.0.7:4711"), "{warned:?}");
+        assert!(warned[0].contains("suppressed=0"), "{warned:?}");
+        assert!(warned[1].contains("host=\"other.test\""), "{warned:?}");
     }
 
     #[test]

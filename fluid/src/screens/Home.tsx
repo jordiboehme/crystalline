@@ -16,7 +16,6 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 import { Link } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { ACTIVITY_QUERY_KEY, fetchActivity } from "../api/activity";
 import type { Activity } from "../api/activity";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
@@ -36,6 +35,7 @@ import { RETIRED_CLASS, isRetired } from "../lifecycle";
 import { domainRoute, engramRoute, reflectionRoute } from "../paths";
 import { ENGRAM_PREFETCH, PREFETCH } from "../prefetch";
 import { useWide } from "../useWide";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 export default function Home() {
   usePageTitle("Home");
@@ -116,12 +116,11 @@ export default function Home() {
           below it the sidebar is a closed drawer, so this line is.
         */}
         {listing.error && (
-          <p
-            role={wide ? undefined : "alert"}
+          <ProblemNotice
+            error={listing.error}
+            alert={!wide}
             className="text-sm text-red-800 dark:text-red-200"
-          >
-            {problemDetail(listing.error)}
-          </p>
+          />
         )}
         {listing.data?.domains.length === 0 && reflectionOnly.length === 0 && (
           <p className="text-sm text-slate-500 dark:text-slate-400">
@@ -146,9 +145,11 @@ export default function Home() {
             Reflection
           </h2>
           {reflections.error && (
-            <p className="mb-3 text-sm text-red-800 dark:text-red-200">
-              {problemDetail(reflections.error)}
-            </p>
+            <ProblemNotice
+              error={reflections.error}
+              alert={false}
+              className="mb-3 text-sm text-red-800 dark:text-red-200"
+            />
           )}
           <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             {reflectionOnly.map((row) => (
@@ -351,12 +352,10 @@ function ActivityFeed({
   }
   if (error) {
     return (
-      <p
-        role="alert"
+      <ProblemNotice
+        error={error}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      >
-        {problemDetail(error)}
-      </p>
+      />
     );
   }
   // The window is the engine's choice, so it is quoted rather than restated.

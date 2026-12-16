@@ -121,6 +121,8 @@ describe("readers", () => {
               title: "X",
               state: "unavailable",
               domain: "harbor",
+              reason: "not_registered",
+              note: "harbor is not registered here",
             },
           ],
           hidden_sources: 2,
@@ -135,6 +137,7 @@ describe("readers", () => {
         state: "unavailable",
         domain: "harbor",
         webUrl: null,
+        note: "harbor is not registered here",
       },
     ]);
     expect(doc.sections[0]?.hiddenSources).toBe(2);

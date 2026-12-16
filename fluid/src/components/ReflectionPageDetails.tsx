@@ -35,7 +35,6 @@ import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type { ReflectionDoc, TreeNode } from "../api/reflection";
 import {
   fetchReflectionTree,
@@ -59,6 +58,7 @@ import {
   FOCUS_RING,
   RAIL_LABEL,
 } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** The freshness presets the panel offers, as the server reads them. */
 const PRESETS: readonly { value: string; label: string }[] = [
@@ -459,12 +459,10 @@ function SettingsForm({
         </button>
       </div>
       {save.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={save.error}
           className="rounded bg-red-50 px-2 py-1 text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(save.error)}
-        </p>
+        />
       )}
     </form>
   );
@@ -540,12 +538,11 @@ function PactValue({
         )}
       </span>
       {create.error && (
-        <span
-          role="alert"
+        <ProblemNotice
+          error={create.error}
+          inline
           className="rounded bg-red-50 px-2 py-1 text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(create.error)}
-        </span>
+        />
       )}
     </span>
   );
@@ -628,12 +625,10 @@ function PageLifecycle({
         />
       </div>
       {restore.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={restore.error}
           className="rounded bg-red-50 px-2 py-1 text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(restore.error)}
-        </p>
+        />
       )}
     </div>
   );

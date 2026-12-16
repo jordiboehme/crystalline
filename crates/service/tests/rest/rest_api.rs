@@ -606,6 +606,171 @@ async fn unknown_api_path_is_problem_json() {
     assert_eq!(body["title"], "not found");
 }
 
+/// Whether `id` is what the server mints: 16 hex characters.
+fn minted(id: &str) -> bool {
+    id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Every answer names its request, so a person can report it and an operator
+/// can find its log lines: one the server made when the request brought none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_without_an_id_gets_one_in_the_response_header() {
+    let fixture = serve_with_ada(AuthOptions::default()).await;
+    for path in ["/api/v1/auth/me", "/api/v1/nope", "/health"] {
+        let resp = get(fixture.addr, path).await;
+        let id = header(&resp, "x-request-id");
+        assert!(minted(&id), "{path}: {id:?}");
+    }
+    let first = header(&get(fixture.addr, "/api/v1/auth/me").await, "x-request-id");
+    let second = header(&get(fixture.addr, "/api/v1/auth/me").await, "x-request-id");
+    assert_ne!(first, second, "every request gets its own");
+}
+
+/// An ingress or a load balancer that sets `x-request-id` keeps its id, so
+/// its own log and ours name a request the same. An id of another shape is
+/// replaced: what a client sends never reaches a log line unchecked.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_valid_incoming_request_id_is_kept_and_a_malformed_one_replaced() {
+    let fixture = serve_with_ada(AuthOptions::default()).await;
+    let with_id = |id: &str| {
+        client()
+            .get(format!("http://{}/api/v1/auth/me", fixture.addr))
+            .header("x-request-id", id)
+    };
+    for kept in ["Root-1-67a2b3c4.abc_DEF-9", &"a".repeat(64)] {
+        let resp = with_id(kept).send().await.unwrap();
+        assert_eq!(header(&resp, "x-request-id"), kept);
+    }
+    for malformed in ["", &"a".repeat(65), "a b", "a/b", "id;drop"] {
+        let resp = with_id(malformed).send().await.unwrap();
+        let id = header(&resp, "x-request-id");
+        assert!(minted(&id), "{malformed:?} must be replaced, got {id:?}");
+    }
+}
+
+/// A served fixture whose next file upload fails on the server's side: the
+/// folder it goes into is a plain file. Returns the admin's session too.
+async fn serve_with_a_blocked_folder() -> (Fixture, String, String) {
+    let (fixture, token, csrf) = serve_as_admin(AuthOptions::default()).await;
+    std::fs::write(fixture._tmp.path().join("eng").join("assets"), "a file").unwrap();
+    (fixture, token, csrf)
+}
+
+/// Upload into the blocked folder, which fails with an I/O error that names
+/// the server's own path.
+async fn upload_into_the_blocked_folder(
+    fixture: &Fixture,
+    token: &str,
+    csrf: &str,
+) -> reqwest::Response {
+    as_session(
+        fixture.addr,
+        reqwest::Method::PUT,
+        "/api/v1/domains/eng/files/assets/a.txt",
+        token,
+        csrf,
+    )
+    .header("content-type", "text/plain")
+    .body("x")
+    .send()
+    .await
+    .unwrap()
+}
+
+/// A failure on the server's side is one ERROR line an operator can find by
+/// the id the person reports, naming the route template (never the path with
+/// its values), the account and the whole cause, which is where the server's
+/// path is allowed to be.
+#[tokio::test]
+async fn a_500_logs_one_error_line_with_request_id_route_and_cause_chain() {
+    let (logs, _guard) = crate::support::capture_logs();
+    let (fixture, token, csrf) = serve_with_a_blocked_folder().await;
+    let resp = upload_into_the_blocked_folder(&fixture, &token, &csrf).await;
+    let id = header(&resp, "x-request-id");
+    assert_eq!(resp.status(), 500, "{}", resp.text().await.unwrap());
+    let failed: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| line.contains("request failed"))
+        .collect();
+    assert_eq!(failed.len(), 1, "one line per failure: {failed:#?}");
+    let line = &failed[0];
+    assert!(line.starts_with("ERROR"), "{line}");
+    assert!(line.contains(&format!("request_id=\"{id}\"")), "{line}");
+    assert!(line.contains("method=\"PUT\""), "{line}");
+    assert!(
+        line.contains("route=\"/domains/{domain}/files/"),
+        "the matched template: {line}"
+    );
+    assert!(line.contains("status=500"), "{line}");
+    assert!(line.contains("account=\"root\""), "{line}");
+    // The field is quoted, so a Windows path shows its backslashes doubled.
+    let blocked = fixture._tmp.path().join("eng").join("assets");
+    let blocked = blocked.to_string_lossy().replace('\\', "\\\\");
+    assert!(
+        line.contains("error=") && line.contains(&blocked),
+        "the cause names what failed where: {line}"
+    );
+}
+
+/// The person who hit a failure on the server's side reads one sentence with
+/// the id to report, and nothing of the server's inside: no path, no
+/// library's error.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_500_body_carries_the_request_id_and_no_internal_path() {
+    let (fixture, token, csrf) = serve_with_a_blocked_folder().await;
+    let resp = upload_into_the_blocked_folder(&fixture, &token, &csrf).await;
+    assert_eq!(resp.status(), 500);
+    let id = header(&resp, "x-request-id");
+    let text = resp.text().await.unwrap();
+    let tmp = fixture._tmp.path().to_string_lossy().to_string();
+    assert!(!text.contains(&tmp), "no server path in the answer: {text}");
+    let body: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(body["request_id"], id.as_str());
+    assert_eq!(
+        body["detail"],
+        format!(
+            "Something went wrong on the server. Report this request id to your \
+             administrator: {id}."
+        )
+    );
+}
+
+/// A refusal is the caller's business, not the operator's: a 404 writes
+/// nothing at INFO or above, only a DEBUG line with its id.
+#[tokio::test]
+async fn a_404_logs_nothing_at_info() {
+    let (logs, _guard) = crate::support::capture_logs();
+    let fixture = serve_with_ada(AuthOptions::default()).await;
+    let (token, _) = login(fixture.addr, "ada", "s3cret-s3cret").await;
+    let resp = client()
+        .get(format!(
+            "http://{}/api/v1/domains/eng/engrams/ghost",
+            fixture.addr
+        ))
+        .header("cookie", format!("fluid_session={token}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+    let id = header(&resp, "x-request-id");
+    assert!(minted(&id), "{id:?}");
+    let loud: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|line| !line.starts_with("DEBUG") && !line.starts_with("TRACE"))
+        .filter(|line| line.contains(&id) || line.contains("request failed"))
+        .collect();
+    assert!(loud.is_empty(), "nothing at INFO or above: {loud:#?}");
+    assert!(
+        logs.lines().iter().any(|line| line.starts_with("DEBUG")
+            && line.contains(&format!("request_id=\"{id}\""))
+            && line.contains("status=404")),
+        "{:#?}",
+        logs.lines()
+    );
+}
+
 /// The REST mount must not shadow what the liveness probe and the MCP
 /// transport already own: `/api/v1` nests ahead of the fallback service, and
 /// everything outside it keeps its old behaviour.
@@ -4099,6 +4264,34 @@ async fn the_user_listing_searches_filters_sorts_and_pages() {
         let (status, _) = list(bad).await;
         assert_eq!(status, 400, "{bad}");
     }
+}
+
+/// A name the store keeps for itself is the admin's to change, not the
+/// server's failure: 422 with the store's own sentence, never the hidden 500.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reserved_account_name_is_a_422_with_the_stores_sentence() {
+    let (fixture, token, csrf) = serve_as_admin(AuthOptions::default()).await;
+    let refused = as_session(
+        fixture.addr,
+        reqwest::Method::POST,
+        "/api/v1/users",
+        &token,
+        &csrf,
+    )
+    .json(&serde_json::json!({
+        "name": "owner",
+        "display": "Owner",
+        "role": "editor",
+        "password": "hunter2-hunter2",
+    }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(refused.status(), 422);
+    let body: serde_json::Value = refused.json().await.unwrap();
+    let detail = body["detail"].as_str().unwrap();
+    assert!(detail.contains("pick another name"), "{detail}");
+    assert!(body.get("request_id").is_none(), "{body}");
 }
 
 /// The admin round trip: create an account, see it in the listing, edit it,

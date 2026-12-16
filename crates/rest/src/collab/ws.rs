@@ -461,6 +461,8 @@ async fn whose_document(
 /// `http://LocalHost:8765` is sent `Host: LocalHost:8765` beside a lowercased
 /// `Origin`, and a byte comparison would refuse their own machine.
 fn require_same_host_origin(headers: &HeaderMap) -> Result<(), ApiError> {
+    static ORIGIN_REFUSALS: std::sync::LazyLock<crystalline_core::log_limit::OncePer> =
+        std::sync::LazyLock::new(crystalline_core::log_limit::OncePer::default);
     let host = headers
         .get(axum::http::header::HOST)
         .and_then(|value| value.to_str().ok())
@@ -478,6 +480,17 @@ fn require_same_host_origin(headers: &HeaderMap) -> Result<(), ApiError> {
         .or_else(|| origin.strip_prefix("http://"))
         .unwrap_or("");
     if host.is_empty() || !authority.eq_ignore_ascii_case(host) {
+        // Behind a proxy that rewrites the Host every editor lands here, so
+        // the operator must see both values; once per pair per ten minutes.
+        // Debug-formatted: both come from the client.
+        if let Some(suppressed) = ORIGIN_REFUSALS.decide_now(&format!("{host}\n{origin}")) {
+            tracing::warn!(
+                host = ?host,
+                origin = ?origin,
+                suppressed,
+                "refused a co-editing connection whose Origin does not match its Host"
+            );
+        }
         return Err(ApiError::forbidden(
             "this Origin does not match the host being asked, so the upgrade is refused",
         ));
@@ -549,6 +562,7 @@ fn busy(detail: &str) -> ApiError {
         retry_after: None,
         home_url: None,
         reason: None,
+        cause: None,
     }
 }
 
@@ -644,7 +658,17 @@ async fn run(socket: WebSocket, sessions: Arc<CollabSessions>, joined: Joined) {
                 // reload, so closing is the only honest answer. Never
                 // continue: the next frame would be applied onto a document
                 // missing the ones in between.
-                Err(broadcast::error::RecvError::Lagged(_)) => break 'conn,
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    let (domain, document, _) = session.key();
+                    tracing::info!(
+                        domain,
+                        document = ?document,
+                        conn,
+                        skipped,
+                        "a co-editing connection fell behind its room and was closed"
+                    );
+                    break 'conn;
+                }
                 Err(broadcast::error::RecvError::Closed) => break 'conn,
             },
             _ = ping.tick() => {
@@ -736,6 +760,43 @@ mod tests {
             );
         }
         assert!(!ok(&[("origin", "http://notes.example")]));
+    }
+
+    /// A refused Origin is logged with both values, once per (host, origin)
+    /// pair per ten minutes: behind an ingress that rewrites the Host every
+    /// editor is refused, and the operator must see why without a line per
+    /// upgrade.
+    #[test]
+    fn a_refused_origin_is_named_once_per_host_and_origin() {
+        let (lines, _guard) = crate::test_logs::capture();
+        let pair = headers(&[
+            ("host", "rewritten.internal:8080"),
+            ("origin", "https://wiki.rebind.test"),
+        ]);
+        for _ in 0..3 {
+            assert!(require_same_host_origin(&pair).is_err());
+        }
+        let other = headers(&[
+            ("host", "rewritten.internal:8080"),
+            ("origin", "https://other.rebind.test"),
+        ]);
+        assert!(require_same_host_origin(&other).is_err());
+        let written = lines.take();
+        let warned: Vec<&String> = written.iter().filter(|l| l.contains("WARN")).collect();
+        assert_eq!(warned.len(), 2, "{written:#?}");
+        assert!(
+            warned[0].contains("host=\"rewritten.internal:8080\""),
+            "{warned:?}"
+        );
+        assert!(
+            warned[0].contains("origin=\"https://wiki.rebind.test\""),
+            "{warned:?}"
+        );
+        assert!(warned[0].contains("suppressed=0"), "{warned:?}");
+        assert!(
+            warned[1].contains("origin=\"https://other.rebind.test\""),
+            "{warned:?}"
+        );
     }
 
     /// A join refused because a move holds the document is a 409, the busy

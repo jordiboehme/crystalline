@@ -10,7 +10,6 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
 
-import { problemDetail } from "../api/client";
 import {
   discloseReflectionSection,
   reflectionReviewKey,
@@ -18,6 +17,7 @@ import {
 import { invalidateReflection } from "../api/reflectionDomains";
 import { BUTTON } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 export function DiscloseDialog({
   domain,
@@ -72,12 +72,10 @@ export function DiscloseDialog({
             {question}
           </Dialog.Description>
           {share.error && (
-            <p
-              role="alert"
+            <ProblemNotice
+              error={share.error}
               className="mt-2 rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-            >
-              {problemDetail(share.error)}
-            </p>
+            />
           )}
           <div className="mt-4 flex justify-end gap-2">
             <button

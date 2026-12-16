@@ -18,13 +18,13 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useId, useState } from "react";
 
-import { problemDetail } from "../api/client";
 import { membersKey, setVisibility } from "../api/members";
 import type { DomainMember, GithubPerson } from "../api/model";
 import { formatDay } from "../format";
 import { reflectionWords } from "./reflectionLevels";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PersonName } from "./PersonName";
+import { ProblemNotice } from "./ProblemNotice";
 
 const CAPTION = "text-caption font-semibold text-slate-500 dark:text-slate-400";
 const MUTED = "text-sm text-slate-500 dark:text-slate-400";
@@ -114,7 +114,7 @@ function WhoMayRead({
   const queryClient = useQueryClient();
   const name = useId();
   const noteId = useId();
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const change = useMutation({
     mutationFn: (makePrivate: boolean) => setVisibility(domain, makePrivate),
     onSuccess: () => {
@@ -122,7 +122,7 @@ function WhoMayRead({
       void refreshAfterWrite(queryClient, { queryKey: membersKey(domain) });
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
   const disabled =
@@ -171,12 +171,10 @@ function WhoMayRead({
         </p>
       )}
       {problem !== null && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={problem}
           className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problem}
-        </p>
+        />
       )}
     </fieldset>
   );

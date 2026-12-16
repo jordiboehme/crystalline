@@ -214,7 +214,7 @@ impl TursoStore {
                 slots.push(store.reader().await?);
             }
             let pool = ReadPool::new(slots).map_err(|e| {
-                IndexError::Db(format!("could not start the read connections: {e}"))
+                IndexError::db(format!("could not start the read connections: {e}"))
             })?;
             store.readers = Some(Arc::new(pool));
         }
@@ -279,15 +279,17 @@ impl TursoStore {
     /// caller turns them into the usual sentence naming the holder or the
     /// remedy.
     pub async fn open_resilient(path: &Path) -> Result<TursoStore> {
-        match TursoStore::open(path).await {
+        // Why the file would not open, for the line that says it was set
+        // aside: an operator must be able to tell damage from anything else.
+        let cause = match TursoStore::open(path).await {
             Ok(store) => match store.store_info().await {
                 Ok(_) => return Ok(store),
                 Err(e) if must_not_be_set_aside(&e) => return Err(e),
-                Err(_) => {}
+                Err(e) => e,
             },
             Err(e) if must_not_be_set_aside(&e) => return Err(e),
-            Err(_) => {}
-        }
+            Err(e) => e,
+        };
         // Subsecond precision, so a second attempt inside the same second
         // cannot land on a name that is already taken - and if one somehow
         // does, the open fails rather than renaming over the earlier copy.
@@ -322,6 +324,7 @@ impl TursoStore {
         if let Some(aside) = &set_aside {
             tracing::warn!(
                 set_aside = %aside.display(),
+                error = %cause,
                 "the index would not open; it was set aside and a fresh one opened in its place"
             );
         }
@@ -470,8 +473,8 @@ impl TursoStore {
             vec![Value::Text(folded.clone())],
         )
         .await?
-        .ok_or_else(|| IndexError::Db("tag upsert returned no id".into()))?;
-        let id = cell_i64(&row, 0).ok_or_else(|| IndexError::Db("tag id not an integer".into()))?;
+        .ok_or_else(|| IndexError::db("tag upsert returned no id"))?;
+        let id = cell_i64(&row, 0).ok_or_else(|| IndexError::db("tag id not an integer"))?;
         self.tag_cache.lock().unwrap().insert(folded, id);
         Ok(id)
     }
@@ -5680,7 +5683,7 @@ impl Store for TursoStore {
         // without that mark belongs to a live `Tx`.
         self.conn.settle_abandoned().await;
         if !self.conn.is_autocommit() {
-            return Err(IndexError::Db("a transaction is already open".into()));
+            return Err(IndexError::db("a transaction is already open"));
         }
         self.conn.execute("BEGIN", ()).await?;
         self.coverage.began();

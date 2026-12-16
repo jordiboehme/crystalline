@@ -1422,6 +1422,9 @@ fn a_stopping_daemon_does_not_wait_for_a_contradiction_model_load() {
             model: "granite-embedding-97m-multilingual-r2".to_string(),
             endpoint: Some(endpoint),
             api_key_env: None,
+            region: None,
+            dimensions: None,
+            background_requests_per_minute: None,
         }),
         evolve: Some(config::EvolveConfig {
             contradictions: Some("full".to_string()),
@@ -4210,17 +4213,77 @@ fn http_smoke_initialize_list_and_search() {
     let _ = child.wait();
 }
 
-/// An unrelated process holding the HTTP address is not fatal: the daemon says
-/// which address failed, why, and what still works, then keeps serving MCP and
-/// ctl over its socket. With the endpoint on by default this is the way most
-/// people will ever meet a port conflict, so the line has to be actionable.
+/// Read `child`'s stderr on a thread, so a line that never arrives fails the
+/// deadline of the test instead of blocking it.
+fn stderr_lines(child: &mut std::process::Child) -> std::sync::mpsc::Receiver<String> {
+    let stderr = BufReader::new(child.stderr.take().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stderr.lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// The first line of `rx` that contains `needle`, within 30 seconds.
+fn line_with(rx: &std::sync::mpsc::Receiver<String>, needle: &str) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(line) if line.contains(needle) => return Some(line),
+            Ok(_) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    None
+}
+
+/// The bind-failure line names the address, what still works and both
+/// opt-outs, the flag one first: a daemon that took its address from
+/// `--http` beats every `service.http` spelling, so a line that named only
+/// the config key would be advice that does nothing.
+fn assert_bind_failure_line(line: &str, addr: &str, foreground: bool) {
+    assert!(line.contains("ERROR"), "a bind failure is an error: {line}");
+    assert!(
+        line.contains(addr),
+        "the line names the address that failed: {line}"
+    );
+    if foreground {
+        assert!(
+            line.contains("this serve stops") && !line.contains("unaffected"),
+            "a foreground serve says it stops: {line}"
+        );
+    } else {
+        assert!(
+            line.contains("MCP over the socket is unaffected"),
+            "the line says what still works: {line}"
+        );
+    }
+    assert!(
+        line.contains("serve --http off"),
+        "the line names the opt-out that applies to a flag-configured bind: {line}"
+    );
+    assert!(
+        line.contains("service.http=false"),
+        "the line names the config opt-out too: {line}"
+    );
+}
+
+/// A foreground `serve` (the container entrypoint) whose HTTP address is
+/// taken stops with exit status 1 after an ERROR line: in a container HTTP
+/// is the only way in, and a running process nobody can reach only shows as
+/// failed probes.
 ///
 /// The squatted address is an ephemeral port this test binds itself, never the
 /// real `127.0.0.1:7411` default: a test must not fight the developer's own
 /// daemon for the one real port. The `--http` flag also proves it wins over the
 /// `CRYSTALLINE_SERVICE_HTTP=false` this env applies.
 #[test]
-fn an_occupied_http_address_is_not_fatal_and_says_so() {
+fn an_occupied_http_address_stops_a_foreground_serve_with_status_1() {
     let env = Env::new("busy");
     env.setup_domain("eng");
 
@@ -4236,59 +4299,70 @@ fn an_occupied_http_address_is_not_fatal_and_says_so() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-
-    // The warning rides the daemon's stderr. Reading it on a thread keeps a line
-    // that never arrives from blocking this test forever: the deadline below
-    // fails it instead.
-    let stderr = BufReader::new(child.stderr.take().unwrap());
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in stderr.lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                return;
-            }
-        }
-    });
+    let rx = stderr_lines(&mut child);
+    let line = line_with(&rx, "HTTP endpoint failed on")
+        .expect("the daemon reports the HTTP bind it could not take");
+    assert_bind_failure_line(&line, &addr, true);
+    // A process nobody can reach never says it is ready.
+    let rest: Vec<String> = rx.iter().collect();
+    assert!(
+        !rest.iter().any(|l| l.contains(" ready ")),
+        "no ready line from a serve that stops: {rest:#?}"
+    );
 
     let deadline = Instant::now() + Duration::from_secs(30);
-    let mut warning = None;
-    while Instant::now() < deadline {
-        match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(line) if line.contains("HTTP endpoint failed on") => {
-                warning = Some(line);
-                break;
-            }
-            Ok(_) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break Some(status);
         }
-    }
-    let warning = warning.expect("the daemon reports the HTTP bind it could not take");
-    assert!(
-        warning.contains(&addr),
-        "the line names the address that failed: {warning}"
-    );
-    assert!(
-        warning.contains("MCP over the socket is unaffected"),
-        "the line says what still works: {warning}"
-    );
-    // Both opt-out spellings, and the flag one first: this daemon took its
-    // address from `--http`, which beats every `service.http` spelling, so a
-    // line that named only the config key would be advice that does nothing
-    // for the very case this test drives.
-    assert!(
-        warning.contains("serve --http off"),
-        "the line names the opt-out that applies to a flag-configured bind: {warning}"
-    );
-    assert!(
-        warning.contains("service.http=false"),
-        "the line names the config opt-out too: {warning}"
-    );
+        if Instant::now() > deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let Some(status) = status else {
+        let _ = child.kill();
+        let _ = child.wait();
+        panic!("a foreground serve with no HTTP endpoint kept running");
+    };
+    assert_eq!(status.code(), Some(1), "{status:?}");
+    drop(squatter);
+}
+
+/// A `--daemon` serve keeps running when its HTTP address is taken: it says
+/// which address failed, why and what still works at ERROR, then keeps
+/// serving MCP and ctl over its socket.
+#[test]
+fn an_occupied_http_address_leaves_a_background_daemon_on_its_socket() {
+    let env = Env::new("busyd");
+    env.setup_domain("eng");
+
+    let squatter = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = squatter.local_addr().unwrap().to_string();
+
+    let mut serve = Command::new(bin());
+    env.apply(&mut serve);
+    let mut child = serve
+        .args(["serve", "--daemon", "--http", &addr, "--config"])
+        .arg(env.config_path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let rx = stderr_lines(&mut child);
+    let line = line_with(&rx, "HTTP endpoint failed on")
+        .expect("the daemon reports the HTTP bind it could not take");
+    assert_bind_failure_line(&line, &addr, false);
 
     // The daemon itself is healthy: its socket answers as if nothing happened.
     env.wait_ready();
     let (ok, out) = env.run(&["ctl", "status", "--json"]);
     assert!(ok, "ctl status still answers over the socket: {out}");
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the daemon is still running"
+    );
 
     let _ = env.run(&["ctl", "shutdown"]);
     let _ = child.kill();
@@ -4411,7 +4485,7 @@ fn a_foreground_serve_writes_its_startup_lines_as_json_when_logs_are_json() {
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut lines = Vec::new();
-    let wanted = ["serving on", "Copyright", "HTTP endpoint on"];
+    let wanted = ["serving on", "Copyright", "HTTP endpoint on", "\"ready\""];
     while Instant::now() < deadline
         && !wanted
             .iter()
@@ -7566,4 +7640,220 @@ fn a_daemon_pins_the_old_root_before_it_serves() {
 
     drop(c1);
     let _ = env.run(&["ctl", "shutdown"]);
+}
+
+/// An MCP `initialize` with no `Authorization` header, posted to the HTTP
+/// endpoint at `addr`; the status it is answered with.
+fn post_mcp_initialize(addr: &str) -> u16 {
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("http://{addr}/"))
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": { "name": "auth-default-test", "version": "0.0.0" }
+            }
+        }))
+        .send()
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// A server that listens on every interface and never set `auth.mcp` asks
+/// every MCP client to sign in: an `initialize` without a token is answered
+/// 401, and the start log says why in one INFO line.
+#[test]
+fn an_mcp_request_without_a_token_on_0_0_0_0_with_no_setting_is_401() {
+    let env = Env::new("mcpdefault");
+    env.setup_domain("eng");
+    let addr = format!("0.0.0.0:{}", free_port());
+    let probe = addr.replace("0.0.0.0", "127.0.0.1");
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&probe, Duration::from_secs(20), &mut child);
+    assert_eq!(post_mcp_initialize(&probe), 401);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains(&format!(
+            "MCP sign-in is on because this server listens on {addr}"
+        )),
+        "{text}"
+    );
+    assert!(text.contains("default"), "{text}");
+    assert!(!text.contains("auth.mcp is off"), "{text}");
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
+}
+
+/// An explicit `auth.mcp: false` on a reachable bind is what the operator
+/// asked for: the open tier answers without a token, and the start still
+/// warns about it.
+#[test]
+fn an_explicit_false_keeps_the_open_tier_and_the_warning() {
+    let env = Env::new("mcpexplicitoff");
+    env.setup_domain("eng");
+    let (ok, out) = env.run(&["config", "set", "auth.mcp", "false"]);
+    assert!(ok, "{out}");
+    let addr = format!("0.0.0.0:{}", free_port());
+    let probe = addr.replace("0.0.0.0", "127.0.0.1");
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&probe, Duration::from_secs(20), &mut child);
+    assert_eq!(post_mcp_initialize(&probe), 200);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains(&format!(
+            "the HTTP endpoint binds {addr}, which other machines can reach, and auth.mcp is off"
+        )),
+        "{text}"
+    );
+    assert!(!text.contains("MCP sign-in is on"), "{text}");
+    let (ok, out) = env.run(&["status"]);
+    assert!(ok, "{out}");
+    assert!(out.contains("\nauth.mcp: off (set)\n"), "{out}");
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
+}
+
+/// `status` and `doctor` say whether MCP needs sign-in and where the answer
+/// came from. With a daemon running they show its own value, derived from the
+/// address it binds (here a `--http` flag the config knows nothing of); with
+/// no daemon they show what the configured address gives.
+#[test]
+fn doctor_and_status_name_the_source() {
+    let env = Env::new("mcpsource");
+    env.setup_domain("eng");
+    let addr = format!("0.0.0.0:{}", free_port());
+    let probe = addr.replace("0.0.0.0", "127.0.0.1");
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&probe, Duration::from_secs(20), &mut child);
+    let line = format!("auth.mcp: on (default, listens on {addr})");
+    let (ok, out) = env.run(&["status"]);
+    assert!(ok, "{out}");
+    assert!(out.contains(&format!("\n{line}\n")), "{out}");
+    let (_, out) = env.run(&["doctor"]);
+    assert!(out.contains(&format!("  {line}\n")), "{out}");
+    let json: Value = serde_json::from_str(&env.run(&["--json", "status"]).1).unwrap();
+    assert_eq!(json["auth_mcp"]["on"], true);
+    assert_eq!(json["auth_mcp"]["explicit"], false);
+    assert_eq!(json["auth_mcp"]["http"], addr.as_str());
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
+    wait_lock_released(&env);
+
+    // An override reads the configuration alone. This Env turns HTTP off
+    // (`CRYSTALLINE_SERVICE_HTTP=false`), so there is no network door; an
+    // address from the environment that other machines can reach turns it
+    // on; and a value an operator set wins.
+    let config = env.config_path();
+    let config = config.to_str().unwrap();
+    let run_with_http = |http: &str, args: &[&str]| {
+        let mut cmd = Command::new(bin());
+        env.apply(&mut cmd);
+        let out = cmd
+            .env("CRYSTALLINE_SERVICE_HTTP", http)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8_lossy_owned(out.stdout)
+    };
+    for (http, line) in [
+        ("false", "auth.mcp: off (default, no HTTP endpoint)"),
+        ("127.0.0.1:7411", "auth.mcp: off (default, loopback)"),
+        (
+            "0.0.0.0:7411",
+            "auth.mcp: on (default, listens on 0.0.0.0:7411)",
+        ),
+    ] {
+        let out = run_with_http(http, &["status", "--config", config]);
+        assert!(out.contains(&format!("\n{line}\n")), "{http}: {out}");
+        let out = run_with_http(http, &["doctor", "--config", config]);
+        assert!(out.contains(&format!("  {line}\n")), "{http}: {out}");
+    }
+    let (ok, out) = env.run(&["config", "set", "auth.mcp", "true"]);
+    assert!(ok, "{out}");
+    let (ok, out) = env.run(&["status", "--config", config]);
+    assert!(ok, "{out}");
+    assert!(out.contains("\nauth.mcp: on (set)\n"), "{out}");
+    let (_, out) = env.run(&["doctor", "--config", config]);
+    assert!(out.contains("  auth.mcp: on (set)\n"), "{out}");
+}
+
+/// A loopback bind behind a reverse proxy that `service.public_url` names on
+/// another host is a shared server: an unset `auth.mcp` is on, an MCP request
+/// without a token is answered 401, and the start log names the host only.
+#[test]
+fn an_unset_auth_mcp_is_on_behind_a_public_url() {
+    let env = Env::new("mcppublished");
+    env.setup_domain("eng");
+    let (ok, out) = env.run(&[
+        "config",
+        "set",
+        "service.public_url",
+        "https://kb.example.com",
+    ]);
+    assert!(ok, "{out}");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&addr, Duration::from_secs(20), &mut child);
+    assert_eq!(post_mcp_initialize(&addr), 401);
+    let text = std::fs::read_to_string(&log).unwrap();
+    assert!(
+        text.contains("MCP sign-in is on because this server is published at kb.example.com"),
+        "{text}"
+    );
+    // The sign-in line names the host, never the full URL. (The web UI line
+    // prints the URL people open, which is its job.)
+    let line = text
+        .lines()
+        .find(|l| l.contains("MCP sign-in is on"))
+        .unwrap();
+    assert!(!line.contains("https://"), "{line}");
+    let (ok, out) = env.run(&["status"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("\nauth.mcp: on (default, public URL kb.example.com)\n"),
+        "{out}"
+    );
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
+}
+
+/// A public URL that names this machine is no reverse proxy for other
+/// machines: on a loopback bind an unset `auth.mcp` stays off.
+#[test]
+fn a_loopback_public_url_keeps_auth_mcp_off() {
+    let env = Env::new("mcplocalurl");
+    env.setup_domain("eng");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let (ok, out) = env.run(&[
+        "config",
+        "set",
+        "service.public_url",
+        &format!("http://{addr}"),
+    ]);
+    assert!(ok, "{out}");
+    let log = env.dir.join("serve.log");
+    let mut child = serve_with_admin_env(&env, &addr, &log, &[], &[]);
+    wait_port_or_exit(&addr, Duration::from_secs(20), &mut child);
+    assert_eq!(post_mcp_initialize(&addr), 200);
+    let (ok, out) = env.run(&["status"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("\nauth.mcp: off (default, loopback)\n"),
+        "{out}"
+    );
+    let _ = env.run(&["ctl", "shutdown"]);
+    let _ = child.wait();
 }

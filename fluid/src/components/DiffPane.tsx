@@ -19,7 +19,6 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 
 import type { ChangeDetail } from "../api/admin";
 import { fetchChange, localChangeKey } from "../api/admin";
-import { problemDetail } from "../api/client";
 import {
   documentLanguage,
   editorHighlight,
@@ -28,6 +27,7 @@ import {
 import { useTheme } from "../theme/context";
 import type { PaneLayout } from "./diffFace";
 import { SPLIT_QUERY, kindWord, paneFace, sizeSentence } from "./diffFace";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
@@ -201,9 +201,7 @@ export default function DiffPane({
   return (
     <section aria-labelledby={headingId} className="flex flex-col gap-2">
       {detail.error !== null && (
-        <p role="alert" className={ALERT_CLASSES}>
-          {problemDetail(detail.error)}
-        </p>
+        <ProblemNotice error={detail.error} className={ALERT_CLASSES} />
       )}
       {/* Plain text before the editor, so a screen reader hears what it is
           about to read: the kind and the sizes. A sentence face says the same

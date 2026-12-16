@@ -25,6 +25,7 @@ import { useAuth } from "./AuthContext";
 import { CARD_FIELD, CARD_LABEL } from "./card";
 import { SETUP_MUTATION_KEY } from "./keys";
 import { PASSWORD_RULE } from "./passwordRule";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** Whether this refusal is one a setup token could answer. */
 function asksForAToken(error: unknown): boolean {
@@ -261,12 +262,11 @@ export function FirstRunSetup({
         )}
 
         {message && (
-          <p
-            role="alert"
+          <ProblemNotice
+            error={problem ?? message}
+            message={message}
             className="rounded border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
-          >
-            {message}
-          </p>
+          />
         )}
 
         <button

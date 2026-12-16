@@ -37,6 +37,7 @@ function makeProvider(
     onSynced: handlers.onSynced ?? (() => undefined),
     onEpochGap: handlers.onEpochGap ?? (() => undefined),
     onLive: handlers.onLive ?? (() => undefined),
+    onClose: handlers.onClose ?? (() => undefined),
   };
   FakeSocket.instances = [];
   const provider = new CollabProvider(
@@ -302,6 +303,19 @@ describe("CollabProvider", () => {
     provider.destroy();
     random.mockRestore();
     vi.useRealTimers();
+  });
+
+  it("keeps the close code and tells the owner before it fails for good", () => {
+    const seen: string[] = [];
+    const { provider, socket } = makeProvider({
+      onClose: (close) => seen.push(`close ${String(close.code)}`),
+      onStatus: (status) => seen.push(status),
+    });
+    socket.open();
+    socket.dropWith(4404);
+    expect(seen).toEqual(["connected", "close 4404", "failed"]);
+    expect(provider.lastClose?.code).toBe(4404);
+    provider.destroy();
   });
 
   it("reconnects with backoff on ordinary closes but never on 44xx", () => {

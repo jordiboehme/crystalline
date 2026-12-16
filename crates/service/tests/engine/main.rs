@@ -16,6 +16,7 @@ mod change_bus;
 mod content_frontmatter;
 mod contradiction_tick;
 mod domain_names;
+mod embed_pace;
 mod embed_tick;
 mod engine_writes;
 mod file_stamps;

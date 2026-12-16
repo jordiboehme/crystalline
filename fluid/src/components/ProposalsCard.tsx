@@ -64,6 +64,7 @@ import { ShareDialog } from "./ShareDialog";
 import { WithdrawProposalDialog } from "./WithdrawProposalDialog";
 import { BUTTON, Chip } from "./primitives";
 import type { ChipVariant } from "./primitives";
+import { ProblemNotice } from "./ProblemNotice";
 
 export function ProposalsCard({
   domain,
@@ -408,7 +409,7 @@ function ProposalRow({
 }): ReactElement {
   const [confirming, setConfirming] = useState(false);
   const [expanded, setExpanded] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   return (
@@ -534,12 +535,10 @@ function ProposalRow({
         )}
 
         {problem !== null && (
-          <p
-            role="alert"
+          <ProblemNotice
+            error={problem}
             className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-          >
-            {problem}
-          </p>
+          />
         )}
 
         {/* What a withdraw that landed could not do. Not a refusal - the
@@ -564,12 +563,12 @@ function ProposalRow({
               setConfirming(false);
             }}
             onNotice={setNotice}
-            onProblem={(detail) => {
+            onProblem={(failure) => {
               // The dialog closes with the refusal, so the message lands on the
               // row: an open dialog `aria-hidden`s the page behind it, and an
               // alert under one reaches nothing that reads the screen.
               setConfirming(false);
-              setProblem(detail);
+              setProblem(failure);
             }}
           />
         )}

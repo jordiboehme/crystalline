@@ -53,8 +53,9 @@ restart-after-upgrade = true
 # Forwarded to crystalline-index so `--no-default-features` on the workspace
 # drops candle and sqlx from the binary while everything still compiles and text
 # search, the remote provider and chunking keep working over Turso.
-default = ["local-embeddings", "postgres", "fluid-ui"]
+default = ["local-embeddings", "postgres", "bedrock-embeddings", "fluid-ui"]
 local-embeddings = ["crystalline-index/local-embeddings"]
+bedrock-embeddings = ["crystalline-index/bedrock-embeddings", "crystalline-service/bedrock-embeddings"]
 postgres = ["crystalline-index/postgres", "crystalline-service/postgres"]
 # The embedded Fluid web UI, which every daemon serves on its HTTP endpoint
 # (on at 127.0.0.1:7411 unless it is turned off). Forwarded to

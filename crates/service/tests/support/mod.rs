@@ -29,9 +29,10 @@ use std::sync::{Arc, Mutex};
 use crystalline_index::EmbeddingProvider;
 use crystalline_remote::provider::{
     ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeWrite, UpstreamChange,
+    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
+    UpstreamChange,
 };
-use crystalline_remote::{DeviceFlowStart, RemoteError};
+use crystalline_remote::{DeviceFlowStart, RemoteError, git_blob_sha};
 use crystalline_service::engine::ConnectAuth;
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -143,6 +144,7 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "GET /api/v1/domains/{domain}/sync",
     "POST /api/v1/domains/{domain}/sync",
     "GET /api/v1/domains/{domain}/sync/changes",
+    "GET /api/v1/domains/{domain}/sync/share",
     "POST /api/v1/domains/{domain}/sync/share",
     "POST /api/v1/domains/{domain}/sync/proposals/{number}/withdraw",
     "GET /api/v1/domains/{domain}/sync/conflicts/{id}",
@@ -484,6 +486,13 @@ struct Inner {
     /// gate stays open once released - a second, racing download proceeds
     /// too, rather than hanging.
     tarball_gate: Option<tokio::sync::watch::Receiver<bool>>,
+    /// The same kind of gate for `create_commit`, set through
+    /// `MockProvider::block_commit`: a share waits on it after its files went
+    /// up and before its commit is made.
+    commit_gate: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Makes `create_commit` panic, as a bug in a provider would. Set
+    /// through `MockProvider::panic_on_commit`.
+    panic_on_commit: bool,
     /// The branch each proposal carries, filled by `create_proposal` and by
     /// `MockProvider::register_proposal_branch` for a proposal a test seeded
     /// straight into origin state.
@@ -523,9 +532,69 @@ struct Inner {
     /// Every provider call made so far, in order, for tests asserting on the
     /// exact sequence a share-update or withdraw drives.
     calls: Vec<String>,
+    /// The path of every file a tree write put content at, in call order,
+    /// inline text and blobs alike. Kept apart from `calls`, whose exact
+    /// sequences other tests compare.
+    sent_files: Vec<String>,
 }
 
 impl Inner {
+    /// The 403 [`MockProvider::forbid_writes`] arms, for a tree write: with
+    /// text sent inline, a share's first write is often the tree itself.
+    /// Logged first, like every other injected failure here.
+    fn refuse_forbidden_tree_write(&mut self) -> Result<(), RemoteError> {
+        if self.forbid_writes {
+            self.calls.push("create_tree:forbidden".to_string());
+            return Err(RemoteError::api(
+                403,
+                "Resource not accessible by personal access token".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Applies `writes` to `files` the way GitHub's tree API does. Inline
+    /// text becomes a blob named by the sha this forge works out from the
+    /// text itself; a blob entry must name a blob this forge holds; a delete
+    /// of a path the tree does not hold is refused when
+    /// `refuse_missing_deletes` is on. Each written file is noted in
+    /// `sent_files`.
+    fn apply_writes(
+        &mut self,
+        files: &mut BTreeMap<String, Vec<u8>>,
+        writes: &[TreeWrite],
+        refuse_missing_deletes: bool,
+    ) -> Result<(), RemoteError> {
+        for write in writes {
+            match &write.write {
+                TreeContent::Text { content, .. } => {
+                    let bytes = content.as_bytes().to_vec();
+                    self.blobs.insert(git_blob_sha(&bytes), bytes.clone());
+                    files.insert(write.path.clone(), bytes);
+                    self.sent_files.push(write.path.clone());
+                }
+                TreeContent::Blob { blob_sha } => {
+                    let content = self
+                        .blobs
+                        .get(blob_sha)
+                        .cloned()
+                        .ok_or_else(|| RemoteError::api(404, format!("no blob {blob_sha}")))?;
+                    files.insert(write.path.clone(), content);
+                    self.sent_files.push(write.path.clone());
+                }
+                TreeContent::Delete => {
+                    if files.remove(&write.path).is_none() && refuse_missing_deletes {
+                        return Err(RemoteError::api(
+                            422,
+                            format!("cannot delete {}: not in the tree", write.path),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Whether `ancestor` is reachable from `commit` through parent links.
     fn is_ancestor(&self, ancestor: &str, commit: &str) -> bool {
         let mut stack = vec![commit.to_string()];
@@ -667,7 +736,7 @@ impl MockProvider {
         inner.commit_counter += 1;
         let id = format!("commit{}", inner.commit_counter);
         for content in files.values() {
-            let sha = sha256_hex(content);
+            let sha = git_blob_sha(content);
             inner.blobs.insert(sha, content.clone());
         }
         inner.commits.insert(
@@ -738,6 +807,13 @@ impl MockProvider {
     pub fn fail_branch_head_offline(&self, branch: &str) {
         let mut inner = self.inner.lock().unwrap();
         inner.offline_branches.insert(branch.to_string());
+    }
+
+    /// Clears a previously injected outage for `branch`: GitHub answers
+    /// again.
+    pub fn clear_branch_head_offline(&self, branch: &str) {
+        let mut inner = self.inner.lock().unwrap();
+        inner.offline_branches.remove(branch);
     }
 
     /// Marks `branch` as rate limited: every subsequent `branch_head` probe
@@ -819,6 +895,21 @@ impl MockProvider {
         let (tx, rx) = tokio::sync::watch::channel(false);
         self.inner.lock().unwrap().tarball_gate = Some(rx);
         tx
+    }
+
+    /// Arms a gate that holds every `create_commit` until the returned
+    /// sender flips it open, so a test can catch a share in the middle. The
+    /// gate stays open once released.
+    pub fn block_commit(&self) -> tokio::sync::watch::Sender<bool> {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        self.inner.lock().unwrap().commit_gate = Some(rx);
+        tx
+    }
+
+    /// Makes every `create_commit` panic, so a test can see what a share
+    /// does when its provider has a bug.
+    pub fn panic_on_commit(&self, panics: bool) {
+        self.inner.lock().unwrap().panic_on_commit = panics;
     }
 
     /// How many times `tarball` has been called so far.
@@ -916,6 +1007,11 @@ impl MockProvider {
         self.inner.lock().unwrap().calls.clone()
     }
 
+    /// The path of every file a tree write put content at, in call order.
+    pub fn sent_files(&self) -> Vec<String> {
+        self.inner.lock().unwrap().sent_files.clone()
+    }
+
     /// Sets the review standing and feedback items a later
     /// `proposal_feedback` call reports for `number`.
     pub fn set_feedback(&self, number: u64, feedback: Feedback) {
@@ -941,8 +1037,9 @@ impl MockProvider {
 
     /// Makes every write to this forge answer GitHub's 403 - the shape a
     /// credential that authenticated fine but cannot push to this repository
-    /// comes back as. Checked on the first write a share makes, which is
-    /// enough: the share never reaches the second one.
+    /// comes back as. Checked on the blob and tree writes, one of which is
+    /// the first write a share makes, which is enough: the share never
+    /// reaches the second one.
     pub fn forbid_writes(&self) {
         self.inner.lock().unwrap().forbid_writes = true;
     }
@@ -1026,17 +1123,21 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.branch_head_calls += 1;
         if inner.offline_branches.contains(&origin.branch) {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         if inner.auth_expired_branches.contains(&origin.branch) {
-            return Err(RemoteError::AuthExpired);
+            return Err(RemoteError::auth_expired());
         }
         if let Some(reset) = inner.rate_limited_branches.get(&origin.branch) {
-            return Err(RemoteError::RateLimited { reset: *reset });
+            return Err(RemoteError::RateLimited {
+                reset: *reset,
+                answer: None,
+            });
         }
         let commit = inner.branches.get(&origin.branch).cloned().ok_or_else(|| {
             RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             }
         })?;
         let current = inner.etags.get(&origin.branch).cloned();
@@ -1077,6 +1178,7 @@ impl Provider for MockProvider {
             .get(base)
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?
             .files;
         let head_files = &inner
@@ -1084,6 +1186,7 @@ impl Provider for MockProvider {
             .get(head)
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?
             .files;
 
@@ -1093,12 +1196,12 @@ impl Provider for MockProvider {
                 None => files.push(UpstreamChange {
                     path: path.clone(),
                     kind: ChangeKind::Added,
-                    blob_sha: Some(sha256_hex(content)),
+                    blob_sha: Some(git_blob_sha(content)),
                 }),
                 Some(old) if old != content => files.push(UpstreamChange {
                     path: path.clone(),
                     kind: ChangeKind::Modified,
-                    blob_sha: Some(sha256_hex(content)),
+                    blob_sha: Some(git_blob_sha(content)),
                 }),
                 Some(_) => {}
             }
@@ -1132,7 +1235,7 @@ impl Provider for MockProvider {
             .read_file_calls
             .push((reference.to_string(), path.to_string()));
         if inner.read_file_fails {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         let commit = inner
             .branches
@@ -1149,10 +1252,7 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.blob_reads.push(sha.to_string());
         if inner.failing_blobs.contains(sha) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("blob {sha} failed"),
-            });
+            return Err(RemoteError::api(500, format!("blob {sha} failed")));
         }
         if let Some(bytes) = inner.replaced_blobs.get(sha) {
             return Ok(bytes.clone());
@@ -1161,10 +1261,7 @@ impl Provider for MockProvider {
             .blobs
             .get(sha)
             .cloned()
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no blob {sha}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no blob {sha}")))
     }
 
     async fn tarball(&self, origin: &OriginSpec, commit: &str) -> Result<Vec<u8>, RemoteError> {
@@ -1189,6 +1286,7 @@ impl Provider for MockProvider {
             .get(commit)
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?;
         let top = format!("{}-{}", origin.repo.replace('/', "-"), commit);
         let mut builder = tar::Builder::new(Vec::new());
@@ -1212,16 +1310,16 @@ impl Provider for MockProvider {
         _origin: &OriginSpec,
         content: &[u8],
     ) -> Result<String, RemoteError> {
-        let sha = sha256_hex(content);
+        let sha = git_blob_sha(content);
         let mut inner = self.inner.lock().unwrap();
         // Logged before the failure check, like every other injected failure
         // here, so a refused write still leaves a trace of the attempt.
         inner.calls.push(format!("create_blob:{sha}"));
         if inner.forbid_writes {
-            return Err(RemoteError::Api {
-                status: 403,
-                message: "Resource not accessible by personal access token".to_string(),
-            });
+            return Err(RemoteError::api(
+                403,
+                "Resource not accessible by personal access token".to_string(),
+            ));
         }
         inner.blobs.insert(sha.clone(), content.to_vec());
         Ok(sha)
@@ -1234,38 +1332,20 @@ impl Provider for MockProvider {
         writes: &[TreeWrite],
     ) -> Result<String, RemoteError> {
         let mut inner = self.inner.lock().unwrap();
-        let mut files = inner
-            .commits
-            .get(parent_commit)
-            .ok_or_else(|| RemoteError::RepoNotFound {
-                repo: origin.repo.clone(),
-            })?
-            .files
-            .clone();
-        for write in writes {
-            match &write.blob_sha {
-                Some(sha) => {
-                    let content =
-                        inner
-                            .blobs
-                            .get(sha)
-                            .cloned()
-                            .ok_or_else(|| RemoteError::Api {
-                                status: 404,
-                                message: format!("no blob {sha}"),
-                            })?;
-                    files.insert(write.path.clone(), content);
+        inner.refuse_forbidden_tree_write()?;
+        // A commit, or a tree an earlier call built: GitHub's batched tree
+        // writes are each built on the tree the batch before returned.
+        let mut files = match inner.commits.get(parent_commit) {
+            Some(commit) => commit.files.clone(),
+            None => inner.trees.get(parent_commit).cloned().ok_or_else(|| {
+                RemoteError::RepoNotFound {
+                    repo: origin.repo.clone(),
+                    answer: None,
                 }
-                None => {
-                    if files.remove(&write.path).is_none() && inner.refuse_missing_deletes {
-                        return Err(RemoteError::Api {
-                            status: 422,
-                            message: format!("cannot delete {}: not in the tree", write.path),
-                        });
-                    }
-                }
-            }
-        }
+            })?,
+        };
+        let refuse_missing_deletes = inner.refuse_missing_deletes;
+        inner.apply_writes(&mut files, writes, refuse_missing_deletes)?;
         inner.tree_counter += 1;
         let id = format!("tree{}", inner.tree_counter);
         inner.trees.insert(id.clone(), files);
@@ -1279,20 +1359,9 @@ impl Provider for MockProvider {
         writes: &[TreeWrite],
     ) -> Result<String, RemoteError> {
         let mut inner = self.inner.lock().unwrap();
+        inner.refuse_forbidden_tree_write()?;
         let mut files = BTreeMap::new();
-        for write in writes {
-            if let Some(sha) = &write.blob_sha {
-                let content = inner
-                    .blobs
-                    .get(sha)
-                    .cloned()
-                    .ok_or_else(|| RemoteError::Api {
-                        status: 404,
-                        message: format!("no blob {sha}"),
-                    })?;
-                files.insert(write.path.clone(), content);
-            }
-        }
+        inner.apply_writes(&mut files, writes, false)?;
         inner.tree_counter += 1;
         let id = format!("tree{}", inner.tree_counter);
         inner.trees.insert(id.clone(), files);
@@ -1307,6 +1376,20 @@ impl Provider for MockProvider {
         tree: &str,
         parents: &[String],
     ) -> Result<String, RemoteError> {
+        // Cloned out from under the std mutex so nothing is held across the
+        // await, as `tarball` does.
+        let (gate, panics) = {
+            let inner = self.inner.lock().unwrap();
+            (inner.commit_gate.clone(), inner.panic_on_commit)
+        };
+        assert!(!panics, "create_commit was told to panic");
+        if let Some(mut rx) = gate {
+            while !*rx.borrow() {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        }
         let mut inner = self.inner.lock().unwrap();
         let files = inner
             .trees
@@ -1314,6 +1397,7 @@ impl Provider for MockProvider {
             .cloned()
             .ok_or_else(|| RemoteError::RepoNotFound {
                 repo: origin.repo.clone(),
+                answer: None,
             })?;
         inner.commit_counter += 1;
         let id = format!("commit{}", inner.commit_counter);
@@ -1337,7 +1421,7 @@ impl Provider for MockProvider {
     ) -> Result<(), RemoteError> {
         let mut inner = self.inner.lock().unwrap();
         if inner.offline_writes {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         inner.etag_counter += 1;
         let etag = format!("etag{}", inner.etag_counter);
@@ -1363,7 +1447,10 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push(format!("branch_ref:{name}"));
         if let Some(reset) = inner.branch_ref_rate_limited {
-            return Err(RemoteError::RateLimited { reset: Some(reset) });
+            return Err(RemoteError::RateLimited {
+                reset: Some(reset),
+                answer: None,
+            });
         }
         Ok(inner.branches.get(name).cloned())
     }
@@ -1377,7 +1464,7 @@ impl Provider for MockProvider {
     ) -> Result<(), RemoteError> {
         let mut inner = self.inner.lock().unwrap();
         if inner.offline_writes {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         // Extends the old `update_branch:{name}:{commit}` with the force flag
         // rather than rewording it, so `starts_with` assertions keep matching.
@@ -1440,10 +1527,10 @@ impl Provider for MockProvider {
         // injected failure still leaves a trace of the attempt.
         inner.calls.push(format!("close_proposal:{number}"));
         if inner.close_failures.contains(&number) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("injected close failure for {number}"),
-            });
+            return Err(RemoteError::api(
+                500,
+                format!("injected close failure for {number}"),
+            ));
         }
         inner
             .proposal_states
@@ -1459,10 +1546,10 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push(format!("proposal_feedback:{number}"));
         if inner.feedback_failures.contains(&number) {
-            return Err(RemoteError::Api {
-                status: 500,
-                message: format!("injected feedback failure for {number}"),
-            });
+            return Err(RemoteError::api(
+                500,
+                format!("injected feedback failure for {number}"),
+            ));
         }
         Ok(inner.feedback.get(&number).cloned().unwrap_or_default())
     }
@@ -1474,7 +1561,7 @@ impl Provider for MockProvider {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push("list_open_proposals".to_string());
         if inner.open_list_fails {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         let mut out = Vec::new();
         for (number, state) in &inner.proposal_states {
@@ -1534,10 +1621,7 @@ impl Provider for MockProvider {
             .proposal_states
             .get(&number)
             .copied()
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no proposal {number}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no proposal {number}")))
     }
 
     async fn current_user(&self) -> Result<String, RemoteError> {
@@ -1547,7 +1631,7 @@ impl Provider for MockProvider {
     async fn default_branch(&self, _repo: &str) -> Result<String, RemoteError> {
         let inner = self.inner.lock().unwrap();
         if inner.default_branch_fails {
-            return Err(RemoteError::Offline);
+            return Err(RemoteError::offline("api.github.com", "connection refused"));
         }
         Ok(inner
             .default_branch
@@ -1621,10 +1705,7 @@ impl Provider for MockProvider {
             return Err(RemoteError::StacksUnsupported);
         }
         let Some(members) = inner.stacks.get_mut(&stack) else {
-            return Err(RemoteError::Api {
-                status: 404,
-                message: format!("no stack {stack}"),
-            });
+            return Err(RemoteError::api(404, format!("no stack {stack}")));
         };
         members.extend_from_slice(numbers);
         let members = members.clone();
@@ -1641,10 +1722,7 @@ impl Provider for MockProvider {
             .stacks
             .remove(&stack)
             .map(|_| ())
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no stack {stack}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no stack {stack}")))
     }
 }
 
@@ -1730,6 +1808,35 @@ impl TopicEmbedder {
 impl EmbeddingProvider for TopicEmbedder {
     async fn embed(&self, texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
         Ok(texts.iter().map(|t| TopicEmbedder::embed_one(t)).collect())
+    }
+
+    fn model_id(&self) -> &str {
+        "topic-model"
+    }
+
+    fn dims(&self) -> usize {
+        4
+    }
+
+    fn max_input_tokens(&self) -> usize {
+        512
+    }
+}
+
+/// A provider that embeds documents like [`TopicEmbedder`] and fails every
+/// query, as Bedrock does when it is throttled past its retries.
+pub struct QueryFailsEmbedder;
+
+#[async_trait::async_trait]
+impl EmbeddingProvider for QueryFailsEmbedder {
+    async fn embed(&self, texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+        Ok(texts.iter().map(|t| TopicEmbedder::embed_one(t)).collect())
+    }
+
+    async fn embed_queries(&self, _texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+        Err(crystalline_index::IndexError::Remote(
+            "Bedrock is busy or unreachable (throttled).".to_string(),
+        ))
     }
 
     fn model_id(&self) -> &str {
@@ -1995,10 +2102,7 @@ impl StubConnectAuth {
                 expires_in_secs: 900,
             })])),
             run_gate: gate.clone(),
-            run_result: Mutex::new(Some(Err(RemoteError::Api {
-                status: 403,
-                message: reason.to_string(),
-            }))),
+            run_result: Mutex::new(Some(Err(RemoteError::api(403, reason.to_string())))),
             validate_result: Mutex::new(None),
             accept_any: None,
             run_abandoned: Arc::new(std::sync::atomic::AtomicBool::new(false)),

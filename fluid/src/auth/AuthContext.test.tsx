@@ -146,6 +146,72 @@ describe("the bootstrap probe", () => {
     expect(screen.queryByLabelText("Name")).not.toBeInTheDocument();
   });
 
+  it("puts the status and Copy details on the server-down banner", async () => {
+    serve({
+      "/auth/me": () => {
+        throw new ApiProblem(
+          503,
+          "service unavailable",
+          "The proxy gave up.",
+          {},
+          false,
+          {
+            method: "GET",
+            path: "/auth/me",
+          },
+        );
+      },
+    });
+
+    renderApp("/");
+
+    expect(
+      await screen.findByRole(
+        "heading",
+        { name: /cannot reach Crystalline/i },
+        { timeout: 5000 },
+      ),
+    ).toBeVisible();
+    expect(screen.getByText(/^HTTP 503 - GET \/auth\/me - /)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy details" })).toBeVisible();
+  });
+
+  it("shows any other answer as the problem it is, with its status, not as a server that is down", async () => {
+    serve({
+      "/auth/me": () => {
+        throw new ApiProblem(
+          500,
+          "internal error",
+          "The database is locked.",
+          {},
+          true,
+          {
+            method: "GET",
+            path: "/auth/me",
+            requestId: "req-42",
+          },
+        );
+      },
+    });
+
+    renderApp("/");
+
+    expect(
+      await screen.findByRole(
+        "heading",
+        { name: "Crystalline answered with an error" },
+        { timeout: 5000 },
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/cannot reach Crystalline/i)).toBeNull();
+    expect(screen.getByText("The database is locked.")).toBeVisible();
+    expect(
+      screen.getByText(/^HTTP 500 - GET \/auth\/me - .* - request req-42$/),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy details" })).toBeVisible();
+  });
+
   it("keeps a decided refusal decided rather than retrying it", async () => {
     serve({
       "/auth/me": () => {

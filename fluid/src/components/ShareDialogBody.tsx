@@ -75,25 +75,35 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import type { ReactElement } from "react";
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
-import type { DiscardReceipt, DraftConflict, SharePlan } from "../api/admin";
+import type {
+  DiscardReceipt,
+  DraftConflict,
+  ShareJob,
+  SharePlan,
+} from "../api/admin";
 import {
   SYNC_SUMMARY_KEY,
   discardChanges,
   fetchShareChanges,
+  fetchShareJob,
   fetchSyncStatus,
   localChangeKey,
   localChangesKey,
   readDraftConflict,
+  readShareJob,
   readStackPlacement,
   readTeamMarker,
   refusalSentence,
   shareDomain,
+  shareJobKey,
   sharePlanKey,
   syncStatusKey,
 } from "../api/admin";
-import { problemDetail } from "../api/client";
+import { ApiProblem } from "../api/client";
+import { ShareJobProblem } from "../api/problemReport";
+import { ProblemNotice } from "./ProblemNotice";
 import { domainTreeKey } from "../api/domain";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { domainEngramsRoot } from "../api/engrams";
@@ -115,6 +125,12 @@ import { refreshAfterWrite } from "../query/refreshAfterWrite";
 
 const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
+
+/** How often a running share is asked about. */
+const SHARE_POLL_MS = 2000;
+
+/** Failed status reads in a row after which following a share stops. */
+const SHARE_POLL_MISSES = 3;
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
@@ -157,7 +173,7 @@ export default function ShareDialogBody({
   const [title, setTitle] = useState<string | null>(null);
   const [description, setDescription] = useState("");
   const [outcome, setOutcome] = useState<OutcomeSentence | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | null>(null);
   // `null` is "nobody has touched a box", which is what lets the preselection
   // below stay in charge while the plan is still arriving and re-arriving. A
   // set - empty included - is a choice somebody made.
@@ -191,7 +207,9 @@ export default function ShareDialogBody({
   /** What the last discard did, said in one line above the list. */
   const [receipt, setReceipt] = useState<DiscardReceipt | null>(null);
   /** A discard that failed outright, said inside the strip that asked. */
-  const [discardProblem, setDiscardProblem] = useState<string | null>(null);
+  const [discardProblem, setDiscardProblem] = useState<Error | string | null>(
+    null,
+  );
   /** The draft conflict being settled over this dialog, or null. */
   const [settling, setSettling] = useState<DraftConflict | null>(null);
   /** Draft conflicts settled from a refusal's list, which leave that list. */
@@ -320,9 +338,154 @@ export default function ShareDialogBody({
   const onlyConflicts =
     draftConflicts.length > 0 && real.length > 0 && free.length === 0;
 
+  // A share that outlives the server's wait goes on as a job there, and this
+  // dialog follows it: `job` is the last view of it and `following` is whether
+  // the status is asked for every two seconds. A share that ends in time never
+  // sets either. The query is gone with the dialog, which stops the asking.
+  const [job, setJob] = useState<Extract<
+    ShareJob,
+    { state: "running" }
+  > | null>(null);
+  const following = job !== null;
+  // What the status read in flight sees: the read is made by TanStack, not by
+  // a render, so it asks the ref for whether a share is being followed.
+  const followingRef = useRef(false);
+  const missesRef = useRef(0);
+  /** The last running view followed, so a share the server lost track of
+   *  can still be named by its job and the request that started it. */
+  const lastJobRef = useRef<Extract<ShareJob, { state: "running" }> | null>(
+    null,
+  );
+  /** Whether this dialog followed the share whose outcome it shows. */
+  const [followed, setFollowed] = useState(false);
+
+  /** Stop following a share without an answer for it, and say why. */
+  const giveUp = (failure: Error) => {
+    followingRef.current = false;
+    missesRef.current = 0;
+    lastJobRef.current = null;
+    setJob(null);
+    setProblem(failure);
+  };
+
+  /** Act on a job view: follow it, or end on what it ended with. */
+  const adopt = (view: ShareJob | null, endedOnly = false) => {
+    if (view === null) {
+      return false;
+    }
+    if (view.state === "running") {
+      lastJobRef.current = view;
+      followingRef.current = true;
+      setFollowed(true);
+      setJob(view);
+      return true;
+    }
+    if (endedOnly) {
+      followingRef.current = false;
+      // What the running views said fills in only for the same job.
+      const last =
+        lastJobRef.current?.id === view.id ? lastJobRef.current : null;
+      lastJobRef.current = null;
+      setJob(null);
+      if (view.state === "done") {
+        setProblem(null);
+        setOutcome(describeOutcome(view.result));
+      } else {
+        // The job failed after its POST was answered: name it by its job,
+        // its step, the files sent and the request that started it.
+        setProblem(
+          new ShareJobProblem(view.message, {
+            domain,
+            jobId: view.id,
+            step: view.step,
+            filesSent: view.filesSent,
+            filesTotal: view.filesTotal ?? last?.filesTotal ?? null,
+            requestId: view.requestId ?? last?.requestId ?? null,
+          }),
+        );
+      }
+    }
+    return false;
+  };
+
+  // Read once on opening, so a dialog opened while a share runs follows it
+  // instead of offering a second one, and then every two seconds while one is
+  // followed. An older, ended job is not shown: it describes a share this
+  // dialog did not start. The query is gone with the dialog, which stops the
+  // asking.
+  useQuery({
+    queryKey: shareJobKey(domain),
+    queryFn: async () => {
+      let view: ShareJob | null;
+      try {
+        view = await fetchShareJob(domain);
+      } catch (error) {
+        if (!followingRef.current) {
+          throw error;
+        }
+        // A read that fails while following is tried again, and the third in
+        // a row ends the wait with what it said.
+        missesRef.current += 1;
+        if (missesRef.current >= SHARE_POLL_MISSES) {
+          giveUp(error as Error);
+        }
+        return null;
+      }
+      missesRef.current = 0;
+      const followed = lastJobRef.current;
+      if (
+        view !== null &&
+        followingRef.current &&
+        followed !== null &&
+        view.id !== followed.id
+      ) {
+        // The followed share ended and another one started in between two
+        // reads: its outcome and its request are not this dialog's.
+        giveUp(
+          new Error(
+            "The share this dialog followed has ended, and another share of this domain started. Open the changes again to see what is still unshared.",
+          ),
+        );
+      } else if (view === null && followingRef.current) {
+        const sentence =
+          "The server lost track of this share, maybe because it restarted. Open the changes again to see what is still unshared.";
+        const last = lastJobRef.current;
+        giveUp(
+          last === null
+            ? new Error(sentence)
+            : new ShareJobProblem(sentence, {
+                domain,
+                jobId: last.id,
+                step: last.step,
+                filesSent: last.filesSent,
+                filesTotal: last.filesTotal,
+                requestId: last.requestId,
+              }),
+        );
+      } else if (
+        view !== null &&
+        (followingRef.current || view.state === "running")
+      ) {
+        adopt(view, true);
+      }
+      return view;
+    },
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    enabled: outcome === null,
+    refetchInterval: following ? SHARE_POLL_MS : false,
+  });
+
   const share = useMutation({
-    mutationFn: (asProposal: boolean) =>
-      shareDomain(domain, {
+    // Never retried: the app's default retries an error the server did not
+    // decide, a 504 among them, and a second POST of a share that is still
+    // running on the server is exactly what this dialog must not send.
+    retry: false,
+    mutationFn: (asProposal: boolean) => {
+      // A new share: nothing of a share followed before may fill in its view.
+      lastJobRef.current = null;
+      return shareDomain(domain, {
         ...(ownTitle ? { title: typed } : {}),
         ...(description.trim() !== ""
           ? { description: description.trim() }
@@ -345,13 +508,34 @@ export default function ShareDialogBody({
         // Only when somebody pressed "Share as a proposal": every other share
         // leaves the route to the engine.
         ...(asProposal ? { as_proposal: true } : {}),
-      }),
+      });
+    },
     onSuccess: (result) => {
       setProblem(null);
+      // A 202 carries the running job instead of the share's own answer.
+      if (adopt(readShareJob(result))) {
+        return;
+      }
       setOutcome(describeOutcome(result));
     },
-    onError: (error: Error) => {
-      setProblem(problemDetail(error));
+    onError: async (error: Error) => {
+      // A 409 says a share of this domain is already running, and a 504 says
+      // a proxy gave up waiting while the server went on. Either way the
+      // answer is the job's status, not an error, and not a second share.
+      if (
+        error instanceof ApiProblem &&
+        (error.status === 409 || error.status === 504 || error.status === 0)
+      ) {
+        try {
+          if (adopt(await fetchShareJob(domain))) {
+            setProblem(null);
+            return;
+          }
+        } catch {
+          // The status could not be read either: say the first failure.
+        }
+      }
+      setProblem(error);
     },
   });
 
@@ -408,7 +592,7 @@ export default function ShareDialogBody({
       setReceipt(result);
     },
     onError: (error: Error) => {
-      setDiscardProblem(problemDetail(error));
+      setDiscardProblem(error);
     },
   });
 
@@ -483,7 +667,8 @@ export default function ShareDialogBody({
       action === "stack" ||
       action === "amend" ||
       action === "commit");
-  const planProblem = plan.error === null ? null : problemDetail(plan.error);
+  const planProblem = plan.error;
+  const shownProblem = problem ?? planProblem;
 
   return (
     <Dialog.Root
@@ -550,6 +735,18 @@ export default function ShareDialogBody({
               Done.
             </Dialog.Description>
           )}
+          {/* One polite live region for a followed share, mounted before its
+              text changes and kept across the progress and the outcome view:
+              it says the step when the step changes and the outcome's own
+              sentence once, when the share ends. The visible text is not a
+              live region itself, or it would be read twice. */}
+          <p role="status" className="sr-only">
+            {job !== null
+              ? shareStepSentence(job.step)
+              : outcome !== null && followed
+                ? `${outcome.before}${outcome.link?.label ?? ""}${outcome.after}`
+                : ""}
+          </p>
           {outcome !== null ? (
             <div className="mt-3 flex flex-col gap-3">
               <p className="text-sm">
@@ -605,9 +802,7 @@ export default function ShareDialogBody({
                   </p>
                 )}
               {problem !== null && (
-                <p role="alert" className={ALERT_CLASSES}>
-                  {problem}
-                </p>
+                <ProblemNotice error={problem} className={ALERT_CLASSES} />
               )}
               <div className="flex justify-end gap-2">
                 {outcome.offerProposal === true && (
@@ -633,6 +828,27 @@ export default function ShareDialogBody({
                       ? BUTTON.secondary
                       : BUTTON.primary
                   }
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          ) : job !== null ? (
+            // A share the server is still running: what it has done so far,
+            // asked again every two seconds. Nothing here starts a second
+            // one, and closing the dialog leaves the share running.
+            <div className="mt-3 flex flex-col gap-3">
+              {/* The count moves every poll, so it is drawn but not read out;
+                  the live region at the top changes only with the step. */}
+              <Dialog.Description className="text-sm text-slate-600 dark:text-slate-300">
+                {`Sharing ${String(job.filesSent)} of ${String(job.filesTotal)} changes. ${shareStepSentence(job.step)}`}
+              </Dialog.Description>
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  autoFocus
+                  onClick={onClose}
+                  className={BUTTON.secondary}
                 >
                   Close
                 </button>
@@ -680,10 +896,8 @@ export default function ShareDialogBody({
                 }
               }}
             >
-              {(problem ?? planProblem) !== null && (
-                <p role="alert" className={ALERT_CLASSES}>
-                  {problem ?? planProblem}
-                </p>
+              {shownProblem !== null && (
+                <ProblemNotice error={shownProblem} className={ALERT_CLASSES} />
               )}
               {/* What the last discard did, once, above the list it changed.
                   Announced rather than merely drawn: the rows it took away
@@ -1264,6 +1478,22 @@ function numberSentence(
  * #12`) is never a link: the report carries no address for a stack, only its
  * number, so there is nothing there to point a reader at.
  */
+/** The step a running share is in, in a short sentence. */
+function shareStepSentence(step: string): string {
+  switch (step) {
+    case "preparing":
+      return "Preparing the files.";
+    case "uploading":
+      return "Uploading the files.";
+    case "committing":
+      return "Committing the files.";
+    case "recording":
+      return "Recording the share.";
+    default:
+      return "Still working.";
+  }
+}
+
 function describeOutcome(result: unknown): OutcomeSentence {
   const sentence = describeShareOutcome(result);
   const marker = readTeamMarker(asObject(result)?.team_marker);

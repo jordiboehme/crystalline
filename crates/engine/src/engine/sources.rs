@@ -94,12 +94,108 @@ pub(crate) const UNKNOWN_READERS_REFUSAL: &str = "who may read each domain is un
 /// domain the item is about.
 pub(crate) const TOO_WIDE_NOTE: &str = "this section cites a domain fewer people may read than this page's domain, or (while reflection.backup_sources is refuse) one not shared through GitHub, or one on a GitHub repository not every reader of this page's repository may read, while this page is backed up there, so its text reaches people who may not read that domain; remove that source and the text drawn from it. The page stays as it is until a curator does";
 
+/// Why a source reads `unavailable`: what every answer that shows the
+/// state names as its `reason`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unavailable {
+    /// No local domain and no mount here go by the source's domain name.
+    NotRegistered,
+    /// Its domain comes from the connected server `server` (by its connect
+    /// name), and this read did not ask it: `why`, from
+    /// [`Engine::why_mounts_not_asked`] or a run's limit.
+    NotAsked { server: String, why: String },
+    /// Its server did not answer: `why`, in a few words.
+    NoAnswer { server: String, why: String },
+    /// Its server cut its answer short and left this engram out.
+    Cut { server: String },
+}
+
+impl Unavailable {
+    /// The reason's code: `not_registered`, `not_asked`, `no_answer` or `cut`.
+    pub(crate) fn code(&self) -> &'static str {
+        match self {
+            Unavailable::NotRegistered => "not_registered",
+            Unavailable::NotAsked { .. } => "not_asked",
+            Unavailable::NoAnswer { .. } => "no_answer",
+            Unavailable::Cut { .. } => "cut",
+        }
+    }
+
+    /// The reason in one plain sentence about the domain shown as `domain`.
+    pub(crate) fn sentence(&self, domain: &str) -> String {
+        match self {
+            Unavailable::NotRegistered => format!("{domain} is not registered here"),
+            Unavailable::NotAsked { server, why } => {
+                format!("{domain} comes from {server}, which is not asked here: {why}")
+            }
+            Unavailable::NoAnswer { server, why } => {
+                format!("{domain} comes from {server}, which did not answer ({why})")
+            }
+            Unavailable::Cut { server } => {
+                format!("{domain} comes from {server}, which could not report all cited engrams")
+            }
+        }
+    }
+}
+
 /// What a `source_unavailable` item says to a caller who may open the
-/// domain, with how to clear it.
-pub(crate) fn unavailable_note(domain: &str) -> String {
-    format!(
-        "sources in {domain} cannot be checked here; keep them while the domain may come back, or drop one by writing its section's sources without it"
-    )
+/// domain shown as `domain`: why its sources cannot be checked, and what
+/// to do with them.
+pub(crate) fn unavailable_note(domain: &str, why: &Unavailable) -> String {
+    match why {
+        Unavailable::NotRegistered => format!(
+            "{}; keep these sources while it may come back, or drop one by writing its section's sources without it",
+            why.sentence(domain)
+        ),
+        _ => format!("{}; keep these sources", why.sentence(domain)),
+    }
+}
+
+/// Why a server that did not report a cited engram did not, in a few
+/// words. Fixed words per kind of failure: nothing a server wrote is
+/// copied into it, because an agent reads it.
+fn no_answer_why(failure: &crystalline_remote::RemoteFailure) -> String {
+    use crystalline_remote::RemoteFailure as F;
+    let secs = |after: &std::time::Duration| format!("{:.1} s", after.as_secs_f64());
+    match failure {
+        F::Unreachable { detail, .. } => detail.clone(),
+        F::TimedOut { after, .. } => format!("it could not be reached within {}", secs(after)),
+        F::Slow { after, .. } => {
+            format!("it took the call and gave no answer within {}", secs(after))
+        }
+        F::SignInAgain { url } => format!(
+            "it needs a new sign-in: crystalline connect {}",
+            without_userinfo(url)
+        ),
+        F::Expired { .. } => "its access needs renewing".to_string(),
+        F::Credential(_) => "its saved sign-in could not be used here".to_string(),
+        F::Refused(text) if text.ends_with(crystalline_remote::NOT_REMOTE) => {
+            format!(
+                "it runs an older Crystalline; update it to {}",
+                super::personal::REMOTE_REPORTS_SINCE
+            )
+        }
+        F::Refused(text) if text == crystalline_remote::RUN_LIMIT_NOT_APPLIED => {
+            "it runs an older Crystalline that cannot keep to this run's limit".to_string()
+        }
+        F::Starting { .. } => "this process was still starting; the next call asks it".to_string(),
+        F::Status { status, .. } => format!("it answered with HTTP status {status}"),
+        _ => "it answered with an error".to_string(),
+    }
+}
+
+/// A server's address without a user or password in it, for a note an
+/// agent reads. An address that does not parse is shown as it is: it
+/// carried nothing a parser could find.
+fn without_userinfo(address: &str) -> String {
+    match url::Url::parse(address) {
+        Ok(mut parsed) if !parsed.username().is_empty() || parsed.password().is_some() => {
+            let _ = parsed.set_username("");
+            let _ = parsed.set_password(None);
+            parsed.to_string().trim_end_matches('/').to_string()
+        }
+        _ => address.to_string(),
+    }
 }
 
 /// The facts a set of sources is held against: the page's own domain's,
@@ -126,10 +222,18 @@ pub(crate) struct SourceFacts {
     mounted_shown: HashMap<MountedKey, String>,
     /// The page address template of each server (by key) that has one.
     templates: HashMap<String, String>,
+    /// Each stored domain name of a source with no `server` that no local
+    /// domain here answers for and a mount does: the mounted domain it is
+    /// read as. Written while that domain was a local one, the source is
+    /// asked of its server, and stored in the connected form by the next
+    /// write that stores its section ([`Engine::connect_stored_sources`]).
+    remounted: HashMap<String, MountedKey>,
+    /// Per mounted domain whose server's answer holds no facts, why.
+    why: HashMap<MountedKey, Unavailable>,
 }
 
 /// The mounted domain `src` names, for a source a connected server serves.
-fn mounted_key_of(src: &r::SourceRef) -> Option<MountedKey> {
+pub(crate) fn mounted_key_of(src: &r::SourceRef) -> Option<MountedKey> {
     Some(MountedKey {
         server: src.server.clone()?,
         remote: src.domain.clone()?,
@@ -137,10 +241,33 @@ fn mounted_key_of(src: &r::SourceRef) -> Option<MountedKey> {
 }
 
 impl SourceFacts {
+    /// The mounted domain `src` is read as: a connected source's, or the
+    /// mount a source from before its domain was connected is read through.
+    fn key_of(&self, src: &r::SourceRef) -> Option<MountedKey> {
+        mounted_key_of(src).or_else(|| {
+            if src.server.is_some() {
+                return None;
+            }
+            self.remounted.get(src.domain.as_deref()?).cloned()
+        })
+    }
+
+    /// Say `why` for every mounted domain no server was asked about: the
+    /// caller did not ask ([`Engine::why_mounts_not_asked`]).
+    pub(crate) fn not_asked_because(&mut self, why: &str) {
+        for reason in self.why.values_mut() {
+            if let Unavailable::NotAsked { why: said, .. } = reason
+                && said.is_empty()
+            {
+                *said = why.to_string();
+            }
+        }
+    }
+
     /// The engram `src` names, when its domain was read (or its server
     /// answered) and holds it.
     pub(crate) fn fact(&self, src: &r::SourceRef) -> Option<&EngramFact> {
-        if let Some(key) = mounted_key_of(src) {
+        if let Some(key) = self.key_of(src) {
             return self.mounted.get(&key)?.as_ref()?.get(&src.engram);
         }
         // A connected source without a domain is no source of this page's.
@@ -163,7 +290,7 @@ impl SourceFacts {
     /// nothing mounts it any more, as "<remote> on <server>".
     pub(crate) fn shown_domain<'a>(&'a self, src: &'a r::SourceRef) -> Option<&'a str> {
         let stored = src.domain.as_deref()?;
-        if let Some(key) = mounted_key_of(src) {
+        if let Some(key) = self.key_of(src) {
             return Some(self.mounted_shown.get(&key).map_or(stored, String::as_str));
         }
         let shown = self.local.get(stored).map_or(stored, String::as_str);
@@ -190,24 +317,39 @@ impl SourceFacts {
     /// asked or did not answer. An engram a cut answer leaves out is
     /// unavailable too, never missing.
     pub(crate) fn unavailable(&self, src: &r::SourceRef) -> bool {
-        if src.server.is_some() {
-            let Some(key) = mounted_key_of(src) else {
-                return true;
-            };
+        self.unavailable_why(src).is_some()
+    }
+
+    /// Why `src` is unavailable ([`SourceFacts::unavailable`]); `None` when
+    /// it can be checked.
+    pub(crate) fn unavailable_why(&self, src: &r::SourceRef) -> Option<Unavailable> {
+        if let Some(key) = self.key_of(src) {
             return match self.mounted.get(&key) {
-                Some(Some(facts)) => self.cut.contains(&key) && !facts.contains_key(&src.engram),
-                _ => true,
+                Some(Some(facts)) => (self.cut.contains(&key) && !facts.contains_key(&src.engram))
+                    .then(|| {
+                        self.why.get(&key).cloned().unwrap_or(Unavailable::Cut {
+                            server: key.server.clone(),
+                        })
+                    }),
+                _ => Some(
+                    self.why
+                        .get(&key)
+                        .cloned()
+                        .unwrap_or(Unavailable::NotRegistered),
+                ),
             };
         }
-        src.domain
-            .as_deref()
-            .is_some_and(|domain| !matches!(self.foreign.get(domain), Some(Some(_))))
+        if src.server.is_some() {
+            return Some(Unavailable::NotRegistered);
+        }
+        let domain = src.domain.as_deref()?;
+        (!matches!(self.foreign.get(domain), Some(Some(_)))).then_some(Unavailable::NotRegistered)
     }
 
     /// The page address of a connected source on its server, when the
     /// server's address template is known here.
     pub(crate) fn web_url(&self, src: &r::SourceRef) -> Option<String> {
-        let key = mounted_key_of(src)?;
+        let key = self.key_of(src)?;
         let template = self.templates.get(&key.server)?;
         Some(crate::web_url::fill_engram_template(
             template,
@@ -233,6 +375,12 @@ pub(crate) struct SourceSight {
     /// the server's name for the domain): a connected source of any other
     /// is not seen. `None` without a limit.
     admitted: Option<HashSet<(String, String)>>,
+    /// Each mount name no local domain here answers for, with its mounted
+    /// domain as (server key, the server's name): a source with no
+    /// `server` stored under such a name was written while its domain was
+    /// local, and is seen as a connected source is, besides by a reader
+    /// with no restriction.
+    remounted: HashMap<String, (String, String)>,
 }
 
 impl SourceSight {
@@ -252,6 +400,15 @@ impl SourceSight {
         let Some(domain) = src.domain.as_deref() else {
             return true;
         };
+        if self.hidden.is_some()
+            && let Some(key) = self.remounted.get(domain)
+        {
+            return self.mounted_visible
+                && self
+                    .admitted
+                    .as_ref()
+                    .is_none_or(|admitted| admitted.contains(key));
+        }
         match &self.hidden {
             None => true,
             Some(hidden) => self
@@ -350,9 +507,26 @@ impl Engine {
             hidden.extend(self.shadowed_domains());
             hidden
         });
+        let table = self.name_table_now().await;
+        let remounted = self
+            .sources()
+            .map(|sources| {
+                sources
+                    .table()
+                    .mounts
+                    .iter()
+                    .filter(|mount| self.checkable_domain(&table, &mount.local).is_none())
+                    .filter_map(|mount| {
+                        let key = self.mounted_key(&mount.local)?;
+                        Some((mount.local.clone(), (key.server, key.remote)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(SourceSight {
             hidden,
-            table: self.name_table_now().await,
+            table,
+            remounted,
             mounted_visible: reaches_mounts && super::personal::caller_is_owner(scope),
             admitted: crate::read_limit::current().map(|limit| {
                 limit
@@ -373,6 +547,61 @@ impl Engine {
         let local = table.resolve(name)?;
         (self.knows_domain(local) && !self.shadowed_domains().contains(local))
             .then(|| local.to_string())
+    }
+
+    /// The mounted domain a stored source is read as, by the name table
+    /// `table`: a connected source's own (`server` set), or, for a source
+    /// with a `domain` and no `server` whose name no local domain here
+    /// answers for ([`Engine::checkable_domain`] is `None`: not registered,
+    /// or shadowed) but a mount here goes by, that mount's. Such a source
+    /// was written while its domain was a local one. `None` for any other.
+    pub(crate) fn source_mount(&self, table: &NameTable, src: &r::SourceRef) -> Option<MountedKey> {
+        if let Some(key) = mounted_key_of(src) {
+            return Some(key);
+        }
+        if src.server.is_some() {
+            return None;
+        }
+        let name = src.domain.as_deref()?;
+        if self.checkable_domain(table, name).is_some() {
+            return None;
+        }
+        self.mounted_key(name)
+    }
+
+    /// Store every source in `prov` that [`Engine::source_mount`] reads
+    /// through a mount in the connected form: `server` set and `domain` the
+    /// server's name for it, the checksum kept. What every write that
+    /// stores a section's sources again does (a write, a settle, a
+    /// reconciled record), so a page written while a domain was local
+    /// follows it to its server.
+    pub(crate) async fn connect_stored_sources(&self, prov: &mut r::Provenance) {
+        let legacy = |src: &r::SourceRef| src.server.is_none() && src.domain.is_some();
+        if !prov
+            .values()
+            .any(|record| record.sources.iter().any(legacy))
+        {
+            return;
+        }
+        let table = self.name_table_now().await;
+        for record in prov.values_mut() {
+            for src in record.sources.iter_mut().filter(|src| legacy(src)) {
+                if let Some(key) = self.source_mount(&table, src) {
+                    src.server = Some(key.server);
+                    src.domain = Some(key.remote);
+                }
+            }
+            // One engram stored in both forms is one source.
+            let mut seen: Vec<(Option<String>, Option<String>, String)> = Vec::new();
+            record.sources.retain(|src| {
+                let id = (src.domain.clone(), src.server.clone(), src.engram.clone());
+                if seen.contains(&id) {
+                    return false;
+                }
+                seen.push(id);
+                true
+            });
+        }
     }
 
     /// `reflection.cite_shared` as this engine reads it now.
@@ -635,9 +864,16 @@ impl Engine {
                         && crate::read_limit::admits_mounts()
                         && let Some(why) = self.not_owner_private(own).await?
                     {
+                        // The shared case ends on commands to copy: no "."
+                        // after them, or the last one names `<account>.`.
+                        let end = if matches!(why, super::personal::NotOwnerPrivate::Shared) {
+                            ""
+                        } else {
+                            "."
+                        };
                         return Err(EngineError::Invalid(format!(
-                            "'{name}': '{spelled}' comes from a connected server, and only a page in a domain only you read may cite it. {}.",
-                            why.sentence(own, super::personal::owner_account(scope))
+                            "'{name}': '{spelled}' comes from a connected server, and only a page in a domain only you read may cite it. {}{end}",
+                            why.sentence(own, &self.owner_accounts(scope).await)
                         )));
                     }
                 }
@@ -743,13 +979,24 @@ impl Engine {
         };
         let mut foreign = HashMap::new();
         let mut local = HashMap::new();
+        let mut remounted = HashMap::new();
         if !foreign_wanted.is_empty() {
             let table = self.name_table_now().await;
             for (name, permalinks) in foreign_wanted {
                 if let Some(resolved) = table.resolve(&name) {
                     local.insert(name.clone(), resolved.to_string());
                 }
-                let id = match self.checkable_domain(&table, &name) {
+                let checkable = self.checkable_domain(&table, &name);
+                // Written while its domain was local, and that name is a
+                // mount now: read through the mount.
+                if checkable.is_none()
+                    && let Some(key) = self.mounted_key(&name)
+                {
+                    mounted_wanted.insert(key.clone());
+                    remounted.insert(name, key);
+                    continue;
+                }
+                let id = match checkable {
                     Some(local) => self.reader().domain_id(&local).await?,
                     None => None,
                 };
@@ -767,10 +1014,46 @@ impl Engine {
         let mut cut = HashSet::new();
         let mut mounted_shown = HashMap::new();
         let mut templates: HashMap<String, String> = HashMap::new();
+        let mut why = HashMap::new();
         for key in mounted_wanted {
             let answered = remote.and_then(|remote| remote.facts.get(&key).cloned().flatten());
-            if remote.is_some_and(|remote| remote.truncated.contains_key(&key)) {
+            if let Some(remote) = remote
+                && let Some(server) = remote.truncated.get(&key)
+            {
                 cut.insert(key.clone());
+                why.insert(
+                    key.clone(),
+                    Unavailable::Cut {
+                        server: server.clone(),
+                    },
+                );
+            }
+            if answered.is_none() {
+                let reason = match remote {
+                    // Not connected any more: no mount goes by its name.
+                    _ if self.mounted_local(&key).is_none() => Unavailable::NotRegistered,
+                    // The caller did not ask: it says why.
+                    None => Unavailable::NotAsked {
+                        server: self.server_name(&key.server),
+                        why: String::new(),
+                    },
+                    Some(remote) => match remote.failures.get(&key) {
+                        Some((server, failure)) => Unavailable::NoAnswer {
+                            server: server.clone(),
+                            why: no_answer_why(failure),
+                        },
+                        // Left out by the run's limit.
+                        None if !self.mount_admitted(&key) => Unavailable::NotAsked {
+                            server: self.server_name(&key.server),
+                            why: super::personal::RUN_WHY.to_string(),
+                        },
+                        None => Unavailable::NoAnswer {
+                            server: self.server_name(&key.server),
+                            why: "it gave no answer".to_string(),
+                        },
+                    },
+                };
+                why.insert(key.clone(), reason);
             }
             if !templates.contains_key(&key.server) {
                 let template = remote
@@ -795,6 +1078,42 @@ impl Engine {
             cut,
             mounted_shown,
             templates,
+            remounted,
+            why,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sign-in note names the server to connect again, never a user or
+    /// a password its address may carry.
+    #[test]
+    fn a_sign_in_note_names_the_server_without_userinfo() {
+        let note = no_answer_why(&crystalline_remote::RemoteFailure::SignInAgain {
+            url: "https://ada:s3cret@kb.example.com/crystalline".to_string(),
+        });
+        assert!(!note.contains("ada"), "{note}");
+        assert!(!note.contains("s3cret"), "{note}");
+        assert!(
+            note.contains("crystalline connect https://kb.example.com/crystalline"),
+            "{note}"
+        );
+    }
+
+    /// The version an older server must update to is the one constant the
+    /// other notes use too.
+    #[test]
+    fn the_older_server_note_names_the_version_constant() {
+        let note = no_answer_why(&crystalline_remote::RemoteFailure::Refused(format!(
+            "list_domains {}",
+            crystalline_remote::NOT_REMOTE
+        )));
+        assert!(
+            note.ends_with(super::super::personal::REMOTE_REPORTS_SINCE),
+            "{note}"
+        );
     }
 }

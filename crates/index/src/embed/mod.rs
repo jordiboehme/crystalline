@@ -13,6 +13,8 @@ pub mod chunk;
 pub mod models;
 mod remote;
 
+#[cfg(feature = "bedrock-embeddings")]
+mod bedrock;
 #[cfg(feature = "local-embeddings")]
 mod local;
 #[cfg(feature = "local-embeddings")]
@@ -25,6 +27,9 @@ use crystalline_core::config::EmbeddingsConfig;
 
 use crate::error::{IndexError, Result};
 use crate::store::{ChunkJob, ChunkTable, EmbeddingRow, Store};
+
+#[cfg(feature = "bedrock-embeddings")]
+pub use bedrock::{BEDROCK_BATCH_SIZE, BedrockProvider};
 
 pub use chunk::{
     ChunkParams, DEFAULT_MAX_TOKENS, DEFAULT_MODEL_ID, chunk_engram, chunk_engram_with,
@@ -42,8 +47,60 @@ pub const EMBED_BATCH_SIZE: usize = 16;
 /// How many outstanding chunks one backlog page pulls from the store. An embed
 /// pass loops pages instead of snapshotting the whole backlog, so a first index
 /// over a large corpus never holds every chunk's text at once. A multiple of
-/// [`EMBED_BATCH_SIZE`] so a full page splits into whole batches.
+/// [`EMBED_BATCH_SIZE`], so a page splits into whole batches for a provider that
+/// keeps the default. A provider with its own [`EmbeddingProvider::batch_size`]
+/// may leave a shorter batch at the end of a page.
 pub const EMBED_PAGE_SIZE: usize = 512;
+
+/// What kind of failure an embedding call ended in, read by the background
+/// pass to decide whether to go on, skip a batch or pause.
+///
+/// The provider decides the kind when it builds the error, from the status or
+/// the error type it got, never from message text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EmbedErrorKind {
+    /// The service is busy or out of reach after the provider's own retries:
+    /// throttled, overloaded, down, unreachable or timed out. Later calls may
+    /// work.
+    Unavailable,
+    /// The service refuses this instance: no credentials, access denied or a
+    /// model that is not enabled. Every call fails the same way until an
+    /// operator acts.
+    Refused,
+    /// The call failed because of this batch's input, or for a reason that
+    /// says nothing about the next batch.
+    Input,
+}
+
+impl EmbedErrorKind {
+    /// The kind in lower case, for logs and the status report.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EmbedErrorKind::Unavailable => "unavailable",
+            EmbedErrorKind::Refused => "refused",
+            EmbedErrorKind::Input => "input",
+        }
+    }
+}
+
+impl std::fmt::Display for EmbedErrorKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl IndexError {
+    /// The kind of an embedding failure: [`IndexError::RemoteUnavailable`] and
+    /// [`IndexError::RemoteRefused`] say it, every other error (a local
+    /// model's included) is [`EmbedErrorKind::Input`].
+    pub fn embed_kind(&self) -> EmbedErrorKind {
+        match self {
+            IndexError::RemoteUnavailable(_) => EmbedErrorKind::Unavailable,
+            IndexError::RemoteRefused(_) => EmbedErrorKind::Refused,
+            _ => EmbedErrorKind::Input,
+        }
+    }
+}
 
 /// Turns text into unit-normalized embedding vectors.
 ///
@@ -67,6 +124,13 @@ pub trait EmbeddingProvider: Send + Sync {
     /// The maximum input length in tokens, used to size chunk packing.
     fn max_input_tokens(&self) -> usize;
 
+    /// How many chunks the embed pass sends in one [`Self::embed`] call. The
+    /// default is [`EMBED_BATCH_SIZE`]; a provider whose service takes larger
+    /// batches overrides it. The pass treats `0` as `1`.
+    fn batch_size(&self) -> usize {
+        EMBED_BATCH_SIZE
+    }
+
     /// Embed search-query texts. The default falls back to [`Self::embed`]; a
     /// provider whose model carries a query instruction prefix overrides it to
     /// apply that prefix.
@@ -89,13 +153,19 @@ pub trait EmbeddingProvider: Send + Sync {
 /// entry's canonical short id, so the three legal spellings of one local model
 /// (the short id, the repository id, either of them padded) key their vectors
 /// the same way and agree with what [`EmbeddingProvider::model_id`] reports.
-/// Every other provider's id is passed through as written, trimmed of nothing,
+/// A `bedrock` provider's id is its trimmed model and its output dimension,
+/// `<model>@<dimensions>`, because vectors of one model at two dimensions are
+/// not comparable. Every other provider's id is passed through as written,
+/// trimmed of nothing,
 /// and that includes an id this table happens to know: an endpoint may serve
 /// one of these models under the repository id it names it by, and the remote
 /// provider echoes the configured string, so resolving it here would key the
 /// vectors one way in the daemon and another in the standalone fill.
 pub fn configured_model_id(cfg: Option<&EmbeddingsConfig>) -> String {
     match cfg {
+        Some(c) if c.provider.trim() == "bedrock" && !c.model.trim().is_empty() => {
+            format!("{}@{}", c.model.trim(), bedrock_dimensions(c))
+        }
         Some(c) if !c.model.trim().is_empty() => match local_model(&c.model) {
             Some(m) if c.provider.trim() == "local" => m.id.to_string(),
             _ => c.model.clone(),
@@ -104,20 +174,42 @@ pub fn configured_model_id(cfg: Option<&EmbeddingsConfig>) -> String {
     }
 }
 
+/// The output dimension a `bedrock` provider uses when the config sets none.
+pub const BEDROCK_DEFAULT_DIMENSIONS: usize = 1024;
+
+/// The output dimension of a `bedrock` configuration: its `dimensions`, or
+/// [`BEDROCK_DEFAULT_DIMENSIONS`].
+pub fn bedrock_dimensions(cfg: &EmbeddingsConfig) -> usize {
+    cfg.dimensions.unwrap_or(BEDROCK_DEFAULT_DIMENSIONS)
+}
+
 /// Build a provider from its configuration. The local provider loads the model
 /// (downloading it on first use); the remote provider validates its endpoint and
 /// API key. A `local` provider on a build without the `local-embeddings` feature
 /// is an [`IndexError::Unsupported`].
 pub async fn provider_from_config(cfg: &EmbeddingsConfig) -> Result<Box<dyn EmbeddingProvider>> {
-    match cfg.provider.as_str() {
+    match cfg.provider.trim() {
         "local" => build_local(cfg).await,
         "openai-compatible" | "openai" | "remote" => {
             Ok(Box::new(remote::RemoteProvider::from_config(cfg)?))
         }
+        "bedrock" => build_bedrock(cfg).await,
         other => Err(IndexError::Invalid(format!(
-            "unknown embeddings provider '{other}' (expected 'local' or 'openai-compatible')"
+            "unknown embeddings provider '{other}' (expected 'local', 'openai-compatible' or 'bedrock')"
         ))),
     }
+}
+
+#[cfg(feature = "bedrock-embeddings")]
+async fn build_bedrock(cfg: &EmbeddingsConfig) -> Result<Box<dyn EmbeddingProvider>> {
+    Ok(Box::new(bedrock::BedrockProvider::from_config(cfg).await?))
+}
+
+#[cfg(not(feature = "bedrock-embeddings"))]
+async fn build_bedrock(_cfg: &EmbeddingsConfig) -> Result<Box<dyn EmbeddingProvider>> {
+    Err(IndexError::Unsupported(
+        "this build has no Bedrock embedding support; rebuild with the 'bedrock-embeddings' feature".into(),
+    ))
 }
 
 #[cfg(feature = "local-embeddings")]
@@ -254,7 +346,7 @@ pub async fn run_embedding_pass_with_page(
             order_jobs_for_batching(&mut jobs);
             let total = done + jobs.len();
 
-            for batch in jobs.chunks(EMBED_BATCH_SIZE) {
+            for batch in jobs.chunks(provider.batch_size().max(1)) {
                 let texts: Vec<String> = batch.iter().map(|j| j.text.clone()).collect();
                 // A batch the provider cannot handle is logged and skipped, never
                 // fatal: its chunks keep no embedding, so they stay in the backlog
@@ -315,6 +407,9 @@ mod tests {
             model: model.to_string(),
             endpoint: None,
             api_key_env: None,
+            region: None,
+            dimensions: None,
+            background_requests_per_minute: None,
         }
     }
 
@@ -324,7 +419,83 @@ mod tests {
             model: model.to_string(),
             endpoint: Some("https://example.invalid/v1".to_string()),
             api_key_env: None,
+            region: None,
+            dimensions: None,
+            background_requests_per_minute: None,
         }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_provider_names_all_three() {
+        let mut cfg = cfg("bge-small-en-v1.5");
+        cfg.provider = "sagemaker".to_string();
+        let err = provider_from_config(&cfg)
+            .await
+            .err()
+            .expect("an unknown provider is refused")
+            .to_string();
+        assert!(
+            err.contains("expected 'local', 'openai-compatible' or 'bedrock'"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_padded_provider_name_is_matched_trimmed() {
+        // Load validation trims the name, so the match must too: a padded
+        // `openai-compatible` reaches the remote provider, not the unknown arm.
+        let mut cfg = remote_cfg("text-embedding-3-small");
+        cfg.provider = " openai-compatible ".to_string();
+        let provider = provider_from_config(&cfg)
+            .await
+            .expect("a padded name is known");
+        assert_eq!(provider.model_id(), "text-embedding-3-small");
+    }
+
+    #[cfg(not(feature = "bedrock-embeddings"))]
+    #[tokio::test]
+    async fn without_the_feature_bedrock_names_the_feature() {
+        let cfg = EmbeddingsConfig {
+            provider: "bedrock".into(),
+            model: "us.cohere.embed-v4:0".into(),
+            endpoint: None,
+            api_key_env: None,
+            region: Some("us-west-2".into()),
+            dimensions: None,
+            background_requests_per_minute: None,
+        };
+        let err = provider_from_config(&cfg)
+            .await
+            .err()
+            .expect("no Bedrock in this build");
+        assert!(matches!(err, IndexError::Unsupported(_)));
+        assert!(err.to_string().contains("'bedrock-embeddings'"), "{err}");
+    }
+
+    #[test]
+    fn a_bedrock_model_id_carries_its_dimension() {
+        let mut cfg = EmbeddingsConfig {
+            provider: "bedrock".into(),
+            model: "us.cohere.embed-v4:0".into(),
+            endpoint: None,
+            api_key_env: None,
+            region: Some("us-west-2".into()),
+            dimensions: None,
+            background_requests_per_minute: None,
+        };
+        assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@1024");
+        cfg.dimensions = Some(512);
+        assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@512");
+        assert_eq!(bedrock_dimensions(&cfg), 512);
+        cfg.model = "  us.cohere.embed-v4:0 ".into();
+        assert_eq!(configured_model_id(Some(&cfg)), "us.cohere.embed-v4:0@512");
+    }
+
+    #[test]
+    fn an_openai_compatible_model_id_ignores_dimensions() {
+        let mut cfg = remote_cfg("text-embedding-3-small");
+        cfg.dimensions = Some(512);
+        assert_eq!(configured_model_id(Some(&cfg)), "text-embedding-3-small");
     }
 
     #[test]

@@ -33,7 +33,6 @@ import type { ReactElement } from "react";
 import { useId, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { engramDetailKey } from "../api/engram";
 import type { MoveReceipt } from "../api/writes";
@@ -47,6 +46,7 @@ import {
 } from "../permalink";
 import type { MoveDialogProps, MovedState } from "./MoveDialog";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 const FIELD_CLASSES =
   "w-full rounded border border-slate-300 bg-transparent px-2 py-1 text-sm focus-visible:ring-2 focus-visible:ring-accent-600 dark:focus-visible:ring-accent-400 focus-visible:outline-none dark:border-slate-700";
@@ -73,7 +73,7 @@ export default function MoveDialogBody({
   );
   const [targetDomain, setTargetDomain] = useState(engram.domain);
   const [matchPermalink, setMatchPermalink] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const [warned, setWarned] = useState<MoveReceipt | null>(null);
   // The list of engrams that still link the old address, which the button
   // that leaves the dialog points at: a long list can scroll it off screen.
@@ -166,7 +166,7 @@ export default function MoveDialogBody({
     onError: (error: Error) => {
       // A 409 (destination taken) and a 422 (reserved name) surface verbatim,
       // the same way every refusal on this app does.
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -276,12 +276,10 @@ export default function MoveDialogBody({
               }}
             >
               {problem && (
-                <p
-                  role="alert"
+                <ProblemNotice
+                  error={problem}
                   className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-                >
-                  {problem}
-                </p>
+                />
               )}
               <label className="flex flex-col gap-1 text-sm">
                 <span className={LABEL_CLASSES}>Destination path</span>

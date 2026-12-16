@@ -717,9 +717,15 @@ pub struct OauthServer {
 }
 
 impl OauthServer {
-    /// The server, or `None` while `auth.oauth` is off.
-    pub fn new(config: &GlobalConfig, allowed_hosts: &[String]) -> Option<Arc<OauthServer>> {
-        config.auth_oauth().then(|| {
+    /// The server, or `None` while `auth.oauth` is off. `oauth` is the
+    /// effective value (`Engine::auth_oauth`), which follows the effective
+    /// `auth.mcp` when unset.
+    pub fn new(
+        config: &GlobalConfig,
+        oauth: bool,
+        allowed_hosts: &[String],
+    ) -> Option<Arc<OauthServer>> {
+        oauth.then(|| {
             Arc::new(OauthServer {
                 origin: OriginRule::from_config(config, allowed_hosts),
                 limiter: RegistrationLimiter::default(),
@@ -2742,7 +2748,7 @@ pub async fn decide(
                 .auth
                 .account_born(&account.name)
                 .await
-                .map_err(|e| ApiError::internal(format!("{e:#}")))?;
+                .map_err(ApiError::store_failure)?;
             let code = random_hex_32();
             oauth.codes.lock().unwrap_or_else(|e| e.into_inner()).issue(
                 sha256_hex(&code),
@@ -4644,8 +4650,15 @@ mod tests {
     fn without_the_setting_there_is_no_server_and_the_documents_are_gone() {
         let mut config = config_with(None);
         config.auth.as_mut().unwrap().oauth = Some(false);
-        assert!(OauthServer::new(&config, &[]).is_none());
-        assert!(OauthServer::new(&config_with(None), &[]).is_some());
+        assert!(OauthServer::new(&config, config.auth_oauth_configured(), &[]).is_none());
+        assert!(
+            OauthServer::new(
+                &config_with(None),
+                config_with(None).auth_oauth_configured(),
+                &[]
+            )
+            .is_some()
+        );
 
         let error = enabled(&None).unwrap_err();
         assert_eq!(error.status, axum::http::StatusCode::NOT_FOUND);

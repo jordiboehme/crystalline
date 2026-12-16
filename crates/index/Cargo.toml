@@ -15,7 +15,7 @@ path = "src/lib.rs"
 # Both on by default so the shipped binary embeds locally with no external
 # service and can honor `backend: postgres` at runtime. `--no-default-features`
 # drops candle and sqlx entirely for a lean, Turso-only build.
-default = ["local-embeddings", "postgres"]
+default = ["local-embeddings", "postgres", "bedrock-embeddings"]
 local-embeddings = [
     "dep:candle-core",
     "dep:candle-nn",
@@ -32,6 +32,10 @@ local-embeddings = [
 # `backend: postgres` at all; `--no-default-features` produces a Turso-only
 # build that drops sqlx.
 postgres = ["dep:sqlx", "dep:pgvector", "dep:url"]
+# The Amazon Bedrock embedding provider (`provider: bedrock`): the AWS SDK's
+# config loader and the Bedrock runtime client. Without it a `bedrock`
+# provider is refused at start.
+bedrock-embeddings = ["dep:aws-config", "dep:aws-sdk-bedrockruntime", "dep:aws-credential-types"]
 
 [dependencies]
 crystalline-core = { workspace = true }
@@ -52,6 +56,11 @@ reqwest = { workspace = true }
 # (`postgres::sanitize_url`), gated by `postgres`; already in the tree through
 # crystalline-core.
 url = { workspace = true, optional = true }
+
+# The Bedrock provider, gated by `bedrock-embeddings`.
+aws-config = { workspace = true, optional = true }
+aws-sdk-bedrockruntime = { workspace = true, optional = true }
+aws-credential-types = { workspace = true, optional = true }
 
 # Local embedding stack, gated by `local-embeddings`. CPU everywhere except on
 # Apple Silicon Macs, where the target table below adds candle's `metal`
@@ -86,9 +95,15 @@ candle-metal-kernels = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+# The capture subscriber the log-level tests write into.
+tracing-subscriber = { workspace = true }
 # The cancelled-read regression tests in tests/it/read_connections.rs hold a
 # table lock on a connection of their own.
 sqlx = { workspace = true }
 tokio = { workspace = true }
 async-trait = { workspace = true }
 axum = { workspace = true }
+# The Bedrock tests hand the SDK's default chain a fake environment and file
+# system (`ConfigLoader::env` and `fs`, behind aws-config's `test-util`).
+aws-config = { workspace = true, features = ["test-util"] }
+aws-types = { workspace = true }

@@ -14,7 +14,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useState } from "react";
 
-import { problemDetail } from "../api/client";
 import type { KeptTextEntry } from "../api/kept";
 import { dropKeptText, keptKey, keptQuery, keptTextKey } from "../api/kept";
 import { useAuth } from "../auth/AuthContext";
@@ -23,6 +22,7 @@ import { DestructiveAction } from "./DestructiveAction";
 import { KeptTextDialog } from "./KeptTextDialog";
 import { FOCUS_RING } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 const ACTION = `rounded text-link underline decoration-(--link-line) underline-offset-[3px] hover:no-underline ${FOCUS_RING}`;
 
@@ -38,7 +38,7 @@ export function KeptComments({
   const queryClient = useQueryClient();
   const listing = useQuery(keptQuery(domain, user !== null));
   const [showing, setShowing] = useState<KeptTextEntry | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const drop = useMutation({
     mutationFn: (id: string) => dropKeptText(domain, id),
     onSuccess: (_, id) => {
@@ -46,7 +46,7 @@ export function KeptComments({
       queryClient.removeQueries({ queryKey: keptTextKey(domain, id) });
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
     onSettled: () => {
       void refreshAfterWrite(queryClient, { queryKey: keptKey(domain) });
@@ -110,9 +110,10 @@ export function KeptComments({
         ))}
       </ul>
       {problem !== null && (
-        <p role="alert" className="text-red-800 dark:text-red-200">
-          {problem}
-        </p>
+        <ProblemNotice
+          error={problem}
+          className="text-red-800 dark:text-red-200"
+        />
       )}
       {showing !== null && (
         <KeptTextDialog

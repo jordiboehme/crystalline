@@ -54,6 +54,11 @@ export interface SourceView {
    * for an address that is not plain http or https.
    */
   webUrl: string | null;
+  /**
+   * Why an unavailable source cannot be checked here, in one sentence from
+   * the server; null or absent for any other state.
+   */
+  note?: string | null;
 }
 
 export type TreeNode =
@@ -160,6 +165,11 @@ export interface QueueItem {
   hiddenSources: number;
   /** `source_unavailable`: the domain that cannot be checked here. */
   sourceDomain: string | null;
+  /**
+   * `source_unavailable`: why, as its code (`not_registered`, `not_asked`,
+   * `no_answer` or `cut`); null or absent when the server sent none.
+   */
+  reason?: string | null;
   folder: string | null;
   engrams: string[];
   count: number | null;
@@ -278,7 +288,14 @@ function readSource(value: unknown): SourceView | null {
         : "current",
     domain: asString(record?.domain),
     webUrl: readWebUrl(record?.web_url),
+    ...readNote(state, record?.note),
   };
+}
+
+/** The reason sentence of an unavailable source, when the server gave one. */
+function readNote(state: string | null, value: unknown): { note?: string } {
+  const note = asString(value);
+  return state === "unavailable" && note !== null ? { note } : {};
 }
 
 /** A server-provided page address, kept only when it is plain http or https. */
@@ -484,6 +501,7 @@ function readItem(value: unknown): QueueItem | null {
     sources: readSources(r?.sources),
     hiddenSources: asNumber(r?.hidden_sources) ?? 0,
     sourceDomain: asString(r?.source_domain),
+    reason: asString(r?.reason),
     folder: asString(r?.folder),
     engrams: asStrings(r?.engrams),
     count: asNumber(r?.count),

@@ -18,7 +18,7 @@ use std::time::Duration;
 use crystalline_core::time::{self, Stamp};
 use serde::{Deserialize, Serialize};
 
-use super::GitHubProvider;
+use super::{AnswerFacts, GitHubProvider};
 use crate::error::RemoteError;
 use crate::provider::Provider;
 
@@ -155,13 +155,14 @@ pub async fn start_device_flow(
     client_id: &str,
     scope: Option<&str>,
 ) -> Result<DeviceFlowStart, RemoteError> {
-    let response = auth_client()
-        .post(format!("{auth_base}/login/device/code"))
-        .header("Accept", "application/json")
-        .json(&DeviceCodeRequest { client_id, scope })
-        .send()
-        .await
-        .map_err(|_| RemoteError::Offline)?;
+    let response = super::send_request(
+        auth_client()
+            .post(format!("{auth_base}/login/device/code"))
+            .header("Accept", "application/json")
+            .json(&DeviceCodeRequest { client_id, scope }),
+        auth_base,
+    )
+    .await?;
     let body: DeviceCodeResponse = parse_device_json(response).await?;
     Ok(DeviceFlowStart {
         device_code: body.device_code,
@@ -278,17 +279,18 @@ pub async fn poll_device_flow_once(
     client_id: &str,
     device_code: &str,
 ) -> Result<DevicePoll, RemoteError> {
-    let response = auth_client()
-        .post(format!("{auth_base}/login/oauth/access_token"))
-        .header("Accept", "application/json")
-        .json(&AccessTokenRequest {
-            client_id,
-            device_code,
-            grant_type: "urn:ietf:params:oauth:grant-type:device_code",
-        })
-        .send()
-        .await
-        .map_err(|_| RemoteError::Offline)?;
+    let response = super::send_request(
+        auth_client()
+            .post(format!("{auth_base}/login/oauth/access_token"))
+            .header("Accept", "application/json")
+            .json(&AccessTokenRequest {
+                client_id,
+                device_code,
+                grant_type: "urn:ietf:params:oauth:grant-type:device_code",
+            }),
+        auth_base,
+    )
+    .await?;
     let body: AccessTokenResponse = parse_device_json(response).await?;
     let error = body.error.clone();
     let error_description = body.error_description.clone();
@@ -298,11 +300,11 @@ pub async fn poll_device_flow_once(
     match error.as_deref() {
         Some("authorization_pending") => Ok(DevicePoll::Pending),
         Some("slow_down") => Ok(DevicePoll::SlowDown),
-        Some("expired_token") => Err(RemoteError::AuthExpired),
-        Some("access_denied") => Err(RemoteError::Api {
-            status: 403,
-            message: "the sign-in was declined on GitHub".to_string(),
-        }),
+        Some("expired_token") => Err(RemoteError::auth_expired()),
+        Some("access_denied") => Err(RemoteError::api(
+            403,
+            "the sign-in was declined on GitHub".to_string(),
+        )),
         Some(other) => {
             // An undocumented device-flow error code: the OAuth device flow
             // specification names five (`authorization_pending`,
@@ -313,15 +315,15 @@ pub async fn poll_device_flow_once(
             // 200 reflects the successful HTTP response actually received,
             // with the detail carrying the useful information.
             let detail = error_description.as_deref().unwrap_or(other);
-            Err(RemoteError::Api {
-                status: 200,
-                message: format!("GitHub answered the sign-in with {other}: {detail}"),
-            })
+            Err(RemoteError::api(
+                200,
+                format!("GitHub answered the sign-in with {other}: {detail}"),
+            ))
         }
-        None => Err(RemoteError::Api {
-            status: 0,
-            message: "the device flow response had neither a token nor an error".to_string(),
-        }),
+        None => Err(RemoteError::api(
+            0,
+            "the device flow response had neither a token nor an error".to_string(),
+        )),
     }
 }
 
@@ -365,7 +367,7 @@ where
     loop {
         tokio::time::sleep(interval).await;
         if started.elapsed() >= expires_in {
-            return Err(RemoteError::AuthExpired);
+            return Err(RemoteError::auth_expired());
         }
         match poll().await? {
             DevicePoll::Token(grant) => return Ok(grant),
@@ -432,13 +434,14 @@ async fn token_request(
     body: &impl Serialize,
     map_error: impl Fn(&str) -> Option<RemoteError>,
 ) -> Result<UserTokenGrant, RemoteError> {
-    let response = auth_client()
-        .post(format!("{auth_base}/login/oauth/access_token"))
-        .header("Accept", "application/json")
-        .json(body)
-        .send()
-        .await
-        .map_err(|_| RemoteError::Offline)?;
+    let response = super::send_request(
+        auth_client()
+            .post(format!("{auth_base}/login/oauth/access_token"))
+            .header("Accept", "application/json")
+            .json(body),
+        auth_base,
+    )
+    .await?;
     let body: AccessTokenResponse = parse_auth_json(response).await?;
     let error = body.error.clone();
     let description = body.error_description.clone();
@@ -448,15 +451,15 @@ async fn token_request(
     match error {
         Some(code) => Err(map_error(&code).unwrap_or_else(|| {
             let detail = description.as_deref().unwrap_or(&code);
-            RemoteError::Api {
-                status: 200,
-                message: format!("GitHub answered the token request with {code}: {detail}"),
-            }
+            RemoteError::api(
+                200,
+                format!("GitHub answered the token request with {code}: {detail}"),
+            )
         })),
-        None => Err(RemoteError::Api {
-            status: 0,
-            message: "the token response had neither a token nor an error".to_string(),
-        }),
+        None => Err(RemoteError::api(
+            0,
+            "the token response had neither a token nor an error".to_string(),
+        )),
     }
 }
 
@@ -500,7 +503,7 @@ pub async fn refresh_user_token(
             grant_type: "refresh_token",
             refresh_token,
         },
-        |code| (code == "bad_refresh_token").then_some(RemoteError::AuthExpired),
+        |code| (code == "bad_refresh_token").then(RemoteError::auth_expired),
     )
     .await
 }
@@ -515,30 +518,42 @@ pub async fn revoke_user_token(
     client_secret: &str,
     access_token: &str,
 ) -> Result<(), RemoteError> {
-    let response = auth_client()
-        .delete(format!(
-            "{}/applications/{client_id}/token",
-            api_url.trim_end_matches('/')
-        ))
-        .basic_auth(client_id, Some(client_secret))
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", super::API_VERSION)
-        .header("User-Agent", "crystalline")
-        .json(&serde_json::json!({ "access_token": access_token }))
-        .send()
-        .await
-        .map_err(|_| RemoteError::Offline)?;
+    let response = super::send_request(
+        auth_client()
+            .delete(format!(
+                "{}/applications/{client_id}/token",
+                api_url.trim_end_matches('/')
+            ))
+            .basic_auth(client_id, Some(client_secret))
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", super::API_VERSION)
+            .header("User-Agent", "crystalline")
+            .json(&serde_json::json!({ "access_token": access_token })),
+        api_url,
+    )
+    .await?;
     let status = response.status();
     if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
         return Ok(());
     }
     // The request body holds a live token, which a proxy or an error page
     // could reflect, so only GitHub's own `message` field is passed on.
+    let facts = AnswerFacts::read(&response);
     let message = safe_error_message(response.text().await.ok().as_deref());
-    Err(RemoteError::Api {
-        status: status.as_u16(),
-        message,
-    })
+    Err(error_answer(&facts, message))
+}
+
+/// The [`RemoteError::Api`] of an error answer on an auth endpoint, logged
+/// once the way [`super::check_response`] logs one. `message` is already
+/// safe to show: never a token a body could reflect.
+fn error_answer(facts: &AnswerFacts, message: String) -> RemoteError {
+    facts.log(&message);
+    let answer = facts.answer(message);
+    RemoteError::Api {
+        status: answer.status,
+        message: answer.message,
+        request_id: answer.request_id,
+    }
 }
 
 /// GitHub's `message` field out of an error body, else the OAuth endpoints'
@@ -569,17 +584,23 @@ pub struct GithubUser {
 /// Asks GitHub who a user token belongs to (`GET {api_url}/user`). `api_url`
 /// is the REST API base. A refused token is [`RemoteError::AuthExpired`].
 pub async fn github_user(api_url: &str, token: &str) -> Result<GithubUser, RemoteError> {
-    let response = auth_client()
-        .get(format!("{}/user", api_url.trim_end_matches('/')))
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", super::API_VERSION)
-        .header("User-Agent", "crystalline")
-        .send()
-        .await
-        .map_err(|_| RemoteError::Offline)?;
+    let response = super::send_request(
+        auth_client()
+            .get(format!("{}/user", api_url.trim_end_matches('/')))
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", super::API_VERSION)
+            .header("User-Agent", "crystalline"),
+        api_url,
+    )
+    .await?;
     if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(RemoteError::AuthExpired);
+        let facts = AnswerFacts::read(&response);
+        let message = safe_error_message(response.text().await.ok().as_deref());
+        facts.log(&message);
+        return Err(RemoteError::AuthExpired {
+            answer: Some(facts.answer(message)),
+        });
     }
     parse_auth_json(response).await
 }
@@ -616,6 +637,7 @@ async fn parse_device_json<T: serde::de::DeserializeOwned>(
     response: reqwest::Response,
 ) -> Result<T, RemoteError> {
     let status = response.status();
+    let facts = AnswerFacts::read(&response);
     let text = response.text().await.unwrap_or_default();
     let code = serde_json::from_str::<serde_json::Value>(&text)
         .ok()
@@ -624,14 +646,13 @@ async fn parse_device_json<T: serde::de::DeserializeOwned>(
         return Err(RemoteError::Refused(DEVICE_FLOW_DISABLED.to_string()));
     }
     if !status.is_success() {
-        return Err(RemoteError::Api {
-            status: status.as_u16(),
-            message: safe_error_message(Some(&text)),
-        });
+        return Err(error_answer(&facts, safe_error_message(Some(&text))));
     }
-    serde_json::from_str::<T>(&text).map_err(|e| RemoteError::Api {
-        status: status.as_u16(),
-        message: format!("could not parse the response body: {e}"),
+    serde_json::from_str::<T>(&text).map_err(|e| {
+        RemoteError::api(
+            status.as_u16(),
+            format!("could not parse the response body: {e}"),
+        )
     })
 }
 
@@ -642,15 +663,18 @@ async fn parse_auth_json<T: serde::de::DeserializeOwned>(
 ) -> Result<T, RemoteError> {
     let status = response.status();
     if !status.is_success() {
+        let facts = AnswerFacts::read(&response);
         let message = safe_error_message(response.text().await.ok().as_deref());
-        return Err(RemoteError::Api {
-            status: status.as_u16(),
-            message,
-        });
+        return Err(error_answer(&facts, message));
     }
-    response.json::<T>().await.map_err(|e| RemoteError::Api {
-        status: status.as_u16(),
-        message: format!("could not parse the response body: {e}"),
+    response.json::<T>().await.map_err(|e| {
+        RemoteError::api(
+            status.as_u16(),
+            format!(
+                "could not parse the response body: {}",
+                super::error_text(e)
+            ),
+        )
     })
 }
 
@@ -767,7 +791,7 @@ mod tests {
         .await
         .unwrap_err();
 
-        assert!(matches!(err, RemoteError::AuthExpired), "{err:?}");
+        assert!(matches!(err, RemoteError::AuthExpired { .. }), "{err:?}");
         assert_eq!(
             polled_at,
             vec![Duration::from_secs(5), Duration::from_secs(10)],
@@ -780,12 +804,15 @@ mod tests {
         let start = start_with(5, 900);
 
         let err = poll_until_token(&start, SLOW_DOWN_BACKOFF, || {
-            std::future::ready(Err(RemoteError::Offline))
+            std::future::ready(Err(RemoteError::offline(
+                "github.com",
+                "connection refused",
+            )))
         })
         .await
         .unwrap_err();
 
-        assert!(matches!(err, RemoteError::Offline), "{err:?}");
+        assert!(matches!(err, RemoteError::Offline { .. }), "{err:?}");
     }
 
     #[test]

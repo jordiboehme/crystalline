@@ -358,8 +358,10 @@ async fn load_pinned(
             // (and, in Crystalline's own cache, the blobs only it used) and
             // fetch once more before surfacing the failure. Never another
             // snapshot, and never anything else in a folder the user provides.
-            eprintln!(
-                "crystalline: embedding model failed to load ({first}); re-downloading once..."
+            tracing::warn!(
+                model = model.id,
+                error = %first,
+                "the embedding model failed to load; downloading it again once"
             );
             remove_failed_pinned_snapshot(cache_dir, model, config::models_dir_is_user_provided());
             let files = ensure_files_with(client, cache_dir, model, true).await?;

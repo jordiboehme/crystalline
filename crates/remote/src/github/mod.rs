@@ -24,6 +24,7 @@ pub mod app_store;
 pub mod auth;
 mod types;
 
+use std::ops::Range;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -34,11 +35,12 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Method, Response, StatusCode};
 use serde::de::DeserializeOwned;
 
-use crate::error::RemoteError;
+use crate::error::{GitHubAnswer, RemoteError};
 use crate::github::app::{CommitIdentities, CommitIdentity};
 use crate::provider::{
     ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeWrite, UpstreamChange,
+    ProposalRequest, ProposalState, Provider, StackInfo, StackMember, TreeContent, TreeWrite,
+    UpstreamChange,
 };
 use types::{
     BlobResponse, CloseProposalRequest, CommitResponse, CompareFile, CompareResponse,
@@ -74,6 +76,15 @@ const COMPARE_PER_PAGE: usize = 100;
 /// callers fall back to a tarball diff against the base snapshot.
 const COMPARE_FILES_CAP: usize = 300;
 
+/// The most entries one `POST git/trees` call carries. A tree write with
+/// more is sent in batches, each built on the tree the one before returned.
+pub const TREE_BATCH_ENTRIES: usize = 1000;
+
+/// The most bytes of inline text one `POST git/trees` call carries, counted
+/// as the text appears in the JSON body. A single text larger than this goes
+/// as a blob upload instead.
+pub const TREE_BATCH_BYTES: usize = 4 * 1024 * 1024;
+
 /// How many attempts a stack write makes in total. GitHub answers 409 while
 /// the stack is being modified elsewhere, which is a race rather than a
 /// refusal, so the write is retried a bounded number of times before the
@@ -102,6 +113,127 @@ pub struct GitHubProvider {
     /// Who [`Provider::create_commit`] names as author and committer; `None`
     /// leaves both to GitHub, which records the token's own identity.
     commit: Option<CommitIdentities>,
+    /// How long a secondary limit with no wait in its headers is waited
+    /// out, [`SECONDARY_LIMIT_WAIT`] unless a test set it shorter.
+    secondary_limit_wait: Duration,
+}
+
+impl GitHubProvider {
+    /// Writes `writes` onto `base` (a tree sha, or `None` for an empty tree)
+    /// and returns the sha of the resulting tree.
+    ///
+    /// Text travels inline in the `content` field, so a share of text files
+    /// needs no blob calls. The writes go in batches ([`tree_batches`]): the
+    /// first call is built on `base`, each later one on the tree the call
+    /// before returned, and the last answer is the result. A text too large
+    /// for one batch is uploaded as a blob first.
+    async fn write_tree(
+        &self,
+        origin: &OriginSpec,
+        base: Option<String>,
+        writes: &[TreeWrite],
+    ) -> Result<String, RemoteError> {
+        let (owner, name) = split_repo(&origin.repo)?;
+        let mut entries = Vec::with_capacity(writes.len());
+        let mut weights = Vec::with_capacity(writes.len());
+        // Which entries carry their text inline: each counts as sent when
+        // the tree call that carried it returned (`crate::progress`).
+        let mut inline = Vec::with_capacity(writes.len());
+        for write in writes {
+            let (sha, content, weight) = match &write.write {
+                TreeContent::Text { content, blob_sha } => {
+                    let weight = json_escaped_len(content);
+                    if weight > TREE_BATCH_BYTES {
+                        let sha = self.create_blob(origin, content.as_bytes()).await?;
+                        if &sha != blob_sha {
+                            return Err(RemoteError::api(
+                                0,
+                                format!(
+                                    "GitHub stored {} as blob {sha}, not as {blob_sha}",
+                                    write.path
+                                ),
+                            ));
+                        }
+                        crate::progress::sent(1);
+                        (Some(Some(sha)), None, 0)
+                    } else {
+                        (None, Some(content.clone()), weight)
+                    }
+                }
+                TreeContent::Blob { blob_sha } => (Some(Some(blob_sha.clone())), None, 0),
+                TreeContent::Delete => (Some(None), None, 0),
+            };
+            inline.push(content.is_some());
+            entries.push(TreeEntryRequest {
+                path: write.path.clone(),
+                mode: "100644",
+                kind: "blob",
+                sha,
+                content,
+            });
+            weights.push(weight);
+        }
+
+        let tree_path = format!("/repos/{owner}/{name}/git/trees");
+        let mut entries = entries.into_iter();
+        let mut base_tree = base;
+        for batch in tree_batches(&weights) {
+            let carried = inline[batch.clone()].iter().filter(|i| **i).count();
+            let body = CreateTreeRequest {
+                base_tree: base_tree.take(),
+                tree: entries.by_ref().take(batch.len()).collect(),
+            };
+            let response = self
+                .send(self.request(Method::POST, &tree_path).json(&body))
+                .await?;
+            let response = self.check(response, Some(&origin.repo)).await?;
+            let body: ShaResponse = parse_json(response).await?;
+            base_tree = Some(body.sha);
+            crate::progress::sent(carried);
+        }
+        // `tree_batches` always yields at least one batch, so a tree came back.
+        base_tree.ok_or_else(|| RemoteError::api(0, "no tree was written".to_string()))
+    }
+}
+
+/// Splits tree entries, given the inline bytes each carries, into the
+/// ranges one `POST git/trees` call each sends: at most
+/// [`TREE_BATCH_ENTRIES`] entries and at most [`TREE_BATCH_BYTES`] inline
+/// bytes per call, in order. An entry over the byte cap on its own still
+/// gets a batch of its own. No entries is one empty batch, so a tree is
+/// still written.
+fn tree_batches(weights: &[usize]) -> Vec<Range<usize>> {
+    let mut batches = Vec::new();
+    let mut start = 0;
+    let mut bytes = 0usize;
+    for (index, &weight) in weights.iter().enumerate() {
+        if index > start
+            && (index - start == TREE_BATCH_ENTRIES
+                || bytes.saturating_add(weight) > TREE_BATCH_BYTES)
+        {
+            batches.push(start..index);
+            start = index;
+            bytes = 0;
+        }
+        bytes = bytes.saturating_add(weight);
+    }
+    if start < weights.len() || batches.is_empty() {
+        batches.push(start..weights.len());
+    }
+    batches
+}
+
+/// How many bytes `text` takes as a JSON string body, without its quotes:
+/// a quote, a backslash and the short control escapes take two bytes, any
+/// other control character six (`\u00XX`), every other byte one.
+fn json_escaped_len(text: &str) -> usize {
+    text.bytes()
+        .map(|byte| match byte {
+            b'"' | b'\\' | b'\n' | b'\r' | b'\t' | 0x08 | 0x0c => 2,
+            0x00..=0x1f => 6,
+            _ => 1,
+        })
+        .sum()
 }
 
 impl GitHubProvider {
@@ -142,6 +274,7 @@ impl GitHubProvider {
             api_url,
             token,
             commit: None,
+            secondary_limit_wait: SECONDARY_LIMIT_WAIT,
         }
     }
 
@@ -149,6 +282,14 @@ impl GitHubProvider {
     /// this provider creates. Nothing else it sends changes.
     pub fn with_commit_identities(mut self, identities: CommitIdentities) -> GitHubProvider {
         self.commit = Some(identities);
+        self
+    }
+
+    /// Sets how long a secondary limit that names no wait is waited out
+    /// (default [`SECONDARY_LIMIT_WAIT`]). Tests set it to zero so they do
+    /// not sit out a real minute.
+    pub fn with_secondary_limit_wait(mut self, wait: Duration) -> GitHubProvider {
+        self.secondary_limit_wait = wait;
         self
     }
 
@@ -184,16 +325,72 @@ impl GitHubProvider {
     }
 
     /// Sends a request, mapping a transport-level failure (no response at
-    /// all: DNS failure, connection refused, a timeout) to
-    /// [`RemoteError::Offline`].
+    /// all: DNS failure, connection refused, a TLS failure, a timeout) to
+    /// [`RemoteError::Offline`] with its cause.
+    ///
+    /// A 403 or 429 that asks for a short wait (see [`short_limit_wait`]) is
+    /// waited out and the same request is sent again, at most
+    /// [`RATE_LIMIT_WAITS`] times for this one call. Every request in this
+    /// provider can be sent again safely: a limit answer means GitHub did
+    /// not do the work. A longer limit comes back as the response, which
+    /// [`check_response`] turns into [`RemoteError::RateLimited`].
+    ///
+    /// A secondary limit may come with no wait in its headers at all; only
+    /// its message names it (see [`secondary_limit`]). It is waited out for
+    /// `secondary_limit_wait`, as GitHub asks: at least a minute.
     async fn send(&self, builder: reqwest::RequestBuilder) -> Result<Response, RemoteError> {
-        builder.send().await.map_err(|_| RemoteError::Offline)
+        let mut waits = 0;
+        let mut builder = builder;
+        loop {
+            let again = builder.try_clone();
+            let request = builder
+                .build()
+                .map_err(|e| unreachable(&e, &self.api_url))?;
+            let target = request.url().clone();
+            let response = execute(&self.client, request, &self.api_url).await?;
+            let (response, wait) = match short_limit_wait(&response) {
+                Some(wait) => (response, Some(wait)),
+                None => {
+                    let (response, secondary) = secondary_limit(response).await;
+                    (response, secondary.then_some(self.secondary_limit_wait))
+                }
+            };
+            if waits < RATE_LIMIT_WAITS
+                && let Some(next) = again
+                && let Some(wait) = wait
+            {
+                waits += 1;
+                let wait = wait + jitter();
+                let path = target.path();
+                tracing::warn!(
+                    repo = repo_of_path(path).unwrap_or("-"),
+                    wait = ?wait,
+                    path,
+                    "GitHub asked to wait"
+                );
+                tokio::time::sleep(wait).await;
+                builder = next;
+                continue;
+            }
+            return Ok(response);
+        }
     }
 
     /// Checks a response's status, mapping any non-2xx answer to the
     /// matching [`RemoteError`] variant; see [`check_response`].
     async fn check(&self, response: Response, repo: Option<&str>) -> Result<Response, RemoteError> {
         check_response(response, repo, self.token.is_some(), &self.api_url).await
+    }
+
+    /// [`check`](GitHubProvider::check) for an answer the caller expects
+    /// to say "already gone", which is then logged at DEBUG ([`Expect`]).
+    async fn check_expecting(
+        &self,
+        response: Response,
+        repo: Option<&str>,
+        expect: Expect,
+    ) -> Result<Response, RemoteError> {
+        check_answer(response, repo, self.token.is_some(), &self.api_url, expect).await
     }
 
     /// Walks every page of a list endpoint that takes no query parameters of
@@ -382,15 +579,11 @@ impl Provider for GitHubProvider {
             return Ok(None);
         }
         let response = self.check(response, Some(&origin.repo)).await?;
-        let status = response.status().as_u16();
         response
             .bytes()
             .await
             .map(|b| Some(b.to_vec()))
-            .map_err(|e| RemoteError::Api {
-                status,
-                message: format!("could not read the file response body: {e}"),
-            })
+            .map_err(|e| body_cut("the file", e))
     }
 
     async fn tarball(&self, origin: &OriginSpec, commit: &str) -> Result<Vec<u8>, RemoteError> {
@@ -398,15 +591,11 @@ impl Provider for GitHubProvider {
         let path = format!("/repos/{owner}/{name}/tarball/{commit}");
         let response = self.send(self.request(Method::GET, &path)).await?;
         let response = self.check(response, Some(&origin.repo)).await?;
-        let status = response.status().as_u16();
         response
             .bytes()
             .await
             .map(|b| b.to_vec())
-            .map_err(|e| RemoteError::Api {
-                status,
-                message: format!("could not read the tarball response body: {e}"),
-            })
+            .map_err(|e| body_cut("the tarball", e))
     }
 
     async fn create_blob(
@@ -441,26 +630,7 @@ impl Provider for GitHubProvider {
         let response = self.check(response, Some(&origin.repo)).await?;
         let commit: CommitResponse = parse_json(response).await?;
 
-        let entries = writes
-            .iter()
-            .map(|write| TreeEntryRequest {
-                path: write.path.clone(),
-                mode: "100644",
-                kind: "blob",
-                sha: write.blob_sha.clone(),
-            })
-            .collect();
-        let body = CreateTreeRequest {
-            base_tree: Some(commit.tree.sha),
-            tree: entries,
-        };
-        let tree_path = format!("/repos/{owner}/{name}/git/trees");
-        let response = self
-            .send(self.request(Method::POST, &tree_path).json(&body))
-            .await?;
-        let response = self.check(response, Some(&origin.repo)).await?;
-        let body: ShaResponse = parse_json(response).await?;
-        Ok(body.sha)
+        self.write_tree(origin, Some(commit.tree.sha), writes).await
     }
 
     async fn create_root_tree(
@@ -468,27 +638,7 @@ impl Provider for GitHubProvider {
         origin: &OriginSpec,
         writes: &[TreeWrite],
     ) -> Result<String, RemoteError> {
-        let (owner, name) = split_repo(&origin.repo)?;
-        let entries = writes
-            .iter()
-            .map(|write| TreeEntryRequest {
-                path: write.path.clone(),
-                mode: "100644",
-                kind: "blob",
-                sha: write.blob_sha.clone(),
-            })
-            .collect();
-        let body = CreateTreeRequest {
-            base_tree: None,
-            tree: entries,
-        };
-        let tree_path = format!("/repos/{owner}/{name}/git/trees");
-        let response = self
-            .send(self.request(Method::POST, &tree_path).json(&body))
-            .await?;
-        let response = self.check(response, Some(&origin.repo)).await?;
-        let body: ShaResponse = parse_json(response).await?;
-        Ok(body.sha)
+        self.write_tree(origin, None, writes).await
     }
 
     async fn create_commit(
@@ -542,8 +692,21 @@ impl Provider for GitHubProvider {
         let (owner, repo_name) = split_repo(&origin.repo)?;
         let path = format!("/repos/{owner}/{repo_name}/git/refs/heads/{name}");
         let response = self.send(self.request(Method::DELETE, &path)).await?;
-        self.check(response, Some(&origin.repo)).await?;
-        Ok(())
+        // GitHub answers 422 "Reference does not exist" for a branch it has
+        // already deleted, for example on its own after a merge. The branch
+        // is gone, which is what was asked for.
+        match self
+            .check_expecting(response, Some(&origin.repo), Expect::RefMaybeGone)
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(RemoteError::Api {
+                status: 422,
+                message,
+                ..
+            }) if is_reference_gone(&message) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     async fn branch_ref(
@@ -815,10 +978,130 @@ impl Provider for GitHubProvider {
         // rather than that the forge has no stacks - and a dissolve of
         // something already dissolved is a dissolve that is done. Passing no
         // repository to `check` keeps it a 404 instead of `RepoNotFound`, and
-        // every caller reads it as done.
-        self.check(response, None).await?;
+        // every caller reads it as done, so it is logged at DEBUG only.
+        self.check_expecting(response, None, Expect::MaybeGone)
+            .await?;
         Ok(())
     }
+}
+
+/// The longest wait GitHub may ask for that a call sits out instead of
+/// failing.
+const RATE_LIMIT_WAIT_MAX: Duration = Duration::from_secs(120);
+
+/// How many times one provider call waits out a limit before the limit is
+/// the error.
+const RATE_LIMIT_WAITS: u32 = 5;
+
+/// How long a secondary limit that names no wait is waited out. GitHub
+/// asks for at least one minute.
+pub const SECONDARY_LIMIT_WAIT: Duration = Duration::from_secs(60);
+
+/// Whether GitHub's message names a secondary rate limit, in any case.
+fn is_secondary_limit(message: &str) -> bool {
+    message.to_lowercase().contains("secondary rate limit")
+}
+
+/// Whether GitHub's message says a ref does not exist, in any case.
+fn is_reference_gone(message: &str) -> bool {
+    message.to_lowercase().contains("reference does not exist")
+}
+
+/// Whether `response` is a secondary limit that names no wait in its
+/// headers: a 403 or 429 whose message names the limit. The body has to
+/// be read to tell, so the response is handed back rebuilt with the same
+/// status, headers, extensions and body (at most
+/// [`SECONDARY_LIMIT_BODY_MAX`] bytes of it). An answer whose headers name
+/// a wait is left whole: that wait decides.
+async fn secondary_limit(response: Response) -> (Response, bool) {
+    let status = response.status();
+    if status != StatusCode::FORBIDDEN && status != StatusCode::TOO_MANY_REQUESTS {
+        return (response, false);
+    }
+    // A wait the headers name wins: it and the wait rule decide, and a long
+    // one fails at once with GitHub's own reset.
+    if header(&response, "retry-after").is_some()
+        || header(&response, "x-ratelimit-remaining").as_deref() == Some("0")
+    {
+        return (response, false);
+    }
+    let version = response.version();
+    let headers = response.headers().clone();
+    let mut extensions = response.extensions().clone();
+    if extensions.get::<SentPath>().is_none() {
+        extensions.insert(SentPath(response.url().path().to_string()));
+    }
+    let body = read_capped(response, SECONDARY_LIMIT_BODY_MAX).await;
+    let secondary = is_secondary_limit(&String::from_utf8_lossy(&body));
+    let mut rebuilt = http::Response::new(body);
+    *rebuilt.status_mut() = status;
+    *rebuilt.version_mut() = version;
+    *rebuilt.headers_mut() = headers;
+    *rebuilt.extensions_mut() = extensions;
+    (Response::from(rebuilt), secondary)
+}
+
+/// The most bytes of an error body [`secondary_limit`] reads. GitHub's
+/// error bodies are far smaller; the rest of a larger one is dropped.
+const SECONDARY_LIMIT_BODY_MAX: usize = 64 * 1024;
+
+/// Reads `response`'s body up to `max` bytes. A read that fails keeps what
+/// came before it.
+async fn read_capped(mut response: Response, max: usize) -> Vec<u8> {
+    let mut body = Vec::new();
+    while body.len() < max {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let room = max - body.len();
+                body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    body
+}
+
+/// The wait a rate-limit answer asks for, when it is a limit and the wait is
+/// at most [`RATE_LIMIT_WAIT_MAX`]. `retry-after` (seconds) wins over
+/// `x-ratelimit-reset` (a Unix time), as GitHub documents. Anything else,
+/// including a longer wait, is `None` and goes to [`check_response`].
+fn short_limit_wait(response: &Response) -> Option<Duration> {
+    let status = response.status();
+    if status != StatusCode::FORBIDDEN && status != StatusCode::TOO_MANY_REQUESTS {
+        return None;
+    }
+    let remaining = header(response, "x-ratelimit-remaining");
+    let retry_after = header(response, "retry-after");
+    if remaining.as_deref() != Some("0") && retry_after.is_none() {
+        return None;
+    }
+    let seconds = match retry_after.as_deref().and_then(|v| v.parse::<i64>().ok()) {
+        Some(seconds) => seconds,
+        None => {
+            let reset = header(response, "x-ratelimit-reset")?.parse::<i64>().ok()?;
+            reset.saturating_sub(time::now().unix_seconds())
+        }
+    };
+    let wait = Duration::from_secs(u64::try_from(seconds).unwrap_or(0));
+    (wait <= RATE_LIMIT_WAIT_MAX).then_some(wait)
+}
+
+/// Up to one second of random delay, so callers that were limited together
+/// do not all come back together.
+fn jitter() -> Duration {
+    let mut bytes = [0u8; 2];
+    getrandom::fill(&mut bytes).expect("the OS CSPRNG is available");
+    Duration::from_millis(u64::from(u16::from_le_bytes(bytes)) % 1000)
+}
+
+/// The `owner/name` of a `/repos/{owner}/{name}/...` path, for the log.
+fn repo_of_path(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("/repos/")?;
+    let end = rest
+        .match_indices('/')
+        .nth(1)
+        .map_or(rest.len(), |(i, _)| i);
+    Some(&rest[..end])
 }
 
 /// Checks a response's status, mapping any non-2xx answer to the matching
@@ -837,28 +1120,113 @@ pub(crate) async fn check_response(
     authenticated: bool,
     api_url: &str,
 ) -> Result<Response, RemoteError> {
+    check_answer(response, repo, authenticated, api_url, Expect::Found).await
+}
+
+/// What a caller expects of a request it checks with [`check_answer`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Expect {
+    /// Every error answer is logged at WARN.
+    Found,
+    /// A 404 is an answer the caller handles, so it is logged at DEBUG.
+    /// Every other error answer is still logged at WARN.
+    MaybeGone,
+    /// A 422 "Reference does not exist" is a ref that is already gone,
+    /// which the caller handles, so it is logged at DEBUG. Every other
+    /// error answer is still logged at WARN.
+    RefMaybeGone,
+}
+
+tokio::task_local! {
+    /// Set while a background job runs that keeps its own record of
+    /// failures (see [`answers_logged_quietly`]).
+    static ANSWERS_LOGGED_QUIETLY: ();
+}
+
+/// Runs `job` with its GitHub error answers logged at DEBUG instead of WARN.
+///
+/// For a background job that writes its own WARN when it starts failing,
+/// an hourly reminder and an INFO when it recovers (the origin poll and the
+/// Reflection backup): that line carries GitHub's status, message and
+/// request id, so a WARN for every answer of every poll would only repeat
+/// it. The scope is the job's own task: work it spawns logs as usual.
+pub async fn answers_logged_quietly<F: std::future::Future>(job: F) -> F::Output {
+    ANSWERS_LOGGED_QUIETLY.scope((), job).await
+}
+
+/// Whether the current task runs inside [`answers_logged_quietly`].
+fn answers_are_quiet() -> bool {
+    ANSWERS_LOGGED_QUIETLY.try_with(|_| ()).is_ok()
+}
+
+/// [`check_response`], with the caller saying whether a 404 is an expected
+/// answer. Every error answer is logged once, as `GitHub answered an error`
+/// with GitHub's status, message and request id, and the error carries the
+/// same facts.
+pub(crate) async fn check_answer(
+    response: Response,
+    repo: Option<&str>,
+    authenticated: bool,
+    api_url: &str,
+    expect: Expect,
+) -> Result<Response, RemoteError> {
     let status = response.status();
     if status.is_success() {
         return Ok(response);
     }
 
+    // Every header is read while the response is whole: the body is
+    // consumed exactly once, and every mapping below needs GitHub's
+    // message.
+    let facts = AnswerFacts::read(&response);
+    let retry_after = header(&response, "retry-after");
+    let reset_at = header(&response, "x-ratelimit-reset");
+    let sso_header = header(&response, "x-github-sso");
+    let message = error_message(response).await;
+    let expected = match expect {
+        Expect::Found => false,
+        Expect::MaybeGone => status == StatusCode::NOT_FOUND,
+        Expect::RefMaybeGone => {
+            status == StatusCode::UNPROCESSABLE_ENTITY && is_reference_gone(&message)
+        }
+    };
+    if expected {
+        facts.log_quietly(&message);
+    } else {
+        facts.log(&message);
+    }
+    let answer = facts.answer(message.clone());
+
     if status == StatusCode::UNAUTHORIZED {
         return Err(if authenticated {
-            RemoteError::AuthExpired
+            RemoteError::AuthExpired {
+                answer: Some(answer),
+            }
         } else {
             RemoteError::NotConnected
         });
     }
 
-    if status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS {
-        let remaining = header(&response, "x-ratelimit-remaining");
-        let retry_after = header(&response, "retry-after");
-        if remaining.as_deref() == Some("0") || retry_after.is_some() {
-            let reset_at = header(&response, "x-ratelimit-reset");
-            return Err(RemoteError::RateLimited {
-                reset: parse_reset(reset_at.as_deref(), retry_after.as_deref()),
-            });
-        }
+    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
+        && (facts.ratelimit_remaining.as_deref() == Some("0") || retry_after.is_some())
+    {
+        return Err(RemoteError::RateLimited {
+            reset: parse_reset(reset_at.as_deref(), retry_after.as_deref()),
+            answer: Some(answer),
+        });
+    }
+
+    // A secondary limit may name no wait at all; GitHub asks for at least a
+    // minute.
+    if (status == StatusCode::FORBIDDEN || status == StatusCode::TOO_MANY_REQUESTS)
+        && is_secondary_limit(&message)
+    {
+        return Err(RemoteError::RateLimited {
+            reset: Some(time::now().saturating_add(time::saturating_seconds(
+                SECONDARY_LIMIT_WAIT.as_secs() as i64,
+            ))),
+            answer: Some(answer),
+        });
     }
 
     if status == StatusCode::NOT_FOUND
@@ -866,15 +1234,9 @@ pub(crate) async fn check_response(
     {
         return Err(RemoteError::RepoNotFound {
             repo: repo.to_string(),
+            answer: Some(answer),
         });
     }
-
-    // The body is consumed exactly once, so it is read into a string
-    // before anything decides what the answer means: the organization
-    // policy check below needs GitHub's message, and so does the plain
-    // `Api` mapping it falls through to.
-    let sso_header = header(&response, "x-github-sso");
-    let message = error_message(response).await;
 
     if status == StatusCode::FORBIDDEN
         && let Some(policy) =
@@ -883,24 +1245,206 @@ pub(crate) async fn check_response(
         return Err(policy);
     }
 
-    tracing::debug!(
-        status = status.as_u16(),
-        message = %message,
-        "GitHub answered with an error this client has no specific mapping for"
-    );
     Err(RemoteError::Api {
-        status: status.as_u16(),
-        message,
+        status: answer.status,
+        message: answer.message,
+        request_id: answer.request_id,
     })
+}
+
+/// The method a request was sent with, kept on its response so the log
+/// line of an error answer can name it.
+#[derive(Clone)]
+struct SentMethod(Method);
+
+/// The URL path a request was sent to, kept on its response for the same
+/// log line: a response rebuilt after its body was read has no URL.
+#[derive(Clone)]
+struct SentPath(String);
+
+/// What the headers of an error answer say, read before its body is.
+pub(crate) struct AnswerFacts {
+    method: String,
+    /// The URL path, never the query string.
+    path: String,
+    status: u16,
+    request_id: Option<String>,
+    ratelimit_remaining: Option<String>,
+    ratelimit_resource: Option<String>,
+}
+
+impl AnswerFacts {
+    /// Reads the facts of `response`.
+    pub(crate) fn read(response: &Response) -> Self {
+        AnswerFacts {
+            method: response
+                .extensions()
+                .get::<SentMethod>()
+                .map_or_else(|| "-".to_string(), |sent| sent.0.to_string()),
+            path: response
+                .extensions()
+                .get::<SentPath>()
+                .map_or_else(|| response.url().path().to_string(), |sent| sent.0.clone()),
+            status: response.status().as_u16(),
+            request_id: header(response, "x-github-request-id"),
+            ratelimit_remaining: header(response, "x-ratelimit-remaining"),
+            ratelimit_resource: header(response, "x-ratelimit-resource"),
+        }
+    }
+
+    /// The one WARN line of an error answer. GitHub's message goes in
+    /// `github_message`: `message` is the field a log line's own text is
+    /// kept in, and a second one would replace it in the JSON log.
+    pub(crate) fn log(&self, message: &str) {
+        if answers_are_quiet() {
+            tracing::debug!(
+                method = %self.method,
+                path = %self.path,
+                status = self.status,
+                github_message = %message,
+                github_request_id = self.request_id.as_deref().unwrap_or("-"),
+                ratelimit_remaining = self.ratelimit_remaining.as_deref().unwrap_or("-"),
+                ratelimit_resource = self.ratelimit_resource.as_deref().unwrap_or("-"),
+                "GitHub answered an error"
+            );
+            return;
+        }
+        tracing::warn!(
+            method = %self.method,
+            path = %self.path,
+            status = self.status,
+            github_message = %message,
+            github_request_id = self.request_id.as_deref().unwrap_or("-"),
+            ratelimit_remaining = self.ratelimit_remaining.as_deref().unwrap_or("-"),
+            ratelimit_resource = self.ratelimit_resource.as_deref().unwrap_or("-"),
+            "GitHub answered an error"
+        );
+    }
+
+    /// The same line at DEBUG, for an answer the caller expects.
+    fn log_quietly(&self, message: &str) {
+        tracing::debug!(
+            method = %self.method,
+            path = %self.path,
+            status = self.status,
+            github_message = %message,
+            github_request_id = self.request_id.as_deref().unwrap_or("-"),
+            "GitHub answered an expected error"
+        );
+    }
+
+    /// The answer an error carries.
+    pub(crate) fn answer(&self, message: String) -> GitHubAnswer {
+        GitHubAnswer {
+            status: self.status,
+            message,
+            request_id: self.request_id.clone(),
+        }
+    }
+}
+
+/// Sends `request` on `client` and keeps its method on the response. A
+/// failure with no answer at all is [`RemoteError::Offline`] with its
+/// cause (see [`unreachable`]); a redirect that was refused (more than one
+/// hop) did get an answer, so it is a [`RemoteError::Api`] instead.
+pub(crate) async fn execute(
+    client: &reqwest::Client,
+    request: reqwest::Request,
+    api_url: &str,
+) -> Result<Response, RemoteError> {
+    let method = request.method().clone();
+    let mut response = client.execute(request).await.map_err(|e| {
+        if e.is_redirect() {
+            // A refused redirect did get an answer, so it is no transport
+            // failure.
+            RemoteError::api(301, "GitHub redirected the request more than once")
+        } else {
+            unreachable(&e, api_url)
+        }
+    })?;
+    response.extensions_mut().insert(SentMethod(method));
+    Ok(response)
+}
+
+/// Builds and sends `builder` the way [`execute`] does. `fallback_url`
+/// names the host when the request could not even be built.
+pub(crate) async fn send_request(
+    builder: reqwest::RequestBuilder,
+    fallback_url: &str,
+) -> Result<Response, RemoteError> {
+    let (client, request) = builder.build_split();
+    let request = request.map_err(|e| unreachable(&e, fallback_url))?;
+    execute(&client, request, fallback_url).await
+}
+
+/// The [`RemoteError::Offline`] of a request that got no answer, logged once
+/// at WARN as `GitHub unreachable`. The host comes from the request, else
+/// from `fallback_url`. The cause is the error's source chain: the error's
+/// own text names the whole URL, query string included, so it is never
+/// used.
+pub(crate) fn unreachable(error: &reqwest::Error, fallback_url: &str) -> RemoteError {
+    let host = error
+        .url()
+        .and_then(host_of)
+        .or_else(|| {
+            reqwest::Url::parse(fallback_url)
+                .ok()
+                .as_ref()
+                .and_then(host_of)
+        })
+        .unwrap_or_else(|| "GitHub".to_string());
+    let cause = transport_cause(error);
+    tracing::warn!(host = %host, cause = %cause, "GitHub unreachable");
+    RemoteError::offline(host, cause)
+}
+
+/// The host of `url`, with its port when it has one.
+fn host_of(url: &reqwest::Url) -> Option<String> {
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    })
+}
+
+/// The source chain of a transport error, joined with `: `, with a line
+/// repeated by the next one left out. A chain with nothing in it is named
+/// by the error's kind.
+fn transport_cause(error: &reqwest::Error) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut source = std::error::Error::source(error);
+    while let Some(err) = source {
+        let text = err.to_string();
+        if !text.is_empty() && !parts.iter().any(|part| part.contains(&text)) {
+            parts.push(text);
+        }
+        source = err.source();
+    }
+    if !parts.is_empty() {
+        return parts.join(": ");
+    }
+    if error.is_timeout() {
+        "the request timed out".to_string()
+    } else if error.is_connect() {
+        "the connection failed".to_string()
+    } else if error.is_builder() {
+        "the request could not be built".to_string()
+    } else if error.is_body() {
+        "the request body could not be sent".to_string()
+    } else {
+        "the request failed".to_string()
+    }
 }
 
 /// Splits `repo` (`owner/name`) into its two halves. `OriginSpec.repo` is
 /// always built this way upstream; this only guards against a malformed
 /// value reaching the client rather than validating user input.
 fn split_repo(repo: &str) -> Result<(&str, &str), RemoteError> {
-    repo.split_once('/').ok_or_else(|| RemoteError::Api {
-        status: 0,
-        message: format!("'{repo}' is not an owner/name GitHub repository"),
+    repo.split_once('/').ok_or_else(|| {
+        RemoteError::api(
+            0,
+            format!("'{repo}' is not an owner/name GitHub repository"),
+        )
     })
 }
 
@@ -1076,10 +1620,10 @@ fn update_branch_refusal(message: &str, branch: &str, connected: &str) -> Remote
         };
     }
     if branch != connected {
-        return RemoteError::Api {
-            status: StatusCode::UNPROCESSABLE_ENTITY.as_u16(),
-            message: message.to_string(),
-        };
+        return RemoteError::api(
+            StatusCode::UNPROCESSABLE_ENTITY.as_u16(),
+            message.to_string(),
+        );
     }
     RemoteError::BranchProtected {
         branch: branch.to_string(),
@@ -1162,19 +1706,50 @@ async fn error_message(response: Response) -> String {
 /// answer this client did not expect) to [`RemoteError::Api`].
 async fn parse_json<T: DeserializeOwned>(response: Response) -> Result<T, RemoteError> {
     let status = response.status().as_u16();
-    response.json::<T>().await.map_err(|e| RemoteError::Api {
-        status,
-        message: format!("could not parse the response body: {e}"),
+    response.json::<T>().await.map_err(|e| {
+        RemoteError::api(
+            status,
+            format!("could not parse the response body: {}", error_text(e)),
+        )
     })
+}
+
+/// A body read that broke off: status 0, this client's word for an answer
+/// it could not use, so it counts as a fault and not as a refusal.
+fn body_cut(what: &str, error: reqwest::Error) -> RemoteError {
+    RemoteError::api(
+        0,
+        format!("could not read {what} response body: {}", error_text(error)),
+    )
+}
+
+/// The text of a reqwest error without its URL, with its source chain.
+/// reqwest's own text names the final URL after redirects, query string
+/// included, and a download GitHub redirects to carries a token there.
+pub(crate) fn error_text(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let mut text = error.to_string();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !cause_text.is_empty() && !text.contains(&cause_text) {
+            text.push_str(": ");
+            text.push_str(&cause_text);
+        }
+        source = cause.source();
+    }
+    text
 }
 
 /// Decodes a base64 blob body as GitHub sends it: wrapped with embedded
 /// newlines every so many characters.
 fn decode_base64(content: &str) -> Result<Vec<u8>, RemoteError> {
     let stripped: String = content.chars().filter(|c| !c.is_whitespace()).collect();
-    BASE64.decode(stripped).map_err(|e| RemoteError::Api {
-        status: 0,
-        message: format!("GitHub returned content that does not decode as base64: {e}"),
+    BASE64.decode(stripped).map_err(|e| {
+        RemoteError::api(
+            0,
+            format!("GitHub returned content that does not decode as base64: {e}"),
+        )
     })
 }
 
@@ -1305,6 +1880,75 @@ fn build_feedback(
 mod tests {
     use super::*;
 
+    /// The three wire shapes of a tree entry: a blob names its sha, a
+    /// deletion sends `"sha": null`, and inline text sends `content` with no
+    /// `sha` key at all, since a null one beside it would delete the path.
+    #[test]
+    fn a_tree_entry_has_three_wire_shapes() {
+        let entry = |sha, content| TreeEntryRequest {
+            path: "a.md".to_string(),
+            mode: "100644",
+            kind: "blob",
+            sha,
+            content,
+        };
+        assert_eq!(
+            serde_json::to_value(entry(Some(Some("b10b".to_string())), None)).unwrap(),
+            serde_json::json!({"path": "a.md", "mode": "100644", "type": "blob", "sha": "b10b"})
+        );
+        assert_eq!(
+            serde_json::to_value(entry(Some(None), None)).unwrap(),
+            serde_json::json!({"path": "a.md", "mode": "100644", "type": "blob", "sha": null})
+        );
+        assert_eq!(
+            serde_json::to_value(entry(None, Some("hi\n".to_string()))).unwrap(),
+            serde_json::json!({"path": "a.md", "mode": "100644", "type": "blob", "content": "hi\n"})
+        );
+    }
+
+    #[test]
+    fn tree_batches_split_on_entries_and_on_bytes() {
+        assert_eq!(tree_batches(&[]), vec![0..0]);
+        assert_eq!(tree_batches(&[1, 2, 3]), vec![0..3]);
+        assert_eq!(
+            tree_batches(&vec![10; 2 * TREE_BATCH_ENTRIES + 1]),
+            vec![
+                0..TREE_BATCH_ENTRIES,
+                TREE_BATCH_ENTRIES..2 * TREE_BATCH_ENTRIES,
+                2 * TREE_BATCH_ENTRIES..2 * TREE_BATCH_ENTRIES + 1
+            ]
+        );
+        let half = TREE_BATCH_BYTES / 2;
+        assert_eq!(
+            tree_batches(&[half, half, 1, half]),
+            vec![0..2, 2..4],
+            "exactly the cap fits, one byte more starts a new call"
+        );
+        assert_eq!(
+            tree_batches(&[0, TREE_BATCH_BYTES + 1, 0]),
+            vec![0..1, 1..2, 2..3],
+            "an entry over the cap goes alone"
+        );
+    }
+
+    #[test]
+    fn the_byte_cap_counts_text_as_the_json_body_carries_it() {
+        assert_eq!(json_escaped_len("abc"), 3);
+        assert_eq!(json_escaped_len("a\nb"), 4);
+        assert_eq!(json_escaped_len("\"\\\t"), 6);
+        assert_eq!(json_escaped_len("\u{1}"), 6);
+        assert_eq!(json_escaped_len("\u{e4}"), 2, "UTF-8 is sent as it is");
+        for text in [
+            "plain",
+            "line\n\"quoted\"\t\\",
+            "\u{0}\u{1f}\u{7f}",
+            "Gr\u{fc}\u{df}e",
+        ] {
+            let json = serde_json::to_string(text).unwrap();
+            assert_eq!(json_escaped_len(text), json.len() - 2, "{text:?}");
+        }
+    }
+
     /// GitHub.com's REST base, which `auth_base` maps to `https://github.com`
     /// and `authorized_apps_url` to the page below.
     const API: &str = "https://api.github.com";
@@ -1422,7 +2066,9 @@ mod tests {
             "crystalline/share-eng-1",
             "main",
         ) {
-            RemoteError::Api { status, message } => {
+            RemoteError::Api {
+                status, message, ..
+            } => {
                 assert_eq!(status, 422);
                 assert!(message.contains("Repository rule violations"), "{message}");
             }

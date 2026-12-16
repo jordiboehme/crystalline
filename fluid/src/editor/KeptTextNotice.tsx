@@ -43,6 +43,7 @@ import { useAuth } from "../auth/AuthContext";
 import { KeptTextDialog } from "../components/KeptTextDialog";
 import { FOCUS_RING } from "../components/primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 const NOTICE =
   "flex flex-wrap items-center gap-x-3 gap-y-2 rounded border border-hair bg-sunken px-3 py-2 text-sm text-ink-2";
@@ -103,7 +104,12 @@ export function KeptTextNotice({
   const listing = useQuery(keptQuery(domain, user !== null && path !== null));
   const [showing, setShowing] = useState<KeptTextEntry | null>(null);
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<string | null>(null);
+  // The sentence shown, and the failure behind it when there is one, so the
+  // person can report it.
+  const [problem, setProblem] = useState<{
+    text: string;
+    error?: Error;
+  } | null>(null);
   const [placed, setPlaced] = useState<Placed | null>(null);
   const [asking, setAsking] = useState(false);
   const questionId = useId();
@@ -150,10 +156,15 @@ export function KeptTextNotice({
         if (used) {
           setPlaced((was) => (was === null ? null : { ...was, held: true }));
         }
+        const text = used
+          ? `Your text is saved, but the kept copy could not be dropped. ${why}`
+          : why;
         setProblem(
-          used
-            ? `Your text is saved, but the kept copy could not be dropped. ${why}`
-            : why,
+          error instanceof Error
+            ? { text, error }
+            : text === ""
+              ? null
+              : { text },
         );
         return false;
       },
@@ -208,17 +219,25 @@ export function KeptTextNotice({
           setProblem(null);
           refresh();
         } else {
-          setProblem(error instanceof Error ? problemDetail(error) : null);
+          setProblem(
+            error instanceof Error
+              ? { text: problemDetail(error), error }
+              : null,
+          );
         }
         return;
       }
       // The room may have ended or gone away while the text was on its way.
       if (!live.current) {
-        setProblem("The editor cannot take the text now. Nothing changed.");
+        setProblem({
+          text: "The editor cannot take the text now. Nothing changed.",
+        });
         return;
       }
       if (!onReplace(text)) {
-        setProblem("The text did not reach the editor. Nothing changed.");
+        setProblem({
+          text: "The text did not reach the editor. Nothing changed.",
+        });
         return;
       }
       setProblem(null);
@@ -324,10 +343,12 @@ export function KeptTextNotice({
             Drop
           </button>
         ))}
-      {problem !== null && problem !== "" && (
-        <p role="alert" className="basis-full text-red-800 dark:text-red-200">
-          {problem}
-        </p>
+      {problem !== null && problem.text !== "" && (
+        <ProblemNotice
+          error={problem.error ?? problem.text}
+          message={problem.text}
+          className="basis-full text-red-800 dark:text-red-200"
+        />
       )}
       {showing !== null && (
         <KeptTextDialog

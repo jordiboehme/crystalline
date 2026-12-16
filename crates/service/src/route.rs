@@ -1482,6 +1482,13 @@ async fn fan_out(
                         row["remote_name"] = row["name"].clone();
                         // A server's path means nothing on this machine.
                         row["path"] = Value::Null;
+                        // Nor does whether that server hosts it: this
+                        // machine never does, and the row names its server.
+                        row["hosted_here"] = json!(false);
+                        row["server"] = json!(source);
+                        if let Some(host) = row.get_mut("host").and_then(Value::as_object_mut) {
+                            host.insert("hosted_here".to_string(), json!(false));
+                        }
                     }
                 }
                 translate_answer(&mut value, &names);

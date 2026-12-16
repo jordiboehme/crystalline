@@ -32,12 +32,12 @@ import type { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
 
 import { changedVersions } from "../api/assetVersions";
-import { problemDetail } from "../api/client";
 import { domainTreeKey } from "../api/domain";
 import { heldJoin } from "../api/draftLinks";
 import { ASSETS_PREFIX, attachmentsKey, listAttachments } from "../api/files";
 import { DOMAINS_QUERY_KEY, fetchDomains } from "../api/domains";
 import type { EngramDetail, SimilarEngram } from "../api/engram";
+import { ApiProblem } from "../api/client";
 import { engramDetailKey, fetchEngramDetail } from "../api/engram";
 import { NEIGHBORHOOD_DEPTH, fetchGraph, graphKey } from "../api/graph";
 import type { Vocabulary } from "../api/vocabulary";
@@ -49,6 +49,7 @@ import { CollabConflictDialog } from "../collab/CollabConflictDialog";
 import { normalizePastedEndings } from "../collab/pastedEndings";
 import { cursorFlags } from "../collab/cursorFlags";
 import { PresenceChips } from "../collab/PresenceChips";
+import { soloReason } from "../collab/soloReason";
 import type { CollabConflict, CollabSession } from "../collab/useCollabSession";
 import {
   NOT_LIVE,
@@ -114,6 +115,7 @@ import { buildWikilinkResolver } from "../wikilinks";
 import NotFound from "./NotFound";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { personLabel } from "../people";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 /** The buffer's accessible name - shared with the state a conflict rebuilds. */
 const ARIA_LABEL = "Engram source";
@@ -263,6 +265,37 @@ interface EngramSurfaceOptions {
  * The room's binding with its undo manager, which `roomUndo` hands to the
  * grid as the same instance `yCollab` uses.
  */
+/**
+ * The quiet line that says why the editor edits alone. A 1006 hides why the
+ * room refused this tab, so the engram is read once more: a 403 says the
+ * access is gone, a 404 that the engram is. Any other answer keeps the
+ * connection sentence, which names the close code.
+ */
+function SoloLine({
+  domain,
+  permalink,
+  closeCode,
+}: {
+  domain: string;
+  permalink: string;
+  closeCode: number | null;
+}) {
+  const reread = useQuery({
+    queryKey: ["solo-reason", domain, permalink],
+    queryFn: () => fetchEngramDetail(domain, permalink),
+    enabled: closeCode === 1006,
+    retry: false,
+    staleTime: Infinity,
+  });
+  const readStatus =
+    reread.error instanceof ApiProblem ? reread.error.status : null;
+  return (
+    <p role="status" className="text-sm text-slate-500 dark:text-slate-400">
+      {soloReason(closeCode, readStatus)}
+    </p>
+  );
+}
+
 function roomUndoStack(room: Room): Extension[] {
   const undoManager = new Y.UndoManager(room.ytext);
   return [
@@ -342,12 +375,10 @@ export default function EngramEditor() {
   }
   if (detail.error) {
     return (
-      <p
-        role="alert"
+      <ProblemNotice
+        error={detail.error}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      >
-        {problemDetail(detail.error)}
-      </p>
+      />
     );
   }
   if (!detail.data) {
@@ -1126,7 +1157,7 @@ function Surface({
     }
   });
   const soloProblem =
-    !inRoom && session.notice?.kind === "problem" ? session.notice.text : null;
+    !inRoom && session.notice?.kind === "problem" ? session.notice : null;
 
   return (
     <div className="flex flex-col gap-4">
@@ -1267,16 +1298,16 @@ function Surface({
             </p>
           )}
           {soloProblem !== null && (
-            <p role="alert" className={ALERT}>
-              {soloProblem}
-            </p>
+            <ProblemNotice
+              error={soloProblem.error ?? soloProblem.text}
+              message={soloProblem.text}
+              className={ALERT}
+            />
           )}
           {inRoom &&
             collab.saveState === "failed" &&
             collab.saveDetail !== null && (
-              <p role="alert" className={ALERT}>
-                {collab.saveDetail}
-              </p>
+              <ProblemNotice error={collab.saveDetail} className={ALERT} />
             )}
           {inRoom && collab.mergeNotice && (
             <p
@@ -1321,22 +1352,20 @@ function Surface({
           {attachError !== null && (
             // The same face a refused save wears: the server, or this tab on
             // the server's rules, would not take what was just handed to it.
-            <p role="alert" className={ALERT}>
-              {attachError}
-            </p>
+            <ProblemNotice error={attachError} className={ALERT} />
           )}
           {/*
             No room to join, and the attempt is over rather than still running:
             one quiet line, because editing solo is the ordinary older behavior
-            and not a failure the author has to act on.
+            and not a failure the author has to act on. It says why: no access
+            any more, the engram was deleted, or the connection failed.
           */}
           {!inRoom && collab.status === "failed" && (
-            <p
-              role="status"
-              className="text-sm text-slate-500 dark:text-slate-400"
-            >
-              Editing solo - live collaboration is not available here
-            </p>
+            <SoloLine
+              domain={engram.domain}
+              permalink={engram.permalink}
+              closeCode={collab.closeCode}
+            />
           )}
           {movedTo !== null && (
             <p role="status" className={AMBER_BANNER}>
@@ -1372,7 +1401,9 @@ function Surface({
                 ? "This engram was deleted; your text is kept as a draft"
                 : collab.closedReason === "moved"
                   ? "This engram was moved to a place you cannot open. Your text is kept as a draft."
-                  : "The session ended; your text is kept as a draft"}
+                  : collab.closedReason === "left"
+                    ? "Your access to this draft ended. Your text is kept as a draft."
+                    : "The session ended; your text is kept as a draft"}
             </p>
           )}
           {closed && fieldSettled?.lost != null && (

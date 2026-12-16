@@ -15,8 +15,9 @@ path = "src/lib.rs"
 # Forwarded to crystalline-index so a `--no-default-features` workspace build
 # drops candle and sqlx while the daemon still compiles and serves text search
 # over Turso.
-default = ["local-embeddings", "postgres", "fluid-ui"]
+default = ["local-embeddings", "postgres", "bedrock-embeddings", "fluid-ui"]
 local-embeddings = ["crystalline-index/local-embeddings", "crystalline-engine/local-embeddings"]
+bedrock-embeddings = ["crystalline-index/bedrock-embeddings", "crystalline-engine/bedrock-embeddings"]
 postgres = [
     "crystalline-index/postgres",
     "crystalline-engine/postgres",

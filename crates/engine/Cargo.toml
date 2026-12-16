@@ -14,8 +14,9 @@ path = "src/lib.rs"
 [features]
 # Both defaults only pass through to crystalline-index; this crate has no
 # candle or sqlx code of its own.
-default = ["local-embeddings", "postgres"]
+default = ["local-embeddings", "postgres", "bedrock-embeddings"]
 local-embeddings = ["crystalline-index/local-embeddings"]
+bedrock-embeddings = ["crystalline-index/bedrock-embeddings"]
 postgres = ["crystalline-index/postgres"]
 # The test seams this crate carries outside plain `cfg(test)`: the engine's
 # arming methods and counters and nudge's share-walk counter. Off by
@@ -63,3 +64,5 @@ yrs = { workspace = true }
 crystalline-remote = { workspace = true, features = ["testing"] }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+# Captures the log lines of a test with a scoped subscriber.
+tracing-subscriber = { workspace = true }

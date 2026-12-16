@@ -1208,6 +1208,7 @@ async fn apply_migrations_in_order(conn: &Connection, migrations: &[Migration]) 
             known,
         });
     }
+    let started = std::time::Instant::now();
     for m in migrations {
         if m.version <= current {
             continue;
@@ -1266,7 +1267,17 @@ async fn apply_migrations_in_order(conn: &Connection, migrations: &[Migration]) 
             .await
             .map_err(|e| IndexError::Migration(e.to_string()))?;
     }
-    current_version(conn).await
+    let version = current_version(conn).await?;
+    if version != current {
+        tracing::info!(
+            backend = "turso",
+            from = current,
+            to = version,
+            elapsed = ?started.elapsed(),
+            "schema migrated"
+        );
+    }
+    Ok(version)
 }
 
 async fn current_version(conn: &Connection) -> Result<i64> {
@@ -1358,6 +1369,52 @@ async fn backfill_meta_values(conn: &Connection) -> Result<()> {
 mod tests {
     use super::*;
     use turso::Builder;
+
+    /// The lines a scoped subscriber wrote.
+    #[derive(Clone, Default)]
+    struct Written(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Written {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A run that applied migrations says so once at INFO, with the
+    /// backend, the versions before and after and how long it took; a run
+    /// with nothing to apply says nothing.
+    #[tokio::test]
+    async fn a_migration_run_is_one_info_line_and_an_up_to_date_schema_none() {
+        let written = Written::default();
+        let sink = written.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+        let db = Builder::new_local(":memory:").build().await.unwrap();
+        let conn = db.connect().unwrap();
+        let to = apply(&conn).await.unwrap();
+        let text = String::from_utf8(std::mem::take(&mut *written.0.lock().unwrap())).unwrap();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("schema migrated"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{text}");
+        assert!(lines[0].contains("INFO"), "{text}");
+        assert!(lines[0].contains("backend=\"turso\""), "{text}");
+        assert!(lines[0].contains("from=0"), "{text}");
+        assert!(lines[0].contains(&format!("to={to}")), "{text}");
+        assert!(lines[0].contains("elapsed="), "{text}");
+
+        apply(&conn).await.unwrap();
+        let again = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
+        assert!(!again.contains("schema migrated"), "{again}");
+    }
 
     async fn scalar(conn: &Connection, sql: &str) -> i64 {
         let mut rows = conn.query(sql, ()).await.unwrap();

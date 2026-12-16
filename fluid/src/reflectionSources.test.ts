@@ -13,6 +13,12 @@ describe("the words for sources from other domains", () => {
     expect(unavailableSourcesText(2, "ops")).toBe(
       "2 sources in ops cannot be checked here.",
     );
+    expect(unavailableSourcesText(1, "scotty", "no_answer")).toBe(
+      "1 source in scotty cannot be checked here. The server scotty comes from did not answer.",
+    );
+    expect(unavailableSourcesText(2, "project2030", "not_registered")).toBe(
+      "2 sources in project2030 cannot be checked here. project2030 is not registered here.",
+    );
   });
 
   it("counts an engram of another domain apart from a local one of the same permalink", () => {

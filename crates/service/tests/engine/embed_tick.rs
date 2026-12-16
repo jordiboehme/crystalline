@@ -261,6 +261,61 @@ async fn embed_pending_pages_the_backlog_and_embeds_each_chunk_once() {
     assert_eq!(engine.embed_pending_with_page(3).await.unwrap(), 0);
 }
 
+/// An embedder that takes three texts per call and records each call's size.
+struct ThreeAtATime {
+    sizes: std::sync::Mutex<Vec<usize>>,
+}
+
+#[async_trait::async_trait]
+impl crystalline_index::EmbeddingProvider for ThreeAtATime {
+    async fn embed(&self, texts: &[String]) -> crystalline_index::Result<Vec<Vec<f32>>> {
+        self.sizes.lock().unwrap().push(texts.len());
+        Ok(vec![vec![0.1_f32; 4]; texts.len()])
+    }
+
+    fn model_id(&self) -> &str {
+        "test-model"
+    }
+
+    fn dims(&self) -> usize {
+        4
+    }
+
+    fn max_input_tokens(&self) -> usize {
+        512
+    }
+
+    fn batch_size(&self) -> usize {
+        3
+    }
+}
+
+#[tokio::test]
+async fn embed_pending_sends_batches_of_the_providers_size() {
+    // Ten one-chunk engrams on one page: the engine's pass splits the page by
+    // the provider's batch size, not by a fixed size of its own.
+    let store = TursoStore::open_in_memory().await.unwrap();
+    let store: Arc<Mutex<dyn Store>> = Arc::new(Mutex::new(store));
+    let engine = Arc::new(virtual_engine(store));
+    let embedder = Arc::new(ThreeAtATime {
+        sizes: std::sync::Mutex::new(Vec::new()),
+    });
+    engine.set_provider(embedder.clone());
+
+    for i in 0..10 {
+        engine
+            .write_engram(&write_params(
+                &format!("Note {i:02}"),
+                &format!("the body of note number {i:02}"),
+            ))
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(engine.embed_pending_with_page(100).await.unwrap(), 10);
+    assert_eq!(*embedder.sizes.lock().unwrap(), vec![3, 3, 3, 1]);
+}
+
 #[tokio::test]
 async fn embed_pending_walks_each_chunk_table_with_its_own_cursor() {
     // Ten one-chunk engrams and three one-chunk reflection pages, paged at

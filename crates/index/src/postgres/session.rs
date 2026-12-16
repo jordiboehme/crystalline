@@ -946,7 +946,7 @@ mod tests {
         }
         // A pool's connect retries a failed `after_connect` until its acquire
         // timeout, so a refused pool connection surfaces as a time-out: the
-        // store's own pool after its 30 s, a short test pool at once.
+        // store's own pool after its 5 s, a short test pool at once.
         let Err(err) = short_pool(&t, &o).acquire().await else {
             panic!("a pool connection went ahead");
         };
@@ -955,7 +955,11 @@ mod tests {
         let Err(err) = refused else {
             panic!("the store open went ahead");
         };
-        assert!(err.to_string().contains("timed out"), "{err}");
+        assert!(
+            err.to_string()
+                .contains("could not connect to the database at"),
+            "{err}"
+        );
         // The right pid, after the lock session is gone.
         drop(lock);
         let gone = PgSessionOptions {

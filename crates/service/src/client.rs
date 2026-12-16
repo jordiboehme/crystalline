@@ -1279,6 +1279,11 @@ async fn serve_then_release(
 ) -> anyhow::Result<()> {
     let served = session.await;
     let _ = stop_sources.send(true);
+    // A share the session started runs as a job and outlives its call: it
+    // ends, bounded, before the host locks go back.
+    engine
+        .wait_for_running_shares(crate::engine::SHARE_SHUTDOWN_WAIT)
+        .await;
     engine.release_hosts().await;
     served
 }

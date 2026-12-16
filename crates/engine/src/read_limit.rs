@@ -62,6 +62,16 @@ pub async fn within<F: Future>(limit: Option<Limit>, work: F) -> F::Output {
     }
 }
 
+/// Run `work` within `limit` as [`current`] handed it out, or as it is when
+/// `limit` is `None`: for work a request hands to a task of its own (a share
+/// job), which a task local does not reach by itself.
+pub async fn within_shared<F: Future>(limit: Option<Arc<Limit>>, work: F) -> F::Output {
+    match limit {
+        Some(limit) => LIMIT.scope(limit, work).await,
+        None => work.await,
+    }
+}
+
 /// Run `work` under an empty limit (nothing hidden, `writes: None`,
 /// `unattended: false`), whatever limit the current task carries.
 ///

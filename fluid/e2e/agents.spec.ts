@@ -1,8 +1,9 @@
 /**
- * Administration > Agents against a real daemon. The smoke daemon runs with
- * `auth.mcp` off, so what a browser can prove here is the path from the
- * server's own setting to the page: the note says agents need it, the add
- * button is held back with that reason, and pressing it makes nothing.
+ * Administration > Agents against a real daemon. The smoke daemon binds
+ * loopback and never sets `auth.mcp`, so it is off there by default, and what
+ * a browser can prove here is the path from the server's own answer to the
+ * page: the note says agents are for a shared server, the add button is held
+ * back with that reason, and pressing it makes nothing.
  *
  * Making, issuing, revoking and removing are pinned by the unit tests and the
  * server's route tests; a journey through them needs a daemon started with
@@ -36,7 +37,7 @@ async function signIn(page: Page): Promise<void> {
 test.describe("the agents page", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
-  test("says agents need auth.mcp and makes none while it is off", async ({
+  test("says agents are for a shared server and makes none on loopback", async ({
     page,
   }) => {
     const name = `runner${Date.now().toString(36)}`;
@@ -46,15 +47,21 @@ test.describe("the agents page", () => {
       page.getByRole("heading", { name: "Agents", level: 1 }),
     ).toBeVisible();
 
-    const note = page.getByRole("note", { name: "auth.mcp is off" });
-    await expect(note).toContainText("Agents work only with auth.mcp on");
-    await expect(note).toContainText("restart the server");
+    await expect(
+      page.getByText("MCP sign-in: auth.mcp off (default, loopback)"),
+    ).toBeVisible();
+    const note = page.getByRole("note", {
+      name: "This instance is not shared",
+    });
+    await expect(note).toContainText(
+      "Agents are for a shared server. This instance only listens on this machine.",
+    );
     await expect(page.getByText("No agents yet.")).toBeVisible();
 
     const add = page.getByRole("button", { name: "Add agent" });
     await expect(add).toHaveAttribute("aria-disabled", "true");
     await expect(add).toHaveAccessibleDescription(
-      "Agents work only with auth.mcp on, and it is off on this instance.",
+      "Agents are for a shared server. This instance only listens on this machine.",
     );
     await page.getByLabel("Name", { exact: true }).fill(name);
     // Held back, not removed: a press reaches it and does nothing.

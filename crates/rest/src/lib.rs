@@ -65,6 +65,9 @@ pub mod transport_security;
 use crystalline_engine::pending;
 mod reflection_pages;
 mod reflections;
+pub mod request_id;
+#[cfg(test)]
+mod test_logs;
 mod users_api;
 pub use users_api::live_agent_drafts;
 
@@ -81,7 +84,7 @@ pub use auth::{
 pub use auth_store::*;
 pub use error::{
     ApiError, ApiJson, ApiPath, ApiQuery, ConflictDetail, ProblemDetail, REVALIDATE, create_only,
-    if_match, if_none_match_matches, precondition_failed, versioned_etag,
+    if_match, if_none_match_matches, maybe_stored_detail, precondition_failed, versioned_etag,
 };
 use login_throttle::LoginThrottle;
 /// The loopback names every tier answers to, shared with `daemon::http_config`
@@ -189,6 +192,7 @@ use crate::scope::{DomainAccess, DomainRight};
         domains_admin::sync_summary,
         domains_admin::share_changes_preview,
         domains_admin::share_now,
+        domains_admin::share_status,
         domains_admin::withdraw_proposal,
         domains_admin::conflict_detail,
         domains_admin::resolve_conflict,
@@ -627,13 +631,13 @@ impl RestState {
         allowed_hosts: &[String],
     ) -> anyhow::Result<RestState> {
         let config = engine.config();
-        let auth_cfg = AuthCfg::resolve(&config)?;
+        let auth_cfg = AuthCfg::resolve(&config, &engine.auth_mcp_state())?;
         // Read here with the rest of `auth.*`, so the throttle a running
         // daemon applies is the one it came up with.
         let login_free_attempts = config.auth_login_free_attempts();
         let login_max_delay = config.auth_login_max_delay();
         let oidc = OidcClient::new(&config)?;
-        let oauth = OauthServer::new(&config, allowed_hosts);
+        let oauth = OauthServer::new(&config, engine.auth_oauth(), allowed_hosts);
         if oauth.is_some() {
             // The registrations nobody used, collected once at startup as well
             // as at every registration: an instance nobody connects to again
@@ -899,9 +903,13 @@ pub fn router(state: RestState) -> Router {
             state,
             domain_path::localize_domain_path,
         ))
-        // Outermost, so a write whose client goes away finishes as a whole,
-        // guard and all; see [`detach`].
+        // Outside the routes, so a write whose client goes away finishes as
+        // a whole, guard and all; see [`detach`].
         .layer(axum::middleware::from_fn(detach::detached_writes))
+        // Outermost, so every answer carries its request id and every
+        // failure is logged once with it; see [`request_id`]. The daemon
+        // tags a request before it gets here, and then this does nothing.
+        .layer(axum::middleware::from_fn(request_id::tag))
 }
 
 /// The routes [`router`] serves, guarded; see there.
@@ -1086,7 +1094,7 @@ fn routes(state: RestState) -> Router {
         )
         .route(
             "/domains/{domain}/sync/share",
-            post(domains_admin::share_now),
+            post(domains_admin::share_now).get(domains_admin::share_status),
         )
         .route(
             "/domains/{domain}/sync/proposals/{number}/withdraw",
@@ -1667,9 +1675,8 @@ pub(crate) async fn refuse_off_write_list(
                 .await
         }
     };
-    let excluded = answer.map_err(|e| {
-        ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
-    })?;
+    let excluded = answer
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
     if let Some(account) = excluded {
         return Err(ApiError::forbidden(
             crate::engine::WriteBlock::WriteList { account }.sentence(domain),
@@ -1811,9 +1818,7 @@ async fn require_domain_write_for(
         .await
         // Never a fallback: a write that cannot learn what its caller may do
         // refuses rather than proceeding on an assumption.
-        .map_err(|e| {
-            ApiError::internal(format!("this domain's membership is unreadable: {e:#}"))
-        })?;
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
     if right < DomainRight::Write {
         refuse_off_write_list(state, identity, domain, None).await?;
         if let Caller::Account(user) = &caller

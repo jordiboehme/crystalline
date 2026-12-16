@@ -11,7 +11,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 
 /// From how long a pass is logged at INFO rather than DEBUG.
-pub const SLOW: Duration = Duration::from_secs(1);
+pub const SLOW: Duration = Duration::from_secs(10);
 
 /// Logs how long something took since `$started` (a [`tokio::time::Instant`])
 /// under the target `crystalline_engine::timing`, with the given fields and
@@ -65,5 +65,34 @@ impl Drop for Pass {
             Some(domain) => crate::log_elapsed!(self.started, job, ?domain, "job pass finished"),
             None => crate::log_elapsed!(self.started, job, "job pass finished"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::failure_watch::tests::capture;
+
+    /// A pass under ten seconds is a DEBUG line; one of ten seconds or more
+    /// shows under the default filter.
+    #[tokio::test(start_paused = true)]
+    async fn a_pass_shows_at_info_only_from_ten_seconds() {
+        let (lines, _guard) = capture();
+        {
+            let _pass = Pass::start("quick job");
+            tokio::time::advance(Duration::from_secs(9)).await;
+        }
+        let quick = lines.take();
+        assert_eq!(quick.len(), 1, "{quick:?}");
+        assert!(quick[0].contains("DEBUG"), "{quick:?}");
+
+        {
+            let _pass = Pass::start("slow job");
+            tokio::time::advance(Duration::from_secs(10)).await;
+        }
+        let slow = lines.take();
+        assert_eq!(slow.len(), 1, "{slow:?}");
+        assert!(slow[0].contains("INFO"), "{slow:?}");
+        assert!(slow[0].contains("job pass finished"), "{slow:?}");
     }
 }

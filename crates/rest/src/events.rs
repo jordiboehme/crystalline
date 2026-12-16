@@ -33,7 +33,6 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -46,6 +45,8 @@ use futures::{StreamExt, stream};
 use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::watch;
+
+use crystalline_core::log_limit::OncePer;
 
 use super::auth::Identity;
 use super::{ApiError, ProblemDetail, RestState};
@@ -224,11 +225,15 @@ pub(crate) struct StreamSlots {
     per_account: usize,
     total: usize,
     open: Mutex<Open>,
-    /// Each cap is logged the first time it refuses, and not again: a client
-    /// retrying in a loop would otherwise fill the log.
-    logged_account: AtomicBool,
-    logged_total: AtomicBool,
+    /// Each cap is logged when it refuses, then again at most every
+    /// [`CAP_LOG_EVERY`] with the refusals since: a client retrying in a loop
+    /// would otherwise fill the log, and an instance that keeps refusing must
+    /// not go quiet for the rest of its life either.
+    refusals: OncePer,
 }
+
+/// How often a cap that keeps refusing is logged again.
+const CAP_LOG_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 
 #[derive(Default)]
 struct Open {
@@ -248,8 +253,7 @@ impl StreamSlots {
             per_account,
             total,
             open: Mutex::new(Open::default()),
-            logged_account: AtomicBool::new(false),
-            logged_total: AtomicBool::new(false),
+            refusals: OncePer::new(CAP_LOG_EVERY),
         }
     }
 
@@ -257,6 +261,11 @@ impl StreamSlots {
     /// reached. An account counts toward both caps; the anonymous viewer and
     /// the machine owner toward the total alone.
     fn acquire(self: &Arc<Self>, scope: &Scope) -> Option<StreamSlot> {
+        self.acquire_at(scope, std::time::Instant::now())
+    }
+
+    /// [`StreamSlots::acquire`] at `now`, the time the refusal log reads.
+    fn acquire_at(self: &Arc<Self>, scope: &Scope, now: std::time::Instant) -> Option<StreamSlot> {
         let account = match scope {
             Scope::User { account, .. } => Some(account.trim().to_lowercase()),
             Scope::Unrestricted
@@ -266,11 +275,12 @@ impl StreamSlots {
         };
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
         if open.total >= self.total {
-            if !self.logged_total.swap(true, Ordering::Relaxed) {
+            if let Some(refusals_since) = self.refusals.decide("", now) {
                 tracing::warn!(
-                    "{} event streams are open, the most this instance serves at once; \
-                     further streams are refused with 503 until some close",
-                    self.total
+                    open = open.total,
+                    refusals_since,
+                    "the most event streams this instance serves at once are open; \
+                     further streams are refused with 503 until some close"
                 );
             }
             return None;
@@ -278,10 +288,13 @@ impl StreamSlots {
         if let Some(account) = &account {
             let held = open.by_account.get(account).copied().unwrap_or(0);
             if held >= self.per_account {
-                if !self.logged_account.swap(true, Ordering::Relaxed) {
+                if let Some(refusals_since) = self.refusals.decide(account, now) {
                     tracing::warn!(
-                        "account '{account}' holds {held} event streams, the most one account \
-                         may; further streams for it are refused with 503 until some close"
+                        account = ?account,
+                        open = held,
+                        refusals_since,
+                        "an account holds the most event streams one account may; \
+                         further streams for it are refused with 503 until some close"
                     );
                 }
                 return None;
@@ -472,7 +485,14 @@ impl Subscriber {
                             }
                             return None;
                         }
-                        Woke::Received(Err(RecvError::Lagged(_))) => {
+                        Woke::Received(Err(RecvError::Lagged(skipped))) => {
+                            // The client reloads from the reset frame, so
+                            // this is routine; a pattern of it is read at
+                            // DEBUG.
+                            tracing::debug!(
+                                skipped,
+                                "an event stream fell behind the bus and was reset"
+                            );
                             // A rename's captured frame may be among the
                             // lost ones, so the cache is not trusted past it.
                             self.stale = true;
@@ -1121,6 +1141,45 @@ mod tests {
             slots.acquire(&user("zoe", false)).is_none(),
             "in total again"
         );
+    }
+
+    /// A cap that refuses is named again five minutes later with the
+    /// refusals since, so an instance that keeps refusing streams is never
+    /// silent for the rest of its life. The account is a field.
+    #[test]
+    fn a_refusing_cap_is_named_again_after_five_minutes_with_the_refusals_since() {
+        let (lines, _guard) = crate::test_logs::capture();
+        let slots = Arc::new(StreamSlots::new(1, 2));
+        let start = std::time::Instant::now();
+        let _a = slots.acquire_at(&user("ada", false), start).unwrap();
+        assert!(slots.acquire_at(&user("ada", false), start).is_none());
+        for n in 1..=3 {
+            assert!(
+                slots
+                    .acquire_at(&user("ada", false), start + Duration::from_secs(n))
+                    .is_none()
+            );
+        }
+        let first = lines.take();
+        assert_eq!(first.len(), 1, "{first:#?}");
+        assert!(first[0].contains("WARN"), "{first:?}");
+        assert!(first[0].contains("account=\"ada\""), "{first:?}");
+        assert!(first[0].contains("refusals_since=0"), "{first:?}");
+
+        let again = start + Duration::from_secs(5 * 60);
+        assert!(slots.acquire_at(&user("ada", false), again).is_none());
+        let later = lines.take();
+        assert_eq!(later.len(), 1, "{later:#?}");
+        assert!(later[0].contains("refusals_since=3"), "{later:?}");
+
+        let _v = slots.acquire_at(&user("vera", false), again).unwrap();
+        for _ in 0..2 {
+            assert!(slots.acquire_at(&Scope::Anonymous, again).is_none());
+        }
+        let total = lines.take();
+        assert_eq!(total.len(), 1, "{total:#?}");
+        assert!(total[0].contains("WARN"), "{total:?}");
+        assert!(total[0].contains("open=2"), "{total:?}");
     }
 
     #[test]

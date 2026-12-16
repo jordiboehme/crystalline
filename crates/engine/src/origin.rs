@@ -468,7 +468,9 @@ pub(crate) fn change_detail_json(
 pub(crate) fn is_probe_transport_error(err: &RemoteError) -> bool {
     matches!(
         err,
-        RemoteError::Offline | RemoteError::RateLimited { .. } | RemoteError::AuthExpired
+        RemoteError::Offline { .. }
+            | RemoteError::RateLimited { .. }
+            | RemoteError::AuthExpired { .. }
     )
 }
 
@@ -2057,7 +2059,7 @@ mod tests {
             direct_refused: Vec::new(),
             direct_shares: Vec::new(),
         };
-        let message = RemoteError::Offline.to_string();
+        let message = RemoteError::offline("api.github.com", "connection refused").to_string();
         let v = status_report_json("eng", &report, Some(message.clone()), None, None);
         assert_eq!(v["probe_error"], message);
     }
@@ -2207,17 +2209,22 @@ mod tests {
 
     #[test]
     fn is_probe_transport_error_is_true_for_offline_rate_limited_and_auth_expired() {
-        assert!(is_probe_transport_error(&RemoteError::Offline));
+        assert!(is_probe_transport_error(&RemoteError::offline(
+            "api.github.com",
+            "connection refused"
+        )));
         assert!(is_probe_transport_error(&RemoteError::RateLimited {
-            reset: None
+            reset: None,
+            answer: None,
         }));
-        assert!(is_probe_transport_error(&RemoteError::AuthExpired));
+        assert!(is_probe_transport_error(&RemoteError::auth_expired()));
     }
 
     #[test]
     fn is_probe_transport_error_is_false_for_a_domain_or_state_error() {
         assert!(!is_probe_transport_error(&RemoteError::RepoNotFound {
-            repo: "acme/brand-knowledge".to_string()
+            repo: "acme/brand-knowledge".to_string(),
+            answer: None,
         }));
         assert!(!is_probe_transport_error(&RemoteError::State(
             "corrupt".to_string()

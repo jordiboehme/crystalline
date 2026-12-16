@@ -41,6 +41,7 @@ import { ConflictDialog } from "./ConflictDialog";
 import { BUTTON, FOCUS_RING } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { PersonName } from "./PersonName";
+import { ProblemNotice } from "./ProblemNotice";
 
 /**
  * The warning face, for the one thing here that is neither fine nor a failure:
@@ -53,6 +54,13 @@ import { PersonName } from "./PersonName";
  */
 const STALE_CLASSES =
   "rounded bg-amber-100 px-3 py-2 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-300";
+
+/** The words a failure is shown in, to tell two alike ones apart. */
+function textOf(failure: Error | string | null): string | null {
+  return failure === null || typeof failure === "string"
+    ? failure
+    : problemDetail(failure);
+}
 
 /** The refusal face, the same one every other screen announces a problem in. */
 const ALERT_CLASSES =
@@ -72,7 +80,7 @@ const CONFLICTS_SHOWN = 8;
 
 export function SyncCard({ domain }: { domain: string }): ReactElement | null {
   const queryClient = useQueryClient();
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   // The conflict being settled, by id, or null while none is. One at a time:
   // settling one is a decision that wants the whole screen.
   const [openConflict, setOpenConflict] = useState<string | null>(null);
@@ -107,7 +115,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
       setProblem(null);
     },
     onError: (error: Error) => {
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
     onSettled: () => {
       // Both of the things a pull can have changed: this card's own status,
@@ -126,7 +134,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
   // quotes, or a report the card reads.
   const failure = status.error;
   const sync = status.data ?? null;
-  const refusal = failure === null ? null : problemDetail(failure);
+  const refusal = failure;
   return (
     // The home card's chrome, on the tag the screen's other blocks use: a
     // labelled `section` is a region somebody navigating by landmark can reach
@@ -166,9 +174,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
         the reader.
       */}
       {refusal !== null && (
-        <p role="alert" className={ALERT_CLASSES}>
-          {refusal}
-        </p>
+        <ProblemNotice error={refusal} className={ALERT_CLASSES} />
       )}
       {sync !== null && (
         <>
@@ -321,10 +327,8 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
         pull that failed for its OWN reason still gets its own line - what is
         suppressed is the repetition, not the second cause.
       */}
-      {problem !== null && problem !== refusal && (
-        <p role="alert" className={ALERT_CLASSES}>
-          {problem}
-        </p>
+      {problem !== null && textOf(problem) !== textOf(refusal) && (
+        <ProblemNotice error={problem} className={ALERT_CLASSES} />
       )}
 
       {openConflict !== null && (

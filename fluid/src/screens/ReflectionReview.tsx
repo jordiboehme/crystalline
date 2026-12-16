@@ -27,7 +27,6 @@ import type { ReactElement } from "react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 
-import { problemDetail } from "../api/client";
 import type {
   QueueItem,
   ReviewGroup,
@@ -71,6 +70,7 @@ import { displayFrom, personLabel } from "../people";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import type { Label } from "../markdown/conventionalComment";
 import { LABELS, isBlocking } from "../markdown/conventionalComment";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 const LINK =
   "text-link underline decoration-(--link-line) decoration-1 underline-offset-[3px] hover:no-underline";
@@ -198,12 +198,10 @@ export default function ReflectionReview(): ReactElement {
         <Loading label="Loading the review" subject={`${domain} review`} />
       )}
       {review.error && (
-        <p
-          role="alert"
+        <ProblemNotice
+          error={review.error}
           className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-        >
-          {problemDetail(review.error)}
-        </p>
+        />
       )}
       {review.data && (
         <>
@@ -831,7 +829,7 @@ function QueueRow({
         item.sourceDomain !== null &&
         item.count !== null && (
           <p className="mt-1">
-            {unavailableSourcesText(item.count, item.sourceDomain)}
+            {unavailableSourcesText(item.count, item.sourceDomain, item.reason)}
           </p>
         )}
       {engramsVisible && item.sources !== null && item.sources.length > 0 && (

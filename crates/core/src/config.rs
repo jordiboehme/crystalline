@@ -477,24 +477,51 @@ impl GlobalConfig {
             .unwrap_or(false)
     }
 
-    /// Whether every MCP connection over HTTP requires authentication with a
-    /// personal MCP token, from `auth.mcp`. Absent config or an absent key
-    /// means off (false).
-    pub fn auth_mcp(&self) -> bool {
-        self.auth.as_ref().and_then(|a| a.mcp).unwrap_or(false)
+    /// `auth.mcp` as written, `None` when nobody set it. This is not the
+    /// answer to "does MCP need sign-in": an unset value depends on the
+    /// address the HTTP endpoint binds, so that question goes through
+    /// [`McpAuth`], resolved once from the bound address by a daemon
+    /// (the engine holds it) or from the configured one by a caller with no
+    /// daemon ([`GlobalConfig::auth_mcp_configured`]).
+    pub fn auth_mcp_setting(&self) -> Option<bool> {
+        self.auth.as_ref().and_then(|a| a.mcp)
     }
 
-    /// Whether OAuth is served for MCP clients, from `auth.oauth`. Absent
-    /// config or an absent key follows `auth.mcp` where the UI is served: a
-    /// shared instance with agents authenticating and a consent page to show
-    /// them gets OAuth for free. An explicit `false` turns it off; an
-    /// explicit `true` insists and the two startup guards refuse to serve
-    /// where it cannot be met.
-    pub fn auth_oauth(&self) -> bool {
-        self.auth
-            .as_ref()
-            .and_then(|a| a.oauth)
-            .unwrap_or_else(|| self.auth_mcp() && self.ui_enabled())
+    /// `auth.oauth` as written, `None` when nobody set it. Unset follows the
+    /// effective `auth.mcp` ([`McpAuth::oauth`]).
+    pub fn auth_oauth_setting(&self) -> Option<bool> {
+        self.auth.as_ref().and_then(|a| a.oauth)
+    }
+
+    /// The address the HTTP endpoint binds by this configuration alone, or
+    /// `None` when `service.http` turns it off. Unset and `true` both bind
+    /// [`DEFAULT_HTTP_ADDR`], the loopback default. A daemon started with
+    /// `--http` binds what the flag says instead; it resolves that itself.
+    pub fn configured_http(&self) -> Option<String> {
+        match self.service.as_ref().and_then(|s| s.http.as_ref()) {
+            Some(HttpSetting::Enabled(false)) => None,
+            Some(HttpSetting::Address(a)) => Some(a.clone()),
+            Some(HttpSetting::Enabled(true)) | None => Some(DEFAULT_HTTP_ADDR.to_string()),
+        }
+    }
+
+    /// The effective `auth.mcp` this configuration gives on the address it
+    /// configures ([`GlobalConfig::configured_http`]). For a caller with no
+    /// running daemon: doctor, status and a CLI command read against the
+    /// config. A running daemon's own answer is the engine's
+    /// (`Engine::auth_mcp_state`), resolved from the address it bound.
+    pub fn auth_mcp_configured(&self) -> McpAuth {
+        McpAuth::resolve_published(
+            self.auth_mcp_setting(),
+            self.configured_http().as_deref(),
+            self.service_public_url(),
+        )
+    }
+
+    /// Whether OAuth would be served on the configured address
+    /// ([`McpAuth::oauth`] over [`GlobalConfig::auth_mcp_configured`]).
+    pub fn auth_oauth_configured(&self) -> bool {
+        self.auth_mcp_configured().oauth(self)
     }
 
     /// `auth.max_users`. Absent config or an absent key means the default cap.
@@ -1296,7 +1323,8 @@ pub struct AuthConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub anonymous: Option<bool>,
     /// Require every MCP connection over HTTP to authenticate with a personal
-    /// MCP token. Absent means off.
+    /// MCP token. Absent means on where the HTTP endpoint binds an address
+    /// other machines can reach and off on loopback; see [`McpAuth`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp: Option<bool>,
     /// Serve OAuth for MCP clients: the well-known metadata, dynamic client
@@ -1307,7 +1335,7 @@ pub struct AuthConfig {
     /// instance with agents authenticating and a consent page to show them
     /// gets OAuth without asking; `false` turns it off and `true` insists,
     /// and the startup guards refuse to serve where an explicit `true` cannot
-    /// be met. See [`GlobalConfig::auth_oauth`].
+    /// be met. See [`McpAuth::oauth`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<bool>,
     /// `auth.max_users`. How many accounts external provisioning may mint in
@@ -1584,6 +1612,161 @@ impl std::fmt::Debug for WebhookConfig {
     }
 }
 
+/// The default HTTP bind address: where the endpoint comes up when nothing
+/// asks for another one, which is the plain `crystalline serve` case too.
+pub const DEFAULT_HTTP_ADDR: &str = "127.0.0.1:7411";
+
+/// Whether an HTTP bind address is loopback only: an IP in 127.0.0.0/8, `::1`,
+/// or the name `localhost`. Every other address is one other machines can
+/// reach: `0.0.0.0`, `::`, a LAN address and any other host name, because a
+/// name can resolve to anything.
+pub fn bind_is_loopback(addr: &str) -> bool {
+    if let Ok(socket) = addr.parse::<std::net::SocketAddr>() {
+        return socket.ip().to_canonical().is_loopback();
+    }
+    let host = addr.rsplit_once(':').map(|(h, _)| h).unwrap_or(addr);
+    host_is_loopback(host)
+}
+
+/// Whether a bare host (an IP, `[v6]` or a name) is loopback: 127.0.0.0/8,
+/// `::1` (an IPv4-mapped loopback included) or `localhost`.
+fn host_is_loopback(host: &str) -> bool {
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    match host.parse::<std::net::IpAddr>() {
+        Ok(ip) => ip.to_canonical().is_loopback(),
+        Err(_) => host.eq_ignore_ascii_case("localhost"),
+    }
+}
+
+/// The host of `service.public_url` when it names a machine other than this
+/// one: `None` when unset, unparseable, or loopback. A server published at
+/// such a host sits behind a reverse proxy other machines reach, even when
+/// it binds loopback itself.
+pub fn public_url_host(public_url: Option<&str>) -> Option<String> {
+    let url = url::Url::parse(public_url?.trim()).ok()?;
+    let host = url.host_str()?.to_string();
+    (!host_is_loopback(&host)).then_some(host)
+}
+
+/// The effective `auth.mcp`: whether every MCP request over HTTP must sign in.
+///
+/// An explicit `true` or `false` always wins. Unset, it is on where the HTTP
+/// endpoint binds an address other machines can reach ([`bind_is_loopback`]
+/// says no), or binds loopback behind a reverse proxy that `service.public_url`
+/// names on another machine ([`public_url_host`]). It is off on loopback with
+/// no such URL, and with no HTTP endpoint at all, which has no network door. A daemon resolves it once from the address it binds and
+/// every reader asks that one answer; see [`GlobalConfig::auth_mcp_configured`]
+/// for a caller with no daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpAuth {
+    /// Whether MCP over HTTP needs sign-in.
+    pub on: bool,
+    /// Whether `auth.mcp` was set (`true`) or this is the default (`false`).
+    pub explicit: bool,
+    /// The address the HTTP endpoint binds, `None` when it serves no HTTP.
+    pub http: Option<String>,
+    /// The host of `service.public_url` when it is not loopback: where the
+    /// server is published through a reverse proxy. Only the host, never the
+    /// full URL. `None` without such a URL or without an HTTP endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<String>,
+}
+
+impl McpAuth {
+    /// Resolve the effective value from the setting and the bound address,
+    /// with no public URL.
+    pub fn resolve(setting: Option<bool>, http: Option<&str>) -> McpAuth {
+        McpAuth::resolve_published(setting, http, None)
+    }
+
+    /// Resolve the effective value from the setting, the bound address and
+    /// `service.public_url`. A public URL counts only where there is an HTTP
+    /// endpoint for a proxy to forward to.
+    pub fn resolve_published(
+        setting: Option<bool>,
+        http: Option<&str>,
+        public_url: Option<&str>,
+    ) -> McpAuth {
+        let published = http.and_then(|_| public_url_host(public_url));
+        let mut mcp = McpAuth {
+            on: false,
+            explicit: setting.is_some(),
+            http: http.map(str::to_string),
+            published,
+        };
+        mcp.on = setting.unwrap_or(mcp.reachable());
+        mcp
+    }
+
+    /// Whether other machines can reach the server: its bind is not
+    /// loopback, or it is published at a public URL on another host.
+    pub fn reachable(&self) -> bool {
+        self.listens_on_network() || self.published.is_some()
+    }
+
+    /// Whether the HTTP endpoint binds an address other machines can reach.
+    pub fn listens_on_network(&self) -> bool {
+        self.http
+            .as_deref()
+            .is_some_and(|addr| !bind_is_loopback(addr))
+    }
+
+    /// Where the value came from: `config` when set, `default` when derived.
+    pub fn source(&self) -> &'static str {
+        if self.explicit { "config" } else { "default" }
+    }
+
+    /// The value for a person: `on (default, listens on 0.0.0.0:7411)`,
+    /// `on (default, public URL kb.example.com)`, `on (set)`,
+    /// `off (default, loopback)`, `off (default, no HTTP endpoint)` or
+    /// `off (set)`. Status, doctor, the Agents page and the start log say it
+    /// the same way.
+    pub fn display(&self) -> String {
+        self.describe(true)
+    }
+
+    /// [`McpAuth::display`] without the bind address and the public URL
+    /// host, which are operator settings: `on (default, listens on the
+    /// network)`, `on (default, public URL)`, `on (set)`,
+    /// `off (default, loopback)`, `off (default, no HTTP endpoint)` or
+    /// `off (set)`. What the JSON API hands the Agents page, since no REST
+    /// answer carries an operator setting.
+    pub fn display_without_addresses(&self) -> String {
+        self.describe(false)
+    }
+
+    fn describe(&self, addresses: bool) -> String {
+        let value = if self.on { "on" } else { "off" };
+        if self.explicit {
+            return format!("{value} (set)");
+        }
+        match (&self.http, self.listens_on_network(), &self.published) {
+            (Some(addr), true, _) if addresses => format!("{value} (default, listens on {addr})"),
+            (Some(_), true, _) => format!("{value} (default, listens on the network)"),
+            (Some(_), false, Some(host)) if addresses => {
+                format!("{value} (default, public URL {host})")
+            }
+            (Some(_), false, Some(_)) => format!("{value} (default, public URL)"),
+            (Some(_), false, None) => format!("{value} (default, loopback)"),
+            (None, _, _) => format!("{value} (default, no HTTP endpoint)"),
+        }
+    }
+
+    /// Whether OAuth is served for MCP clients: `auth.oauth` when set, else
+    /// this effective `auth.mcp` where the UI is served. A shared instance
+    /// with agents signing in and a consent page to show them gets OAuth
+    /// without asking. An explicit `true` insists, and the startup guards
+    /// refuse to serve where it cannot be met.
+    pub fn oauth(&self, config: &GlobalConfig) -> bool {
+        config
+            .auth_oauth_setting()
+            .unwrap_or_else(|| self.on && config.ui_enabled())
+    }
+}
+
 /// Service configuration.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ServiceConfig {
@@ -1647,10 +1830,18 @@ pub enum ResponseFormat {
     Json,
 }
 
+/// The output dimensions a `bedrock` embeddings provider accepts.
+pub const BEDROCK_DIMENSIONS: [usize; 4] = [256, 512, 1024, 1536];
+
 /// Embedding provider configuration.
+///
+/// A `bedrock` provider is checked when the config loads: its `model` must be
+/// set and its `dimensions`, when set, must be one of [`BEDROCK_DIMENSIONS`].
+/// The Region is not checked here, because a load never reads the environment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "EmbeddingsConfigRaw")]
 pub struct EmbeddingsConfig {
-    /// The provider name, for example `local` or `openai-compatible`.
+    /// The provider name, for example `local`, `openai-compatible` or `bedrock`.
     pub provider: String,
     /// The model identifier.
     pub model: String,
@@ -1660,6 +1851,84 @@ pub struct EmbeddingsConfig {
     /// The environment variable holding the API key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub api_key_env: Option<String>,
+    /// The AWS Region of the Bedrock endpoint. Absent means the AWS chain
+    /// decides (`AWS_REGION`, then the profile).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    /// The output dimension. For `bedrock` one of 256, 512, 1024 or 1536,
+    /// default 1024. The other providers ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimensions: Option<usize>,
+    /// The most provider calls a minute the background embedding pass may
+    /// make on this instance. Absent means no cap, except for `bedrock`, where
+    /// absent means 30. Search queries never count against it. Each instance
+    /// keeps its own count, so on several pods that share one database the
+    /// account sees up to this many calls a minute from every pod.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_requests_per_minute: Option<u32>,
+}
+
+/// The shape `EmbeddingsConfig` is read in, before its checks run.
+#[derive(Deserialize)]
+struct EmbeddingsConfigRaw {
+    provider: String,
+    model: String,
+    #[serde(default)]
+    endpoint: Option<String>,
+    #[serde(default)]
+    api_key_env: Option<String>,
+    #[serde(default)]
+    region: Option<String>,
+    #[serde(default)]
+    dimensions: Option<usize>,
+    /// Read as any value, so a wrong one gets a message that names the key.
+    #[serde(default)]
+    background_requests_per_minute: Option<serde_json::Value>,
+}
+
+impl TryFrom<EmbeddingsConfigRaw> for EmbeddingsConfig {
+    type Error = String;
+
+    fn try_from(raw: EmbeddingsConfigRaw) -> Result<Self, String> {
+        if raw.provider.trim() == "bedrock" {
+            if raw.model.trim().is_empty() {
+                return Err(
+                    "embeddings.model must name a Bedrock model, for example us.cohere.embed-v4:0"
+                        .to_string(),
+                );
+            }
+            if let Some(d) = raw.dimensions
+                && !BEDROCK_DIMENSIONS.contains(&d)
+            {
+                return Err(format!(
+                    "embeddings.dimensions must be 256, 512, 1024 or 1536 for the bedrock provider, got {d}"
+                ));
+            }
+        }
+        let background_requests_per_minute = match raw.background_requests_per_minute {
+            None | Some(serde_json::Value::Null) => None,
+            Some(value) => Some(
+                value
+                    .as_u64()
+                    .filter(|n| *n > 0)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        format!(
+                            "embeddings.background_requests_per_minute must be a positive whole number, got {value}"
+                        )
+                    })?,
+            ),
+        };
+        Ok(EmbeddingsConfig {
+            provider: raw.provider,
+            model: raw.model,
+            endpoint: raw.endpoint,
+            api_key_env: raw.api_key_env,
+            region: raw.region,
+            dimensions: raw.dimensions,
+            background_requests_per_minute,
+        })
+    }
 }
 
 /// Prompt routing configuration.
@@ -2372,6 +2641,159 @@ pub fn models_dir_is_user_provided() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn auth_config(mcp: Option<bool>, oauth: Option<bool>, http: Option<&str>) -> GlobalConfig {
+        GlobalConfig {
+            auth: Some(AuthConfig {
+                mcp,
+                oauth,
+                ..AuthConfig::default()
+            }),
+            service: http.map(|a| ServiceConfig {
+                http: Some(HttpSetting::Address(a.to_string())),
+                ..ServiceConfig::default()
+            }),
+            ..GlobalConfig::default()
+        }
+    }
+
+    /// An unset `auth.mcp` is on where other machines can reach the HTTP
+    /// endpoint: any address that is not loopback, a name included, and a
+    /// bind to every interface.
+    #[test]
+    fn an_unset_auth_mcp_is_on_for_a_reachable_bind() {
+        for addr in [
+            "0.0.0.0:7411",
+            "[::]:7411",
+            "192.168.1.20:7411",
+            "muthur.lan:7411",
+        ] {
+            let mcp = McpAuth::resolve(None, Some(addr));
+            assert!(mcp.on, "{addr}");
+            assert!(!mcp.explicit, "{addr}");
+            assert!(mcp.listens_on_network(), "{addr}");
+            assert_eq!(mcp.source(), "default");
+            assert_eq!(mcp.display(), format!("on (default, listens on {addr})"));
+        }
+        // The configured address gives the same answer to a caller with no daemon.
+        let config = auth_config(None, None, Some("0.0.0.0:7411"));
+        assert!(config.auth_mcp_configured().on);
+        assert_eq!(config.configured_http().as_deref(), Some("0.0.0.0:7411"));
+        // An explicit value always wins.
+        let on = McpAuth::resolve(Some(true), Some("0.0.0.0:7411"));
+        assert!(on.on && on.explicit);
+        assert_eq!(on.source(), "config");
+        assert_eq!(on.display(), "on (set)");
+    }
+
+    /// Loopback, and a daemon with no HTTP endpoint at all, have no network
+    /// door: an unset `auth.mcp` stays off there.
+    #[test]
+    fn an_unset_auth_mcp_is_off_on_loopback() {
+        for addr in [
+            "127.0.0.1:7411",
+            "127.0.0.2:7411",
+            "[::1]:7411",
+            "localhost:7411",
+        ] {
+            let mcp = McpAuth::resolve(None, Some(addr));
+            assert!(!mcp.on, "{addr}");
+            assert!(!mcp.listens_on_network(), "{addr}");
+            assert_eq!(mcp.display(), "off (default, loopback)");
+        }
+        let none = McpAuth::resolve(None, None);
+        assert!(!none.on);
+        assert!(!none.listens_on_network());
+        assert_eq!(none.display(), "off (default, no HTTP endpoint)");
+        // Nothing configured binds the loopback default.
+        let config = GlobalConfig::default();
+        assert_eq!(config.configured_http().as_deref(), Some(DEFAULT_HTTP_ADDR));
+        assert!(!config.auth_mcp_configured().on);
+        let closed = GlobalConfig {
+            service: Some(ServiceConfig {
+                http: Some(HttpSetting::Enabled(false)),
+                ..ServiceConfig::default()
+            }),
+            ..GlobalConfig::default()
+        };
+        assert_eq!(closed.configured_http(), None);
+        assert!(!closed.auth_mcp_configured().on);
+        // An explicit false on a reachable bind is the open tier, as asked.
+        let off = McpAuth::resolve(Some(false), Some("0.0.0.0:7411"));
+        assert!(!off.on && off.explicit && off.listens_on_network());
+        assert_eq!(off.display(), "off (set)");
+    }
+
+    /// A loopback bind behind a reverse proxy that `service.public_url` names
+    /// on another machine is reachable: an unset `auth.mcp` is on there, and
+    /// only the host is shown. A loopback public URL changes nothing, and an
+    /// explicit false still wins.
+    #[test]
+    fn a_public_url_on_another_host_counts_as_reachable() {
+        let url = Some("https://kb.example.com/team/");
+        let mcp = McpAuth::resolve_published(None, Some("127.0.0.1:7411"), url);
+        assert!(mcp.on && !mcp.explicit && mcp.reachable());
+        assert!(!mcp.listens_on_network());
+        assert_eq!(mcp.published.as_deref(), Some("kb.example.com"));
+        assert_eq!(mcp.display(), "on (default, public URL kb.example.com)");
+        assert_eq!(mcp.display_without_addresses(), "on (default, public URL)");
+        assert_eq!(
+            McpAuth::resolve(None, Some("0.0.0.0:7411")).display_without_addresses(),
+            "on (default, listens on the network)"
+        );
+        let config = GlobalConfig {
+            service: Some(ServiceConfig {
+                public_url: Some("https://kb.example.com".to_string()),
+                ..ServiceConfig::default()
+            }),
+            ..GlobalConfig::default()
+        };
+        assert!(config.auth_mcp_configured().on);
+        assert!(config.auth_oauth_configured());
+        let off = McpAuth::resolve_published(Some(false), Some("127.0.0.1:7411"), url);
+        assert!(!off.on && off.reachable());
+        assert_eq!(off.display(), "off (set)");
+        // No HTTP endpoint: nothing for a proxy to forward to.
+        assert!(!McpAuth::resolve_published(None, None, url).on);
+    }
+
+    #[test]
+    fn a_loopback_public_url_leaves_auth_mcp_off() {
+        for url in [
+            "http://localhost:7411",
+            "http://127.0.0.1:7411/",
+            "http://[::1]:7411",
+            "not a url",
+        ] {
+            let mcp = McpAuth::resolve_published(None, Some("127.0.0.1:7411"), Some(url));
+            assert!(!mcp.on, "{url}");
+            assert_eq!(mcp.published, None, "{url}");
+            assert_eq!(mcp.display(), "off (default, loopback)", "{url}");
+        }
+        assert!(bind_is_loopback("[::ffff:127.0.0.1]:7411"));
+    }
+
+    /// `auth.oauth` unset follows the effective `auth.mcp`, derived from the
+    /// bind, where the UI is served; an explicit value wins.
+    #[test]
+    fn oauth_follows_the_derived_value() {
+        let config = auth_config(None, None, None);
+        assert!(McpAuth::resolve(None, Some("0.0.0.0:7411")).oauth(&config));
+        assert!(!McpAuth::resolve(None, Some("127.0.0.1:7411")).oauth(&config));
+        let reachable = auth_config(None, None, Some("0.0.0.0:7411"));
+        assert!(reachable.auth_oauth_configured());
+        assert!(!auth_config(None, None, None).auth_oauth_configured());
+        let no_oauth = auth_config(None, Some(false), None);
+        assert!(!McpAuth::resolve(None, Some("0.0.0.0:7411")).oauth(&no_oauth));
+        let no_ui = GlobalConfig {
+            service: Some(ServiceConfig {
+                ui: Some(false),
+                ..ServiceConfig::default()
+            }),
+            ..GlobalConfig::default()
+        };
+        assert!(!McpAuth::resolve(None, Some("0.0.0.0:7411")).oauth(&no_ui));
+    }
 
     /// Turso keeps the accounts in `web-auth.db` in the state directory;
     /// Postgres keeps them in the configured database, which always exists.
@@ -3331,6 +3753,75 @@ mod tests {
             Ok(cfg) => panic!("the load should fail, it read {cfg:?}"),
             Err(e) => e.to_string(),
         }
+    }
+
+    #[test]
+    fn bedrock_dimensions_outside_the_allowed_set_are_refused_at_load() {
+        let msg = load_error(
+            "embeddings:\n  provider: bedrock\n  model: us.cohere.embed-v4:0\n  dimensions: 384\n",
+        );
+        assert!(msg.contains("embeddings.dimensions"), "{msg}");
+        assert!(msg.contains("256, 512, 1024 or 1536"), "{msg}");
+    }
+
+    #[test]
+    fn a_bedrock_config_without_a_model_is_refused_at_load() {
+        let msg = load_error("embeddings:\n  provider: bedrock\n  model: ''\n");
+        assert!(msg.contains("embeddings.model"), "{msg}");
+        assert!(msg.contains("us.cohere.embed-v4:0"), "{msg}");
+    }
+
+    #[test]
+    fn a_valid_bedrock_config_loads_and_round_trips() {
+        let text = "embeddings:\n  provider: bedrock\n  model: us.cohere.embed-v4:0\n  region: us-west-2\n  dimensions: 512\n";
+        let cfg: GlobalConfig = serde_yaml_ng::from_str(text).unwrap();
+        let e = cfg.embeddings.as_ref().unwrap();
+        assert_eq!(e.region.as_deref(), Some("us-west-2"));
+        assert_eq!(e.dimensions, Some(512));
+        assert_eq!(
+            serde_yaml_ng::to_string(&cfg).unwrap(),
+            format!("domains: {{}}\n{text}")
+        );
+    }
+
+    #[test]
+    fn background_requests_per_minute_loads_and_round_trips() {
+        let text = "embeddings:\n  provider: bedrock\n  model: us.cohere.embed-v4:0\n  background_requests_per_minute: 120\n";
+        let cfg: GlobalConfig = serde_yaml_ng::from_str(text).unwrap();
+        assert_eq!(
+            cfg.embeddings
+                .as_ref()
+                .unwrap()
+                .background_requests_per_minute,
+            Some(120)
+        );
+        assert_eq!(
+            serde_yaml_ng::to_string(&cfg).unwrap(),
+            format!("domains: {{}}\n{text}")
+        );
+    }
+
+    #[test]
+    fn background_requests_per_minute_must_be_a_positive_whole_number() {
+        for bad in ["0", "-5", "2.5", "fast", "99999999999"] {
+            let msg = load_error(&format!(
+                "embeddings:\n  provider: openai-compatible\n  model: m\n  background_requests_per_minute: {bad}\n"
+            ));
+            assert!(
+                msg.contains("embeddings.background_requests_per_minute"),
+                "{bad}: {msg}"
+            );
+            assert!(msg.contains("positive whole number"), "{bad}: {msg}");
+        }
+    }
+
+    #[test]
+    fn dimensions_are_not_checked_for_other_providers() {
+        let cfg: GlobalConfig = serde_yaml_ng::from_str(
+            "embeddings:\n  provider: openai-compatible\n  model: m\n  dimensions: 384\n",
+        )
+        .unwrap();
+        assert_eq!(cfg.embeddings.unwrap().dimensions, Some(384));
     }
 
     fn names(list: &[&str]) -> Vec<String> {

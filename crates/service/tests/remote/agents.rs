@@ -586,8 +586,9 @@ async fn with_auth_mcp_off_an_agent_token_is_told_agents_need_it() {
     assert_eq!(agent.tokens[0].last_used, None);
 }
 
-/// **Every agent call is logged at INFO** with the agent, the tool (or the
-/// ctl verb), the domain it names and whether it was refused: an MCP tool
+/// **Every agent call is logged** with the agent, the tool (or the ctl
+/// verb), the domain it names and whether it was refused (a tool call at
+/// INFO; a ctl verb at DEBUG, or WARN when refused): an MCP tool
 /// call refused outside a run, one allowed inside, and a ctl verb.
 #[tokio::test]
 async fn every_agent_call_is_logged_with_the_agent_the_tool_and_the_domain() {
@@ -603,6 +604,15 @@ async fn every_agent_call_is_logged_with_the_agent_the_tool_and_the_domain() {
     call(&server, &token, "read_engram", args, None)
         .await
         .unwrap();
+    // A verb an agent token may not use: refused, and that stays a warning.
+    let (code, reply) = server
+        .ctl(
+            Some(&token),
+            json!({ "v": 1, "cmd": "origin_status", "domain": "open" }),
+        )
+        .await;
+    assert_eq!(code, 200, "{reply}");
+    assert_eq!(reply["ok"], false, "{reply}");
     let lines = logs.lines();
     let calls: Vec<&String> = lines
         .iter()
@@ -618,12 +628,27 @@ async fn every_agent_call_is_logged_with_the_agent_the_tool_and_the_domain() {
             "{line}"
         );
     }
+    // An allowed ctl verb is routine for a runner: DEBUG, not under the
+    // default filter. A refused one stays a warning.
     assert!(
-        lines.iter().any(|l| l.starts_with("INFO")
+        lines.iter().any(|l| l.starts_with("DEBUG")
             && l.contains("agent ctl call")
             && l.contains("agent=\"writer\"")
             && l.contains("command=\"automation_lease_take\"")
             && l.contains("domain=\"open\"")),
+        "{lines:#?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|l| l.starts_with("INFO") && l.contains("agent ctl call")),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.iter().any(|l| l.starts_with("WARN")
+            && l.contains("agent ctl call")
+            && l.contains("command=\"origin_status\"")
+            && l.contains("refused=true")),
         "{lines:#?}"
     );
 }

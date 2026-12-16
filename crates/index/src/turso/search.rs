@@ -72,7 +72,7 @@ pub(super) async fn run_search(
 /// is an internal wiring break, never a user input error.
 fn require_coverage(coverage: Option<&EmbeddingCoverage>) -> Result<&EmbeddingCoverage> {
     coverage.ok_or_else(|| {
-        IndexError::Db("semantic search dispatched without an embedding coverage snapshot".into())
+        IndexError::db("semantic search dispatched without an embedding coverage snapshot")
     })
 }
 

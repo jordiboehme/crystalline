@@ -1,5 +1,6 @@
 use super::*;
-use crystalline_index::{ChunkTable, SnapshotChoice};
+use crystalline_index::{ChunkTable, EmbedErrorKind, SnapshotChoice};
+use std::time::Duration;
 
 impl Engine {
     // --- sync / reindex (ctl + CLI) ------------------------------------------
@@ -208,7 +209,10 @@ impl Engine {
                             if only.is_some() {
                                 return Err(EngineError::Conflict(reason));
                             }
-                            tracing::info!("sync skipped: {reason}");
+                            // Every sync tick passes over every domain another
+                            // instance hosts: DEBUG, or one line per domain
+                            // per tick fills the log.
+                            tracing::debug!("sync skipped: {reason}");
                             skipped.push(json!({
                                 "domain": name,
                                 "hosted_by": host.instance_id,
@@ -280,6 +284,14 @@ impl Engine {
                     )));
                 }
             };
+            // A walk of every file: a file it no longer reports is
+            // readable again.
+            report.log_failed(
+                &self.unreadable_engrams,
+                true,
+                root,
+                std::time::Instant::now(),
+            );
             self.bump_after_apply(name, &report);
             self.after_host_move_resolved(name, &report);
             // Files changed under us, so the generated index files follow.
@@ -600,7 +612,7 @@ impl Engine {
                         return Err(EngineError::Conflict(host_refusal(name, &host)));
                     }
                     HostClaim::HeldByOther(host) => {
-                        tracing::info!(
+                        tracing::debug!(
                             "targeted sync skipped: domain '{name}' is hosted by {}",
                             host.label
                         );
@@ -642,6 +654,12 @@ impl Engine {
                 )));
             }
         };
+        report.log_failed(
+            &self.unreadable_engrams,
+            false,
+            &root,
+            std::time::Instant::now(),
+        );
         self.bump_after_apply(name, &report);
         // An out-of-band edit the watcher caught changes what the folder's
         // generated index should say.
@@ -980,6 +998,8 @@ impl Engine {
                 "embedded_chunks": active_embedded,
                 "total_chunks": coverage.total_chunks,
                 "hybrid_available": coverage.has_active_embeddings(&self.model_id),
+                // Both tables' chunks still waiting for the active model.
+                "backlog": coverage.backlog_for(&self.model_id) + reflection.backlog_for(&self.model_id),
             },
             "contradictions": contradictions,
             "activity": activity,
@@ -1004,6 +1024,12 @@ impl Engine {
             && let Some(emb) = result.get_mut("embeddings").and_then(Value::as_object_mut)
         {
             emb.insert("pruned_model_cache".to_string(), Value::Array(pruned));
+        }
+        // Only while background embedding is paused.
+        if let Some(paused) = self.embed_pause_report()
+            && let Some(emb) = result.get_mut("embeddings").and_then(Value::as_object_mut)
+        {
+            emb.insert("paused".to_string(), paused);
         }
         // Only while a Reflection holds a chunk, so the output stays
         // byte-stable for an install that never turns one on.
@@ -1159,6 +1185,9 @@ impl Engine {
                         model: model.id.to_string(),
                         endpoint: None,
                         api_key_env: None,
+                        region: None,
+                        dimensions: None,
+                        background_requests_per_minute: None,
                     });
                 tokio::spawn(async move {
                     match crystalline_index::update_local_model(&ecfg).await {
@@ -1372,10 +1401,14 @@ impl Engine {
 
     /// The pass itself, reporting its outcome.
     ///
-    /// A batch the provider rejects is logged and skipped, not fatal: its chunks
-    /// keep no embedding and stay in the backlog, visible in `status`, for a
-    /// later pass, so one poisoned batch cannot starve the whole queue. Only
-    /// store errors abort the pass.
+    /// A batch the provider rejects for its input is skipped, not fatal: its
+    /// chunks keep no embedding and stay in the backlog, visible in `status`,
+    /// for a later pass, so one poisoned batch cannot starve the whole queue.
+    /// A batch that fails because the provider is unavailable or refuses this
+    /// instance ends the pass at once and opens the breaker
+    /// ([`crate::embed_pace`]): nothing after it is sent, and no pass starts
+    /// until the pause is over. Every provider call takes a token of the
+    /// background rate cap first. Only store errors abort the pass.
     ///
     /// One pass runs at a time. A caller that arrives while another pass is
     /// walking the backlog is turned away at once instead of walking it a
@@ -1390,18 +1423,52 @@ impl Engine {
                 pruned: 0,
             });
         }
+        if let Some((retry_in, kind)) = self.embed_paused() {
+            tracing::debug!(retry_in = ?retry_in, "embedding is paused; the pass waits");
+            return Ok(EmbedOutcome::Paused {
+                chunks: 0,
+                retry_in,
+                kind,
+            });
+        }
         let Some(mut pass) = EmbedPass::claim(&self.embed_gate) else {
             tracing::debug!("an embed pass is already running; it walks the backlog again");
             return Ok(EmbedOutcome::AlreadyRunning);
         };
+        let started = tokio::time::Instant::now();
+        let backlog = self.background_embed_backlog().await;
         let page_size = page_size.max(1);
         let mut embedded = 0usize;
+        let mut skipped = 0usize;
         let mut activity: Option<ActivityGuard> = None;
         loop {
-            embedded += self.embed_one_walk(page_size, &mut activity).await?;
+            let walk = self.embed_one_walk(page_size, &mut activity).await?;
+            embedded += walk.embedded;
+            skipped += walk.skipped;
+            if walk.paused {
+                log_embedded(embedded, skipped, started.elapsed());
+                let (retry_in, kind) = self
+                    .embed_paused()
+                    .unwrap_or((Duration::ZERO, EmbedErrorKind::Unavailable));
+                // Dropping the claim ends the pass without walking again.
+                drop(pass);
+                return Ok(EmbedOutcome::Paused {
+                    chunks: embedded,
+                    retry_in,
+                    kind,
+                });
+            }
             if !pass.walk_again() {
                 break;
             }
+        }
+        log_embedded(embedded, skipped, started.elapsed());
+        if backlog > crate::embed_pace::CAUGHT_UP_BACKLOG && embedded > 0 {
+            tracing::info!(
+                chunks = embedded,
+                elapsed = ?started.elapsed(),
+                "embedding caught up"
+            );
         }
         // A completed pass is the moment the previous model's vectors stop
         // being the answer to anything: the active model now covers every
@@ -1428,9 +1495,10 @@ impl Engine {
         &self,
         page_size: usize,
         activity: &mut Option<ActivityGuard>,
-    ) -> Result<usize> {
+    ) -> Result<Walk> {
+        let mut walk = Walk::default();
         let Some(provider) = self.provider() else {
-            return Ok(0);
+            return Ok(walk);
         };
         let model = self.model_id.clone();
         // In collaboration mode the scan is scoped to the file domains this
@@ -1451,7 +1519,6 @@ impl Engine {
         // Every chunk table is walked in turn, engrams first, each with its own
         // keyset cursor: a cursor is a position in one table's ordering and
         // means nothing in another's.
-        let mut embedded = 0usize;
         for &table in ChunkTable::ALL {
             let mut cursor: Option<(i64, i64)> = None;
             loop {
@@ -1480,29 +1547,42 @@ impl Engine {
                 if activity.is_none() {
                     *activity = Some(ActivityState::begin(&self.activity, "embed", None));
                 }
-                for batch in jobs.chunks(EMBED_BATCH) {
+                for batch in jobs.chunks(provider.batch_size().max(1)) {
                     let texts: Vec<String> = batch.iter().map(|j| j.text.clone()).collect();
-                    // A batch the provider cannot handle is logged and skipped: its
-                    // chunks keep no embedding, so they stay in the backlog for a
+                    self.take_embed_token().await;
+                    // A batch the provider cannot handle is skipped: its chunks
+                    // keep no embedding, so they stay in the backlog for a
                     // later pass instead of starving every batch behind them.
+                    // A provider that is down or refuses this instance ends
+                    // the walk instead: the next batch would fail the same way.
                     let vectors = match provider.embed(&texts).await {
                         Ok(v) if v.len() == batch.len() => v,
                         Ok(v) => {
-                            tracing::warn!(
+                            tracing::debug!(
                                 chunks = ?batch.iter().map(|j| j.chunk_id).collect::<Vec<_>>(),
                                 "skipping an embed batch: the provider returned {} vectors for {} inputs",
                                 v.len(),
                                 batch.len()
                             );
+                            walk.skipped += batch.len();
                             continue;
                         }
-                        Err(e) => {
-                            tracing::warn!(
-                                chunks = ?batch.iter().map(|j| j.chunk_id).collect::<Vec<_>>(),
-                                "skipping an embed batch the provider rejected: {e}"
-                            );
-                            continue;
-                        }
+                        Err(e) => match e.embed_kind() {
+                            EmbedErrorKind::Input => {
+                                tracing::debug!(
+                                    chunks = ?batch.iter().map(|j| j.chunk_id).collect::<Vec<_>>(),
+                                    error = %crate::query_embed::cause_chain(&e),
+                                    "skipping an embed batch the provider rejected"
+                                );
+                                walk.skipped += batch.len();
+                                continue;
+                            }
+                            kind => {
+                                self.embed_batch_failed(kind, &e).await;
+                                walk.paused = true;
+                                return Ok(walk);
+                            }
+                        },
                     };
                     let rows: Vec<crystalline_index::EmbeddingRow> = batch
                         .iter()
@@ -1513,16 +1593,170 @@ impl Engine {
                             embedding,
                         })
                         .collect();
-                    let store = self.store.lock().await;
-                    store.store_embeddings_in(table, &rows, &model).await?;
-                    embedded += batch.len();
+                    {
+                        let store = self.store.lock().await;
+                        store.store_embeddings_in(table, &rows, &model).await?;
+                    }
+                    walk.embedded += batch.len();
+                    self.embed_batch_succeeded().await;
                 }
                 if last_page {
                     break;
                 }
             }
         }
-        Ok(embedded)
+        Ok(walk)
+    }
+
+    /// tokio's clock as a standard instant, so a test with paused time drives
+    /// the pace.
+    fn pace_now() -> std::time::Instant {
+        tokio::time::Instant::now().into_std()
+    }
+
+    /// How long background embedding stays paused, and the kind of failure
+    /// that paused it; `None` when a pass may start (the breaker is closed, or
+    /// its pause is over and the next pass probes). A search reads it too:
+    /// while it is paused a query is not embedded and the search answers as
+    /// text (`crate::query_embed::embed_query`).
+    pub fn embed_paused(&self) -> Option<(Duration, EmbedErrorKind)> {
+        self.embed_pace
+            .lock()
+            .unwrap()
+            .breaker
+            .paused(Self::pace_now())
+    }
+
+    /// Wait for a token of the background rate cap
+    /// (`embeddings.background_requests_per_minute`). Every background
+    /// provider call takes one; a search query never does. The cap is this
+    /// instance's own: on several pods each one keeps its own count.
+    pub(crate) async fn take_embed_token(&self) {
+        let per_minute = crate::embed_pace::background_requests_per_minute(
+            self.config.read().unwrap().embeddings.as_ref(),
+        );
+        loop {
+            let wait = self
+                .embed_pace
+                .lock()
+                .unwrap()
+                .take(per_minute, Self::pace_now());
+            match wait {
+                Ok(()) => return,
+                Err(wait) => tokio::time::sleep(wait).await,
+            }
+        }
+    }
+
+    /// The chunks of both tables still waiting for the active model, or `0`
+    /// when the probe fails (it only feeds a log line).
+    async fn background_embed_backlog(&self) -> usize {
+        let engrams = self.embedding_backlog().await.unwrap_or(0);
+        let reflections = self.reflection_embedding_backlog().await.unwrap_or(0);
+        engrams + reflections
+    }
+
+    /// A background batch failed as `kind` (unavailable or refused): open the
+    /// breaker, or make its pause longer when this was a probe, and log it.
+    pub(crate) async fn embed_batch_failed(&self, kind: EmbedErrorKind, err: &IndexError) {
+        let (tripped, opened_at) = {
+            let mut pace = self.embed_pace.lock().unwrap();
+            let tripped = pace.breaker.fail(kind, Self::pace_now());
+            let now = crystalline_core::time::now();
+            let retry_in = match tripped {
+                crate::embed_pace::Tripped::Opened { retry_in } => {
+                    pace.opened_at = Some(now);
+                    retry_in
+                }
+                crate::embed_pace::Tripped::ProbeFailed { retry_in, .. } => retry_in,
+            };
+            pace.until = Some(
+                now.saturating_add(
+                    crystalline_core::time::Delta::from_std(retry_in)
+                        .unwrap_or_else(|| crystalline_core::time::saturating_seconds(0)),
+                ),
+            );
+            (tripped, pace.opened_at)
+        };
+        // Wake the embed worker whoever tripped the breaker (its own pass,
+        // a direct request, the contradiction step): it then arms the timer
+        // that starts the pass after the pause. With no worker this is a
+        // no-op.
+        let _ = self.request_embed();
+        match tripped {
+            crate::embed_pace::Tripped::Opened { retry_in } => {
+                let provider = self
+                    .config
+                    .read()
+                    .unwrap()
+                    .embeddings
+                    .as_ref()
+                    .map(|e| e.provider.trim().to_string())
+                    .unwrap_or_else(|| "local".to_string());
+                let pending = self.background_embed_backlog().await;
+                tracing::warn!(
+                    provider = %provider,
+                    model = %self.model_id,
+                    kind = %kind,
+                    pending,
+                    retry_in = ?retry_in,
+                    error = %crate::query_embed::cause_chain(err),
+                    "embedding paused"
+                );
+            }
+            crate::embed_pace::Tripped::ProbeFailed {
+                retry_in,
+                still_paused,
+            } => {
+                if let Some((_, failures)) = still_paused {
+                    let pending = self.background_embed_backlog().await;
+                    tracing::warn!(
+                        since = %opened_at.map(|s| s.rfc3339_secs_z()).unwrap_or_default(),
+                        failures,
+                        pending,
+                        "embedding still paused"
+                    );
+                } else {
+                    tracing::debug!(
+                        kind = %kind,
+                        retry_in = ?retry_in,
+                        error = %crate::query_embed::cause_chain(err),
+                        "an embedding probe failed"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A background batch succeeded: close the breaker if it was open and
+    /// say so once.
+    pub(crate) async fn embed_batch_succeeded(&self) {
+        let paused_for = {
+            let mut pace = self.embed_pace.lock().unwrap();
+            let paused_for = pace.breaker.succeed(Self::pace_now());
+            if paused_for.is_some() {
+                pace.opened_at = None;
+                pace.until = None;
+            }
+            paused_for
+        };
+        if let Some(paused_for) = paused_for {
+            let pending = self.background_embed_backlog().await;
+            tracing::info!(paused_for = ?paused_for, pending, "embedding resumed");
+        }
+    }
+
+    /// The breaker's state for `status` while it is open (from the failed
+    /// batch until a batch succeeds): when the pause ends (wall time, in the
+    /// past while the probe is due), the kind and when the breaker opened.
+    pub(crate) fn embed_pause_report(&self) -> Option<Value> {
+        let pace = self.embed_pace.lock().unwrap();
+        let kind = pace.breaker.open_kind()?;
+        Some(json!({
+            "until": pace.until.map(|s| s.rfc3339_secs_z()),
+            "kind": kind.as_str(),
+            "since": pace.opened_at.map(|s| s.rfc3339_secs_z()),
+        }))
     }
 
     /// Whether an embedding pass is walking the backlog right now. Cheap: one
@@ -1554,6 +1788,23 @@ impl Engine {
     /// already is.
     pub(crate) fn nudge_embed(&self) {
         let _ = self.request_embed();
+    }
+}
+
+/// What one walk of the backlog did.
+#[derive(Default)]
+struct Walk {
+    embedded: usize,
+    skipped: usize,
+    /// A batch failed as unavailable or refused and ended the walk.
+    paused: bool,
+}
+
+/// The pass's summary line, at debug: the worker runs a pass per burst of
+/// writes, and the breaker's lines say what an operator needs to know.
+fn log_embedded(chunks: usize, skipped: usize, elapsed: Duration) {
+    if chunks > 0 || skipped > 0 {
+        tracing::debug!(chunks, skipped, elapsed = ?elapsed, "embedded {chunks} chunk(s)");
     }
 }
 

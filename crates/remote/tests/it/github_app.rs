@@ -896,7 +896,7 @@ async fn rate_limit_on_the_permission_lookup_is_rate_limited() {
         serve_with(mock_with(&[("acme/kb", 11)]), permission_routes()).await;
     let err = app.repo_role("acme/kb", "limited").await.unwrap_err();
     match err {
-        RemoteError::RateLimited { reset } => {
+        RemoteError::RateLimited { reset, .. } => {
             assert_eq!(reset, Some(Stamp::from_unix(1793188800, 0).unwrap()));
         }
         other => panic!("expected RateLimited, got {other:?}"),
@@ -1749,4 +1749,73 @@ async fn an_unknown_code_on_github_com_says_to_create_the_app_again() {
     let text = err.to_string();
     assert!(text.contains("an hour"), "{text}");
     assert!(!text.contains("secretcode"), "{text}");
+}
+
+/// Collects what a test's subscriber writes.
+struct SharedSink(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedSink {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The manifest code is a one-time credential: an error answer to the
+/// conversion logs the route's template, never the code, and the error
+/// does not carry it either.
+#[tokio::test]
+async fn an_error_answer_to_the_conversion_logs_no_code() {
+    let routes = Router::new().route(
+        "/app-manifests/{code}/conversions",
+        post(|| async {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "message": "Server Error" })),
+            )
+        }),
+    );
+    let base = spawn(routes).await;
+
+    let written = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let sink = written.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || SharedSink(sink.clone()))
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    let err = convert_manifest(Some(&base), "secretcode")
+        .await
+        .unwrap_err();
+    let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+    assert!(text.contains("GitHub answered an error"), "{text}");
+    assert!(
+        text.contains("/app-manifests/{code}/conversions"),
+        "the line names the route: {text}"
+    );
+    assert!(!text.contains("secretcode"), "{text}");
+    assert!(!err.to_string().contains("secretcode"), "{err}");
+    assert!(!format!("{err:?}").contains("secretcode"), "{err:?}");
+}
+
+/// A success answer whose body does not parse is an error that names no
+/// code: reqwest's own text would name the URL, and the URL holds it.
+#[tokio::test]
+async fn a_conversion_answer_that_does_not_parse_names_no_code() {
+    let routes = Router::new().route(
+        "/app-manifests/{code}/conversions",
+        post(|| async { (StatusCode::CREATED, "not json") }),
+    );
+    let base = spawn(routes).await;
+
+    let err = convert_manifest(Some(&base), "secretcode")
+        .await
+        .unwrap_err();
+    assert!(!err.to_string().contains("secretcode"), "{err}");
+    assert!(!format!("{err:?}").contains("secretcode"), "{err:?}");
 }

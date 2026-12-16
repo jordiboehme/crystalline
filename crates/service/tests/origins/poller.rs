@@ -606,6 +606,78 @@ async fn an_auth_expired_pull_drops_the_cached_token_so_the_gate_rereads() {
     );
 }
 
+/// A poll that keeps failing writes one WARN that names the domain and the
+/// cause, stays at DEBUG on the next polls, and writes one INFO when the
+/// domain pulls again.
+#[tokio::test]
+async fn an_origin_poll_failure_warns_with_domain_and_cause() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let commit = mock.add_commit(commit_files(&[("MANIFEST.md", manifest())]));
+    mock.set_branch("main", &commit);
+
+    let token_dir = tmp.path().join("token");
+    let eng = engine_with(
+        &tmp.path().join("config.yaml"),
+        &tmp.path().join("origins"),
+        &token_dir,
+        mock.clone(),
+        Some(60),
+    )
+    .await;
+    write_fake_token(&token_dir);
+    let root = tmp.path().join("brand-knowledge");
+    eng.origin_add(
+        "acme/brand-knowledge",
+        Some("brand"),
+        None,
+        None,
+        Some(root.to_str().unwrap()),
+        None,
+    )
+    .await
+    .unwrap();
+
+    let (logs, _guard) = crate::support::capture_logs();
+    let warns = || -> Vec<String> {
+        logs.lines()
+            .into_iter()
+            .filter(|l| l.starts_with("WARN") && l.contains("origin poll"))
+            .collect()
+    };
+    mock.fail_branch_head_offline("main");
+    let now = Instant::now();
+    eng.origin_poll_tick(now, crystalline_core::time::now())
+        .await;
+    let first = warns();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].contains("origin poll failing"), "{first:?}");
+    assert!(first[0].contains("key=\"brand\""), "{first:?}");
+    assert!(first[0].contains("connection refused"), "{first:?}");
+
+    // The next poll fails the same way: no second WARN.
+    eng.origin_poll_tick(
+        now + std::time::Duration::from_secs(700),
+        crystalline_core::time::now(),
+    )
+    .await;
+    assert_eq!(warns().len(), 1, "{:?}", logs.lines());
+
+    mock.clear_branch_head_offline("main");
+    eng.origin_poll_tick(
+        now + std::time::Duration::from_secs(1400),
+        crystalline_core::time::now(),
+    )
+    .await;
+    let recovered: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|l| l.starts_with("INFO") && l.contains("origin poll recovered"))
+        .collect();
+    assert_eq!(recovered.len(), 1, "{:?}", logs.lines());
+    assert!(recovered[0].contains("failures=2"), "{recovered:?}");
+}
+
 // --- rate limiting -------------------------------------------------------------
 
 #[tokio::test]

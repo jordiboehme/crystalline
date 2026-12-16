@@ -120,6 +120,10 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 // its clients. `crystalline status` renders it as a line.
                 "idle_exit_secs": shared.idle_exit().map(|d| d.as_secs()),
                 "http": shared.http_addr.clone(),
+                // The effective `auth.mcp` this daemon resolved from the
+                // address it binds: `on`, `explicit` and `http`. `status` and
+                // `doctor` show it, so they never disagree with the door.
+                "auth_mcp": shared.engine.auth_mcp_state(),
                 "http_sessions": shared.http_session_count(),
                 "read_only": shared.engine.read_only(),
                 // How this daemon came to be running, and the Host allow-list
@@ -846,20 +850,26 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 Ok(share) => share,
                 Err(message) => return (envelope_err(message), false),
             };
+            // As a job that this connection waits for: a CLI that is
+            // stopped meanwhile drops the wait, not the share.
             match shared
                 .engine
-                .origin_share_with(
+                .run_share(
                     share.domain,
-                    share.title,
-                    share.description,
-                    share.proposal,
-                    share.files.as_deref(),
-                    share.as_proposal,
+                    crate::engine::ShareRequest {
+                        title: share.title.map(str::to_string),
+                        description: share.description.map(str::to_string),
+                        proposal: share.proposal,
+                        files: share.files,
+                        as_proposal: share.as_proposal,
+                    },
                     ShareActor::Owner,
+                    None,
                 )
                 .await
             {
-                Ok(data) => (envelope_ok(data), false),
+                Ok(crate::engine::ShareRun::Finished(data)) => (envelope_ok(data), false),
+                Ok(crate::engine::ShareRun::Running(job)) => (envelope_ok(job.view()), false),
                 Err(e) => (envelope_err(e.to_string()), false),
             }
         }
@@ -1455,6 +1465,17 @@ async fn embed_onto_response(engine: &Engine, embed: bool, data: &mut Value) {
         }
         Ok(EmbedOutcome::AlreadyRunning) => {
             map.insert("embed_scheduled".to_string(), json!(true));
+        }
+        Ok(EmbedOutcome::Paused {
+            chunks,
+            retry_in,
+            kind,
+        }) => {
+            map.insert("embedded_chunks".to_string(), json!(chunks));
+            map.insert(
+                "embed_paused".to_string(),
+                json!({ "kind": kind.as_str(), "retry_in_secs": retry_in.as_secs() }),
+            );
         }
         Err(e) => {
             map.insert("embed_error".to_string(), json!(e.to_string()));

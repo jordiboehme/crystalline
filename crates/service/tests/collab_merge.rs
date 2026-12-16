@@ -605,6 +605,68 @@ fn lock(dir: &std::path::Path) {
     .unwrap();
 }
 
+/// A save that fails through a fault of the disk writes one WARN naming the
+/// domain and the cause, and one INFO when the next save lands.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_room_save_warns_once_and_recovers_at_info() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (tmp, engine, _scratch) = engine_fixture().await;
+    let sessions = CollabSessions::new(engine);
+    let mut joined = sessions.join("eng", "alpha", None).await.unwrap();
+    let doc = sync_client(&joined).await;
+    let (logs, _guard) = support::capture_logs();
+    let dir = tmp.path().join("eng");
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let t0 = Instant::now();
+    for (n, text) in ["A first unsaved rule", "A second unsaved rule"]
+        .into_iter()
+        .enumerate()
+    {
+        replace_all(&joined, &doc, &ALPHA.replace("A rule", text)).await;
+        joined
+            .session
+            .handle_frame(joined.conn, &control::encode(&Control::Flush))
+            .await;
+        joined
+            .session
+            .tick_save(t0 + Duration::from_secs(10 * n as u64))
+            .await;
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let warns: Vec<String> = logs
+        .lines()
+        .into_iter()
+        .filter(|l| l.starts_with("WARN") && l.contains("co-editing save"))
+        .collect();
+    assert_eq!(warns.len(), 1, "{:?}", logs.lines());
+    assert!(warns[0].contains("co-editing save failing"), "{warns:?}");
+    assert!(warns[0].contains("key=\"eng\""), "{warns:?}");
+    let Control::SaveFailed { .. } = next_control(&mut joined.rx).await else {
+        panic!("the room hears the failure");
+    };
+
+    joined
+        .session
+        .handle_frame(joined.conn, &control::encode(&Control::Flush))
+        .await;
+    joined.session.tick_save(t0 + Duration::from_secs(60)).await;
+    assert!(
+        std::fs::read_to_string(dir.join("alpha.md"))
+            .unwrap()
+            .contains("A second unsaved rule"),
+        "the save landed"
+    );
+    assert!(
+        logs.lines()
+            .iter()
+            .any(|l| l.starts_with("INFO") && l.contains("co-editing save recovered")),
+        "{:?}",
+        logs.lines()
+    );
+}
+
 /// "Restore mine" in a room over the folder writes as the machine owner
 /// through `restore_engram`, whose write view refuses a read-only domain: the
 /// conflict stands, the room hears the sentence, and nothing comes back.

@@ -60,13 +60,13 @@ import {
   fetchMyGithubLink,
 } from "../api/admin";
 import type { CreateDomainBody, DomainMode, Readers } from "../api/admin";
-import { problemDetail } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { useAuth } from "../auth/AuthContext";
 import { domainRoute, githubSettingsRoute } from "../paths";
 import type { CreateDomainDialogProps } from "./CreateDomainDialog";
 import { BUTTON, FIELD, FOCUS_RING, Field } from "./primitives";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "./ProblemNotice";
 
 /** How long a repository, branch or folder edit waits before it is peeked. */
 const PEEK_DEBOUNCE_MS = 400;
@@ -133,7 +133,7 @@ export default function CreateDomainDialogBody({
   const [path, setPath] = useState("");
   const [private_, setPrivate] = useState(false);
   const [readers, setReaders] = useState<Readers | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<Error | string | null>(null);
   const privateField = useId();
   const readersGroup = useId();
 
@@ -243,7 +243,7 @@ export default function CreateDomainDialogBody({
     onError: (error: Error) => {
       // A 409 (already registered) and a 422 (a name the engine will not take)
       // surface verbatim, the way every refusal on this app does.
-      setProblem(problemDetail(error));
+      setProblem(error);
     },
   });
 
@@ -319,12 +319,10 @@ export default function CreateDomainDialogBody({
             }}
           >
             {problem && (
-              <p
-                role="alert"
+              <ProblemNotice
+                error={problem}
                 className="rounded bg-red-50 px-2 py-1 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-              >
-                {problem}
-              </p>
+              />
             )}
 
             <fieldset className="flex flex-col gap-2 text-sm">

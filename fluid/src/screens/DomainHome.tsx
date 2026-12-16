@@ -72,7 +72,7 @@ import type {
   SyncStatus,
 } from "../api/admin";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem } from "../api/client";
 import { fetchManifest, manifestKey, treeQuery } from "../api/domain";
 import type { ManifestView } from "../api/domain";
 import { fetchReflectionTree, reflectionTreeKey } from "../api/reflection";
@@ -150,6 +150,7 @@ import {
 } from "../components/ReflectionModeSwitch";
 import { PREFETCH, prefetchManifestEditor } from "../prefetch";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
+import { ProblemNotice } from "../components/ProblemNotice";
 
 export default function DomainHome() {
   const { domain = "" } = useParams();
@@ -1016,7 +1017,7 @@ function PendingRenameBanner({
   reasonId: string;
 }) {
   const queryClient = useQueryClient();
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Error | string | null>(null);
   const answer = useMutation({
     mutationFn: async (finish: boolean) => {
       if (finish) {
@@ -1032,7 +1033,7 @@ function PendingRenameBanner({
       setFailure(
         error instanceof ApiProblem && error.status === 409
           ? "Someone changed the name again. Reload to see the new question."
-          : problemDetail(error),
+          : error,
       ),
   });
   const blocked = disabledReason !== undefined || answer.isPending;
@@ -1070,9 +1071,7 @@ function PendingRenameBanner({
         Keep links as they are
       </button>
       {failure !== null && (
-        <p role="alert" className="basis-full">
-          {failure}
-        </p>
+        <ProblemNotice error={failure} className="basis-full" />
       )}
     </div>
   );
@@ -1173,12 +1172,10 @@ function ManifestProsePanel({
   // never wrote one. Only a 404 is that gap.
   if (error !== null && !isMissing(error)) {
     return (
-      <p
-        role="alert"
+      <ProblemNotice
+        error={error}
         className="rounded bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      >
-        {problemDetail(error)}
-      </p>
+      />
     );
   }
   const empty =

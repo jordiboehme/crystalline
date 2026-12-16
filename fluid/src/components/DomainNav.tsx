@@ -47,7 +47,6 @@ import {
 } from "lucide-react";
 import { Link, useMatch, useSearchParams } from "react-router";
 
-import { problemDetail } from "../api/client";
 import { treeQuery } from "../api/domain";
 import type { EngramRow } from "../api/engrams";
 import { hasFilters } from "../api/engrams";
@@ -60,6 +59,7 @@ import { ENGRAM_PREFETCH, PREFETCH } from "../prefetch";
 import { Loading } from "./Loading";
 import { FOCUS_RING, SIDE } from "./primitives";
 import { useFolderOpen, useSidebarState } from "./sidebarState";
+import { ProblemNotice } from "./ProblemNotice";
 
 export interface DomainNavProps {
   /** The domain the route is inside. */
@@ -189,12 +189,10 @@ function TreeBranch({
   }
   if (tree.error) {
     return (
-      <p
-        role="alert"
+      <ProblemNotice
+        error={tree.error}
         className="rounded bg-red-50 px-2.5 py-1.5 text-sm text-red-800 dark:bg-red-950 dark:text-red-200"
-      >
-        {problemDetail(tree.error)}
-      </p>
+      />
     );
   }
 

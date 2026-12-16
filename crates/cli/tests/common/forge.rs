@@ -13,19 +13,11 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::sync::Mutex;
 
-use crystalline_remote::RemoteError;
 use crystalline_remote::provider::{
     ChangeKind, CompareResult, Feedback, HeadProbe, OpenProposalRef, OriginSpec, ProposalHandle,
-    ProposalRequest, ProposalState, Provider, TreeWrite, UpstreamChange,
+    ProposalRequest, ProposalState, Provider, TreeContent, TreeWrite, UpstreamChange,
 };
-use sha2::{Digest, Sha256};
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
+use crystalline_remote::{RemoteError, git_blob_sha};
 
 #[derive(Default)]
 struct Inner {
@@ -53,7 +45,7 @@ impl Forge {
         {
             let mut inner = forge.inner.lock().unwrap();
             for content in files.values() {
-                inner.blobs.insert(sha256_hex(content), content.clone());
+                inner.blobs.insert(git_blob_sha(content), content.clone());
             }
             inner.commits.insert("commit0".into(), files);
             inner.branches.insert("main".into(), "commit0".into());
@@ -81,6 +73,37 @@ impl Forge {
         inner.commits[head].keys().cloned().collect()
     }
 
+    /// Applies `writes` to `files` the way GitHub's tree API does: inline
+    /// text becomes a blob named by the sha worked out from the text, a blob
+    /// entry must name a blob this forge holds.
+    fn apply_writes(
+        inner: &mut Inner,
+        files: &mut BTreeMap<String, Vec<u8>>,
+        writes: &[TreeWrite],
+    ) -> Result<(), RemoteError> {
+        for write in writes {
+            match &write.write {
+                TreeContent::Text { content, .. } => {
+                    let bytes = content.as_bytes().to_vec();
+                    inner.blobs.insert(git_blob_sha(&bytes), bytes.clone());
+                    files.insert(write.path.clone(), bytes);
+                }
+                TreeContent::Blob { blob_sha } => {
+                    let content = inner
+                        .blobs
+                        .get(blob_sha)
+                        .cloned()
+                        .ok_or(RemoteError::api(404, format!("no blob {blob_sha}")))?;
+                    files.insert(write.path.clone(), content);
+                }
+                TreeContent::Delete => {
+                    files.remove(&write.path);
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn next(inner: &mut Inner, kind: &str) -> String {
         inner.counter += 1;
         format!("{kind}{}", inner.counter)
@@ -90,6 +113,7 @@ impl Forge {
 fn not_found(origin: &OriginSpec) -> RemoteError {
     RemoteError::RepoNotFound {
         repo: origin.repo.clone(),
+        answer: None,
     }
 }
 
@@ -128,7 +152,7 @@ impl Provider for Forge {
             files.push(UpstreamChange {
                 path: path.clone(),
                 kind,
-                blob_sha: Some(sha256_hex(content)),
+                blob_sha: Some(git_blob_sha(content)),
             });
         }
         for path in old.keys().filter(|p| !new.contains_key(*p)) {
@@ -151,10 +175,7 @@ impl Provider for Forge {
             .blobs
             .get(sha)
             .cloned()
-            .ok_or_else(|| RemoteError::Api {
-                status: 404,
-                message: format!("no blob {sha}"),
-            })
+            .ok_or_else(|| RemoteError::api(404, format!("no blob {sha}")))
     }
 
     async fn read_file(
@@ -200,7 +221,7 @@ impl Provider for Forge {
         _origin: &OriginSpec,
         content: &[u8],
     ) -> Result<String, RemoteError> {
-        let sha = sha256_hex(content);
+        let sha = git_blob_sha(content);
         let mut inner = self.inner.lock().unwrap();
         inner.blobs.insert(sha.clone(), content.to_vec());
         inner.calls.push(format!("create_blob:{sha}"));
@@ -214,25 +235,15 @@ impl Provider for Forge {
         writes: &[TreeWrite],
     ) -> Result<String, RemoteError> {
         let mut inner = self.inner.lock().unwrap();
+        // A commit, or a tree an earlier call built: GitHub's batched tree
+        // writes are each built on the tree the batch before returned.
         let mut files = inner
             .commits
             .get(parent_commit)
+            .or_else(|| inner.trees.get(parent_commit))
             .cloned()
             .ok_or_else(|| not_found(origin))?;
-        for write in writes {
-            match &write.blob_sha {
-                Some(sha) => {
-                    let content = inner.blobs.get(sha).cloned().ok_or(RemoteError::Api {
-                        status: 404,
-                        message: format!("no blob {sha}"),
-                    })?;
-                    files.insert(write.path.clone(), content);
-                }
-                None => {
-                    files.remove(&write.path);
-                }
-            }
-        }
+        Forge::apply_writes(&mut inner, &mut files, writes)?;
         let id = Forge::next(&mut inner, "tree");
         inner.trees.insert(id.clone(), files);
         inner.calls.push(format!("create_tree:{id}"));
@@ -246,13 +257,7 @@ impl Provider for Forge {
     ) -> Result<String, RemoteError> {
         let mut inner = self.inner.lock().unwrap();
         let mut files = BTreeMap::new();
-        for write in writes {
-            if let Some(sha) = &write.blob_sha
-                && let Some(content) = inner.blobs.get(sha).cloned()
-            {
-                files.insert(write.path.clone(), content);
-            }
-        }
+        Forge::apply_writes(&mut inner, &mut files, writes)?;
         let id = Forge::next(&mut inner, "tree");
         inner.trees.insert(id.clone(), files);
         inner.calls.push(format!("create_root_tree:{id}"));
@@ -405,10 +410,7 @@ impl Provider for Forge {
             .proposals
             .get(&number)
             .map(|p| p.2)
-            .ok_or(RemoteError::Api {
-                status: 404,
-                message: format!("no proposal {number}"),
-            })
+            .ok_or(RemoteError::api(404, format!("no proposal {number}")))
     }
 
     async fn current_user(&self) -> Result<String, RemoteError> {

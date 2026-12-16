@@ -126,7 +126,7 @@ mod tests {
     fn the_intelligence_skill_tells_how_a_personal_domain_cites_connected_domains() {
         let text = skill("crystalline-intelligence").unwrap().content;
         assert!(text.contains(
-            "On a domain only you read, a page may cite engrams of connected domains (by their local name), and the pact's `## Covers` bullets (`<domain>/<folder glob>`) choose which folders count as unreflected. A connected source shown unavailable means its server did not answer: keep it."
+            "On a domain only you read, a page may cite engrams of connected domains (by their local name), and the pact's `## Covers` bullets (`<domain>/<folder glob>`) choose which folders count as unreflected. A source shown unavailable carries a reason: not_registered (its domain is not registered here: keep it while the domain may come back), not_asked (its domain comes from a connected server this session or page does not ask), no_answer (its server did not answer) or cut (its server cut its answer short); keep it, and drop it only by writing its section's sources without it."
         ));
     }
 
