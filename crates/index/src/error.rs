@@ -117,9 +117,11 @@ impl PoolWait {
 
 /// How long a request waits for a connection of a Postgres pool. It also
 /// bounds the pool's first connect at start, which waited 30 s before.
+#[cfg(feature = "postgres")]
 pub const POOL_ACQUIRE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// How many connections the Postgres writer's pool holds.
+#[cfg(feature = "postgres")]
 pub const WRITE_POOL_SIZE: u32 = 4;
 
 /// The result type used across `crystalline-index`.

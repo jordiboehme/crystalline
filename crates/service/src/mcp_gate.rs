@@ -1038,9 +1038,10 @@ mod tests {
             .with_ansi(false)
             .with_writer(move || sink.clone())
             .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-
+        // The store opens before the capture starts: on Windows its open
+        // logs a WARN of its own that this test does not count.
         let (_tmp, store, _admin, _editor) = store_with_two_agents().await;
+        let _guard = tracing::subscriber::set_default(subscriber);
         let mut gate = McpGate::new(
             CapturingService(Arc::new(std::sync::Mutex::new(None))),
             Some(store.clone()),
