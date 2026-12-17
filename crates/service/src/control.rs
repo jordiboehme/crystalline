@@ -155,6 +155,14 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
                 "github_access_closed": shared.engine.github_access_closed(),
                 "github_agent_identity_admin": shared.engine.github_agent_identity_is_admin().await,
             });
+            // How this daemon signs in to its Postgres database with RDS IAM:
+            // its token's end and its last signing error, never the token.
+            // Absent with a password. `crystalline status` shows it in place
+            // of the command's own.
+            #[cfg(feature = "postgres")]
+            if let Some(auth) = crate::durable::database_auth_here(&shared.engine.config()) {
+                data["database_auth"] = auth.to_json();
+            }
             match shared.engine.status_report().await {
                 Ok(report) => {
                     if let (Value::Object(a), Value::Object(b)) = (&mut data, report) {

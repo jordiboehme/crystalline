@@ -591,6 +591,39 @@ These are the manual steps, in order:
 5. **The Deployment.** Add the `CRYSTALLINE_EMBEDDINGS_*` entries for the provider, the model, the Region and the dimensions to `env` (see the example at the top of this section). Set `terminationGracePeriodSeconds: 75`, as in the Kubernetes example under [Run in a container](#run-in-a-container): a graceful stop waits up to 60 seconds for a running share (see [Stopping and restarting](operations.md#stopping-and-restarting)).
 6. **Check.** After the start, the `ready` line in the log shows `embedding="bedrock:<model>"`. `crystalline status` shows the Bedrock model in its `Embeddings` line, the number of embedded chunks grows, and there is no line "Embedding is paused". The log has no `embedding paused` and no `the Bedrock call failed` line.
 
+### Use RDS IAM authentication for the database
+
+With the database on Amazon RDS or Aurora PostgreSQL, the pod can sign in with its IAM role instead of a stored password. Crystalline then makes an IAM authentication token for each new connection and uses it as the password. The token is signed in the pod; no AWS call is made for it. Only the pod's credentials come from AWS, the same way as for Bedrock (see [Credentials](#credentials)). A token is good for 15 minutes, and never longer than the credentials that signed it. Crystalline makes a new one every 5 minutes. A connection that is already open stays open when its token ends.
+
+These are the manual steps, in order:
+
+1. **Turn on IAM database authentication** on the instance or the cluster. With the Upbound provider for AWS (provider-aws) set `spec.forProvider.iamDatabaseAuthenticationEnabled: true` on the `Instance` or the `Cluster`. In the console it is the option "IAM database authentication".
+2. **Create the database user.** As the master user run `CREATE USER crystalline; GRANT rds_iam TO crystalline;`, plus the grants Crystalline needs (it creates its tables, so give it `CREATE` on the database, or own the schema it uses). A user with `rds_iam` can no longer sign in with a password. The name is case sensitive and must match the policy.
+3. **The IAM policy.** Give the pod's role `rds-db:connect` on `arn:aws:rds-db:<region>:<account>:dbuser:<DbiResourceId>/crystalline`. For Aurora use the `DbClusterResourceId`, for RDS Proxy the proxy's `prx-...` id. The conditions `aws:SourceIp`, `aws:SourceVpc` and `aws:SourceVpce` are not supported for this action.
+4. **The CA bundle.** RDS certificates come from Amazon's own CAs, which are not in the system trust store. Mount the bundle from `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem`, for example as a ConfigMap at `/etc/rds/global-bundle.pem`, and point `sslrootcert` at it. `sslmode` must be `verify-full` (or `verify-ca`, see below). Any weaker mode, `require` included, is refused at the start: the token works from any address for 15 minutes, so it must only go to the real server.
+5. **The Deployment.** Set the URL without a password and turn IAM on:
+
+   ```yaml
+   env:
+     - name: CRYSTALLINE_DATABASE_BACKEND
+       value: postgres
+     - name: CRYSTALLINE_DATABASE_URL
+       value: postgres://crystalline@<endpoint>:5432/<db>?sslmode=verify-full&sslrootcert=/etc/rds/global-bundle.pem
+     - name: CRYSTALLINE_DATABASE_IAM_AUTH
+       value: "true"
+   ```
+
+   The Region is read from the endpoint name. Set `CRYSTALLINE_DATABASE_IAM_REGION` when the name holds none, for example for an Aurora Global Database endpoint; otherwise the Region of the AWS chain (`AWS_REGION`) is used. With a custom DNS name for the database, set `CRYSTALLINE_DATABASE_IAM_HOST` to the RDS endpoint and use `sslmode=verify-ca`, because the certificate names only the endpoint. Through a tunnel to an address, keep the endpoint as the URL host and add `hostaddr=<ip>` to the URL; set `CRYSTALLINE_DATABASE_IAM_HOST` as `<endpoint>:<port>` only when the local port differs from the database's port.
+6. **Check.** The log has one line `RDS IAM database authentication is on` with the host, the port, the user, the Region and where the Region came from. `crystalline status` shows `Database auth: IAM as <user>@<host>:<port> (token good until ...)`. A refused sign-in names what to check: the `rds_iam` grant, the resource id and the user in the policy, the Region and the signing host.
+
+Notes:
+
+- Without an internet route the pod needs the `eks-auth` (Pod Identity) or `sts` (IRSA) endpoint from the Bedrock steps above. Signing itself needs no endpoint.
+- IAM database authentication needs 300 to 1000 MiB more memory on the database instance.
+- The Aurora cluster group endpoint is not supported.
+- Commands run with `kubectl exec <pod> -- crystalline ...` sign with the pod's role too.
+- This build has no SSO and no credential process support, so a CLI on a laptop needs plain keys or a role to sign.
+
 ## Run on PostgreSQL
 
 Crystalline can keep its durable state in a PostgreSQL database with pgvector instead of in local files. This suits a stateless container or pod that has no volume: a redeploy then keeps every account, session and token, the settings and the domain registry, and the sealed GitHub tokens, App and server sign-ins, so nobody has to sign in or link GitHub again. Use `examples/docker/compose.postgres.yaml` as a start: an immutable image with `CRYSTALLINE_DATABASE_BACKEND=postgres`, `CRYSTALLINE_DATABASE_URL` and `CRYSTALLINE_SECRET_KEY` set, no mounted config.yaml needed. Like the other compose files it sets `CRYSTALLINE_AUTH_MCP=true`, so each agent signs in with its own token (see [An account per agent](#an-account-per-agent)). PostgreSQL 14 or newer is needed. The example runs pgvector 1.0, which needs PostgreSQL 15 or newer; on PostgreSQL 14 keep a pgvector 0.8 image. A new pgvector image does not update a database that already has the extension: a volume made with an older image keeps the old extension version until you run `ALTER EXTENSION vector UPDATE;` in that database.
@@ -622,6 +655,8 @@ These rules follow from that:
 - A document the instance cannot read stops the start, and the commands that need it are refused. This happens when the stored body was changed by hand, or after a downgrade to a version that reads a setting with another type. To recover, keep a copy of the body (`SELECT body FROM instance_config`), then empty it with `UPDATE instance_config SET body = '{}' WHERE id = 1` or remove the row with `DELETE FROM instance_config`. With `database.schema` set, name the table in that schema, for example `team_a.instance_config`. The instance then starts on `config.yaml` and the defaults. The settings and domains of the old document are gone until you set them again.
 
 **Schemas.** `CRYSTALLINE_DATABASE_SCHEMA` (`database.schema`) names the schema an instance uses. One instance owns one schema. Teams that must not share an owner use one schema each, or one database each. Set the schema with this variable and not with `options` in the URL. When both name a schema, this variable wins: every connection sets its search path to it right after it connects, over a `search_path` from the URL `options` or a role default. Those two only take effect when the variable is unset, and the owner lock does not see them, so two instances that differ only there count as one instance: one owns the database and the other waits. To share knowledge between instances, use a team domain on GitHub (see [Team knowledge on GitHub](#team-knowledge-on-github)) or connect to another server (see [A local Crystalline with domains from shared servers](#a-local-crystalline-with-domains-from-shared-servers)).
+
+**IAM sign-in on RDS.** On Amazon RDS or Aurora the instance can sign in with its IAM role instead of a password in the URL: set `CRYSTALLINE_DATABASE_IAM_AUTH=true` (`database.iam_auth`), and `CRYSTALLINE_DATABASE_IAM_REGION` (`database.iam_region`) or `CRYSTALLINE_DATABASE_IAM_HOST` (`database.iam_host`) where needed. Every connection then uses a fresh IAM token as its password. See [Use RDS IAM authentication for the database](#use-rds-iam-authentication-for-the-database).
 
 **Connections.** An active instance opens up to eleven connections: up to four in the write pool, up to four for reads, one for the accounts, one that holds the lock and one for the configuration document and the sealed secrets, plus one short probe at start. A command in the pod that seals a secret beside the daemon opens one more short connection of its own while it writes. A standby uses one. Size `max_connections` of the server for the instances that can be active or standby at the same time.
 
@@ -965,6 +1000,9 @@ An immutable image with no `config.yaml` to mount or edit configures purely thro
 | `CRYSTALLINE_SECRET_KEY` | n/a, environment only | the 32 byte key the secrets are sealed with on PostgreSQL, as base64 (`openssl rand -base64 32`) or as 64 hex characters. Required with `database.backend: postgres`: a `serve` without it does not start. Ignored on the embedded backend, with one warning. Never logged; only its id (the first 16 hex characters of its SHA-256) is. See [Run on PostgreSQL](#run-on-postgresql) |
 | `CRYSTALLINE_SECRET_KEY_FILE` | n/a, environment only | a path to a file holding that key (a Docker or Kubernetes secret); set one of the two, never both. Surrounding whitespace is dropped |
 | `CRYSTALLINE_DATABASE_SCHEMA` | `database.schema` | the Postgres schema every connection uses, a plain lowercase identifier (letters, digits and `_`, not starting with a digit, at most 63 bytes); unset means the database default. Ignored on the embedded backend. Use it, not URL `options` or a role default `search_path`, to keep several teams apart on one database |
+| `CRYSTALLINE_DATABASE_IAM_AUTH` | `database.iam_auth` | `true` signs in to Postgres with an RDS IAM authentication token instead of a password (default `false`). The URL then names the user and no password, and needs `sslmode=verify-full` (or `verify-ca`) with `sslrootcert`. Refused on the embedded backend and in a build without the `rds-iam` feature. See [Use RDS IAM authentication for the database](#use-rds-iam-authentication-for-the-database) |
+| `CRYSTALLINE_DATABASE_IAM_REGION` | `database.iam_region` | the AWS Region the token is signed for, for example `eu-central-1`; unset reads it from the RDS endpoint in the URL, then from the AWS chain |
+| `CRYSTALLINE_DATABASE_IAM_HOST` | `database.iam_host` | the RDS endpoint the token is signed for, as `host` or `host:port`, when the URL names another host or port (a custom DNS name, a tunnel); unset signs for the host and port the connection uses |
 | `CRYSTALLINE_EMBEDDINGS_PROVIDER` | `embeddings.provider` | `local` (the default when no provider is set), `openai-compatible` or `bedrock`. Like the other six `CRYSTALLINE_EMBEDDINGS_*` variables it is no settings key: it is read at start and wins over the same key in `config.yaml`. Without an `embeddings` block in `config.yaml`, set the provider and the model together. A block that fails the checks of `config.yaml` stops the start, and the message names the variables. See [Embeddings through Amazon Bedrock](#embeddings-through-amazon-bedrock) |
 | `CRYSTALLINE_EMBEDDINGS_MODEL` | `embeddings.model` | the model ID, for example `us.cohere.embed-v4:0` for Bedrock. A new model means that every engram is embedded again |
 | `CRYSTALLINE_EMBEDDINGS_ENDPOINT` | `embeddings.endpoint` | the endpoint of a remote provider, or the URL of a VPC endpoint for `bedrock-runtime` |
