@@ -88,6 +88,12 @@ export function useDomainWritable(domain: string): {
   canWrite: boolean;
   /** Whether this session may drive this domain's share surfaces. */
   canShare: boolean;
+  /**
+   * Whether this session may start a sync of this domain by hand (an
+   * instance admin or a manager of the domain), which also lets it read the
+   * team sync card where it may not share.
+   */
+  canSync: boolean;
   domainLocked: boolean;
   /**
    * Whether the MANIFEST has been read (or failed to read), so
@@ -111,6 +117,7 @@ export function useDomainWritable(domain: string): {
   return {
     canWrite: mayWriteIn(capabilities, entry) && !domainLocked,
     canShare: mayShareIn(capabilities, entry),
+    canSync: entry?.maySync === true,
     domainLocked,
     lockKnown: domain !== "" && !manifest.isPending,
   };

@@ -2739,6 +2739,43 @@ describe("the team sync card", () => {
     ).toBeNull();
   });
 
+  it("gives a manager of the domain the sync card alone", async () => {
+    // An editor who manages this domain on an instance that shares as
+    // itself: the listing says they may sync but not share. They read the
+    // sync card and may start a sync; the proposals and their share verbs
+    // stay out.
+    serve({
+      "/domains": () => {
+        const listing = domainsResponse();
+        return {
+          ...listing,
+          domains: listing.domains.map((row) => ({
+            ...row,
+            may_share: false,
+            may_sync: true,
+          })),
+        };
+      },
+      "/domains/eng/sync": () =>
+        syncResponse({ may_sync: true, open_proposals: [] }),
+    });
+
+    renderApp("/d/eng");
+    const body = await screenBody();
+    const card = await within(body).findByRole("region", {
+      name: "Team sync",
+    });
+    expect(
+      within(card).getByRole("button", { name: "Sync now" }),
+    ).toBeVisible();
+    expect(
+      within(body).queryByRole("region", { name: "Proposals" }),
+    ).toBeNull();
+    expect(
+      within(body).queryByRole("button", { name: "Share changes" }),
+    ).toBeNull();
+  });
+
   it("gives an editor both cards where the instance shares as they do", async () => {
     serve(
       {

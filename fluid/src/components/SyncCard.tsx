@@ -222,9 +222,9 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
               </>
             )}
             <dt className="text-slate-500 dark:text-slate-400">Last sync</dt>
-            <dd className="tabular-nums" title={sync.lastChecked ?? undefined}>
-              <ResultIcon result={sync.lastResult} />
-              {lastChecked(sync, now)}
+            <dd className="tabular-nums" title={lastSyncAt(sync) ?? undefined}>
+              <ResultIcon mark={lastSyncMark(sync)} />
+              {lastSync(sync, now)}
             </dd>
             {sync.nextDue !== null && (
               <>
@@ -422,6 +422,69 @@ function conflictLead(sync: {
 }
 
 /**
+ * When the domain was synced last: the time of the last pull attempt the
+ * server recorded, or, with none recorded (the server restarted since), the
+ * last successful check, which is a sync that worked.
+ */
+function lastSyncAt(sync: {
+  lastResult: SyncPullResult | null;
+  lastChecked: string | null;
+}): string | null {
+  return sync.lastResult?.at ?? sync.lastChecked;
+}
+
+/**
+ * The mark before the last sync's time: how the last recorded attempt went,
+ * else a success for a stored check, else nothing.
+ */
+function lastSyncMark(sync: {
+  lastResult: SyncPullResult | null;
+  lastChecked: string | null;
+}): "succeeded" | "failed" | null {
+  if (sync.lastResult !== null) {
+    return sync.lastResult.outcome === "error" ? "failed" : "succeeded";
+  }
+  return sync.lastChecked === null ? null : "succeeded";
+}
+
+/**
+ * The "Last sync" row's words. With a recorded attempt it is that attempt's
+ * time; when the attempt failed and an earlier check succeeded, the time of
+ * that success follows, so a cross is never read as the time of the last good
+ * sync. Without a recorded attempt it is the last check, as [`lastChecked`]
+ * words it.
+ */
+function lastSync(
+  sync: {
+    lastResult: SyncPullResult | null;
+    lastChecked: string | null;
+    probeError: string | null;
+  },
+  now: Date,
+): string {
+  const at = sync.lastResult?.at ?? null;
+  if (sync.lastResult === null || at === null) {
+    return lastChecked(sync, now);
+  }
+  const when = instantAndRelative(at, now);
+  if (
+    sync.lastResult.outcome === "error" &&
+    sync.lastChecked !== null &&
+    Date.parse(sync.lastChecked) < Date.parse(at)
+  ) {
+    return `${when}, last success ${formatInstant(sync.lastChecked)}`;
+  }
+  return when;
+}
+
+/** An instant as local date and time, with how long ago or ahead it is. */
+function instantAndRelative(value: string, now: Date): string {
+  const instant = formatInstant(value);
+  const relative = relativeTime(value, now);
+  return relative === null ? instant : `${instant}, ${relative}`;
+}
+
+/**
  * When the origin was last checked, in words, and whether that check still
  * stands.
  *
@@ -448,19 +511,20 @@ function lastChecked(
 }
 
 /**
- * The small mark before "Last sync": a check when the last pull worked, a cross
- * when it failed, nothing before the first pull. Each has a name a screen
- * reader reads, since the colour and the shape alone say nothing to it.
+ * The small mark before "Last sync": a check when the last sync worked, a
+ * cross when it failed, nothing when there is none to speak of. Each has a
+ * name a screen reader reads, since the colour and the shape alone say
+ * nothing to it.
  */
 function ResultIcon({
-  result,
+  mark,
 }: {
-  result: SyncPullResult | null;
+  mark: "succeeded" | "failed" | null;
 }): ReactElement | null {
-  if (result === null) {
+  if (mark === null) {
     return null;
   }
-  const failed = result.outcome === "error";
+  const failed = mark === "failed";
   const Glyph = failed ? X : Check;
   return (
     <span

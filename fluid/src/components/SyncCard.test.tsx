@@ -198,14 +198,74 @@ describe("SyncCard", () => {
       }
 
       serve({
-        "/domains/eng/sync": () => syncResponse({ last_result: null }),
+        "/domains/eng/sync": () =>
+          syncResponse({ last_result: null, last_checked: null }),
       });
+      // Nothing recorded and never checked: no mark at all.
       renderApp("/d/eng");
       const region = await screen.findByRole("region", { name: "Team sync" });
+      expect(within(region).getByText("not yet")).toBeVisible();
       expect(
         within(region).queryByRole("img", { name: "succeeded" }),
       ).toBeNull();
       expect(within(region).queryByRole("img", { name: "failed" })).toBeNull();
+    });
+
+    it("reads a stored check as a successful sync after a restart", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date("2026-08-10T08:13:00Z"));
+      // The server restarted, so it has no last result yet; the check it
+      // stored is a sync that worked.
+      serve({
+        "/domains/eng/sync": () =>
+          syncResponse({
+            last_result: null,
+            last_checked: "2026-08-10T08:00:00Z",
+          }),
+      });
+      renderApp("/d/eng");
+      const region = await screen.findByRole("region", { name: "Team sync" });
+      const dd = within(region).getByText(
+        `${localInstant("2026-08-10T08:00:00Z")}, 13 minutes ago`,
+      );
+      expect(within(dd).getByRole("img", { name: "succeeded" })).toBeVisible();
+      expect(dd).toHaveAttribute("title", "2026-08-10T08:00:00Z");
+    });
+
+    it("shows the time of the last attempt, and of the last success after a failure", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      vi.setSystemTime(new Date("2026-08-10T09:10:00Z"));
+      serve({
+        "/domains/eng/sync": () =>
+          syncResponse({
+            last_checked: "2026-08-10T08:00:00Z",
+            last_result: { outcome: "error", at: "2026-08-10T09:00:00Z" },
+          }),
+      });
+      const { unmount } = renderApp("/d/eng");
+      const region = await screen.findByRole("region", { name: "Team sync" });
+      const dd = within(region).getByText(
+        `${localInstant("2026-08-10T09:00:00Z")}, 10 minutes ago, last success ${localInstant("2026-08-10T08:00:00Z")}`,
+      );
+      expect(within(dd).getByRole("img", { name: "failed" })).toBeVisible();
+      expect(dd).toHaveAttribute("title", "2026-08-10T09:00:00Z");
+      unmount();
+
+      // A pull that worked shows its own time and nothing after it.
+      serve({
+        "/domains/eng/sync": () =>
+          syncResponse({
+            last_checked: "2026-08-10T09:00:00Z",
+            last_result: { outcome: "up_to_date", at: "2026-08-10T09:00:00Z" },
+          }),
+      });
+      renderApp("/d/eng");
+      const fresh = await screen.findByRole("region", { name: "Team sync" });
+      const ok = within(fresh).getByText(
+        `${localInstant("2026-08-10T09:00:00Z")}, 10 minutes ago`,
+      );
+      expect(within(ok).getByRole("img", { name: "succeeded" })).toBeVisible();
+      expect(within(fresh).queryByText(/last success/)).toBeNull();
     });
 
     it("says why the last sync failed to a caller who may sync", async () => {

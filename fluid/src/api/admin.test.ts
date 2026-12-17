@@ -578,7 +578,11 @@ describe("the admin client layer", () => {
       domain: "eng",
       repo: "acme/kb",
       may_sync: true,
-      last_result: { outcome: "error", error: "connection refused" },
+      last_result: {
+        outcome: "error",
+        error: "connection refused",
+        at: "2026-12-17T10:00:00Z",
+      },
       next_due: "2026-12-17T10:05:00Z",
       rate_limited_until: "2026-12-17T11:00:00Z",
     });
@@ -587,6 +591,7 @@ describe("the admin client layer", () => {
     expect(status.lastResult).toEqual({
       outcome: "error",
       error: "connection refused",
+      at: "2026-12-17T10:00:00Z",
     });
     expect(status.nextDue).toBe("2026-12-17T10:05:00Z");
     expect(status.rateLimitedUntil).toBe("2026-12-17T11:00:00Z");
@@ -600,7 +605,11 @@ describe("the admin client layer", () => {
     });
     const plain = await fetchSyncStatus("eng");
     expect(plain.maySync).toBe(false);
-    expect(plain.lastResult).toEqual({ outcome: "error", error: null });
+    expect(plain.lastResult).toEqual({
+      outcome: "error",
+      error: null,
+      at: null,
+    });
 
     // Success outcomes carry no reason, and anything malformed reads as
     // nothing: an unknown outcome, a string for the block, a "true" string.
@@ -613,7 +622,11 @@ describe("the admin client layer", () => {
     });
     const applied = await fetchSyncStatus("eng");
     expect(applied.maySync).toBe(false);
-    expect(applied.lastResult).toEqual({ outcome: "applied", error: null });
+    expect(applied.lastResult).toEqual({
+      outcome: "applied",
+      error: null,
+      at: null,
+    });
     expect(applied.nextDue).toBeNull();
     for (const last_result of [{ outcome: "weird" }, "error", null]) {
       apiMock.mockResolvedValueOnce({

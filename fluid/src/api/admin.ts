@@ -1030,6 +1030,8 @@ export interface SyncPullResult {
    * pull that did not fail, and for everybody else.
    */
   error: string | null;
+  /** When the pull finished, or null when the report did not say. */
+  at: string | null;
 }
 // The report also carries `owner_identity` in personal mode - the MACHINE
 // owner's slot, what a CLI or local stdio share would resolve. It is not read
@@ -1352,6 +1354,7 @@ function readPullResult(value: unknown): SyncPullResult | null {
   return {
     outcome,
     error: outcome === "error" ? asString(record?.error) : null,
+    at: asString(record?.at),
   };
 }
 

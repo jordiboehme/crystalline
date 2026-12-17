@@ -275,7 +275,8 @@ function DomainPage({
   manifestPermalink: string | null;
 }) {
   const { capabilities } = useAuth();
-  const { canWrite, canShare, domainLocked } = useDomainWritable(domain);
+  const { canWrite, canShare, canSync, domainLocked } =
+    useDomainWritable(domain);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   /**
@@ -703,11 +704,14 @@ function DomainPage({
 
         {/*
           Team domains: the sync and the proposals, as compact banners above
-          the lead. Only for a session that may share, because the endpoints
-          behind them are gated the same way; each draws nothing on a domain
-          with no origin.
+          the lead. Only for a session that may share or may start a sync,
+          because the status behind them is served to exactly those; each
+          draws nothing on a domain with no origin. A session that may sync
+          but not share (a manager of the domain) gets the sync card alone.
         */}
-        {canShare && <TeamBanners domain={domain} />}
+        {(canShare || canSync) && (
+          <TeamBanners domain={domain} canShare={canShare} />
+        )}
 
         {/*
           This session's own drafts that do not fit the team's text. Outside
@@ -803,7 +807,13 @@ function DomainPage({
  * (alerts and statuses), because a fold must never hide a problem. The status read is the sync card's own, under its
  * key, so the line costs no request; a domain with no origin draws nothing.
  */
-function TeamBanners({ domain }: { domain: string }) {
+function TeamBanners({
+  domain,
+  canShare,
+}: {
+  domain: string;
+  canShare: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const status = useQuery({
@@ -859,7 +869,9 @@ function TeamBanners({ domain }: { domain: string }) {
         className={`flex-col gap-3 empty:hidden md:flex md:empty:hidden ${unfolded ? "flex" : "hidden"}`}
       >
         <SyncCard domain={domain} />
-        <ProposalsCard domain={domain} />
+        {/* Sharing and withdrawing are the share verbs, closed to a session
+            that may only sync. */}
+        {canShare && <ProposalsCard domain={domain} />}
       </div>
     </>
   );
