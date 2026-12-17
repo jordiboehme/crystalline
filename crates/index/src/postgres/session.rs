@@ -1007,6 +1007,88 @@ mod tests {
         );
     }
 
+    /// A store opened on an IAM target registers its write and read pools
+    /// with the signer, and the next refresh after the store is dropped
+    /// releases them. Runs against a role whose password is the test token.
+    #[cfg(feature = "rds-iam")]
+    #[tokio::test]
+    async fn an_iam_store_registers_its_pools_until_it_is_dropped() {
+        let Some(admin_url) = pg_url() else {
+            return;
+        };
+        let role = format!("iam_store_{}", std::process::id());
+        let token = format!("iamstoretoken{}", std::process::id());
+        let parsed = url::Url::parse(&admin_url).unwrap();
+        let database = parsed.path().trim_start_matches('/').to_string();
+        let mut admin = PgConnection::connect(&admin_url).await.unwrap();
+        for sql in [
+            // Grants on the database and DROP OWNED change one catalog row
+            // that other tests' roles change too; a shared advisory lock keeps
+            // them apart ("tuple concurrently updated").
+            "SELECT pg_advisory_lock(7401771)".to_string(),
+            format!("DROP ROLE IF EXISTS \"{role}\""),
+            format!("CREATE ROLE \"{role}\" LOGIN PASSWORD '{token}'"),
+            format!("GRANT CONNECT, CREATE ON DATABASE \"{database}\" TO \"{role}\""),
+            format!("GRANT USAGE ON SCHEMA public TO \"{role}\""),
+            "SELECT pg_advisory_unlock(7401771)".to_string(),
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(sql))
+                .execute(&mut admin)
+                .await
+                .unwrap();
+        }
+        crate::postgres::iam::testing::use_fixed_token(&role, &token);
+        let scratch = ScratchSchema::new(&admin_url, "iamst");
+        let mut iam_url = parsed.clone();
+        iam_url.set_username(&role).unwrap();
+        iam_url.set_password(None).unwrap();
+        let cfg = DatabaseConfig {
+            backend: DatabaseBackend::Postgres,
+            url: Some(iam_url.to_string()),
+            schema: Some(scratch.name().to_string()),
+            iam_auth: Some(true),
+            ..Default::default()
+        };
+        let t = PgTarget::from_config(&cfg).unwrap();
+        let store = PostgresStore::build_with(&t, 1, &PgSessionOptions::default())
+            .await
+            .unwrap();
+        let auth = crate::postgres::iam::auth_for(
+            t.iam.as_ref().unwrap(),
+            &PgConnectOptions::from_str(&t.url).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(auth.pool_count(), 2, "the write and the read pool");
+        crate::store::ReadStore::domain_names(&store).await.unwrap();
+        let reader =
+            crate::store::Store::read_pool(&store).expect("the store has read connections");
+        reader.domain_names().await.unwrap();
+        drop(reader);
+        drop(store);
+        auth.refresh_with(&token);
+        assert_eq!(
+            auth.pool_count(),
+            0,
+            "the dropped store's pools are released"
+        );
+        drop(scratch);
+        for sql in [
+            // Grants on the database and DROP OWNED change one catalog row
+            // that other tests' roles change too; a shared advisory lock keeps
+            // them apart ("tuple concurrently updated").
+            "SELECT pg_advisory_lock(7401771)".to_string(),
+            format!(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{role}'"
+            ),
+            format!("DROP OWNED BY \"{role}\""),
+            format!("DROP ROLE IF EXISTS \"{role}\""),
+            "SELECT pg_advisory_unlock(7401771)".to_string(),
+        ] {
+            let _ = sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut admin).await;
+        }
+        let _ = admin.close().await;
+    }
+
     /// A build without `rds-iam` refuses an IAM block instead of connecting
     /// without a password.
     #[cfg(not(feature = "rds-iam"))]

@@ -44,6 +44,10 @@ impl IamRole {
             return;
         };
         for sql in [
+            // Grants on the database and DROP OWNED change one catalog row
+            // that other tests' roles change too; a shared advisory lock keeps
+            // them apart ("tuple concurrently updated").
+            "SELECT pg_advisory_lock(7401771)".to_string(),
             format!(
                 "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{}'",
                 self.role
@@ -51,6 +55,7 @@ impl IamRole {
             format!("DROP SCHEMA IF EXISTS \"{schema}\" CASCADE"),
             format!("DROP OWNED BY \"{}\"", self.role),
             format!("DROP ROLE IF EXISTS \"{}\"", self.role),
+            "SELECT pg_advisory_unlock(7401771)".to_string(),
         ] {
             if let Err(e) = sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut admin).await {
                 eprintln!("cleanup of the role {}: {e}", self.role);
@@ -80,10 +85,15 @@ async fn every_connection_path_signs_in_with_the_iam_token() {
     let database = parsed.path().trim_start_matches('/').to_string();
     let mut admin = PgConnection::connect(&admin_url).await.unwrap();
     for sql in [
+        // Grants on the database and DROP OWNED change one catalog row
+        // that other tests' roles change too; a shared advisory lock keeps
+        // them apart ("tuple concurrently updated").
+        "SELECT pg_advisory_lock(7401771)".to_string(),
         format!("DROP ROLE IF EXISTS \"{role}\""),
         format!("CREATE ROLE \"{role}\" LOGIN PASSWORD '{token}'"),
         format!("GRANT CONNECT, CREATE ON DATABASE \"{database}\" TO \"{role}\""),
         format!("GRANT USAGE ON SCHEMA public TO \"{role}\""),
+        "SELECT pg_advisory_unlock(7401771)".to_string(),
     ] {
         sqlx::raw_sql(AssertSqlSafe(sql))
             .execute(&mut admin)
@@ -118,13 +128,15 @@ async fn every_connection_path_signs_in_with_the_iam_token() {
             .await
             .expect("open_store signs in");
         store.lock().await.domain_names().await.unwrap();
-        let reader = store.lock().await.read_pool();
-        if let Some(reader) = reader {
-            reader
-                .domain_spellings()
-                .await
-                .expect("a read connection signs in");
-        }
+        let reader = store
+            .lock()
+            .await
+            .read_pool()
+            .expect("the store has read connections");
+        reader
+            .domain_spellings()
+            .await
+            .expect("a read connection signs in");
 
         // The owner: the lock session, then the side channel.
         let owner = PgOwner::start(

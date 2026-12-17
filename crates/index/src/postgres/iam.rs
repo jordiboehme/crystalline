@@ -619,8 +619,18 @@ impl IamAuth {
     }
 
     #[cfg(test)]
-    fn pool_count(&self) -> usize {
+    pub(crate) fn pool_count(&self) -> usize {
         self.pools.lock().expect("the RDS IAM pools").len()
+    }
+
+    /// One good signing with `token`, as the thread records it.
+    #[cfg(test)]
+    pub(crate) fn refresh_with(&self, token: &str) {
+        self.record(Ok(Signed {
+            token: token.to_string(),
+            good_until: SystemTime::now() + TOKEN_LIFETIME,
+            region: ("test-region-1".to_string(), RegionSource::Setting),
+        }));
     }
 }
 

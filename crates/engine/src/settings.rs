@@ -378,7 +378,7 @@ pub fn registry() -> &'static [SettingSpec] {
         },
         SettingSpec {
             key: "database.iam_auth",
-            doc: "Sign in to the Postgres database with an RDS IAM authentication token instead of a password (default false). The URL then names the user and no password, and needs sslmode=verify-full (or verify-ca) with sslrootcert naming the RDS CA bundle; the credentials come from the AWS default chain, for example EKS Pod Identity. Ignored on the embedded backend, where true is refused (applies at the next daemon start)",
+            doc: "Sign in to the Postgres database with an RDS IAM authentication token instead of a password (default false). The URL then names the user and no password, and needs sslmode=verify-full (or verify-ca) with sslrootcert naming the RDS CA bundle; the credentials come from the AWS default chain, for example EKS Pod Identity. Refused on the embedded backend (applies at the next daemon start)",
             kind: SettingKind::Bool,
             startup_effective: true,
             secret: false,
