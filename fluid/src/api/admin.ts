@@ -1002,6 +1002,34 @@ export interface SyncStatus {
    * server - reads as `proposal`, today's behaviour.
    */
   sharing: "proposal" | "direct";
+  /**
+   * Whether this caller may start a pull by hand ("Sync now"): an instance
+   * admin or a manager of the domain. False when the report did not say, so
+   * an older server draws no button rather than one it would refuse.
+   */
+  maySync: boolean;
+  /**
+   * How the last pull went, the server's own or one started by hand, or null
+   * before the first one (or from an older server).
+   */
+  lastResult: SyncPullResult | null;
+  /** When the server pulls the domain next, or null when it has not said. */
+  nextDue: string | null;
+  /**
+   * Until when GitHub's rate limit holds every pull of this instance, or
+   * null when no limit holds.
+   */
+  rateLimitedUntil: string | null;
+}
+
+/** How one pull of a team domain went, as the sync route reports it. */
+export interface SyncPullResult {
+  outcome: "up_to_date" | "applied" | "error";
+  /**
+   * Why the pull failed, for a caller who may start the next one. Null on a
+   * pull that did not fail, and for everybody else.
+   */
+  error: string | null;
 }
 // The report also carries `owner_identity` in personal mode - the MACHINE
 // owner's slot, what a CLI or local stdio share would resolve. It is not read
@@ -1299,6 +1327,31 @@ function readSyncStatus(payload: unknown): SyncStatus {
     // Read off the report the way the engine writes it, and anything that is
     // not the one word is the policy every domain had before there were two.
     sharing: asString(record?.sharing) === "direct" ? "direct" : "proposal",
+    // Only a literal true draws the button: the route refuses everybody else.
+    maySync: record?.may_sync === true,
+    lastResult: readPullResult(record?.last_result),
+    nextDue: asString(record?.next_due),
+    rateLimitedUntil: asString(record?.rate_limited_until),
+  };
+}
+
+/**
+ * The last pull's outcome, or nothing when there is none or it is not one of
+ * the three the server words.
+ */
+function readPullResult(value: unknown): SyncPullResult | null {
+  const record = asObject(value);
+  const outcome = asString(record?.outcome);
+  if (
+    outcome !== "up_to_date" &&
+    outcome !== "applied" &&
+    outcome !== "error"
+  ) {
+    return null;
+  }
+  return {
+    outcome,
+    error: outcome === "error" ? asString(record?.error) : null,
   };
 }
 

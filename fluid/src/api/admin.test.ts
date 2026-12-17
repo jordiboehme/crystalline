@@ -563,8 +563,66 @@ describe("the admin client layer", () => {
       // A report that does not name the policy is a report from before there
       // were two of them, which is the one every domain shared under.
       sharing: "proposal",
+      // An older server says nothing about the schedule: no button, and no
+      // last result or next pull invented for it.
+      maySync: false,
+      lastResult: null,
+      nextDue: null,
+      rateLimitedUntil: null,
     });
     expect(syncStatusKey("eng")).toEqual(["domains", "eng", "sync"]);
+  });
+
+  it("reads who may sync and the pull schedule", async () => {
+    apiMock.mockResolvedValueOnce({
+      domain: "eng",
+      repo: "acme/kb",
+      may_sync: true,
+      last_result: { outcome: "error", error: "connection refused" },
+      next_due: "2026-12-17T10:05:00Z",
+      rate_limited_until: "2026-12-17T11:00:00Z",
+    });
+    const status = await fetchSyncStatus("eng");
+    expect(status.maySync).toBe(true);
+    expect(status.lastResult).toEqual({
+      outcome: "error",
+      error: "connection refused",
+    });
+    expect(status.nextDue).toBe("2026-12-17T10:05:00Z");
+    expect(status.rateLimitedUntil).toBe("2026-12-17T11:00:00Z");
+
+    // A caller who may not sync is told only that the pull failed.
+    apiMock.mockResolvedValueOnce({
+      domain: "eng",
+      repo: "acme/kb",
+      may_sync: false,
+      last_result: { outcome: "error" },
+    });
+    const plain = await fetchSyncStatus("eng");
+    expect(plain.maySync).toBe(false);
+    expect(plain.lastResult).toEqual({ outcome: "error", error: null });
+
+    // Success outcomes carry no reason, and anything malformed reads as
+    // nothing: an unknown outcome, a string for the block, a "true" string.
+    apiMock.mockResolvedValueOnce({
+      domain: "eng",
+      repo: "acme/kb",
+      may_sync: "true",
+      last_result: { outcome: "applied", applied: 2, conflicts: 0 },
+      next_due: 42,
+    });
+    const applied = await fetchSyncStatus("eng");
+    expect(applied.maySync).toBe(false);
+    expect(applied.lastResult).toEqual({ outcome: "applied", error: null });
+    expect(applied.nextDue).toBeNull();
+    for (const last_result of [{ outcome: "weird" }, "error", null]) {
+      apiMock.mockResolvedValueOnce({
+        domain: "eng",
+        repo: "acme/kb",
+        last_result,
+      });
+      expect((await fetchSyncStatus("eng")).lastResult).toBeNull();
+    }
   });
 
   it("reads what a reviewing domain is holding, and for whom", async () => {

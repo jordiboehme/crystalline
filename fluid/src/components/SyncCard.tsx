@@ -22,9 +22,15 @@
  * `probe_error`; every number beside it is then local state alone. So the rows
  * still render - they are true about this copy - under a warning that says the
  * check failed in the server's words, and the checked day wears its staleness.
+ *
+ * "Sync now" is drawn only for a caller the server says may start a pull (an
+ * instance admin or a manager of the domain). Everybody else reads when the
+ * domain was synced last, whether that worked, and when the server syncs it
+ * next: the server pulls every team domain on its own schedule.
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Check, X } from "lucide-react";
 import type { ReactElement } from "react";
 import { useEffect, useState } from "react";
 
@@ -34,6 +40,7 @@ import {
   syncPullKey,
   syncStatusKey,
 } from "../api/admin";
+import type { SyncPullResult } from "../api/admin";
 import { ApiProblem, problemDetail } from "../api/client";
 import { DOMAINS_QUERY_KEY } from "../api/domains";
 import { formatInstant, plural, relativeTime } from "../format";
@@ -85,7 +92,7 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
   // settling one is a decision that wants the whole screen.
   const [openConflict, setOpenConflict] = useState<string | null>(null);
 
-  // The clock "Last checked" reads its relative phrase against. A minute
+  // The clock "Last sync" and "Next sync" read their relative phrases against. A minute
   // tick rather than a refetch: the check itself does not move, only how long
   // ago it reads does, so this redraws the sentence without asking the server
   // anything.
@@ -150,18 +157,22 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
           Team sync
         </h2>
         {/* Secondary: keeping up with the origin is maintenance, not the act
-            this screen is about, and the poller does it unattended anyway. */}
-        <button
-          type="button"
-          disabled={pull.isPending}
-          onClick={() => {
-            setProblem(null);
-            pull.mutate();
-          }}
-          className={BUTTON.secondary}
-        >
-          Sync now
-        </button>
+            this screen is about, and the poller does it unattended anyway.
+            Only for a caller the server lets start a pull: anybody else would
+            only be refused, and the rows below say when the next one runs. */}
+        {sync?.maySync === true && (
+          <button
+            type="button"
+            disabled={pull.isPending}
+            onClick={() => {
+              setProblem(null);
+              pull.mutate();
+            }}
+            className={BUTTON.secondary}
+          >
+            Sync now
+          </button>
+        )}
       </div>
 
       {/*
@@ -210,11 +221,34 @@ export function SyncCard({ domain }: { domain: string }): ReactElement | null {
                 <dd className="font-mono">{sync.branch}</dd>
               </>
             )}
-            <dt className="text-slate-500 dark:text-slate-400">Last checked</dt>
+            <dt className="text-slate-500 dark:text-slate-400">Last sync</dt>
             <dd className="tabular-nums" title={sync.lastChecked ?? undefined}>
+              <ResultIcon result={sync.lastResult} />
               {lastChecked(sync, now)}
             </dd>
+            {sync.nextDue !== null && (
+              <>
+                <dt className="text-slate-500 dark:text-slate-400">
+                  Next sync
+                </dt>
+                <dd
+                  className="tabular-nums"
+                  title={nextWait(sync) ?? undefined}
+                >
+                  {nextSync(sync, now)}
+                </dd>
+              </>
+            )}
           </dl>
+          {/* Why the last pull failed, for a caller who may start the next
+              one; the server sends the reason to nobody else, and the cross
+              above already says that it failed. */}
+          {sync.lastResult?.outcome === "error" &&
+            sync.lastResult.error !== null && (
+              <p role="status" className={STALE_CLASSES}>
+                {`The last sync failed: ${sync.lastResult.error}`}
+              </p>
+            )}
           <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
             <span>
               {plural(
@@ -411,6 +445,81 @@ function lastChecked(
   const relative = relativeTime(sync.lastChecked, now);
   const when = relative === null ? instant : `${instant}, ${relative}`;
   return sync.probeError === null ? when : `${when} (stale)`;
+}
+
+/**
+ * The small mark before "Last sync": a check when the last pull worked, a cross
+ * when it failed, nothing before the first pull. Each has a name a screen
+ * reader reads, since the colour and the shape alone say nothing to it.
+ */
+function ResultIcon({
+  result,
+}: {
+  result: SyncPullResult | null;
+}): ReactElement | null {
+  if (result === null) {
+    return null;
+  }
+  const failed = result.outcome === "error";
+  const Glyph = failed ? X : Check;
+  return (
+    <span
+      role="img"
+      aria-label={failed ? "failed" : "succeeded"}
+      className={`mr-1.5 inline-flex align-[-2px] ${
+        failed
+          ? "text-red-700 dark:text-red-300"
+          : "text-emerald-600 dark:text-emerald-400"
+      }`}
+    >
+      <Glyph aria-hidden="true" size={14} strokeWidth={2.25} />
+    </span>
+  );
+}
+
+/**
+ * The instant the next pull waits for: the rate limit's end when GitHub holds
+ * every pull past the scheduled one, else the scheduled one.
+ */
+function nextWait(sync: {
+  nextDue: string | null;
+  rateLimitedUntil: string | null;
+}): string | null {
+  if (
+    sync.nextDue !== null &&
+    sync.rateLimitedUntil !== null &&
+    Date.parse(sync.rateLimitedUntil) > Date.parse(sync.nextDue)
+  ) {
+    return sync.rateLimitedUntil;
+  }
+  return sync.nextDue;
+}
+
+/**
+ * When the server pulls the domain next, in words, drawn like "Last sync": the
+ * local date and time with how far off it is. A time already passed reads "due
+ * now", since the server pulls it on its next round. While GitHub's rate limit
+ * holds every pull past the scheduled time, the limit's end is the time, and
+ * the row says why.
+ */
+function nextSync(
+  sync: { nextDue: string | null; rateLimitedUntil: string | null },
+  now: Date,
+): string {
+  const at = nextWait(sync);
+  if (at === null) {
+    return "not yet";
+  }
+  const instant = formatInstant(at);
+  const due = Date.parse(at);
+  const relative =
+    !Number.isNaN(due) && due <= now.getTime()
+      ? "due now"
+      : relativeTime(at, now);
+  const when = relative === null ? instant : `${instant}, ${relative}`;
+  return at === sync.nextDue
+    ? when
+    : `${when} (waiting for GitHub's rate limit)`;
 }
 
 /**

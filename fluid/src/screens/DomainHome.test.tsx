@@ -191,6 +191,9 @@ function syncResponse(overrides: Record<string, unknown> = {}) {
     open_proposals: 1,
     behind: false,
     probe_error: null,
+    // The fixture's caller may sync, as an admin may; the card's own tests
+    // pin the button's absence for everybody else.
+    may_sync: true,
     ...overrides,
   };
 }
@@ -2611,10 +2614,9 @@ describe("the team sync card", () => {
     // No numbers stand in for the ones the server refused to give.
     expect(within(card).queryByText("acme/kb")).toBeNull();
     expect(within(card).queryByText(/pending local change/)).toBeNull();
-    // The button stays: pressing it re-surfaces the same refusal in place.
-    expect(
-      within(card).getByRole("button", { name: "Sync now" }),
-    ).toBeVisible();
+    // Nor a button: whether this caller may sync is part of the refused
+    // report, and pressing it would only re-surface the same refusal.
+    expect(within(card).queryByRole("button", { name: "Sync now" })).toBeNull();
   });
 
   it("keeps the numbers it already showed when a later check is refused", async () => {
@@ -2680,9 +2682,18 @@ describe("the team sync card", () => {
 
   it("does not say the same refusal twice", async () => {
     const refusal = "GitHub is disabled on this instance";
+    // The first read lands, so the button is drawn; from then on both the
+    // pull and the read are refused with the one sentence.
+    let reads = 0;
     serve(
       {
-        "/domains/eng/sync": () => {
+        "/domains/eng/sync": (_path, init) => {
+          if (init?.method !== "POST") {
+            reads += 1;
+            if (reads === 1) {
+              return syncResponse();
+            }
+          }
           throw new ApiProblem(409, "conflict", refusal);
         },
       },
