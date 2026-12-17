@@ -142,8 +142,7 @@ async fn open_postgres(
     let _ = resilient;
     let target = crate::postgres::PgTarget::from_config(cfg)?;
     let store = crate::postgres::PostgresStore::build_with(
-        &target.url,
-        target.schema,
+        &target,
         crate::postgres::default_readers(),
         opts,
     )

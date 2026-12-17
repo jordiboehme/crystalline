@@ -6,6 +6,7 @@
 //! `#![cfg(feature = "local-embeddings")]`, which gates the module now.
 
 mod automation;
+mod connect_boundary;
 mod contradictions;
 mod covered;
 mod disclosures;

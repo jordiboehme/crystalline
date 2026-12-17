@@ -54,6 +54,9 @@ sqlx = { workspace = true, optional = true }
 # The self dev-dependency is intended (Cargo.lock lists the crate as its own
 # dev-dependency), and `cargo deny` accepts it.
 crystalline-identity = { path = ".", features = ["postgres"] }
+# The RDS IAM test seam (a fixed token for one database user), for the end to
+# end test that every connection path signs in with the token.
+crystalline-index = { workspace = true, features = ["rds-iam", "testing"] }
 futures = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }

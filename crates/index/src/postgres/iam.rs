@@ -16,18 +16,63 @@
 //! (`src/auth_token.rs`) exactly, and its tests carry that crate's golden
 //! vectors.
 
-// Wired into the connect path by the next change.
-#![cfg_attr(not(test), allow(dead_code))]
+//!
+//! One [`IamAuth`] per signing target (host, port, user, Region) lives for
+//! the whole process in a registry ([`auth_for`]). It owns a thread,
+//! `crystalline-rds-iam`, with a runtime of its own that does all the AWS
+//! I/O: the first signing, the refresh every 5 minutes and the update of the
+//! registered pools. A connect on any runtime only reads the cached token
+//! under a lock; the first one waits for the first token, which the thread
+//! gives up on after 10 s.
 
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
+use aws_config::{BehaviorVersion, ConfigLoader, Region, SdkConfig};
 use aws_credential_types::Credentials;
+use aws_credential_types::provider::ProvideCredentials;
 use aws_sigv4::http_request::{self, SignableBody, SignableRequest, SigningSettings};
 use aws_sigv4::sign::v4;
 use aws_smithy_runtime_api::client::identity::Identity;
+use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgSslMode};
+use tokio::sync::{oneshot, watch};
 
+use super::session::{IamSettings, IamState};
 use crate::error::{IndexError, Result};
+
+/// The environment variable that sets the Region, named in the refusal when
+/// none can be found.
+pub(crate) const REGION_ENV: &str = "CRYSTALLINE_DATABASE_IAM_REGION";
+
+/// How often a good token is replaced.
+const REFRESH_EVERY: Duration = Duration::from_secs(300);
+
+/// How long before a token's end the next one is signed at the latest.
+const REFRESH_MARGIN: Duration = Duration::from_secs(120);
+
+/// The shortest wait between two signings, so credentials that are about to
+/// end do not make the thread sign without a pause.
+const MIN_REFRESH: Duration = Duration::from_secs(5);
+
+/// The wait after a failed signing.
+const RETRY_AFTER: Duration = Duration::from_secs(30);
+
+/// The wait after a failed signing when the token still in use ends sooner
+/// than [`RETRY_AFTER`].
+const RETRY_SOON: Duration = Duration::from_secs(1);
+
+/// How long the first signing may take: a start does not hang on a
+/// credentials endpoint that does not answer.
+const FIRST_TOKEN_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a later signing may take.
+const SIGN_WAIT: Duration = Duration::from_secs(60);
+
+/// The error when the chain gives no credentials. The cause is logged, not
+/// returned.
+const NO_CREDENTIALS: &str = "No AWS credentials for RDS IAM authentication: give the pod an IAM role (EKS Pod Identity or IRSA) or set AWS credentials in the environment.";
 
 /// The action the token allows.
 const ACTION: &str = "connect";
@@ -224,6 +269,530 @@ fn ssl_mode_word(mode: PgSslMode) -> &'static str {
         PgSslMode::VerifyCa => "verify-ca",
         PgSslMode::VerifyFull => "verify-full",
     }
+}
+
+/// Where the Region a token is signed for came from, for the log and the
+/// status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum RegionSource {
+    /// `database.iam_region`.
+    Setting,
+    /// The RDS host name ([`region_from_host`]).
+    Host,
+    /// The AWS default chain (`AWS_REGION`, the profile, IMDS).
+    Chain,
+}
+
+impl RegionSource {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            RegionSource::Setting => "setting",
+            RegionSource::Host => "host name",
+            RegionSource::Chain => "AWS chain",
+        }
+    }
+}
+
+/// What a token is signed for. The Region is `None` when it is left to the
+/// AWS chain, which is read on the signing thread.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Key {
+    host: String,
+    port: u16,
+    user: String,
+    region: Option<(String, RegionSource)>,
+}
+
+/// Every signer of this process, one per signing target. Kept for the life
+/// of the process: a connect that comes back later (the owner's lock
+/// session, a standby's poll, a pool's reconnect) finds a fresh token here
+/// instead of signing again.
+static REGISTRY: LazyLock<Mutex<HashMap<Key, Arc<IamAuth>>>> = LazyLock::new(Mutex::default);
+
+/// The signer for a connection built with `opts` and `settings`, started on
+/// first use. The host, port and user are the ones the connect uses (read
+/// from `opts`, so `PGHOST`, `PGPORT` and `?user=` count), unless
+/// `database.iam_host` overrides the host and port.
+pub(crate) fn auth_for(settings: &IamSettings, opts: &PgConnectOptions) -> Result<Arc<IamAuth>> {
+    let host = settings
+        .host
+        .clone()
+        .unwrap_or_else(|| bracketed(opts.get_host()));
+    let port = settings.port.unwrap_or_else(|| opts.get_port());
+    let user = opts.get_username().to_string();
+    if !is_valid_host(&host) {
+        return Err(IndexError::Invalid(format!(
+            "RDS IAM authentication: the signing host '{host}' is not a host name or an address; set database.iam_host to the RDS endpoint"
+        )));
+    }
+    let region = settings
+        .region
+        .clone()
+        .map(|r| (r, RegionSource::Setting))
+        .or_else(|| region_from_host(&host).map(|r| (r, RegionSource::Host)));
+    let key = Key {
+        host,
+        port,
+        user,
+        region,
+    };
+    let mut registry = REGISTRY.lock().expect("the RDS IAM registry");
+    if let Some(auth) = registry.get(&key) {
+        return Ok(auth.clone());
+    }
+    let source = source_for(&key.user);
+    let auth = IamAuth::start(key.clone(), source)?;
+    registry.insert(key, auth.clone());
+    Ok(auth)
+}
+
+/// The state of every signer of this process, for `status`.
+pub(crate) fn states() -> Vec<IamState> {
+    let registry = REGISTRY.lock().expect("the RDS IAM registry");
+    let mut states: Vec<IamState> = registry.values().map(|a| a.state()).collect();
+    states.sort_by(|a, b| (&a.host, a.port, &a.user).cmp(&(&b.host, b.port, &b.user)));
+    states
+}
+
+/// `host` as a URL writes it: an IPv6 address in brackets.
+fn bracketed(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
+/// Where a signer gets its credentials.
+enum Source {
+    /// The AWS default chain, built on the signing thread.
+    Chain(Box<dyn FnOnce() -> ConfigLoader + Send>),
+    /// A fixed token, from the test seam.
+    #[cfg(any(test, feature = "testing"))]
+    Fixed(String),
+}
+
+fn source_for(user: &str) -> Source {
+    #[cfg(any(test, feature = "testing"))]
+    if let Some(token) = testing::fixed_token(user) {
+        return Source::Fixed(token);
+    }
+    let _ = user;
+    Source::Chain(Box::new(|| aws_config::defaults(BehaviorVersion::latest())))
+}
+
+/// A token and how long it is good.
+struct Token {
+    value: String,
+    good_until: SystemTime,
+}
+
+/// What the signing thread last found.
+#[derive(Default)]
+struct State {
+    token: Option<Token>,
+    /// The last signing error, cleared by the next good signing.
+    last_error: Option<String>,
+    /// How many signings were tried; `0` while the first one runs.
+    attempts: u64,
+    /// Whether the current streak of failures was logged.
+    failing: bool,
+    /// The Region the last good token was signed for.
+    region: Option<(String, RegionSource)>,
+    /// Whether the start line was logged.
+    announced: bool,
+}
+
+/// The signer of one target: the current token, the pools that get each new
+/// one, and the thread that refreshes them.
+pub(crate) struct IamAuth {
+    key: Key,
+    state: Mutex<State>,
+    /// Bumped after every signing, good or not; the first connects wait on it.
+    published: watch::Sender<u64>,
+    /// The writer pools and read pools to update, each with the life of the
+    /// store that opened it: an entry whose `Weak` is dead is dropped.
+    pools: Mutex<Vec<(Weak<()>, PgPool)>>,
+    /// Dropped with this value, which ends the thread.
+    _stop: oneshot::Sender<()>,
+}
+
+/// Shows where the token is signed for, never the token.
+impl std::fmt::Debug for IamAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IamAuth")
+            .field("host", &self.key.host)
+            .field("port", &self.key.port)
+            .field("user", &self.key.user)
+            .field("region", &self.key.region)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A good signing.
+struct Signed {
+    token: String,
+    good_until: SystemTime,
+    region: (String, RegionSource),
+}
+
+/// A failed signing: what the status and the errors say, and the cause for
+/// the log only.
+struct Failed {
+    message: String,
+    cause: Option<String>,
+}
+
+impl Failed {
+    fn plain(message: impl Into<String>) -> Failed {
+        Failed {
+            message: message.into(),
+            cause: None,
+        }
+    }
+}
+
+impl IamAuth {
+    /// Start the signer of `key` and its thread.
+    fn start(key: Key, source: Source) -> Result<Arc<IamAuth>> {
+        let (stop, stopped) = oneshot::channel();
+        let (published, _) = watch::channel(0);
+        let auth = Arc::new(IamAuth {
+            key,
+            state: Mutex::new(State::default()),
+            published,
+            pools: Mutex::new(Vec::new()),
+            _stop: stop,
+        });
+        let weak = Arc::downgrade(&auth);
+        std::thread::Builder::new()
+            .name("crystalline-rds-iam".to_string())
+            .spawn(move || run(weak, source, stopped))
+            .map_err(|e| {
+                IndexError::db(format!(
+                    "RDS IAM authentication: could not start the signing thread: {e}"
+                ))
+            })?;
+        Ok(auth)
+    }
+
+    /// The current token, waiting for the first signing when none was tried
+    /// yet. A token past its end is never handed out: the error names the
+    /// last signing error instead.
+    pub(crate) async fn token(&self) -> Result<String> {
+        let mut seen = self.published.subscribe();
+        loop {
+            if let Some(answer) = self.current() {
+                return answer;
+            }
+            // The sender lives as long as `self`, so this only fails if the
+            // value is going away under us.
+            if seen.changed().await.is_err() {
+                return Err(IndexError::db(
+                    "RDS IAM authentication: the signer stopped".to_string(),
+                ));
+            }
+        }
+    }
+
+    /// The token when it is good, the error when a signing was tried and none
+    /// is good, `None` while the first signing runs.
+    fn current(&self) -> Option<Result<String>> {
+        let st = self.state.lock().expect("the RDS IAM state");
+        if let Some(token) = &st.token
+            && token.good_until > SystemTime::now()
+        {
+            return Some(Ok(token.value.clone()));
+        }
+        if st.attempts == 0 {
+            return None;
+        }
+        let why = st
+            .last_error
+            .clone()
+            .unwrap_or_else(|| "the last token ended and no new one was signed".to_string());
+        Some(Err(IndexError::db(format!(
+            "RDS IAM authentication has no valid token for {}@{}:{}: {why}",
+            self.key.user, self.key.host, self.key.port
+        ))))
+    }
+
+    /// Give `pool` the current token now and every new one later, for as
+    /// long as `alive` has a strong reference.
+    pub(crate) fn register(&self, pool: &PgPool, alive: Weak<()>) {
+        let mut pools = self.pools.lock().expect("the RDS IAM pools");
+        if let Some(Ok(token)) = self.current() {
+            set_password(pool, &token);
+        }
+        pools.push((alive, pool.clone()));
+    }
+
+    /// Hand `token` to every registered pool whose store is still open, and
+    /// drop the others.
+    fn apply_to_pools(&self, token: &str) {
+        let mut pools = self.pools.lock().expect("the RDS IAM pools");
+        pools.retain(|(alive, _)| alive.strong_count() > 0);
+        for (_, pool) in pools.iter() {
+            set_password(pool, token);
+        }
+    }
+
+    /// Note the outcome of a signing and return how long to wait for the
+    /// next one.
+    fn record(&self, outcome: std::result::Result<Signed, Failed>) -> Duration {
+        let now = SystemTime::now();
+        let delay = match outcome {
+            Ok(signed) => {
+                let recovered = {
+                    let mut st = self.state.lock().expect("the RDS IAM state");
+                    st.attempts += 1;
+                    st.last_error = None;
+                    st.token = Some(Token {
+                        value: signed.token.clone(),
+                        good_until: signed.good_until,
+                    });
+                    if !st.announced {
+                        st.announced = true;
+                        tracing::info!(
+                            host = %self.key.host,
+                            port = self.key.port,
+                            user = %self.key.user,
+                            region = %signed.region.0,
+                            region_from = signed.region.1.as_str(),
+                            "RDS IAM database authentication is on"
+                        );
+                    }
+                    st.region = Some(signed.region);
+                    std::mem::take(&mut st.failing)
+                };
+                if recovered {
+                    tracing::info!(
+                        host = %self.key.host,
+                        user = %self.key.user,
+                        "RDS IAM signing works again"
+                    );
+                }
+                // Before the publish, so a pool registered by a connect that
+                // the publish wakes already finds the new token in place.
+                self.apply_to_pools(&signed.token);
+                next_refresh(now, signed.good_until)
+            }
+            Err(failed) => {
+                let mut st = self.state.lock().expect("the RDS IAM state");
+                st.attempts += 1;
+                if !st.failing {
+                    st.failing = true;
+                    tracing::warn!(
+                        host = %self.key.host,
+                        port = self.key.port,
+                        user = %self.key.user,
+                        cause = failed.cause.as_deref().unwrap_or(""),
+                        "RDS IAM signing failed, the last token stays in use while it is good: {}",
+                        failed.message
+                    );
+                }
+                st.last_error = Some(failed.message);
+                retry_delay(now, st.token.as_ref().map(|t| t.good_until))
+            }
+        };
+        self.published.send_modify(|n| *n += 1);
+        delay
+    }
+
+    /// The state for `status`, with no token in it.
+    fn state(&self) -> IamState {
+        let st = self.state.lock().expect("the RDS IAM state");
+        let region = st.region.clone().or_else(|| self.key.region.clone());
+        IamState {
+            host: self.key.host.clone(),
+            port: self.key.port,
+            user: self.key.user.clone(),
+            region: region.as_ref().map(|r| r.0.clone()),
+            region_source: region.map(|r| r.1.as_str()),
+            good_until: st
+                .token
+                .as_ref()
+                .map(|t| t.good_until)
+                .filter(|g| *g > SystemTime::now()),
+            last_error: st.last_error.clone(),
+        }
+    }
+
+    #[cfg(test)]
+    fn pool_count(&self) -> usize {
+        self.pools.lock().expect("the RDS IAM pools").len()
+    }
+}
+
+/// `pool`'s options with `token` as the password, for its next connects.
+/// Nothing here formats the options.
+fn set_password(pool: &PgPool, token: &str) {
+    let opts = (*pool.connect_options()).clone().password(token);
+    pool.set_connect_options(opts);
+}
+
+/// How long a token signed at `signed_at` with credentials that end at
+/// `expiry` is good: 15 minutes, and never past the credentials.
+pub(crate) fn good_until(signed_at: SystemTime, expiry: Option<SystemTime>) -> SystemTime {
+    let full = signed_at + TOKEN_LIFETIME;
+    match expiry {
+        Some(e) if e < full => e,
+        _ => full,
+    }
+}
+
+/// When to sign again after a good signing: every 5 minutes, and at the
+/// latest 2 minutes before the token ends, with a short floor.
+pub(crate) fn next_refresh(now: SystemTime, good_until: SystemTime) -> Duration {
+    let left = good_until.duration_since(now).unwrap_or(Duration::ZERO);
+    REFRESH_EVERY
+        .min(left.saturating_sub(REFRESH_MARGIN))
+        .max(MIN_REFRESH)
+}
+
+/// When to sign again after a failure: in 30 s, or in 1 s when the token
+/// still in use ends sooner than that.
+pub(crate) fn retry_delay(now: SystemTime, good_until: Option<SystemTime>) -> Duration {
+    match good_until.and_then(|g| g.duration_since(now).ok()) {
+        Some(left) if left < RETRY_AFTER => RETRY_SOON,
+        _ => RETRY_AFTER,
+    }
+}
+
+/// Records a stop of the signing thread while its signer is still in use, so
+/// a waiting connect gets an error instead of waiting forever.
+struct ThreadExit(Weak<IamAuth>);
+
+impl Drop for ThreadExit {
+    fn drop(&mut self) {
+        if let Some(auth) = self.0.upgrade() {
+            auth.record(Err(Failed::plain("the RDS IAM signing thread stopped")));
+        }
+    }
+}
+
+/// The signing thread: sign, wait, sign again, until the signer is dropped.
+fn run(weak: Weak<IamAuth>, source: Source, mut stopped: oneshot::Receiver<()>) {
+    let exit = ThreadExit(weak.clone());
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            if let Some(auth) = weak.upgrade() {
+                auth.record(Err(Failed::plain(format!(
+                    "could not start the signing runtime: {e}"
+                ))));
+            }
+            return;
+        }
+    };
+    runtime.block_on(async {
+        let mut signer = Signer {
+            source: Some(source),
+            sdk: None,
+        };
+        let mut wait = FIRST_TOKEN_WAIT;
+        loop {
+            let Some(auth) = weak.upgrade() else { break };
+            let outcome = match tokio::time::timeout(wait, signer.sign(&auth.key)).await {
+                Ok(outcome) => outcome,
+                Err(_) => Err(Failed::plain(format!(
+                    "no token within {} s: the AWS credentials endpoint did not answer",
+                    wait.as_secs()
+                ))),
+            };
+            wait = SIGN_WAIT;
+            let delay = auth.record(outcome);
+            drop(auth);
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                _ = &mut stopped => break,
+            }
+        }
+    });
+    // A normal end: the signer is gone, nothing to record.
+    drop(exit);
+}
+
+/// Signs tokens for one target with what its [`Source`] gives.
+struct Signer {
+    /// Taken when the chain is loaded.
+    source: Option<Source>,
+    /// The loaded chain, kept for the next signings. Its credentials
+    /// provider does not cache, so each signing asks it once.
+    sdk: Option<SdkConfig>,
+}
+
+impl Signer {
+    async fn sign(&mut self, key: &Key) -> std::result::Result<Signed, Failed> {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(Source::Fixed(token)) = &self.source {
+            return Ok(Signed {
+                token: token.clone(),
+                good_until: SystemTime::now() + TOKEN_LIFETIME,
+                region: key
+                    .region
+                    .clone()
+                    .unwrap_or_else(|| ("test-region-1".to_string(), RegionSource::Setting)),
+            });
+        }
+        if self.sdk.is_none() {
+            let mut loader = match self.source.take() {
+                Some(Source::Chain(loader)) => loader(),
+                #[cfg(any(test, feature = "testing"))]
+                Some(Source::Fixed(_)) => unreachable!("answered above"),
+                None => return Err(Failed::plain("the AWS configuration was not loaded")),
+            };
+            if let Some((region, _)) = &key.region {
+                loader = loader.region(Region::new(region.clone()));
+            }
+            self.sdk = Some(loader.load().await);
+        }
+        let sdk = self.sdk.as_ref().expect("loaded just above");
+        let region = key
+            .region
+            .clone()
+            .or_else(|| {
+                sdk.region()
+                    .map(|r| (r.as_ref().to_string(), RegionSource::Chain))
+            })
+            .ok_or_else(|| {
+                Failed::plain(format!(
+                    "No AWS Region for RDS IAM authentication: the host {} names none, so set {REGION_ENV} (database.iam_region) or AWS_REGION.",
+                    key.host
+                ))
+            })?;
+        let provider = sdk
+            .credentials_provider()
+            .ok_or_else(|| Failed::plain(NO_CREDENTIALS))?;
+        let credentials = provider.provide_credentials().await.map_err(|e| Failed {
+            message: NO_CREDENTIALS.to_string(),
+            cause: Some(cause_chain(&e)),
+        })?;
+        let now = SystemTime::now();
+        let token = token_at(&key.host, key.port, &key.user, &region.0, &credentials, now)
+            .map_err(|e| Failed::plain(e.to_string()))?;
+        Ok(Signed {
+            token,
+            good_until: good_until(now, credentials.expiry()),
+            region,
+        })
+    }
+}
+
+/// An error's Display and its source chain on one line, for the log. The
+/// SDK's errors carry no secrets.
+fn cause_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut chain = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        chain.push_str(": ");
+        chain.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    chain
 }
 
 /// Whether the test seam skips the `sslmode` check for `user`; never in a
@@ -460,6 +1029,251 @@ mod tests {
         assert!(err.contains("Unix socket"), "{err}");
     }
 
+    /// A signer of its own (outside the registry) with a fixed token.
+    fn fixed_auth(user: &str, token: &str) -> Arc<IamAuth> {
+        IamAuth::start(
+            Key {
+                host: "db.example".to_string(),
+                port: 5432,
+                user: user.to_string(),
+                region: Some(("eu-central-1".to_string(), RegionSource::Setting)),
+            },
+            Source::Fixed(token.to_string()),
+        )
+        .unwrap()
+    }
+
+    /// A pool that never connects, for the password swap.
+    fn lazy_pool() -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy_with(opts("postgres://iam_user@db.example:5432/kb"))
+    }
+
+    /// The password of `pool`'s next connects. Test only: nothing else may
+    /// turn options into a URL, it carries the password.
+    fn pool_password(pool: &PgPool) -> Option<String> {
+        use sqlx::ConnectOptions;
+        pool.connect_options().to_url_lossy().password().map(|p| {
+            url::form_urlencoded::parse(format!("p={p}").as_bytes())
+                .next()
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default()
+        })
+    }
+
+    fn signed(token: &str) -> Signed {
+        Signed {
+            token: token.to_string(),
+            good_until: SystemTime::now() + TOKEN_LIFETIME,
+            region: ("eu-central-1".to_string(), RegionSource::Setting),
+        }
+    }
+
+    /// A registered pool gets the current token at once and each new one;
+    /// a pool whose store is gone is dropped at the next refresh.
+    #[tokio::test]
+    async fn a_refresh_swaps_the_password_and_drops_closed_stores() {
+        let auth = fixed_auth("iam_swap_user", "first-token");
+        assert!(auth.token().await.unwrap() == "first-token");
+        let pool = lazy_pool();
+        let alive = Arc::new(());
+        auth.register(&pool, Arc::downgrade(&alive));
+        assert!(pool_password(&pool).as_deref() == Some("first-token"));
+        auth.record(Ok(signed("second-token")));
+        assert!(pool_password(&pool).as_deref() == Some("second-token"));
+        assert!(auth.token().await.unwrap() == "second-token");
+        assert_eq!(auth.pool_count(), 1);
+
+        drop(alive);
+        auth.record(Ok(signed("third-token")));
+        assert_eq!(auth.pool_count(), 0, "the dropped store's pool is released");
+    }
+
+    /// A failed refresh keeps the token while it is good; once no good token
+    /// is left a reader gets the error, never the old token.
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_a_good_token_and_never_hands_out_a_dead_one() {
+        let auth = fixed_auth("iam_fail_user", "good-token");
+        assert!(auth.token().await.unwrap() == "good-token");
+        let delay = auth.record(Err(Failed::plain("the agent did not answer")));
+        assert_eq!(delay, RETRY_AFTER);
+        assert!(auth.token().await.unwrap() == "good-token");
+        assert_eq!(
+            auth.state().last_error.as_deref(),
+            Some("the agent did not answer")
+        );
+        auth.state
+            .lock()
+            .unwrap()
+            .token
+            .as_mut()
+            .unwrap()
+            .good_until = SystemTime::now() - Duration::from_secs(1);
+        let err = auth.token().await.unwrap_err().to_string();
+        assert!(err.contains("RDS IAM authentication"), "{err}");
+        assert!(err.contains("the agent did not answer"), "{err}");
+        assert!(!err.contains("good-token"), "{err}");
+        assert!(auth.state().good_until.is_none());
+    }
+
+    #[test]
+    fn the_token_lives_15_minutes_and_never_past_its_credentials() {
+        let now = SystemTime::now();
+        assert_eq!(good_until(now, None), now + TOKEN_LIFETIME);
+        let late = now + Duration::from_secs(3600);
+        assert_eq!(good_until(now, Some(late)), now + TOKEN_LIFETIME);
+        let soon = now + Duration::from_secs(240);
+        assert_eq!(good_until(now, Some(soon)), soon);
+        // A full token is replaced every 5 minutes, one that ends in 4
+        // minutes 2 minutes before its end, and one about to end after the
+        // floor.
+        assert_eq!(next_refresh(now, now + TOKEN_LIFETIME), REFRESH_EVERY);
+        assert_eq!(next_refresh(now, soon), Duration::from_secs(120));
+        assert_eq!(
+            next_refresh(now, now + Duration::from_secs(60)),
+            MIN_REFRESH
+        );
+        // After a failure: 30 s, or 1 s when the token ends sooner.
+        assert_eq!(retry_delay(now, None), RETRY_AFTER);
+        assert_eq!(retry_delay(now, Some(now + TOKEN_LIFETIME)), RETRY_AFTER);
+        assert_eq!(
+            retry_delay(now, Some(now + Duration::from_secs(10))),
+            RETRY_SOON
+        );
+    }
+
+    /// Credentials from the chain that end in 4 minutes give a token good
+    /// for 4 minutes, refreshed 2 minutes before that. The chain is handed
+    /// credentials and a Region, so nothing is asked of AWS.
+    #[tokio::test]
+    async fn credentials_that_end_soon_shorten_the_token() {
+        let expiry = SystemTime::now() + Duration::from_secs(240);
+        let credentials = Credentials::new("akid", "secret", None, Some(expiry), "test");
+        let mut signer = Signer {
+            source: Some(Source::Chain(Box::new(move || {
+                aws_config::defaults(BehaviorVersion::latest())
+                    .region(Region::new("eu-central-1"))
+                    .credentials_provider(credentials)
+            }))),
+            sdk: None,
+        };
+        let key = Key {
+            host: "kb.abc.eu-central-1.rds.amazonaws.com".to_string(),
+            port: 5432,
+            user: "crystalline".to_string(),
+            region: None,
+        };
+        let Ok(signed) = signer.sign(&key).await else {
+            panic!("signing failed");
+        };
+        assert_eq!(signed.good_until, expiry);
+        assert_eq!(
+            signed.region,
+            ("eu-central-1".to_string(), RegionSource::Chain)
+        );
+        assert!(signed.token.contains("X-Amz-Expires=900"));
+        let delay = next_refresh(SystemTime::now(), signed.good_until);
+        assert!(
+            delay <= Duration::from_secs(120) && delay > Duration::from_secs(110),
+            "{delay:?}"
+        );
+    }
+
+    /// No Region anywhere: the refusal names the variable.
+    #[tokio::test]
+    async fn no_region_is_refused_naming_the_variable() {
+        let mut signer = Signer {
+            source: Some(Source::Chain(Box::new(|| {
+                // An empty environment and file system and no IMDS, so the
+                // chain of the machine running the test finds no Region.
+                aws_config::defaults(BehaviorVersion::latest())
+                    .env(aws_types::os_shim_internal::Env::from_slice(&[(
+                        "AWS_EC2_METADATA_DISABLED",
+                        "true",
+                    )]))
+                    .fs(aws_types::os_shim_internal::Fs::from_slice(&[]))
+                    .credentials_provider(Credentials::new("akid", "secret", None, None, "test"))
+            }))),
+            sdk: None,
+        };
+        let key = Key {
+            host: "db.example".to_string(),
+            port: 5432,
+            user: "crystalline".to_string(),
+            region: None,
+        };
+        let Err(failed) = signer.sign(&key).await else {
+            panic!("signed without a Region");
+        };
+        assert!(failed.message.contains(REGION_ENV), "{}", failed.message);
+    }
+
+    /// The signer, the target and the status say where the token is signed
+    /// for, never the token.
+    #[tokio::test]
+    async fn debug_and_status_never_show_the_token() {
+        let auth = fixed_auth("iam_debug_user", "secret-token-value");
+        assert!(auth.token().await.unwrap() == "secret-token-value");
+        let target = super::super::session::PgTarget {
+            url: "postgres://iam_debug_user@db.example/kb?sslmode=verify-full".to_string(),
+            schema: None,
+            iam: Some(IamSettings::default()),
+        };
+        for shown in [
+            format!("{auth:?}"),
+            format!("{:?}", auth.state()),
+            format!("{target:?}"),
+        ] {
+            assert!(!shown.contains("secret-token-value"), "{shown}");
+        }
+        assert!(format!("{auth:?}").contains("iam_debug_user"));
+        assert!(auth.state().good_until.is_some());
+    }
+
+    /// The signing host and port are the ones the connect uses, read from
+    /// the options (where `PGHOST` and `PGPORT` land), unless `iam_host`
+    /// overrides them; the Region comes from the setting, then the host.
+    #[test]
+    fn the_signing_target_comes_from_the_options_and_the_overrides() {
+        testing::use_fixed_token("iam_target_user", "unused");
+        // A URL with no port: sqlx fills in PGPORT or 5432, as here.
+        let o = opts("postgres://iam_target_user@kb.abc.us-west-2.rds.amazonaws.com/kb").port(6543);
+        let auth = auth_for(&IamSettings::default(), &o).unwrap();
+        assert_eq!(auth.key.host, "kb.abc.us-west-2.rds.amazonaws.com");
+        assert_eq!(auth.key.port, 6543);
+        assert_eq!(
+            auth.key.region,
+            Some(("us-west-2".to_string(), RegionSource::Host))
+        );
+        let tunnel = opts("postgres://iam_target_user@localhost:15432/kb");
+        let auth = auth_for(
+            &IamSettings {
+                region: Some("eu-west-1".to_string()),
+                host: Some("kb.abc.eu-west-1.rds.amazonaws.com".to_string()),
+                port: Some(5432),
+            },
+            &tunnel,
+        )
+        .unwrap();
+        assert_eq!(auth.key.host, "kb.abc.eu-west-1.rds.amazonaws.com");
+        assert_eq!(auth.key.port, 5432);
+        assert_eq!(
+            auth.key.region,
+            Some(("eu-west-1".to_string(), RegionSource::Setting))
+        );
+        // The same target finds the same signer.
+        let again = auth_for(
+            &IamSettings {
+                region: Some("eu-west-1".to_string()),
+                host: Some("kb.abc.eu-west-1.rds.amazonaws.com".to_string()),
+                port: Some(5432),
+            },
+            &tunnel,
+        )
+        .unwrap();
+        assert!(Arc::ptr_eq(&auth, &again));
+    }
+
     /// Every mode that does not verify the certificate is refused, `require`
     /// included, and the message names the mode and the fix.
     #[test]
@@ -470,6 +1284,14 @@ mod tests {
             assert!(err.contains(&format!("sslmode={mode} ")), "{err}");
             assert!(err.contains("sslmode=verify-full"), "{err}");
             assert!(err.contains("sslrootcert"), "{err}");
+        }
+        // No mode at all is sqlx's default, `prefer`, unless PGSSLMODE says
+        // otherwise.
+        if std::env::var_os("PGSSLMODE").is_none() {
+            let err = check("postgres://crystalline@db.example/kb")
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("sslmode=prefer "), "{err}");
         }
     }
 }

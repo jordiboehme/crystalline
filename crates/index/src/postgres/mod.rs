@@ -90,8 +90,8 @@ pub use owner::{
     probe_owner, read_config_document, read_owner_row, timing_scale,
 };
 pub use session::{
-    IamSettings, OwnerFence, PgRole, PgSessionOptions, PgTarget, application_name, connect_one,
-    lock_key, owner_key, stays_on_this_machine, weak_tls_warning,
+    IamSettings, IamState, OwnerFence, PgRole, PgSessionOptions, PgTarget, application_name,
+    connect_one, iam_states, lock_key, owner_key, stays_on_this_machine, weak_tls_warning,
 };
 
 /// The RDS IAM test seam: a fixed token for one database user.
@@ -280,6 +280,28 @@ pub struct PostgresStore {
     // The read connections beside this writer: a pool of their own with
     // read-only sessions. `None` on a reader and with read connections off.
     readers: Option<Arc<ReadPool<PostgresStore>>>,
+    // Held by the writer while RDS IAM sign-in is on: the signer keeps
+    // giving new tokens to this store's pools while it lives, and drops them
+    // once it is gone. `None` on a reader and without IAM.
+    #[cfg_attr(not(feature = "rds-iam"), allow(dead_code))]
+    iam_alive: Option<Arc<()>>,
+}
+
+/// The read connections of a writer: their pool, for the IAM signer, and the
+/// stores that use it.
+struct ReadConnections {
+    #[cfg_attr(not(feature = "rds-iam"), allow(dead_code))]
+    pool: PgPool,
+    slots: ReadPool<PostgresStore>,
+}
+
+/// A target with no IAM sign-in, for the opens that take a bare URL.
+fn plain_target(url: &str, schema: Option<&str>) -> PgTarget {
+    PgTarget {
+        url: url.to_string(),
+        schema: schema.map(str::to_string),
+        iam: None,
+    }
 }
 
 /// A connection handle for one store method: either the pinned transaction
@@ -401,7 +423,12 @@ impl PostgresStore {
     /// of their own (lazily, read-only sessions) unless
     /// `CRYSTALLINE_READ_CONNECTIONS=0` turns them off.
     pub async fn open(url: &str) -> Result<PostgresStore> {
-        Self::build_with(url, None, default_readers(), &PgSessionOptions::default()).await
+        Self::build_with(
+            &plain_target(url, None),
+            default_readers(),
+            &PgSessionOptions::default(),
+        )
+        .await
     }
 
     /// Open a pool at `url`, routing every connection to `schema` (created if
@@ -411,8 +438,7 @@ impl PostgresStore {
     /// [`PostgresStore::drop_schema`].
     pub async fn open_in_schema(url: &str, schema: &str) -> Result<PostgresStore> {
         Self::build_with(
-            url,
-            Some(schema.to_string()),
+            &plain_target(url, Some(schema)),
             default_readers(),
             &PgSessionOptions::default(),
         )
@@ -427,16 +453,16 @@ impl PostgresStore {
         readers: usize,
     ) -> Result<PostgresStore> {
         Self::build_with(
-            url,
-            Some(schema.to_string()),
+            &plain_target(url, Some(schema)),
             readers,
             &PgSessionOptions::default(),
         )
         .await
     }
 
-    /// Open a pool at `url` in `schema` (the database default when `None`)
-    /// with `readers` read connections, every connection built with `opts`:
+    /// Open a pool at `target` (its URL, in its schema or the database
+    /// default) with `readers` read connections, every connection built
+    /// with `opts`:
     /// its `application_name`, keepalives and, when `opts` carries a fence,
     /// the fence check on every new connection of either pool. A connect the
     /// fence refuses fails the open, and later fails the statement that
@@ -444,20 +470,20 @@ impl PostgresStore {
     ///
     /// The schema itself is created under the migration lock, so two first
     /// opens of one schema do not race on `CREATE SCHEMA`.
+    ///
+    /// With RDS IAM sign-in on, both pools are registered with the process's
+    /// signer, which gives them each new token for as long as this store
+    /// (the writer) lives.
     pub async fn build_with(
-        url: &str,
-        schema: Option<String>,
+        target: &PgTarget,
         readers: usize,
         opts: &PgSessionOptions,
     ) -> Result<PostgresStore> {
+        let url = target.url.as_str();
+        let schema = target.schema.clone();
         let db_path = sanitize_url(url);
         let db_key = database_key(url, schema.as_deref());
-        let target = PgTarget {
-            url: url.to_string(),
-            schema: schema.clone(),
-            iam: None,
-        };
-        let connect = session::connect_options(&target, PgRole::Pool, opts)?;
+        let connect = session::connect_options(target, PgRole::Pool, opts).await?;
         let pool = with_session_setup(
             PgPoolOptions::new()
                 .max_connections(crate::error::WRITE_POOL_SIZE)
@@ -476,8 +502,13 @@ impl PostgresStore {
                 url,
                 crate::error::POOL_ACQUIRE_TIMEOUT.as_secs(),
             )),
-            other => IndexError::from(other),
+            other => session::with_iam_hint(target, IndexError::from(other)),
         })?;
+        let iam_alive = target.iam.as_ref().map(|_| Arc::new(()));
+        #[cfg(feature = "rds-iam")]
+        if let (Some(iam), Some(alive)) = (&target.iam, &iam_alive) {
+            iam::auth_for(iam, &pool.connect_options())?.register(&pool, Arc::downgrade(alive));
+        }
         // The lock, the steps and the unlock all run on this one connection,
         // so the session-level migration lock pairs with its release.
         let mut conn = pool.acquire().await.map_err(IndexError::from)?;
@@ -501,9 +532,16 @@ impl PostgresStore {
             coverage: Arc::new(CoverageCache::default()),
             reader_generation: None,
             readers: None,
+            iam_alive,
         };
         if readers > 0 {
-            store.readers = Some(Arc::new(store.read_pool_at(&target, readers, opts)?));
+            let connect = session::connect_options(target, PgRole::Read, opts).await?;
+            let read = store.read_pool_at(connect.clone(), readers, opts)?;
+            #[cfg(feature = "rds-iam")]
+            if let (Some(iam), Some(alive)) = (&target.iam, &store.iam_alive) {
+                iam::auth_for(iam, &connect)?.register(&read.pool, Arc::downgrade(alive));
+            }
+            store.readers = Some(Arc::new(read.slots));
         }
         Ok(store)
     }
@@ -515,11 +553,10 @@ impl PostgresStore {
     /// connections are built with `opts` in the `read` role.
     fn read_pool_at(
         &self,
-        target: &PgTarget,
+        connect: sqlx::postgres::PgConnectOptions,
         count: usize,
         opts: &PgSessionOptions,
-    ) -> Result<ReadPool<PostgresStore>> {
-        let connect = session::connect_options(target, PgRole::Read, opts)?;
+    ) -> Result<ReadConnections> {
         let pool = with_session_setup(
             PgPoolOptions::new()
                 .max_connections(count as u32)
@@ -544,10 +581,12 @@ impl PostgresStore {
                 coverage: self.coverage.clone(),
                 reader_generation: Some(AtomicU64::new(0)),
                 readers: None,
+                iam_alive: None,
             })
             .collect();
-        ReadPool::new(slots)
-            .map_err(|e| IndexError::db(format!("could not start the read connections: {e}")))
+        let slots = ReadPool::new(slots)
+            .map_err(|e| IndexError::db(format!("could not start the read connections: {e}")))?;
+        Ok(ReadConnections { pool, slots })
     }
 
     /// Drop every cached embedding coverage snapshot so the next read of any
