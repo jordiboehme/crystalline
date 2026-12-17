@@ -1045,6 +1045,14 @@ impl Engine {
                 json!(reflection.embedded_for(&self.model_id)),
             );
         }
+        // Only while a Reflection waits for its restore from the backup
+        // branch, so the output stays byte-stable otherwise.
+        let restoring = self.reflection_restores_pending();
+        if !restoring.is_empty()
+            && let Value::Object(map) = &mut result
+        {
+            map.insert("reflection_restoring".to_string(), json!(restoring));
+        }
         // Omitted entirely while collaboration is off, so pre-feature output
         // stays byte-stable for an install that never touches GitHub.
         if self.config.read().unwrap().github_enabled()

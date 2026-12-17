@@ -3860,6 +3860,19 @@ pub fn render_status(data: &serde_json::Value, daemon_note: &str) {
         println!("{line}");
     }
 
+    // A Reflection that waits for its restore from the backup branch: no
+    // Reflection work runs on it here until the restore is done.
+    for name in data["reflection_restoring"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|d| d.as_str())
+    {
+        println!(
+            "  '{name}': the Reflection is being restored from its backup branch; it opens when that is done"
+        );
+    }
+
     // What a host move left only on another instance of a shared
     // database: one line per domain, until a walk finds the files or a
     // sync with --accept-disk drops their rows.
