@@ -687,6 +687,8 @@ DELETE FROM schema_migration WHERE version IN (34, 35);
 
 With `database.schema` set, name every table in that schema. On Turso, run the same statements with `version IN (31, 32)` on `index.db` in the state folder, for example with `sqlite3`, while no Crystalline runs.
 
+**Text search.** The text search uses the `pg_trgm` extension when the database has it: a trigram index over the title, the description and the body of every engram finds the matching engrams without reading every body. Crystalline creates the extension at start (`CREATE EXTENSION IF NOT EXISTS pg_trgm`), which needs the CREATE privilege on the database. RDS and Aurora allow it, because `pg_trgm` is a trusted extension there. The first start that finds the extension builds the index, which takes some seconds on a large index and holds back writes to it for that time. Without the extension the search finds the same engrams, only more slowly, and every start logs one warning that names `pg_trgm` and the cause. To fix it, run `CREATE EXTENSION pg_trgm;` in the database as its owner and restart Crystalline: the next start builds the index.
+
 **File domains.** The files of a domain stay on the disk of the instance that serves them. The index in Postgres is built from those files, so keep the knowledge folder on a volume or restore it from its Git remote, and a lost index is rebuilt with `crystalline reindex --full`. The engrams of a virtual domain live only in the database, so back it up or export it with `crystalline domain export`.
 
 ```mermaid
