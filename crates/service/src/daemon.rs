@@ -361,7 +361,15 @@ fn prepare_task_start() -> Option<std::fs::File> {
 /// at `warn`. They log every transfer step at info, dozens of lines a second
 /// during a download. The download's own notice and progress line are
 /// printed by Crystalline and are not filtered here.
-const DEFAULT_LOG_FILTER: &str = "info,xet=warn";
+///
+/// The MCP library (`rmcp`) is at `warn` too: it writes several info lines
+/// for every session ("Service started as server", "client initialized",
+/// "input stream terminated", "serve finished", "create new session"), which
+/// over the stateless modern HTTP protocol is a few lines a second while an
+/// agent works, and "Service started as server" prints the client's whole
+/// handshake. Its warnings and errors still reach the log, and
+/// `RUST_LOG=info,xet=warn,rmcp=debug` brings every line back.
+const DEFAULT_LOG_FILTER: &str = "info,xet=warn,rmcp=warn";
 
 /// Run the daemon: `crystalline serve [--daemon] [--http <addr>] [--read-only]
 /// [--take-over]`. The HTTP endpoint is on at [`DEFAULT_HTTP_ADDR`] unless it was
@@ -5118,6 +5126,52 @@ mod tests {
             "xet data info",
             "xet runtime info",
             "xet structures info",
+        ] {
+            assert!(!text.contains(quiet), "{quiet} passed the filter: {text}");
+        }
+    }
+
+    /// The default filter drops the MCP library's info lines (one session
+    /// start, end and handshake after another while an agent works) and keeps
+    /// its warnings and the daemon's own info lines. The targets are the ones
+    /// rmcp writes those lines under.
+    #[test]
+    fn the_default_log_filter_keeps_rmcp_at_warn() {
+        #[derive(Clone, Default)]
+        struct Captured(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Captured {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let captured = Captured::default();
+        let writer = captured.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .with_env_filter(tracing_subscriber::EnvFilter::new(DEFAULT_LOG_FILTER))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "crystalline_service::mcp", "own info line");
+            tracing::info!(target: "rmcp::service", "Service started as server");
+            tracing::info!(target: "rmcp::service", "input stream terminated");
+            tracing::info!(
+                target: "rmcp::transport::streamable_http_server::session::local",
+                "create new session"
+            );
+            tracing::warn!(target: "rmcp::service", "rmcp warning");
+        });
+        let text = String::from_utf8(captured.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("own info line"), "{text}");
+        assert!(text.contains("rmcp warning"), "{text}");
+        for quiet in [
+            "Service started as server",
+            "input stream terminated",
+            "create new session",
         ] {
             assert!(!text.contains(quiet), "{quiet} passed the filter: {text}");
         }
