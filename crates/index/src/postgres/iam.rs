@@ -365,8 +365,10 @@ fn bracketed(host: &str) -> String {
 
 /// Where a signer gets its credentials.
 enum Source {
-    /// The AWS default chain, built on the signing thread.
-    Chain(Box<dyn FnOnce() -> ConfigLoader + Send>),
+    /// The AWS default chain, built on the signing thread. A `Fn`, so a
+    /// load that was cut off (its time limit ran out) can start again from
+    /// a new loader.
+    Chain(Box<dyn Fn() -> ConfigLoader + Send>),
     /// A fixed token, from the test seam.
     #[cfg(any(test, feature = "testing"))]
     Fixed(String),
@@ -728,7 +730,8 @@ fn run(weak: Weak<IamAuth>, source: Source, mut stopped: oneshot::Receiver<()>) 
 
 /// Signs tokens for one target with what its [`Source`] gives.
 struct Signer {
-    /// Taken when the chain is loaded.
+    /// Where the chain comes from. Kept for good: a load cut off by its
+    /// time limit leaves `sdk` empty, and the next signing loads again.
     source: Option<Source>,
     /// The loaded chain, kept for the next signings. Its credentials
     /// provider does not cache, so each signing asks it once.
@@ -749,7 +752,7 @@ impl Signer {
             });
         }
         if self.sdk.is_none() {
-            let mut loader = match self.source.take() {
+            let mut loader = match &self.source {
                 Some(Source::Chain(loader)) => loader(),
                 #[cfg(any(test, feature = "testing"))]
                 Some(Source::Fixed(_)) => unreachable!("answered above"),
@@ -1163,7 +1166,7 @@ mod tests {
             source: Some(Source::Chain(Box::new(move || {
                 aws_config::defaults(BehaviorVersion::latest())
                     .region(Region::new("eu-central-1"))
-                    .credentials_provider(credentials)
+                    .credentials_provider(credentials.clone())
             }))),
             sdk: None,
         };
@@ -1187,6 +1190,47 @@ mod tests {
             delay <= Duration::from_secs(120) && delay > Duration::from_secs(110),
             "{delay:?}"
         );
+    }
+
+    /// A first signing cut off by its time limit while the chain loads does
+    /// not break the signer: the next signing loads the chain again and
+    /// gives the real answer. Here the metadata endpoint first accepts and
+    /// never answers, so the load hangs; then it is gone, so the chain
+    /// finds no Region and the refusal names the variable.
+    #[tokio::test]
+    async fn a_load_cut_off_by_its_time_limit_loads_again_on_the_next_signing() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let mut signer = Signer {
+            source: Some(Source::Chain(Box::new(move || {
+                aws_config::defaults(BehaviorVersion::latest())
+                    .env(aws_types::os_shim_internal::Env::from_slice(&[(
+                        "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+                        Box::leak(endpoint.clone().into_boxed_str()),
+                    )]))
+                    .fs(aws_types::os_shim_internal::Fs::from_slice(&[]))
+                    .credentials_provider(Credentials::new("akid", "secret", None, None, "test"))
+            }))),
+            sdk: None,
+        };
+        let key = Key {
+            host: "db.example".to_string(),
+            port: 5432,
+            user: "crystalline".to_string(),
+            region: None,
+        };
+        let cut = tokio::time::timeout(Duration::from_millis(300), signer.sign(&key)).await;
+        assert!(cut.is_err(), "the first load hangs on the silent endpoint");
+        assert!(signer.sdk.is_none());
+        // The endpoint goes away: a connect is refused at once.
+        drop(listener);
+        let again = tokio::time::timeout(Duration::from_secs(60), signer.sign(&key))
+            .await
+            .expect("the second signing ends");
+        let Err(failed) = again else {
+            panic!("signed without a Region");
+        };
+        assert!(failed.message.contains(REGION_ENV), "{}", failed.message);
     }
 
     /// No Region anywhere: the refusal names the variable.
