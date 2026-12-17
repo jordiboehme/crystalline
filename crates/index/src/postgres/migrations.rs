@@ -1418,9 +1418,10 @@ fn warn_search_index(outcome: &SearchIndex, extension: &str) {
         tracing::warn!(
             extension,
             cause = %cause,
-            "the text search runs without its trigram index, so it is slower: the {extension} \
-             extension is not available. Run `CREATE EXTENSION {extension};` in this database as \
-             its owner (or a role with CREATE on it), then restart Crystalline"
+            "the text search runs without its trigram index, so it is slower: the index could \
+             not be built (see the cause). When the cause is the {extension} extension, run \
+             `CREATE EXTENSION {extension};` in this database as its owner (or a role with CREATE \
+             on it), then restart Crystalline"
         );
     }
 }

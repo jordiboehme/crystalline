@@ -695,10 +695,13 @@ pub fn filter_only_sql(
 /// The lexical candidate prefilter: every row matching the reader's terms and
 /// filters, capped, ranked afterwards in Rust.
 ///
-/// `ORDER BY e.id` is answered from the primary key, so this wide projection
-/// never reaches a sort node of its own, and the `LIMIT` in the same statement
-/// bounds it whatever the planner picks. Keep the bound and keep the order: any
-/// other ordering here, or a `GROUP BY`, would sort every matched body.
+/// The `LIMIT` in the same statement bounds it whatever the planner picks.
+/// Without the trigram index `ORDER BY e.id` can be answered from the primary
+/// key, so the projection reaches no sort node. With it (v39) postgres finds
+/// the matches through the index and sorts them by id under the `LIMIT`: a
+/// top-N sort that keeps at most `candidate_cap` rows. Keep the bound and keep
+/// the order: a sort without the bound, any other ordering, or a `GROUP BY`
+/// would sort every matched body.
 ///
 /// The turso twin of this builder is `crate::turso::search::lexical_candidate_sql`,
 /// with the same signature and the same shape. The fragments the caller hands

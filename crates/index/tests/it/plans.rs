@@ -2573,7 +2573,25 @@ mod postgres_plans {
     }
 
     async fn open_seeded(url: &str, schema: &str) -> PostgresStore {
+        use sqlx::Connection;
         let store = PostgresStore::open_in_schema(url, schema).await.unwrap();
+        // The open builds the text search's trigram index; a plan test that
+        // names it must fail here, not on a plan, when the build only warned.
+        let mut raw = sqlx::PgConnection::connect(url).await.unwrap();
+        let index: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+            .bind(format!(
+                "\"{schema}\".{}",
+                crystalline_index::postgres::SEARCH_INDEX
+            ))
+            .fetch_one(&mut raw)
+            .await
+            .unwrap();
+        raw.close().await.unwrap();
+        assert!(
+            index.is_some(),
+            "the open did not build {} in {schema}; see its warning",
+            crystalline_index::postgres::SEARCH_INDEX
+        );
         seed(&store).await;
         store.analyze().await.unwrap();
         store
