@@ -7,9 +7,9 @@
 //! The test scans the non-test code of every crate's `src` for the sqlx
 //! calls that open a connection or parse a URL into connect options, and
 //! allows them only in those two files. `mod.rs` also parses a URL in
-//! `database_key`, which opens nothing. Test modules (from a
-//! `#[cfg(test)]` line on, or a file whose name ends in `tests.rs`) and
-//! comment lines are not scanned.
+//! `database_key`, which opens nothing. Test items (the item after a
+//! `#[cfg(test)]`, or a file whose name ends in `tests.rs`) and comment
+//! lines are not scanned.
 
 use std::path::{Path, PathBuf};
 
@@ -39,14 +39,54 @@ fn workspace_root() -> PathBuf {
         .expect("workspace root")
 }
 
-/// The code of `text` before its first `#[cfg(test)]`, without comment
-/// lines.
+/// Whether `line` is an attribute that compiles the next item only in
+/// tests: `#[cfg(test)]`, or `test` inside `all(...)`.
+fn is_test_cfg(line: &str) -> bool {
+    let line = line.trim();
+    line == "#[cfg(test)]" || line.starts_with("#[cfg(all(test,")
+}
+
+/// The code of `text` without its test items and comment lines. An item
+/// after a test `cfg` is skipped whole: one line when it ends in `;` (a
+/// `mod x;`), otherwise up to its matching closing brace.
 fn production_code(text: &str) -> String {
-    text.lines()
-        .take_while(|line| line.trim() != "#[cfg(test)]")
-        .filter(|line| !line.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n")
+    let lines: Vec<&str> = text.lines().collect();
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if !is_test_cfg(lines[i]) {
+            if !lines[i].trim_start().starts_with("//") {
+                kept.push(lines[i]);
+            }
+            i += 1;
+            continue;
+        }
+        // Past the attribute and any further attributes on the same item.
+        i += 1;
+        while i < lines.len() && lines[i].trim_start().starts_with("#[") {
+            i += 1;
+        }
+        let mut depth = 0i64;
+        let mut opened = false;
+        while i < lines.len() {
+            let line = lines[i];
+            depth += line.matches('{').count() as i64 - line.matches('}').count() as i64;
+            opened |= line.contains('{');
+            i += 1;
+            if (!opened && line.trim_end().ends_with(';')) || (opened && depth <= 0) {
+                break;
+            }
+        }
+    }
+    kept.join("\n")
+}
+
+#[test]
+fn test_items_are_skipped_and_the_code_after_them_is_scanned() {
+    let text = "#[cfg(test)]\nmod lint;\nfn a() { x }\n#[cfg(test)]\nmod tests {\n    fn b() { y }\n}\nfn c() { z }\n";
+    let code = production_code(text);
+    assert!(code.contains("fn a()") && code.contains("fn c()"), "{code}");
+    assert!(!code.contains("lint") && !code.contains("fn b()"), "{code}");
 }
 
 #[test]
