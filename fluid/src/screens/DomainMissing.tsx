@@ -30,7 +30,7 @@ export function MissingOrReflection({ domain }: { domain: string }) {
   if (listing.isPending) {
     return <Loading label="Loading the domain" subject={domain} />;
   }
-  // A pending, homeless or hosted_elsewhere Reflection still goes to its
+  // A pending, homeless, hosted_elsewhere or restoring Reflection still goes to its
   // home, which shows the notice. One that lives elsewhere stays here: this
   // instance has neither its engrams nor its Reflection, and Home's
   // Reflection listing is where the home link is shown. A row whose engrams

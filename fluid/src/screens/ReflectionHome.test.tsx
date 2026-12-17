@@ -860,6 +860,20 @@ describe("the Reflection home", () => {
     expect(screen.queryByText(/is off for this domain/)).toBeNull();
   });
 
+  it("says the Reflection is being restored from its backup", async () => {
+    asEditor({
+      "/domains/eng/reflection": () =>
+        status({ state: "restoring", home: "here" }),
+    });
+    renderApp("/d/eng/reflection");
+    expect(
+      await screen.findByText(
+        "The Reflection is being restored from its backup. It opens when that is done.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/is off for this domain/)).toBeNull();
+  });
+
   it("says a rename holds the Reflection when no instance is named", async () => {
     asEditor({
       "/domains/eng/reflection": () =>
