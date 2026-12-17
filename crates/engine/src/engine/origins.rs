@@ -1,5 +1,7 @@
+use super::reflection_restore::{RestoreDecision, pending_restore_json, restore_json};
 use super::*;
 use crate::params::Readers;
+use crate::reflection_backup::BackupCause;
 use crystalline_core::config::EffectiveShareIdentity;
 
 /// What a connect to GitHub on an instance with a GitHub App is told when
@@ -533,6 +535,14 @@ impl Engine {
             ),
         );
 
+        // Whether this instance is the home of the domain's Reflection and
+        // its folder is empty, so the Reflection comes back from its backup
+        // branch. Decided before the domain is registered: a due restore's
+        // marker is on disk before any other part of this instance can see
+        // the domain, so no Reflection work and no backup runs on it until
+        // the restore finished.
+        let restore_due = self.connect_restore_decision(&domain_name, &root, &state_dir)?;
+
         // A private domain is recorded private before it is registered, so
         // there is no moment in which the registered domain is governed and
         // open to everyone signed in. Should the registration below fail,
@@ -613,8 +623,52 @@ impl Engine {
             let _ = tx.send(WatchEvent::Add(domain_name.clone(), root.clone()));
         }
 
+        // The restore writes its files before the sync below, which
+        // indexes them with everything else.
+        let mut restore_fetched = None;
+        let mut restore_error = None;
+        if restore_due == RestoreDecision::Due {
+            progress_at(3, "restoring the Reflection from its backup branch");
+            let now = std::time::Instant::now();
+            self.restore_marks
+                .mark(&domain_name, BackupCause::Settled, now);
+            match self
+                .fetch_reflection_restore(&domain_name, provider.as_ref(), &spec, &root, &state_dir)
+                .await
+            {
+                Ok(fetched) => restore_fetched = Some(fetched),
+                Err(e) => {
+                    restore_error = Some(e.to_string());
+                    // Logged at WARN by the failure watch, once per streak.
+                    self.settle_restore_attempt(&domain_name, &Err(e), now);
+                }
+            }
+        }
+
         progress_at(3, "indexing for search");
         self.sync(Some(&domain_name)).await?;
+        let restore_report = match (restore_due, restore_fetched) {
+            (RestoreDecision::Due, Some(fetched)) => {
+                let outcome = self.finish_reflection_restore(
+                    &domain_name,
+                    &spec,
+                    &root,
+                    &state_dir,
+                    fetched,
+                )?;
+                self.settle_restore_attempt(
+                    &domain_name,
+                    &Ok(outcome.clone()),
+                    std::time::Instant::now(),
+                );
+                Some(restore_json(&outcome))
+            }
+            (RestoreDecision::Due, None) => Some(pending_restore_json(restore_error.as_deref())),
+            (RestoreDecision::NotEmpty, _) => Some(restore_json(
+                &crystalline_remote::reflections_restore::RestoreOutcome::SkippedNotEmpty,
+            )),
+            _ => None,
+        };
         self.refresh_names().await;
         // A reference elsewhere that already named this domain binds now.
         self.resolve_references_into(&domain_name).await;
@@ -644,6 +698,9 @@ impl Engine {
         }
         if let Some(note) = readers_note {
             result["readers_note"] = json!(note);
+        }
+        if let Some(restore) = restore_report {
+            result["reflection_restore"] = restore;
         }
         self.append_name_fields(&mut result, &domain_name).await?;
         self.note_beside_mounts(&mut result, &wanted, &domain_name, scope);
@@ -1379,6 +1436,16 @@ impl Engine {
         self.learn_old_draft_deletions(name, &report.applied).await;
 
         self.sync(Some(name)).await?;
+        // A pulled MANIFEST can make this instance the home of the
+        // Reflection, or switch it on: its folder may then come back from
+        // the backup branch.
+        if report
+            .applied
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case(MANIFEST_PATH))
+        {
+            self.reflection_restore_after_change(name).await;
+        }
         // The pull advanced the base, so every draft standing over this domain
         // is asked whether the folder has caught up with it. After the sync,
         // not before: the pass reads the base snapshot for content but the rest
@@ -6827,7 +6894,7 @@ impl Engine {
     /// installation and token the App cached is forgotten too and the next
     /// call looks the repository up again (and says so when the App is gone).
     /// Only an App already loaded is touched: this never loads one.
-    fn drop_github_credential_on_auth(&self, e: &RemoteError) {
+    pub(super) fn drop_github_credential_on_auth(&self, e: &RemoteError) {
         if matches!(e, RemoteError::AuthExpired { .. }) {
             self.github_tokens.lock().unwrap().clear();
             if let Some(router) = self.github_app.read().unwrap().ready() {

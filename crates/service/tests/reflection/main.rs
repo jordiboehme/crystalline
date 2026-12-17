@@ -31,6 +31,7 @@ mod read_limit;
 mod reconcile_state;
 mod rest;
 mod rest_pages;
+mod restore;
 mod rights;
 mod search;
 mod sources;

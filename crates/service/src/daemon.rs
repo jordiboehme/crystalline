@@ -4034,7 +4034,7 @@ async fn run_origin_poller(engine: Arc<Engine>, mut shutdown: watch::Receiver<bo
 /// How often the Reflection backup looks for due changes.
 const REFLECTION_BACKUP_HEARTBEAT: Duration = Duration::from_secs(5);
 
-/// Run the Reflection backup tick until shutdown.
+/// Run the Reflection restore and backup ticks until shutdown.
 async fn run_reflection_backup(engine: Arc<Engine>, mut shutdown: watch::Receiver<bool>) {
     // The marks live in memory: a change made before this start is looked
     // at once, so a restart never leaves it waiting for the next change.
@@ -4044,6 +4044,9 @@ async fn run_reflection_backup(engine: Arc<Engine>, mut shutdown: watch::Receive
         tokio::select! {
             _ = wait_true(&mut shutdown) => break,
             _ = ticker.tick() => {
+                // The restore first: a Reflection that waits for its restore
+                // is never backed up before it finished.
+                engine.reflection_restore_tick(Instant::now()).await;
                 engine.reflection_backup_tick(Instant::now()).await;
             }
         }

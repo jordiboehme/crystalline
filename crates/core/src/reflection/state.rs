@@ -41,6 +41,9 @@ pub enum ReflectionState {
         /// The host's label (its `DomainHost.label`).
         label: Option<String>,
     },
+    /// Its home is this instance, and its folder is being restored from
+    /// the backup branch: no Reflection work runs until that has finished.
+    Restoring,
     /// In effect here.
     On {
         /// Where it lives.
@@ -57,6 +60,7 @@ impl ReflectionState {
             ReflectionState::Homeless => "homeless",
             ReflectionState::Elsewhere { .. } => "elsewhere",
             ReflectionState::HostedElsewhere { .. } => "hosted_elsewhere",
+            ReflectionState::Restoring => "restoring",
             ReflectionState::On { .. } => "on",
         }
     }

@@ -400,11 +400,12 @@ async fn a_github_domain_fills_its_home_or_refuses_without_a_public_url() {
         manifest_text.contains("reflection_home: https://kb.example.com"),
         "{manifest_text}"
     );
+    // This instance is the home now and its folder holds only the starter
+    // pact, so the Reflection waits for its restore from the backup branch;
+    // GitHub collaboration is off in this fixture, so it keeps waiting.
     assert_eq!(
         fx.engine.reflection_state("eng").await.unwrap(),
-        ReflectionState::On {
-            home: crystalline_service::ReflectionHome::Here
-        }
+        ReflectionState::Restoring
     );
 }
 
@@ -427,11 +428,12 @@ async fn the_home_is_the_canonical_spelling_of_the_public_url() {
         manifest_text.contains("reflection_home: https://kb.example.com/team\n"),
         "{manifest_text}"
     );
+    // This instance is the home now and its folder holds only the starter
+    // pact, so the Reflection waits for its restore from the backup branch;
+    // GitHub collaboration is off in this fixture, so it keeps waiting.
     assert_eq!(
         fx.engine.reflection_state("eng").await.unwrap(),
-        ReflectionState::On {
-            home: crystalline_service::ReflectionHome::Here
-        }
+        ReflectionState::Restoring
     );
 }
 
@@ -503,11 +505,12 @@ async fn switching_on_again_fills_the_home_of_a_homeless_domain() {
         1,
         "the switch is not written twice"
     );
+    // This instance is the home now and its folder holds only the starter
+    // pact, so the Reflection waits for its restore from the backup branch;
+    // GitHub collaboration is off in this fixture, so it keeps waiting.
     assert_eq!(
         fx.engine.reflection_state("eng").await.unwrap(),
-        ReflectionState::On {
-            home: crystalline_service::ReflectionHome::Here
-        }
+        ReflectionState::Restoring
     );
     assert!(
         fx.root.join("reflections/PACT.md").exists(),

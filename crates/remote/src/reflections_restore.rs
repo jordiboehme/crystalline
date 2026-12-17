@@ -143,7 +143,7 @@ pub async fn fetch_and_write(
     spec: &OriginSpec,
     domain_root: &Path,
     state_dir: &Path,
-    replaceable: &dyn Fn(&str, &[u8]) -> bool,
+    replaceable: &(dyn Fn(&str, &[u8]) -> bool + Sync),
 ) -> Result<Fetched, RemoteError> {
     if !is_pending(state_dir) {
         return Err(RemoteError::State(
@@ -202,6 +202,25 @@ pub async fn fetch_and_write(
         }
         write_atomic(&target, content)
             .map_err(|e| RemoteError::working_tree(format!("{folder}/{inner}"), e))?;
+        // A page gets its baseline the way a page that lost it is read: the
+        // sections whose text is still as last reflected
+        // (`crystalline_core::reflection::seed_baseline`), so a section a
+        // person changed after the last reflect stays a person's change.
+        if let crystalline_core::reflection::ReflectionFile::Page(_) =
+            crystalline_core::reflection::classify(inner)
+            && let Ok(text) = std::str::from_utf8(content)
+        {
+            let baseline = crystalline_core::reflection::seed_baseline(text);
+            let at = join_inner(
+                &domain_root.join(&folder),
+                &crystalline_core::reflection::baseline_path(inner),
+            );
+            if !baseline.is_empty() && !at.exists() {
+                write_atomic(&at, baseline.as_bytes()).map_err(|e| {
+                    RemoteError::working_tree(format!("{folder}/{inner} (its baseline)"), e)
+                })?;
+            }
+        }
     }
     Ok(Fetched {
         commit: Some(commit),
