@@ -238,7 +238,11 @@ pub async fn domains(
                            state) or `restoring` (this instance is the home, \
                            and the Reflection is being restored from its \
                            backup branch; every other Reflection route \
-                           answers 409 until that is done). `member` is true \
+                           answers 409 until that is done, and for an \
+                           instance admin `restore` carries `last_error` \
+                           and `next_try`, each `null` when not known; \
+                           `POST /domains/{domain}/reflection/restore/skip` \
+                           ends the wait). `member` is true \
                            when the caller holds a membership row it may \
                            leave; `collaborator` is true when it holds a \
                            per-domain Reflection grant it may give up \

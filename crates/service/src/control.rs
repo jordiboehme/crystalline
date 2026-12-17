@@ -919,6 +919,11 @@ pub(crate) async fn handle(req: &Value, shared: &Arc<Shared>) -> (Value, bool) {
             .await,
             false,
         ),
+        // The end of a waiting Reflection restore, as the machine owner.
+        crate::automation_ctl::SKIP_RESTORE_COMMAND => (
+            crate::automation_ctl::skip_restore(&shared.engine, req).await,
+            false,
+        ),
         // The runner's verbs for the reflect and evolve loops, as the machine
         // owner: no account, so a share falls back to the changed files.
         // The reflect loop's due check asks the connected servers here, so
@@ -1614,7 +1619,7 @@ fn folds_on_the_way_in(req: &Value) -> bool {
 /// domain collide with the one an alias already points at. Nor is
 /// `forget_domain`: it names a domain that was just removed, and mapping that
 /// name could only land on a different, live domain.
-const DOMAIN_REFERENCE_COMMANDS: [&str; 24] = [
+const DOMAIN_REFERENCE_COMMANDS: [&str; 25] = [
     "sync",
     "file_stamps",
     "scaffold_manifest",
@@ -1639,6 +1644,7 @@ const DOMAIN_REFERENCE_COMMANDS: [&str; 24] = [
     "automation_share",
     "automation_runs",
     "reflect_mark_stale",
+    "reflect_restore_skip",
 ];
 
 /// `req` with its `domain` spelled as the local name, when it is a command

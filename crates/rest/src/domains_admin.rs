@@ -1695,6 +1695,90 @@ pub async fn sync_now(
     Ok(Json(Value::Object(report)))
 }
 
+#[utoipa::path(
+    post,
+    path = "/api/v1/domains/{domain}/reflection/restore/skip",
+    tag = "reflection",
+    operation_id = "skip_reflection_restore",
+    summary = "End a waiting restore of a Reflection without restoring.",
+    description = "Instance admins and managers of the domain (its manager \
+                   or owner, and on a domain GitHub governs a GitHub \
+                   maintainer or admin). A home instance whose Reflection \
+                   folder is empty restores it from the backup branch \
+                   `crystalline/reflections`, and the Reflection is \
+                   `restoring` until that is done. When the backup can never \
+                   be read (a repository this server may not read, a token \
+                   that was taken back), this ends the wait: nothing is \
+                   restored, the Reflection opens with its folder as it is, \
+                   and the next backup removes from the head of the branch \
+                   every file the folder does not hold (the branch history \
+                   keeps them). The same as `crystalline reflect restore \
+                   --skip <domain>`.",
+    params(("domain" = String, Path, description = "The registered team domain.")),
+    responses(
+        (
+            status = 200,
+            description = "The restore is ended.",
+            body = Object,
+            example = json!({ "domain": "eng", "skipped": true }),
+        ),
+        (
+            status = 401,
+            description = "No identity, or an anonymous one.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+        (
+            status = 403,
+            description = "The caller is neither an instance admin nor a \
+                           manager of this domain, the request did not echo \
+                           its CSRF token, this instance is read-only, or the \
+                           trusted-header identity names a disabled account.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+        (
+            status = 404,
+            description = "No such domain.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+        (
+            status = 409,
+            description = "No restore of this domain's Reflection waits on \
+                           this instance.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+    ),
+)]
+pub async fn skip_reflection_restore(
+    State(state): State<RestState>,
+    identity: Identity,
+    ApiPath(domain): ApiPath<String>,
+) -> Result<Json<Value>, ApiError> {
+    // An instance admin, or a manager of the domain, as for a pull by hand.
+    // A domain the caller may not see is the 404 an unregistered name gets,
+    // decided first, so it says nothing about the domain.
+    if identity.require_admin().is_err() {
+        require_domain_read(&state, &identity, &domain).await?;
+        identity.require_account()?;
+        if let Some(right) = pull_right(&state, &identity, &domain).await? {
+            return Err(ApiError::forbidden(format!(
+                "your access to this domain is {}, and only an instance admin or a manager \
+                 of this domain may end a restore of its Reflection.",
+                super::member_level_word(right)
+            )));
+        }
+    }
+    refuse_read_only(&state)?;
+    match state.engine.skip_reflection_restore(&domain).await {
+        Ok(answer) => Ok(Json(answer)),
+        Err(EngineError::Refused(text)) => Err(ApiError::conflict(text)),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// `GET /domains/{domain}/sync/changes` - what a share would do right now.
 ///
 /// The preview PULLS first (freshness is part of previewing honestly), so it

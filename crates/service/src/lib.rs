@@ -11,6 +11,7 @@
 
 pub(crate) mod agent_gate;
 pub(crate) mod automation_ctl;
+pub use automation_ctl::SKIP_RESTORE_COMMAND;
 pub mod automation_trigger;
 pub mod claim;
 pub mod client;

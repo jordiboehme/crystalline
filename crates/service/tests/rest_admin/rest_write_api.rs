@@ -4125,6 +4125,15 @@ fn write_ops() -> Vec<WriteOp> {
             min_role: Role::Viewer,
             read_only_exempt: false,
         },
+        // `eng` has no origin and no restore waits, so the allowed leg
+        // answers 409; a manager of the domain or an instance admin may.
+        WriteOp {
+            method: Method::POST,
+            path: "/api/v1/domains/eng/reflection/restore/skip",
+            body: None,
+            min_role: Role::Admin,
+            read_only_exempt: false,
+        },
         WriteOp {
             method: Method::POST,
             path: "/api/v1/domains/eng/reflection/mark-stale",

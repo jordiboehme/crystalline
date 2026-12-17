@@ -5786,7 +5786,7 @@
         ],
         "responses": {
           "200": {
-            "description": "ReflectionStatus. `state` is `off`, `pending` (then `pending_engrams` lists the engrams still under `reflections/` for a caller with `engrams_visible`, and is empty for anyone else), `homeless`, `on`, `elsewhere` (then `home_url` is set), `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it; then `host_label` names that instance, or is `null` while a rename pauses a domain whose lock nobody holds, and it is `null` in every other state) or `restoring` (this instance is the home, and the Reflection is being restored from its backup branch; every other Reflection route answers 409 until that is done). `member` is true when the caller holds a membership row it may leave; `collaborator` is true when it holds a per-domain Reflection grant it may give up (`DELETE /domains/{domain}/reflection-collaborators/{account}`). `governance` is `github` when access to the domain follows the GitHub App (then `member` is always false), else `crystalline`; `private` says whether the domain is private.",
+            "description": "ReflectionStatus. `state` is `off`, `pending` (then `pending_engrams` lists the engrams still under `reflections/` for a caller with `engrams_visible`, and is empty for anyone else), `homeless`, `on`, `elsewhere` (then `home_url` is set), `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it; then `host_label` names that instance, or is `null` while a rename pauses a domain whose lock nobody holds, and it is `null` in every other state) or `restoring` (this instance is the home, and the Reflection is being restored from its backup branch; every other Reflection route answers 409 until that is done, and for an instance admin `restore` carries `last_error` and `next_try`, each `null` when not known; `POST /domains/{domain}/reflection/restore/skip` ends the wait). `member` is true when the caller holds a membership row it may leave; `collaborator` is true when it holds a per-domain Reflection grant it may give up (`DELETE /domains/{domain}/reflection-collaborators/{account}`). `governance` is `github` when access to the domain follows the GitHub App (then `member` is always false), else `crystalline`; `private` says whether the domain is private.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7095,6 +7095,83 @@
           },
           "422": {
             "description": "A page that is not retired, a pact file, an empty `owner`, an `owner` that is not the page it was owned by, or an owner that is gone, retired or would close a cycle.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/domains/{domain}/reflection/restore/skip": {
+      "post": {
+        "tags": [
+          "reflection"
+        ],
+        "summary": "End a waiting restore of a Reflection without restoring.",
+        "description": "Instance admins and managers of the domain (its manager or owner, and on a domain GitHub governs a GitHub maintainer or admin). A home instance whose Reflection folder is empty restores it from the backup branch `crystalline/reflections`, and the Reflection is `restoring` until that is done. When the backup can never be read (a repository this server may not read, a token that was taken back), this ends the wait: nothing is restored, the Reflection opens with its folder as it is, and the next backup removes from the head of the branch every file the folder does not hold (the branch history keeps them). The same as `crystalline reflect restore --skip <domain>`.",
+        "operationId": "skip_reflection_restore",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "description": "The registered team domain.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The restore is ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                },
+                "example": {
+                  "domain": "eng",
+                  "skipped": true
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity, or an anonymous one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is neither an instance admin nor a manager of this domain, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No restore of this domain's Reflection waits on this instance.",
             "content": {
               "application/problem+json": {
                 "schema": {

@@ -1354,6 +1354,17 @@ pub struct Engine {
     // The Reflections whose restore from the backup branch is due, with the
     // wait after a failed attempt (`Engine::reflection_restore_tick`).
     restore_marks: crate::reflection_backup::BackupMarks,
+    // The Reflections whose restore question could not be settled (the
+    // home check failed, or a marker sits on an instance that is not the
+    // home), with the moment the restore pass may look again.
+    restore_idle: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    // The error of the last failed restore attempt, by domain, until one
+    // lands or the restore is skipped: `crystalline status` shows it.
+    restore_errors: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    // The Reflections whose restore question is settled for good (a
+    // finished restore, a backup made here, a skip), so the gate asks the
+    // disk nothing more for them.
+    restore_settled: std::sync::Mutex<std::collections::HashSet<String>>,
     // The background jobs that fail for a while, by domain: one WARN when a
     // domain starts failing, an hourly reminder, one INFO when it recovers.
     origin_poll_failures: FailureWatch,
@@ -2875,6 +2886,9 @@ impl Engine {
             app_store_lookup: None,
             backup_marks: Default::default(),
             restore_marks: Default::default(),
+            restore_idle: Default::default(),
+            restore_errors: Default::default(),
+            restore_settled: Default::default(),
             origin_poll_failures: FailureWatch::new("origin poll"),
             backup_failures: FailureWatch::new("reflection backup"),
             restore_failures: FailureWatch::new("reflection restore"),

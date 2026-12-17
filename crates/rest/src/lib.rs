@@ -189,6 +189,7 @@ use crate::scope::{DomainAccess, DomainRight};
         kept::remove,
         domains_admin::sync_status,
         domains_admin::sync_now,
+        domains_admin::skip_reflection_restore,
         domains_admin::sync_summary,
         domains_admin::share_changes_preview,
         domains_admin::share_now,
@@ -1250,6 +1251,11 @@ fn routes(state: RestState) -> Router {
         .route("/reflection/missed", get(reflection_pages::missed))
         .route("/domains/{domain}/reflection", get(reflections::status))
         .route("/domains/{domain}/reflection/tree", get(reflections::tree))
+        // The end of a waiting restore: an instance admin or a manager.
+        .route(
+            "/domains/{domain}/reflection/restore/skip",
+            post(domains_admin::skip_reflection_restore),
+        )
         .route(
             "/domains/{domain}/reflection/move",
             post(reflections::move_to),

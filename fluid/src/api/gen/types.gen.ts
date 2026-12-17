@@ -7078,7 +7078,7 @@ export type GetReflectionStatusError = GetReflectionStatusErrors[keyof GetReflec
 
 export type GetReflectionStatusResponses = {
     /**
-     * ReflectionStatus. `state` is `off`, `pending` (then `pending_engrams` lists the engrams still under `reflections/` for a caller with `engrams_visible`, and is empty for anyone else), `homeless`, `on`, `elsewhere` (then `home_url` is set), `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it; then `host_label` names that instance, or is `null` while a rename pauses a domain whose lock nobody holds, and it is `null` in every other state) or `restoring` (this instance is the home, and the Reflection is being restored from its backup branch; every other Reflection route answers 409 until that is done). `member` is true when the caller holds a membership row it may leave; `collaborator` is true when it holds a per-domain Reflection grant it may give up (`DELETE /domains/{domain}/reflection-collaborators/{account}`). `governance` is `github` when access to the domain follows the GitHub App (then `member` is always false), else `crystalline`; `private` says whether the domain is private.
+     * ReflectionStatus. `state` is `off`, `pending` (then `pending_engrams` lists the engrams still under `reflections/` for a caller with `engrams_visible`, and is empty for anyone else), `homeless`, `on`, `elsewhere` (then `home_url` is set), `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it; then `host_label` names that instance, or is `null` while a rename pauses a domain whose lock nobody holds, and it is `null` in every other state) or `restoring` (this instance is the home, and the Reflection is being restored from its backup branch; every other Reflection route answers 409 until that is done, and for an instance admin `restore` carries `last_error` and `next_try`, each `null` when not known; `POST /domains/{domain}/reflection/restore/skip` ends the wait). `member` is true when the caller holds a membership row it may leave; `collaborator` is true when it holds a per-domain Reflection grant it may give up (`DELETE /domains/{domain}/reflection-collaborators/{account}`). `governance` is `github` when access to the domain follows the GitHub App (then `member` is always false), else `crystalline`; `private` says whether the domain is private.
      */
     200: {
         [key: string]: unknown;
@@ -7741,6 +7741,50 @@ export type RestoreReflectionResponses = {
 };
 
 export type RestoreReflectionResponse = RestoreReflectionResponses[keyof RestoreReflectionResponses];
+
+export type SkipReflectionRestoreData = {
+    body?: never;
+    path: {
+        /**
+         * The registered team domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/reflection/restore/skip';
+};
+
+export type SkipReflectionRestoreErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is neither an instance admin nor a manager of this domain, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * No restore of this domain's Reflection waits on this instance.
+     */
+    409: ProblemDetail;
+};
+
+export type SkipReflectionRestoreError = SkipReflectionRestoreErrors[keyof SkipReflectionRestoreErrors];
+
+export type SkipReflectionRestoreResponses = {
+    /**
+     * The restore is ended.
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type SkipReflectionRestoreResponse = SkipReflectionRestoreResponses[keyof SkipReflectionRestoreResponses];
 
 export type RetireReflectionData = {
     body: RetireReflectionBody;

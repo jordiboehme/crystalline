@@ -160,6 +160,11 @@ pub async fn fetch_and_write(
             "a Reflection restore was started without its marker".to_string(),
         ));
     }
+    // A temp file an earlier attempt left when it stopped between the
+    // write and the rename goes first.
+    if let Some(folder) = disk_folder(domain_root) {
+        remove_stale_temps(&domain_root.join(folder));
+    }
     let Some(commit) = provider.branch_ref(spec, BACKUP_BRANCH).await? else {
         return Ok(Fetched {
             commit: None,
@@ -320,6 +325,34 @@ fn record(state_dir: &Path, outcome: &RestoreOutcome) -> Result<(), RemoteError>
     }
 }
 
+/// Remove every temp file a stopped restore left under `folder`
+/// (`.NAME.restore.tmp`). Best effort: a file that cannot be removed stays,
+/// and the next write of the same name replaces it.
+fn remove_stale_temps(folder: &Path) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            remove_stale_temps(&path);
+        } else if kind.is_file()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.starts_with('.') && n.ends_with(TEMP_SUFFIX))
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// The end of a restore's temp file name.
+const TEMP_SUFFIX: &str = ".restore.tmp";
+
 /// The Reflection's folder at `root` as it is spelled on disk, if there is one.
 fn disk_folder(root: &Path) -> Option<String> {
     let entries = std::fs::read_dir(root).ok()?;
@@ -371,7 +404,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("restore");
-    let tmp = parent.join(format!(".{name}.restore.tmp"));
+    let tmp = parent.join(format!(".{name}{TEMP_SUFFIX}"));
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
 }
@@ -379,6 +412,22 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stale_temp_file_is_removed_and_other_files_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path().join("reflections");
+        std::fs::create_dir_all(folder.join("deep")).unwrap();
+        std::fs::write(folder.join(".page.md.restore.tmp"), "half").unwrap();
+        std::fs::write(folder.join("deep/.other.md.restore.tmp"), "half").unwrap();
+        std::fs::write(folder.join("page.md"), "kept").unwrap();
+        std::fs::write(folder.join(".hidden"), "kept").unwrap();
+        remove_stale_temps(&folder);
+        assert!(!folder.join(".page.md.restore.tmp").exists());
+        assert!(!folder.join("deep/.other.md.restore.tmp").exists());
+        assert!(folder.join("page.md").exists());
+        assert!(folder.join(".hidden").exists());
+    }
 
     #[test]
     fn a_folder_with_only_an_ignored_file_holds_nothing() {

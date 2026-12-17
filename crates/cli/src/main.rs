@@ -2988,6 +2988,9 @@ fn run() -> anyhow::Result<()> {
                     pages,
                     only_page,
                 } => automation::mark_stale(domain, pages, only_page, cli.json).await,
+                automation::ReflectCommand::Restore { skip } => {
+                    automation::skip_restore(skip, cli.json).await
+                }
             }
         }),
         Some(Command::Evolve {

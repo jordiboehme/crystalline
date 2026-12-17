@@ -115,6 +115,18 @@ pub enum ReflectCommand {
         #[arg(long)]
         only_page: bool,
     },
+    /// End a restore of a Reflection from its backup branch that waits,
+    /// without restoring anything. Use it when the backup can never be read
+    /// (a repository this server may not read, a token that was taken
+    /// back). The Reflection then opens with its folder as it is, and the
+    /// next backup removes from the branch every file the folder does not
+    /// hold (the branch history keeps them). For the machine owner, through
+    /// the running daemon.
+    Restore {
+        /// The domain whose waiting restore to end.
+        #[arg(long, value_name = "DOMAIN")]
+        skip: String,
+    },
 }
 
 /// The four things a loop command does.
@@ -261,6 +273,43 @@ pub async fn mark_stale(
                 println!("{answer}");
             } else {
                 print!("{}", mark_stale_text(&answer));
+            }
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("Error: {e:#}");
+            Err(ExitWith(EXIT_ERROR).into())
+        }
+    }
+}
+
+/// `reflect restore --skip <domain>`: end a waiting restore through the
+/// running daemon.
+pub async fn skip_restore(domain: String, json: bool) -> anyhow::Result<()> {
+    let skipped = crystalline_service::ctl_routed(json!({
+        "v": 1,
+        "cmd": crystalline_service::SKIP_RESTORE_COMMAND,
+        "domain": domain,
+    }))
+    .await
+    .and_then(|answer| {
+        answer.ok_or_else(|| {
+            anyhow::anyhow!(
+                "Crystalline is not running on this machine. Start it (for example with \
+                 crystalline serve), then run this again."
+            )
+        })
+    });
+    match skipped {
+        Ok(answer) => {
+            if json {
+                println!("{answer}");
+            } else {
+                let name = answer["domain"].as_str().unwrap_or(&domain);
+                println!(
+                    "The restore of the Reflection of '{name}' is ended. Nothing was restored. \
+                     The Reflection is open again."
+                );
             }
             Ok(())
         }

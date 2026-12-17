@@ -17,6 +17,11 @@ use crystalline_remote::reflections_restore::{self as restore, RestoreOutcome};
 use super::*;
 use crate::reflection_backup::BackupCause;
 
+/// How long the restore pass leaves a domain alone whose restore question
+/// it could not settle: the home check failed, or a marker sits on an
+/// instance that is not the home.
+const UNSETTLED_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Whether a restore is due for a domain, decided without the network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RestoreDecision {
@@ -98,22 +103,43 @@ fn without_ids(text: &str) -> String {
 }
 
 impl Engine {
-    /// Whether `domain` has a restore from its backup branch started and not
-    /// finished: a domain with an origin whose marker is on disk. One stat.
-    pub(crate) fn reflection_restore_pending(&self, domain: &str) -> bool {
-        self.domain_entry(domain)
-            .is_ok_and(|entry| entry.origin.is_some())
-            && self
-                .origin_state_dir(domain)
-                .is_ok_and(|dir| restore::is_pending(&dir))
-    }
-
     /// The registered domains whose Reflection waits for its restore from
-    /// the backup branch, sorted: what `crystalline status` names.
+    /// the backup branch, sorted, each with the error of its last failed
+    /// attempt and when the next one runs (both `null` when not known):
+    /// what `crystalline status` names.
     /// Reads the registrations this engine holds in memory, never the
     /// configuration file: a status call must not pick up a domain the
     /// daemon has not loaded yet.
-    pub fn reflection_restores_pending(&self) -> Vec<String> {
+    pub fn reflection_restores_pending(&self) -> Vec<Value> {
+        self.reflection_restore_names_pending()
+            .into_iter()
+            .map(|domain| {
+                let mut out = self.reflection_restore_progress(&domain);
+                out["domain"] = json!(domain);
+                out
+            })
+            .collect()
+    }
+
+    /// The error of the last failed restore attempt of `domain` and when
+    /// the next attempt runs, as `{last_error, next_try}`; each `null` when
+    /// not known. `next_try` is also `null` while the attempt is due now.
+    pub(crate) fn reflection_restore_progress(&self, domain: &str) -> Value {
+        let last_error = self.restore_errors.lock().unwrap().get(domain).cloned();
+        let now = std::time::Instant::now();
+        let next_try = self
+            .restore_marks
+            .retry_after(domain)
+            .filter(|at| *at > now)
+            .and_then(|at| {
+                let secs = i64::try_from(at.duration_since(now).as_secs()).ok()?;
+                Some((time::now() + time::saturating_seconds(secs)).rfc3339_secs_z())
+            });
+        json!({ "last_error": last_error, "next_try": next_try })
+    }
+
+    /// [`Engine::reflection_restores_pending`] by name only.
+    fn reflection_restore_names_pending(&self) -> Vec<String> {
         let held = self.config.read().unwrap().domains.clone();
         let mut out: Vec<String> = held
             .iter()
@@ -144,7 +170,17 @@ impl Engine {
             return Ok(RestoreDecision::Due);
         }
         if restore::is_finished(&dir) {
+            self.restore_settled
+                .lock()
+                .unwrap()
+                .insert(domain.to_string());
             return Ok(RestoreDecision::Finished);
+        }
+        // Undecided while GitHub cannot be asked at all: a marker then would
+        // hold the gate shut with nothing to end it. No backup runs either,
+        // so the branch is safe until GitHub is turned on.
+        if !self.restore_possible_in_principle() {
+            return Ok(RestoreDecision::NotHome);
         }
         // A marker only where the restore may run, so the gate and the
         // restore never disagree.
@@ -170,6 +206,10 @@ impl Engine {
         let ignore = |inner: &str, bytes: &[u8]| is_starter_pact(domain, inner, bytes);
         if restore::holds_backed_up_file(root, &ignore)? {
             restore::finish_skipped(dir)?;
+            self.restore_settled
+                .lock()
+                .unwrap()
+                .insert(domain.to_string());
             tracing::info!(
                 domain = %domain,
                 "reflection restore: the Reflection of {domain} already has files here, so nothing was restored from the backup branch"
@@ -209,6 +249,139 @@ impl Engine {
             return Ok(RestoreDecision::Due);
         }
         self.reflection_restore_due_at(domain, root, dir)
+    }
+
+    /// Whether a restore could ever run here: GitHub collaboration is on and
+    /// a GitHub connection (a token or an App) is on file. A rate-limit
+    /// pause does not count against it. Asks no network.
+    pub(crate) fn restore_possible_in_principle(&self) -> bool {
+        self.config.read().unwrap().github_enabled() && self.resolve_origin_provider().is_ok()
+    }
+
+    /// The gate's half of the restore for a home here with an origin: true
+    /// when a restore waits, or is due now and its marker was just written.
+    /// The question is decided here, before any work can write into an
+    /// empty home folder, so a home made by any MANIFEST change (an edit, a
+    /// pull, a changed public URL) is held even while the restore pass
+    /// waits for a rate limit. One stat for a domain whose restore is
+    /// settled; the folder walk runs once.
+    pub(crate) async fn reflection_restore_holds(&self, domain: &str) -> bool {
+        if !self
+            .domain_entry(domain)
+            .is_ok_and(|entry| entry.origin.is_some())
+        {
+            return false;
+        }
+        let Ok(dir) = self.origin_state_dir(domain) else {
+            return false;
+        };
+        if restore::is_pending(&dir) {
+            return true;
+        }
+        if self.restore_settled.lock().unwrap().contains(domain)
+            || self.restore_unsettled_waits(domain, std::time::Instant::now())
+        {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        match self.decide_reflection_restore(domain).await {
+            Ok(RestoreDecision::Due) => {
+                self.restore_marks.mark(domain, BackupCause::Settled, now);
+                true
+            }
+            Ok(RestoreDecision::NotHome) => {
+                // Only a home check that failed is worth a wait; GitHub off
+                // costs a config read and is asked again.
+                if self.restore_possible_in_principle() {
+                    self.book_restore_unsettled(domain, now);
+                }
+                false
+            }
+            Ok(_) => false,
+            Err(e) => {
+                tracing::debug!(
+                    domain = %domain,
+                    "reflection restore: whether {domain} needs a restore could not be decided: {e}"
+                );
+                false
+            }
+        }
+    }
+
+    /// Whether the restore pass leaves `domain` alone at `now`, after a
+    /// question it could not settle.
+    fn restore_unsettled_waits(&self, domain: &str, now: std::time::Instant) -> bool {
+        self.restore_idle
+            .lock()
+            .unwrap()
+            .get(domain)
+            .is_some_and(|until| now < *until)
+    }
+
+    /// Leave `domain` alone for [`UNSETTLED_WAIT`] from `now`.
+    fn book_restore_unsettled(&self, domain: &str, now: std::time::Instant) {
+        self.restore_idle
+            .lock()
+            .unwrap()
+            .insert(domain.to_string(), now + UNSETTLED_WAIT);
+    }
+
+    /// The domain `old` is now called `new`: what the restore keeps in
+    /// memory goes along (its marker moved with the origin state folder).
+    pub(crate) fn rename_restore_schedule(&self, old: &str, new: &str) {
+        self.restore_marks.rename(old, new);
+        self.restore_failures.succeeded(old);
+        if let Some(until) = self.restore_idle.lock().unwrap().remove(old) {
+            self.restore_idle
+                .lock()
+                .unwrap()
+                .insert(new.to_string(), until);
+        }
+        let error = self.restore_errors.lock().unwrap().remove(old);
+        if let Some(error) = error {
+            self.restore_errors
+                .lock()
+                .unwrap()
+                .insert(new.to_string(), error);
+        }
+        let mut settled = self.restore_settled.lock().unwrap();
+        if settled.remove(old) {
+            settled.insert(new.to_string());
+        }
+    }
+
+    /// End the restore that waits for `domain` without restoring anything:
+    /// the way out when the backup branch cannot be read (a repository
+    /// the connection may not read, a token that was taken back). The
+    /// Reflection opens with the folder as it is, and the next backup sends
+    /// that folder and removes from the head of the branch every file it
+    /// does not hold (the branch history keeps them). The caller decides
+    /// who may: the control socket's owner, an instance admin or a manager
+    /// of the domain.
+    pub async fn skip_reflection_restore(&self, domain: &str) -> Result<Value> {
+        self.domain_entry(domain)?;
+        let lock = self.origin_lock(domain);
+        let _guard = lock.lock().await;
+        let dir = self.origin_state_dir(domain)?;
+        if !restore::is_pending(&dir) {
+            return Err(EngineError::Refused(format!(
+                "no restore of the Reflection of '{domain}' waits here"
+            )));
+        }
+        restore::finish_skipped(&dir)?;
+        self.restore_marks.clear(domain);
+        self.restore_failures.succeeded(domain);
+        self.restore_errors.lock().unwrap().remove(domain);
+        self.restore_idle.lock().unwrap().remove(domain);
+        self.restore_settled
+            .lock()
+            .unwrap()
+            .insert(domain.to_string());
+        tracing::info!(
+            domain = %domain,
+            "reflection restore: the restore of the Reflection of {domain} was skipped by hand; nothing was restored from the backup branch"
+        );
+        Ok(json!({ "domain": domain, "skipped": true }))
     }
 
     /// Whether the restore of `domain` may run on this instance now: the
@@ -418,6 +591,11 @@ impl Engine {
             Ok(_) => {
                 self.restore_marks.clear(domain);
                 self.restore_failures.succeeded(domain);
+                self.restore_errors.lock().unwrap().remove(domain);
+                self.restore_settled
+                    .lock()
+                    .unwrap()
+                    .insert(domain.to_string());
                 false
             }
             Err(EngineError::Remote(RemoteError::RateLimited { reset, .. })) => {
@@ -428,10 +606,21 @@ impl Engine {
                 );
                 self.origin_poller.set_rate_limited_until(Some(until));
                 self.restore_marks.failed(domain, now);
+                self.restore_errors.lock().unwrap().insert(
+                    domain.to_string(),
+                    format!(
+                        "GitHub is rate limiting this machine until {}",
+                        until.display_utc()
+                    ),
+                );
                 true
             }
             Err(e) => {
                 self.restore_marks.failed(domain, now);
+                self.restore_errors
+                    .lock()
+                    .unwrap()
+                    .insert(domain.to_string(), e.to_string());
                 self.restore_failures
                     .failed(domain, &crate::failure_watch::job_error(e), now);
                 false
@@ -442,18 +631,29 @@ impl Engine {
     /// One restore pass: every domain with an origin and a Reflection
     /// switched on whose restore is due here (a marker left by a connect or
     /// a crash, or a home that has not decided yet) and whose wait after a
-    /// failure is over is restored. Like the backup tick it does nothing
-    /// while GitHub collaboration is off, while the shared rate-limit pause
-    /// runs and while no GitHub connection is on file. Answers what each
-    /// attempt did.
+    /// failure is over is restored. The decision asks no network and runs
+    /// whenever a restore could run at all, also while the shared rate-limit
+    /// pause runs, so a new home is held at once. The restores themselves
+    /// wait while GitHub collaboration is off, while the pause runs and
+    /// while no GitHub connection is on file. Answers what each attempt did.
     pub async fn reflection_restore_tick(
         &self,
         now: std::time::Instant,
     ) -> Vec<(String, std::result::Result<RestoreOutcome, String>)> {
         let mut out = Vec::new();
+        if self.restore_possible_in_principle() {
+            self.decide_reflection_restores(now).await;
+        }
         if !self.restore_can_ask_github() {
             return out;
         }
+        self.run_due_reflection_restores(now, &mut out).await;
+        out
+    }
+
+    /// The restore pass's decisions: mark every domain whose restore is due.
+    /// A domain whose question cannot be settled waits [`UNSETTLED_WAIT`].
+    async fn decide_reflection_restores(&self, now: std::time::Instant) {
         for (domain, entry) in self.registered_domain_entries() {
             if entry.origin.is_none()
                 || self.reflection_switch(&domain) == crystalline_core::ReflectionSwitch::Off
@@ -472,12 +672,18 @@ impl Engine {
             if !pending && !self.names_this_instance_home(&domain) {
                 continue;
             }
+            if self.restore_unsettled_waits(&domain, now) {
+                continue;
+            }
             match self.decide_reflection_restore(&domain).await {
                 Ok(RestoreDecision::Due) => {
                     if !self.restore_marks.is_marked(&domain) {
                         self.restore_marks.mark(&domain, BackupCause::Settled, now);
                     }
                 }
+                // Named as the home, or a marker is here, and still not
+                // settled: the home check failed. Ask again after a wait.
+                Ok(RestoreDecision::NotHome) => self.book_restore_unsettled(&domain, now),
                 Ok(_) => {}
                 Err(e) => tracing::debug!(
                     domain = %domain,
@@ -485,9 +691,17 @@ impl Engine {
                 ),
             }
         }
+    }
+
+    /// The restore pass's attempts: every marked domain whose wait is over.
+    async fn run_due_reflection_restores(
+        &self,
+        now: std::time::Instant,
+        out: &mut Vec<(String, std::result::Result<RestoreOutcome, String>)>,
+    ) {
         let due = self.restore_marks.due_domains(now);
         if due.is_empty() {
-            return out;
+            return;
         }
         let provider = match self.resolve_origin_provider() {
             Ok(provider) => provider,
@@ -497,7 +711,7 @@ impl Engine {
                         "reflection restore: no usable GitHub connection yet, waiting: {e}"
                     );
                 }
-                return out;
+                return;
             }
         };
         for domain in due {
@@ -523,7 +737,9 @@ impl Engine {
                     home: ReflectionHome::Here,
                 })
             {
+                // Not decided again before the wait is over.
                 self.restore_marks.clear(&domain);
+                self.book_restore_unsettled(&domain, now);
                 continue;
             }
             // The home, but another instance holds the host lock or a host
@@ -541,6 +757,5 @@ impl Engine {
                 break;
             }
         }
-        out
     }
 }

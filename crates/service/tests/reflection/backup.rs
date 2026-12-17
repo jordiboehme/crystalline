@@ -84,10 +84,11 @@ async fn home_with(mock: Arc<MockProvider>, home: Home) -> Fx {
     } else {
         engine.with_token_store_dir(fx.tmp.path().join("tokens"))
     };
-    Fx {
-        engine: Arc::new(engine),
-        ..fx
+    let engine = Arc::new(engine);
+    if home.origin && home.github && home.inject && home.home.is_some() {
+        settle_restores(&engine).await;
     }
+    Fx { engine, ..fx }
 }
 
 async fn home(mock: Arc<MockProvider>) -> Fx {
@@ -595,6 +596,7 @@ async fn two_subpaths_on_one_branch_upload_only_their_own_changes() {
         engine: Arc::new(engine.with_origin_provider(mock.clone())),
         ..fx
     };
+    settle_restores(&fx.engine).await;
     let in_domain = |domain: &str, page: &str, text: &str| {
         let mut p = write(page, text);
         p.domain = domain.into();
@@ -951,13 +953,21 @@ async fn home_beside_harbor_with(
     engine.set_domain_access(Arc::new(crystalline_service::DomainAccess::new(
         auth.clone(),
     )));
-    (
-        Fx {
-            engine: Arc::new(engine),
-            ..fx
-        },
-        auth,
-    )
+    let engine = Arc::new(engine);
+    settle_restores(&engine).await;
+    (Fx { engine, ..fx }, auth)
+}
+
+/// Settle the restore question of every empty home as the daemon's restore
+/// pass does (0.40.2), so a test starts from a Reflection that is open.
+async fn settle_restores(engine: &crystalline_service::Engine) {
+    let settled = engine
+        .reflection_restore_tick(std::time::Instant::now())
+        .await;
+    assert!(
+        settled.iter().all(|(_, outcome)| outcome.is_ok()),
+        "{settled:?}"
+    );
 }
 
 /// A page that cites a domain fewer people may read than its own is held

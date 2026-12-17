@@ -191,6 +191,7 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "GET /api/v1/reflection/domains",
     "GET /api/v1/reflection/missed",
     "GET /api/v1/domains/{domain}/reflection",
+    "POST /api/v1/domains/{domain}/reflection/restore/skip",
     "GET /api/v1/domains/{domain}/reflection/tree",
     "POST /api/v1/domains/{domain}/reflection/move",
     "POST /api/v1/domains/{domain}/reflection/disclose",

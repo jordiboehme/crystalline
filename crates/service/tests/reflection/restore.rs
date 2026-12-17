@@ -390,13 +390,19 @@ async fn a_pending_restore_holds_every_reflection_job_until_a_later_pass_finishe
             .is_err(),
         "no reflect run takes the domain"
     );
-    // `crystalline status` names the domain.
+    // `crystalline status` names the domain, the last error and the next try.
     let status = b.eng.status_report().await.unwrap();
-    assert_eq!(
-        status["reflection_restoring"],
-        serde_json::json!(["eng"]),
-        "{status}"
-    );
+    let waiting = &status["reflection_restoring"][0];
+    assert_eq!(waiting["domain"], "eng", "{status}");
+    assert!(waiting["last_error"].is_string(), "{status}");
+    assert!(waiting["next_try"].is_string(), "{status}");
+    // The machine owner reads the same in the Reflection's status.
+    let owner = b
+        .eng
+        .reflection_status("eng", &crystalline_service::ReflectionCaller::owner())
+        .await
+        .unwrap();
+    assert!(owner["restore"]["last_error"].is_string(), "{owner}");
     // The backup never pushes the empty folder over the branch.
     b.back_up().await;
     assert_eq!(
@@ -545,4 +551,168 @@ async fn switching_the_reflection_on_at_a_new_home_restores_it_over_the_starter_
         pact.contains("Short pages."),
         "the backed-up pact replaced the starter: {pact}"
     );
+}
+
+/// A forge whose `main` switches the Reflection off, after a first home
+/// backed it up: an instance connects with nothing to restore.
+fn switched_off(mock: &MockProvider) {
+    let off = BTreeMap::from([
+        ("MANIFEST.md".to_string(), manifest("").into_bytes()),
+        (
+            "runbooks/deploy.md".to_string(),
+            engram("Deploy", "runbooks/deploy", "- [fact] deploys run at night").into_bytes(),
+        ),
+    ]);
+    let head = mock.add_commit(off);
+    mock.set_branch("main", &head);
+}
+
+async fn set(eng: &Engine, key: &str, value: &str) {
+    eng.configure(&crystalline_service::engine::ConfigureAction::Set {
+        key: key.to_string(),
+        value: value.to_string(),
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn with_github_off_the_gate_stays_open_and_the_restore_is_decided_once_it_is_on() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge(HOME);
+    first_home(tmp.path(), &mock).await;
+    switched_off(&mock);
+    let b = instance(&tmp.path().join("b"), mock.clone(), HOME).await;
+    b.connect().await;
+
+    // GitHub collaboration goes off, then the Reflection is switched on:
+    // this instance is the home of an empty folder, and no restore could
+    // run. The Reflection stays open, as before 0.40.2.
+    set(&b.eng, "github.enabled", "false").await;
+    b.eng
+        .set_manifest_policies(
+            "eng",
+            &[("reflection".to_string(), "on".to_string())],
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(b.state().await, "on");
+    assert!(!b.state_dir().join("reflections-restore.pending").exists());
+    assert!(
+        b.eng
+            .reflection_restore_tick(Instant::now())
+            .await
+            .is_empty()
+    );
+    assert_eq!(b.state().await, "on");
+
+    // GitHub on again: the question is decided at the next look, and the
+    // restore pass brings the Reflection back.
+    set(&b.eng, "github.enabled", "true").await;
+    assert_eq!(b.state().await, "restoring");
+    let done = b.eng.reflection_restore_tick(Instant::now()).await;
+    assert!(matches!(done.as_slice(), [(_, Ok(_))]), "{done:?}");
+    assert_eq!(b.state().await, "on");
+    let folder = b.root().join("reflections");
+    for inner in BACKED_UP {
+        assert!(folder.join(inner).is_file(), "{inner} is restored");
+    }
+}
+
+/// A MANIFEST edit by a path that starts no restore (a file edit on disk
+/// the watcher syncs) makes this instance the home of an empty folder. The
+/// first look at the Reflection decides, before any pass, and the gate
+/// holds through a rate-limit pause that stops the restore pass.
+#[tokio::test]
+async fn a_home_made_by_a_manifest_edit_is_held_at_once_and_through_a_rate_limit_pause() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge(HOME);
+    first_home(tmp.path(), &mock).await;
+    switched_off(&mock);
+    let b = instance(&tmp.path().join("b"), mock.clone(), HOME).await;
+    b.connect().await;
+    let reset = crystalline_core::time::now() + crystalline_core::time::hours(1);
+    mock.rate_limit_branch_ref(Some(reset));
+
+    std::fs::write(
+        b.root().join("MANIFEST.md"),
+        manifest(&format!("reflection: on\nreflection_home: {HOME}\n")),
+    )
+    .unwrap();
+    b.eng.sync(Some("eng")).await.unwrap();
+
+    // No pass has run: the lease take is the first look, and it refuses.
+    let lease = b
+        .eng
+        .automation_lease_take(
+            crystalline_core::automation::Loop::Reflect,
+            "eng",
+            "cli",
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await;
+    assert!(lease.is_err(), "no reflect run takes the domain: {lease:?}");
+    assert!(b.state_dir().join("reflections-restore.pending").exists());
+    assert_eq!(b.state().await, "restoring");
+
+    // The pass trips the rate limit and the shared pause starts.
+    let now = Instant::now();
+    let limited = b.eng.reflection_restore_tick(now).await;
+    assert!(matches!(limited.as_slice(), [(_, Err(_))]), "{limited:?}");
+    let status = b.eng.status_report().await.unwrap();
+    assert!(
+        status["origins"]["rate_limit_wait_until"].is_string(),
+        "the pause runs: {status}"
+    );
+    // During the pause the gate still holds and nothing is written.
+    let refused = b
+        .eng
+        .write_reflection(&write("new.md", OVERVIEW), &agent())
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), REFUSED_RESTORING);
+    assert!(
+        b.eng
+            .reflection_restore_tick(now + Duration::from_secs(120))
+            .await
+            .is_empty()
+    );
+    assert!(!b.root().join("reflections/new.md").exists());
+    assert_eq!(b.state().await, "restoring");
+}
+
+#[tokio::test]
+async fn a_restore_that_cannot_finish_is_ended_by_hand() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge(HOME);
+    let head = first_home(tmp.path(), &mock).await;
+    mock.fail_tarball_of(&head, true);
+    let b = instance(&tmp.path().join("b"), mock.clone(), HOME).await;
+    let added = b.connect().await;
+    assert_eq!(added["reflection_restore"]["state"], "pending", "{added}");
+    assert_eq!(b.state().await, "restoring");
+
+    let skipped = b.eng.skip_reflection_restore("eng").await.unwrap();
+    assert_eq!(skipped["skipped"], true, "{skipped}");
+    assert_eq!(b.state().await, "on");
+    assert!(!b.state_dir().join("reflections-restore.pending").exists());
+    assert!(
+        b.eng
+            .status_report()
+            .await
+            .unwrap()
+            .get("reflection_restoring")
+            .is_none()
+    );
+    // Nothing waits any more, and nothing is decided again.
+    let again = b.eng.skip_reflection_restore("eng").await.unwrap_err();
+    assert!(again.to_string().contains("no restore"), "{again}");
+    assert!(
+        b.eng
+            .reflection_restore_tick(Instant::now() + Duration::from_secs(7200))
+            .await
+            .is_empty()
+    );
+    assert_eq!(b.state().await, "on");
 }

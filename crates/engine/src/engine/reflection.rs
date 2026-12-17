@@ -677,12 +677,13 @@ impl Engine {
             .await?;
         // A home whose folder waits for its restore from the backup branch
         // is not in effect for any work here until the restore finished.
-        // One stat, and only for a home with an origin.
+        // Decided here when it is still open, so no work writes into an
+        // empty home folder first (`Engine::reflection_restore_holds`).
         if state
             == (ReflectionState::On {
                 home: ReflectionHome::Here,
             })
-            && self.reflection_restore_pending(domain)
+            && self.reflection_restore_holds(domain).await
         {
             return Ok(ReflectionState::Restoring);
         }
@@ -1091,7 +1092,7 @@ impl Engine {
             | ReflectionState::Restoring
             | ReflectionState::On { .. } => Vec::new(),
         };
-        Ok(json!({
+        let mut out = json!({
             "domain": domain,
             "enabled": !matches!(state, ReflectionState::Off),
             "state": state.word(),
@@ -1101,7 +1102,18 @@ impl Engine {
             "right": reflection_right_word(right),
             "engrams_visible": engrams_visible,
             "pending_engrams": pending,
-        }))
+        });
+        // How a waiting restore goes, for an instance admin and the machine
+        // owner only: the error text can name the repository and the
+        // connection.
+        let admin = matches!(
+            caller.scope,
+            Scope::Unrestricted | Scope::User { admin: true, .. }
+        );
+        if state == ReflectionState::Restoring && admin {
+            out["restore"] = self.reflection_restore_progress(domain);
+        }
+        Ok(out)
     }
 
     /// The caller's reflection right on `domain` and whether it reads the
