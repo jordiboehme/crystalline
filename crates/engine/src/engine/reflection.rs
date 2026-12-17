@@ -2901,9 +2901,6 @@ impl Engine {
         before: crystalline_core::ReflectionSwitch,
         actor: Option<String>,
     ) {
-        // Every MANIFEST writer passes here, so a write that makes this
-        // instance the home of an empty Reflection closes its gate at once.
-        self.reflection_restore_check_now(domain);
         if self.reflection_switch(domain) != before {
             self.announce_reflection(domain, "", ReflectionChangeKind::Switched, None, actor);
         }

@@ -5331,7 +5331,7 @@ impl Engine {
     /// database (Task 50): its rows may name files only the previous host's
     /// disk has. A move that could not be read counts as unresolved, so
     /// what waits on it waits for the next try.
-    async fn host_move_unresolved(&self, domain: &str) -> bool {
+    pub(crate) async fn host_move_unresolved(&self, domain: &str) -> bool {
         if !self.store_is_shared().await {
             return false;
         }

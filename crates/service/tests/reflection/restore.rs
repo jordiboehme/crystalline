@@ -366,6 +366,37 @@ async fn a_pending_restore_holds_every_reflection_job_until_a_later_pass_finishe
         .await
         .unwrap_err();
     assert_eq!(named.to_string(), REFUSED_RESTORING);
+    // The scheduled loop and `crystalline reflect run` read the automation
+    // status: nothing is due here, and the run is refused with the reason.
+    let auto = b
+        .eng
+        .automation_status(
+            crystalline_core::automation::Loop::Reflect,
+            &["eng".to_string()],
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    assert_eq!(auto["domains"][0]["due"], false, "{auto}");
+    assert!(
+        b.eng
+            .automation_lease_take(
+                crystalline_core::automation::Loop::Reflect,
+                "eng",
+                "cli",
+                &crystalline_service::Scope::Unrestricted,
+            )
+            .await
+            .is_err(),
+        "no reflect run takes the domain"
+    );
+    // `crystalline status` names the domain.
+    let status = b.eng.status_report().await.unwrap();
+    assert_eq!(
+        status["reflection_restoring"],
+        serde_json::json!(["eng"]),
+        "{status}"
+    );
     // The backup never pushes the empty folder over the branch.
     b.back_up().await;
     assert_eq!(

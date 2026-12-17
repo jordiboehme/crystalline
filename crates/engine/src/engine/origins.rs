@@ -624,11 +624,24 @@ impl Engine {
         }
 
         // The restore writes its files before the sync below, which
-        // indexes them with everything else.
+        // indexes them with everything else. Now the domain is registered,
+        // the full home check is asked (on a shared database the host lock
+        // and an open host move); where the restore may not run here, the
+        // marker is taken back before any file was written.
+        let mut restore_due = restore_due;
+        if restore_due == RestoreDecision::Due
+            && !self.restore_runs_here(&domain_name).await.unwrap_or(false)
+        {
+            crystalline_remote::reflections_restore::take_back(&state_dir)?;
+            restore_due = RestoreDecision::NotHome;
+        }
         let mut restore_fetched = None;
         let mut restore_error = None;
         if restore_due == RestoreDecision::Due {
-            progress_at(3, "restoring the Reflection from its backup branch");
+            progress_at(
+                3,
+                "restoring the Reflection from its backup branch, then indexing for search",
+            );
             let now = std::time::Instant::now();
             self.restore_marks
                 .mark(&domain_name, BackupCause::Settled, now);
@@ -643,9 +656,10 @@ impl Engine {
                     self.settle_restore_attempt(&domain_name, &Err(e), now);
                 }
             }
+        } else {
+            progress_at(3, "indexing for search");
         }
 
-        progress_at(3, "indexing for search");
         self.sync(Some(&domain_name)).await?;
         let restore_report = match (restore_due, restore_fetched) {
             (RestoreDecision::Due, Some(fetched)) => {
@@ -1444,7 +1458,7 @@ impl Engine {
             .iter()
             .any(|path| path.eq_ignore_ascii_case(MANIFEST_PATH))
         {
-            self.reflection_restore_after_change(name).await;
+            self.reflection_restore_after_change(name, true).await;
         }
         // The pull advanced the base, so every draft standing over this domain
         // is asked whether the folder has caught up with it. After the sync,

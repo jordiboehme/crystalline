@@ -1239,7 +1239,7 @@ impl Engine {
         self.announce_switch_if_moved(domain, switch_before, change_label(scope));
         // A folded MANIFEST that made this instance the home of an empty
         // Reflection restores it now when GitHub can be asked.
-        self.reflection_restore_after_change(domain).await;
+        self.reflection_restore_after_change(domain, false).await;
         self.nudge_embed();
         synced?;
 

@@ -117,6 +117,16 @@ pub fn begin(state_dir: &Path) -> Result<(), RemoteError> {
     Ok(())
 }
 
+/// Take back the marker of a restore that is not to run here after all,
+/// before any file was written: the gate opens again.
+pub fn take_back(state_dir: &Path) -> Result<(), RemoteError> {
+    match std::fs::remove_file(state_dir.join(MARKER_FILE)) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Whether the Reflection folder of the domain at `root` holds a file a
 /// backup would carry (pages, the pact, threads, the Reflection's files),
 /// other than a file `ignore` accepts (the path below the folder and its

@@ -1243,6 +1243,7 @@ describe("the mode switch in the top bar", () => {
     ["pending", { state: "pending", home: null }],
     ["homeless", { state: "homeless", home: null }],
     ["hosted_elsewhere", { state: "hosted_elsewhere", host_label: "b" }],
+    ["restoring", { state: "restoring", home: "here" }],
   ])("keeps both halves while the Reflection is %s", async (_, over) => {
     asEditor({ "/domains/eng/reflection": () => status(over) });
     renderApp("/d/eng");

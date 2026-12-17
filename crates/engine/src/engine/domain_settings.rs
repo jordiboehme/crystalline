@@ -336,7 +336,7 @@ impl Engine {
             // A switch-on that made this instance the home of an empty
             // Reflection restores it now when GitHub can be asked.
             if switching_on {
-                self.reflection_restore_after_change(domain).await;
+                self.reflection_restore_after_change(domain, false).await;
             }
         }
         let markdown = match overlay.as_deref() {

@@ -110,12 +110,19 @@ impl Engine {
 
     /// The registered domains whose Reflection waits for its restore from
     /// the backup branch, sorted: what `crystalline status` names.
+    /// Reads the registrations this engine holds in memory, never the
+    /// configuration file: a status call must not pick up a domain the
+    /// daemon has not loaded yet.
     pub fn reflection_restores_pending(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .registered_domain_entries()
-            .keys()
-            .filter(|domain| self.reflection_restore_pending(domain))
-            .cloned()
+        let held = self.config.read().unwrap().domains.clone();
+        let mut out: Vec<String> = held
+            .iter()
+            .filter(|(_, entry)| entry.origin.is_some())
+            .filter(|(domain, _)| {
+                self.origin_state_dir(domain)
+                    .is_ok_and(|dir| restore::is_pending(&dir))
+            })
+            .map(|(domain, _)| domain.clone())
             .collect();
         out.sort();
         out
@@ -129,7 +136,7 @@ impl Engine {
         let Ok(entry) = self.domain_entry(domain) else {
             return Ok(RestoreDecision::NotHome);
         };
-        if entry.origin.is_none() || self.read_only {
+        if entry.origin.is_none() {
             return Ok(RestoreDecision::NotHome);
         }
         let dir = self.origin_state_dir(domain)?;
@@ -139,11 +146,9 @@ impl Engine {
         if restore::is_finished(&dir) {
             return Ok(RestoreDecision::Finished);
         }
-        if self.reflection_state_before_restore(domain, false).await?
-            != (ReflectionState::On {
-                home: ReflectionHome::Here,
-            })
-        {
+        // A marker only where the restore may run, so the gate and the
+        // restore never disagree.
+        if !self.restore_runs_here(domain).await? {
             return Ok(RestoreDecision::NotHome);
         }
         let ContentSource::File { root } = self.read_source(domain) else {
@@ -204,6 +209,24 @@ impl Engine {
             return Ok(RestoreDecision::Due);
         }
         self.reflection_restore_due_at(domain, root, dir)
+    }
+
+    /// Whether the restore of `domain` may run on this instance now: the
+    /// Reflection takes effect here with this instance as its home (the gate
+    /// aside), and on a shared database this instance holds the domain's
+    /// host lock and no host move of the domain is unresolved. A new host
+    /// whose disk lacks pages the previous host wrote must not write older
+    /// copies from the branch over them, so the restore waits for the move
+    /// like the backup does. A read-only domain or instance restores all
+    /// the same: the restore brings back what the branch keeps, it is no
+    /// person's write.
+    pub(crate) async fn restore_runs_here(&self, domain: &str) -> Result<bool> {
+        Ok(self.reflection_state_before_restore(domain, false).await?
+            == (ReflectionState::On {
+                home: ReflectionHome::Here,
+            })
+            && self.confirm_reflection_host(domain).await?.is_none()
+            && !self.host_move_unresolved(domain).await)
     }
 
     /// Download the backup branch and write what the folder of `domain`
@@ -276,13 +299,9 @@ impl Engine {
         domain: &str,
         provider: &dyn Provider,
     ) -> Result<RestoreOutcome> {
-        if self.reflection_state_before_restore(domain, false).await?
-            != (ReflectionState::On {
-                home: ReflectionHome::Here,
-            })
-        {
+        if !self.restore_runs_here(domain).await? {
             return Err(EngineError::Refused(format!(
-                "the Reflection of '{domain}' is not at home here, so it is not restored here"
+                "the Reflection of '{domain}' is not served here right now, so it is not restored here"
             )));
         }
         let (spec, root, dir) = self.origin_spec_for_domain(domain)?;
@@ -293,46 +312,6 @@ impl Engine {
         // pages searchable.
         self.sync(Some(domain)).await?;
         self.finish_reflection_restore(domain, &spec, &root, &dir, fetched)
-    }
-
-    /// [`Engine::decide_reflection_restore`] for a writer that cannot wait:
-    /// read from the MANIFEST and the folder only, so a MANIFEST write that
-    /// makes this instance the home of an empty Reflection writes the marker
-    /// before it answers. The restore itself runs in the restore pass, or in
-    /// [`Engine::reflection_restore_after_change`] when the caller asks it.
-    pub(crate) fn reflection_restore_check_now(&self, domain: &str) {
-        if self.read_only
-            || !self
-                .domain_entry(domain)
-                .is_ok_and(|entry| entry.origin.is_some())
-        {
-            return;
-        }
-        let ContentSource::File { root } = self.read_source(domain) else {
-            return;
-        };
-        if crystalline_core::reflection_at(&root) != crystalline_core::ReflectionSwitch::On
-            || !self.names_this_instance_home(domain)
-        {
-            return;
-        }
-        let Ok(dir) = self.origin_state_dir(domain) else {
-            return;
-        };
-        if restore::is_pending(&dir) || restore::is_finished(&dir) {
-            return;
-        }
-        match self.reflection_restore_due_at(domain, &root, &dir) {
-            Ok(RestoreDecision::Due) => {
-                self.restore_marks
-                    .mark(domain, BackupCause::Settled, std::time::Instant::now());
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(
-                domain = %domain,
-                "reflection restore: whether {domain} needs a restore could not be decided: {e}"
-            ),
-        }
     }
 
     /// Settle the restore question of `domain` before its backup: a backup
@@ -351,6 +330,10 @@ impl Engine {
         if !restore::is_pending(&dir) && restore::is_finished(&dir) {
             return Ok(());
         }
+        // Under the origin lock, as every restore: a connect or a pull
+        // restoring the same folder finishes first.
+        let lock = self.origin_lock(domain);
+        let _guard = lock.lock().await;
         if self.decide_reflection_restore(domain).await? == RestoreDecision::Due {
             self.run_reflection_restore(domain, provider).await?;
             self.restore_marks.clear(domain);
@@ -362,8 +345,20 @@ impl Engine {
     /// Reflection or switch it on (a pull that changed the MANIFEST, a
     /// policy edit, a fold): decide, and run a due restore at once when
     /// GitHub can be asked. Otherwise the restore pass of the daemon runs
-    /// it. Never fails the change: a failure is logged.
-    pub(crate) async fn reflection_restore_after_change(&self, domain: &str) {
+    /// it. Never fails the change: a failure is logged. `holds_origin_lock`
+    /// says the caller holds the domain's origin lock already (a pull);
+    /// otherwise it is taken here, so two restores of one folder never run
+    /// at once.
+    pub(crate) async fn reflection_restore_after_change(
+        &self,
+        domain: &str,
+        holds_origin_lock: bool,
+    ) {
+        let lock = (!holds_origin_lock).then(|| self.origin_lock(domain));
+        let _guard = match &lock {
+            Some(lock) => Some(lock.lock().await),
+            None => None,
+        };
         match self.decide_reflection_restore(domain).await {
             Ok(RestoreDecision::Due) => {}
             Ok(_) => return,
@@ -506,6 +501,17 @@ impl Engine {
             }
         };
         for domain in due {
+            // Under the origin lock, and asked again under it: a connect or
+            // a pull may have restored the folder meanwhile.
+            let lock = self.origin_lock(&domain);
+            let _guard = lock.lock().await;
+            let Ok(dir) = self.origin_state_dir(&domain) else {
+                continue;
+            };
+            if !restore::is_pending(&dir) {
+                self.restore_marks.clear(&domain);
+                continue;
+            }
             // The marker stays when the home moved away meanwhile: no
             // restore runs on an instance that is not the home, and the gate
             // only holds on the home.
@@ -516,9 +522,14 @@ impl Engine {
                 != Some(ReflectionState::On {
                     home: ReflectionHome::Here,
                 })
-                || self.writes_refused(&domain).await
             {
                 self.restore_marks.clear(&domain);
+                continue;
+            }
+            // The home, but another instance holds the host lock or a host
+            // move is open: wait, as after a failure, without a warning.
+            if !matches!(self.restore_runs_here(&domain).await, Ok(true)) {
+                self.restore_marks.failed(&domain, now);
                 continue;
             }
             let attempt = self
