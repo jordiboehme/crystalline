@@ -554,7 +554,7 @@ fn kept_branches_json(report: &OriginStatusReport) -> Vec<Value> {
 /// Shapes one [`DomainPollOutcome`] for `origin_poll_status_json`: `{
 /// outcome: "up_to_date" }`, `{ outcome: "applied", applied, conflicts }` or
 /// `{ outcome: "error", error }`.
-fn poll_outcome_json(outcome: &DomainPollOutcome) -> Value {
+pub(crate) fn poll_outcome_json(outcome: &DomainPollOutcome) -> Value {
     match outcome {
         DomainPollOutcome::UpToDate => json!({ "outcome": "up_to_date" }),
         DomainPollOutcome::Applied { applied, conflicts } => json!({

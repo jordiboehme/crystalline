@@ -4217,6 +4217,117 @@ async fn an_editor_reads_the_sync_status_they_may_share_into_in_personal_mode() 
     assert_eq!(viewer_me["can_share"], false, "{viewer_me}");
 }
 
+/// Who may pull a team domain by hand, and the schedule the sync card shows
+/// in its place. An instance admin and a manager of the domain may start a
+/// sync; an editor who only writes the domain is refused with a sentence that
+/// names their access and the server's own schedule, and reads `may_sync`
+/// false. The status read carries `next_due`, `last_result` and
+/// `rate_limited_until` for everybody, and a failed pull's reason only for a
+/// caller who may start the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_domain_manager_may_sync_and_an_editor_reads_the_schedule() {
+    let (fx, mock) = serve_team_with_mock_sharing(true).await;
+    let admin = login(fx.addr, "root", "rootpw").await;
+    register_kb(&fx, &admin).await;
+    let eddy = login(fx.addr, "eddy", "eddypw").await;
+    let get = |session: &(String, String)| {
+        as_session(
+            fx.addr,
+            reqwest::Method::GET,
+            "/api/v1/domains/kb/sync",
+            session,
+        )
+        .send()
+    };
+    let post = |session: &(String, String)| {
+        as_session(
+            fx.addr,
+            reqwest::Method::POST,
+            "/api/v1/domains/kb/sync",
+            session,
+        )
+        .send()
+    };
+
+    // An editor on a shared domain reads the card, may not sync, and the
+    // three schedule keys are there, null or not.
+    let status = get(&eddy).await.unwrap();
+    assert_eq!(status.status(), 200, "{}", status.text().await.unwrap());
+    let status: serde_json::Value = status.json().await.unwrap();
+    assert_eq!(status["may_sync"], false, "{status}");
+    for key in ["next_due", "last_result", "rate_limited_until"] {
+        assert!(
+            status.get(key).is_some(),
+            "{key} is always present: {status}"
+        );
+    }
+    let refused = post(&eddy).await.unwrap();
+    assert_eq!(refused.status(), 403);
+    let problem: serde_json::Value = refused.json().await.unwrap();
+    assert_eq!(
+        problem["detail"],
+        "your access to this domain is editor, and only an instance admin or a manager \
+         of this domain may start a sync. The server syncs it on its own schedule.",
+        "{problem}"
+    );
+
+    // An admin may, and a failed pull is kept as the last result: with its
+    // reason for the admin, without it for the editor.
+    let status: serde_json::Value = get(&admin).await.unwrap().json().await.unwrap();
+    assert_eq!(status["may_sync"], true, "{status}");
+    mock.fail_branch_head_offline("main");
+    let failed = post(&admin).await.unwrap();
+    assert!(!failed.status().is_success(), "the forge is offline");
+    let status: serde_json::Value = get(&admin).await.unwrap().json().await.unwrap();
+    assert_eq!(status["last_result"]["outcome"], "error", "{status}");
+    assert!(status["last_result"]["error"].is_string(), "{status}");
+    let status: serde_json::Value = get(&eddy).await.unwrap().json().await.unwrap();
+    assert_eq!(status["last_result"]["outcome"], "error", "{status}");
+    assert!(
+        status["last_result"].get("error").is_none(),
+        "only who may sync reads why it failed: {status}"
+    );
+    mock.clear_branch_head_offline("main");
+
+    // Made a manager of the domain, the same editor may sync.
+    let private = as_session(
+        fx.addr,
+        reqwest::Method::PUT,
+        "/api/v1/domains/kb/visibility",
+        &admin,
+    )
+    .json(&serde_json::json!({"private": true}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(private.status(), 204, "{}", private.text().await.unwrap());
+    let invited = as_session(
+        fx.addr,
+        reqwest::Method::PUT,
+        "/api/v1/domains/kb/members/eddy",
+        &admin,
+    )
+    .json(&serde_json::json!({"level": "manager"}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(invited.status(), 204, "{}", invited.text().await.unwrap());
+    let status: serde_json::Value = get(&eddy).await.unwrap().json().await.unwrap();
+    assert_eq!(status["may_sync"], true, "{status}");
+    assert!(
+        status["last_result"]["error"].is_string(),
+        "a manager reads why the last pull failed: {status}"
+    );
+    let pulled = post(&eddy).await.unwrap();
+    assert_eq!(pulled.status(), 200, "{}", pulled.text().await.unwrap());
+    let status: serde_json::Value = get(&eddy).await.unwrap().json().await.unwrap();
+    assert_eq!(
+        status["last_result"],
+        serde_json::json!({ "outcome": "up_to_date" }),
+        "{status}"
+    );
+}
+
 /// The instance-wide summary follows the same rule, and it is the half that
 /// decides whether a sharer has a way IN: the top bar's share action reads
 /// this before it draws itself, so an editor who may share and cannot read it

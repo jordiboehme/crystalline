@@ -35,6 +35,21 @@ enum ConnectReaders {
     Governed(Readers),
 }
 
+/// One domain's pull schedule, as the sync card shows it: see
+/// [`Engine::origin_schedule`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OriginSchedule {
+    /// When the poller pulls the domain next, or `None` before its first tick.
+    pub next_due: Option<Stamp>,
+    /// How the last pull went, the poller's own or one started by hand, or
+    /// `None` before the first one. Shaped as the `status` origins block
+    /// shapes it.
+    pub last_result: Option<Value>,
+    /// Until when GitHub's rate limit holds every pull of this instance, or
+    /// `None` when no limit holds.
+    pub rate_limited_until: Option<Stamp>,
+}
+
 /// The MANIFEST's path in a domain and in every share of it.
 const MANIFEST_PATH: &str = "MANIFEST.md";
 
@@ -1174,7 +1189,18 @@ impl Engine {
         let mut errors = Vec::new();
         let actor = crate::scope::overlay_actor(scope);
         for (name, entry) in targets {
-            match self.origin_update_one(&name, &entry).await {
+            let pulled = self.origin_update_one(&name, &entry).await;
+            // A pull started by hand is the domain's last result too, so the
+            // sync card shows how the last pull went, whoever started it. The
+            // poller's schedule stays as it is.
+            self.origin_poller.record_result(
+                &name,
+                match &pulled {
+                    Ok(v) => poller::DomainPollOutcome::of_pull(v),
+                    Err(e) => poller::DomainPollOutcome::Error(e.to_string()),
+                },
+            );
+            match pulled {
                 Ok(mut v) => {
                     // The caller's own drafts, read after the pull let go of
                     // the origin lock, as status reads them. Only here and not
@@ -1199,15 +1225,16 @@ impl Engine {
 
     /// The review feedback `origin_update` would hand back, read from what the
     /// last pull stored, with no pull: for a caller that may read the domain
-    /// but may not start a pull (an account without the instance admin role,
-    /// see `update_domain` over MCP, which mirrors the admin-only
+    /// but may not start a pull (neither an instance admin nor a manager of
+    /// the domain, see `update_domain` over MCP, which mirrors
     /// `POST /api/v1/domains/{domain}/sync`).
     ///
     /// The same targets and the same hidden-domain rule as `origin_update`,
     /// and the same `open_proposals` rows, feedback included, so an agent
     /// reads one shape either way. Each row says it is stored (`pulled:
     /// false`), when the team's repository was last checked, and in `note`
-    /// that only an admin can start a new pull. Nothing touches the network,
+    /// that only an instance admin or a manager of the domain can start a new
+    /// pull. Nothing touches the network,
     /// the files or the index.
     pub async fn origin_feedback(
         &self,
@@ -1245,13 +1272,15 @@ impl Engine {
                     let note = match checked {
                         Some(at) => format!(
                             "Showing the review feedback stored at the last check of the team's \
-                             repository, at {}. Nothing was pulled: only an instance admin can \
-                             start a new pull. The server also pulls on its own schedule.",
+                             repository, at {}. Nothing was pulled: only an instance admin or a \
+                             manager of this domain can start a new pull. The server also pulls \
+                             on its own schedule.",
                             at.rfc3339_secs_z()
                         ),
                         None => "The team's repository has not been checked yet, so there is no \
                                  stored review feedback. Nothing was pulled: only an instance \
-                                 admin can start a pull. The server also pulls on its own schedule."
+                                 admin or a manager of this domain can start a pull. The server \
+                                 also pulls on its own schedule."
                             .to_string(),
                     };
                     domains.push(json!({
@@ -1266,6 +1295,39 @@ impl Engine {
             }
         }
         Ok(json!({ "domains": domains, "errors": errors }))
+    }
+
+    /// When `domain` was pulled last and how it went, and when the poller
+    /// pulls it next: the sync card's schedule. Read from the poller's own
+    /// record, so it costs no network call, and it is empty until the poller
+    /// or a pull started by hand has run for the domain.
+    ///
+    /// `last_result` has the shape the `status` origins block gives it
+    /// (`{ outcome: "up_to_date" }`, `{ outcome: "applied", applied,
+    /// conflicts }` or `{ outcome: "error", error }`). An error's text is the
+    /// full one for an instance admin and the machine owner, and is worded
+    /// for somebody who is not an admin otherwise, as a pull's own error row
+    /// is. `domain` is the domain's registered name, not an alias.
+    pub fn origin_schedule(&self, domain: &str, scope: &crate::scope::Scope) -> OriginSchedule {
+        let last_result = self.origin_poller.last_result(domain).map(|outcome| {
+            let mut json = origin::poll_outcome_json(&outcome);
+            if let Some(text) = json["error"].as_str()
+                && !matches!(
+                    scope,
+                    crate::scope::Scope::Unrestricted
+                        | crate::scope::Scope::User { admin: true, .. }
+                )
+                && let Some(plain) = plain_refusal_text(text)
+            {
+                json["error"] = Value::from(plain);
+            }
+            json
+        });
+        OriginSchedule {
+            next_due: self.origin_poller.next_due_at(domain),
+            last_result,
+            rate_limited_until: self.origin_poller.rate_limited_until(),
+        }
     }
 
     /// Pulls and syncs one domain, under its origin lock. The per-domain body
@@ -2225,15 +2287,8 @@ impl Engine {
                     } else {
                         tracing::debug!("origin poll: '{name}' is up to date");
                     }
-                    let outcome = if up_to_date {
-                        poller::DomainPollOutcome::UpToDate
-                    } else {
-                        poller::DomainPollOutcome::Applied {
-                            applied,
-                            conflicts: conflict_paths.len(),
-                        }
-                    };
-                    self.origin_poller.record_result(&name, outcome);
+                    self.origin_poller
+                        .record_result(&name, poller::DomainPollOutcome::of_pull(&v));
                 }
                 Err(EngineError::Remote(RemoteError::RateLimited { reset, .. })) => {
                     let until = reset.unwrap_or_else(|| wall_now + time::hours(1));

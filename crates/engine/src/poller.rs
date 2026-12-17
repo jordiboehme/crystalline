@@ -81,8 +81,10 @@ pub(crate) fn is_due(next_due: Option<Instant>, now: Instant) -> bool {
     }
 }
 
-/// One completed poll's outcome, kept only for `status_report`'s `origins`
-/// block; never consulted by the poller's own due/not-due decision.
+/// One completed pull's outcome, the poller's own or one started by hand
+/// (`Engine::origin_update`), kept for `status_report`'s `origins` block and
+/// the sync card's schedule (`Engine::origin_schedule`); never consulted by
+/// the poller's own due/not-due decision.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DomainPollOutcome {
     /// The origin had nothing new.
@@ -99,6 +101,26 @@ pub(crate) enum DomainPollOutcome {
     /// The poll attempt failed; `message` is the error's product-vocabulary
     /// text, verbatim.
     Error(String),
+}
+
+impl DomainPollOutcome {
+    /// The outcome of one pull, read from the report the pull handed back:
+    /// up to date, or how many files it applied and how many conflicts it
+    /// recorded.
+    pub(crate) fn of_pull(report: &serde_json::Value) -> Self {
+        if report["up_to_date"].as_bool().unwrap_or(false) {
+            return DomainPollOutcome::UpToDate;
+        }
+        DomainPollOutcome::Applied {
+            applied: report["applied"].as_array().map(Vec::len).unwrap_or(0),
+            conflicts: report["conflicts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|c| c["path"].is_string())
+                .count(),
+        }
+    }
 }
 
 /// One domain's poll schedule and most recent result.
@@ -118,9 +140,11 @@ struct DomainPollState {
 
 /// The origin poller's observable state: every domain's schedule and most
 /// recent result, plus the poller's one shared rate-limit pause. Read by
-/// `Engine::status_report`'s offline `origins` block and written only by the
-/// poller's own tick; every accessor is a plain mutex lock, never IO or a
-/// network call, mirroring the `origin_locks` map already on `Engine`.
+/// `Engine::status_report`'s offline `origins` block and the sync card's
+/// schedule (`Engine::origin_schedule`). The schedule is written only by the
+/// poller's own tick; a last result also by a pull started by hand
+/// (`Engine::origin_update`). Every accessor is a plain mutex lock, never IO
+/// or a network call, mirroring the `origin_locks` map already on `Engine`.
 #[derive(Default)]
 pub(crate) struct OriginPollerState {
     domains: Mutex<HashMap<String, DomainPollState>>,
@@ -157,7 +181,8 @@ impl OriginPollerState {
         entry.next_due_at = Some(next_due_at);
     }
 
-    /// Records `domain`'s most recently completed poll outcome.
+    /// Records `domain`'s most recently completed pull outcome, the poller's
+    /// own or one started by hand.
     pub(crate) fn record_result(&self, domain: &str, outcome: DomainPollOutcome) {
         let mut domains = self.domains.lock().unwrap();
         domains.entry(domain.to_string()).or_default().last_result = Some(outcome);

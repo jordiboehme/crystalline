@@ -98,6 +98,34 @@ fn connection_for(identity: &Identity, mut connection: Value) -> Value {
     connection
 }
 
+/// Whether this caller may start a pull of `domain` by hand: an instance
+/// admin, or an account whose right on the domain is
+/// [`DomainRight::Manage`] or above (its manager or owner, and on a domain
+/// GitHub governs a GitHub maintainer or admin). Everybody else waits for
+/// the server's own schedule: a pull spends this instance's GitHub quota.
+async fn may_pull(state: &RestState, identity: &Identity, domain: &str) -> bool {
+    matches!(pull_right(state, identity, domain).await, Ok(None))
+}
+
+/// The caller's right on `domain` when it is too low to start a pull, `None`
+/// when the caller may pull (see [`may_pull`]). The admin answer comes first,
+/// so an admin whose write list leaves the domain out still pulls, as before.
+async fn pull_right(
+    state: &RestState,
+    identity: &Identity,
+    domain: &str,
+) -> Result<Option<DomainRight>, ApiError> {
+    if identity.require_admin().is_ok() {
+        return Ok(None);
+    }
+    let right = state
+        .access
+        .right(&identity.scope(), domain)
+        .await
+        .map_err(|e| ApiError::hidden(format!("this domain's membership is unreadable: {e:#}")))?;
+    Ok((right < DomainRight::Manage).then_some(right))
+}
+
 /// Refuse a share surface that changes something (the preview, the share,
 /// a withdrawal, a conflict resolution) on a domain whose GitHub repository
 /// is archived: read-only for everyone on a governed domain, an instance
@@ -895,6 +923,11 @@ fn single_domain(
 /// it, or they would be sharing blind into a card they cannot see. In instance
 /// mode that is admin only, byte for byte what it always was.
 ///
+/// The report also carries the domain's pull schedule (`may_sync`,
+/// `last_result`, `next_due`, `rate_limited_until`), so the card can say when
+/// the domain was synced last and when it is synced next, and draw the
+/// "Sync now" button only for a caller [`may_pull`] lets start one.
+///
 /// A domain with no origin answers 404 rather than an empty status: the
 /// resource "team sync status" does not exist for a local or virtual domain.
 /// A client can therefore treat any 404 here as "show no card" while the
@@ -1031,7 +1064,21 @@ fn single_domain(
                            `share_running` is true while a share of the domain \
                            runs: the status is then read from local state at \
                            once, without asking the forge. It is absent \
-                           otherwise.",
+                           otherwise.\n\nFour keys say when the domain is \
+                           pulled. `may_sync` is true when this caller may \
+                           start a pull with `POST /domains/{domain}/sync` (an \
+                           instance admin or a manager of the domain). \
+                           `last_result` is how the last pull went, the \
+                           server's own or one started by hand: \
+                           `{ outcome: \"up_to_date\" }`, `{ outcome: \
+                           \"applied\", applied, conflicts }` or `{ outcome: \
+                           \"error\", error }`, where `error` is left out for \
+                           a caller with `may_sync` false; null before the \
+                           first pull since the server started. `next_due` is \
+                           when the server pulls the domain next, and \
+                           `rate_limited_until` until when GitHub's rate \
+                           limit holds every pull; both null when not known \
+                           or not set.",
             body = Object,
             example = json!({
                 "domain": "eng",
@@ -1042,6 +1089,10 @@ fn single_domain(
                 "behind": false,
                 "local_changes": 2,
                 "owned_changes": 1,
+                "may_sync": true,
+                "last_result": { "outcome": "up_to_date" },
+                "next_due": "2026-12-17T10:05:00Z",
+                "rate_limited_until": null,
                 "open_proposals": [],
                 "declined_proposals": [],
                 "merged_unconsumed": [],
@@ -1164,6 +1215,40 @@ pub async fn sync_status(
         );
     }
     report.insert("may_share".to_string(), Value::from(may_share));
+    // The card's schedule: whether this caller may start a pull by hand, when
+    // the domain was pulled last and how it went, and when the server pulls it
+    // next. Read by the registered name the report carries, since the path may
+    // be an alias.
+    let may_sync = may_pull(&state, &identity, &domain).await;
+    let name = report
+        .get("domain")
+        .and_then(Value::as_str)
+        .unwrap_or(&domain)
+        .to_string();
+    let schedule = state.engine.origin_schedule(&name, &identity.scope());
+    let mut last_result = schedule.last_result;
+    if !may_sync && let Some(Value::Object(outcome)) = last_result.as_mut() {
+        // Why a pull failed is for whoever may start the next one; everybody
+        // else sees only that it failed.
+        outcome.remove("error");
+    }
+    report.insert("may_sync".to_string(), Value::from(may_sync));
+    report.insert(
+        "next_due".to_string(),
+        schedule
+            .next_due
+            .map_or(Value::Null, crystalline_core::time::serde::stamp_json),
+    );
+    report.insert(
+        "last_result".to_string(),
+        last_result.unwrap_or(Value::Null),
+    );
+    report.insert(
+        "rate_limited_until".to_string(),
+        schedule
+            .rate_limited_until
+            .map_or(Value::Null, crystalline_core::time::serde::stamp_json),
+    );
     let mut report = Value::Object(report);
     super::display_names::enrich_actors(&state.auth, &mut report).await;
     Ok(Json(report))
@@ -1458,6 +1543,11 @@ fn summarize_origin_domain(entry: &Value, owned: Value) -> Value {
 /// `POST /domains/{domain}/sync` - pull this domain's origin now, rather than
 /// waiting for the daemon's next poll.
 ///
+/// Open to an instance admin and to a manager of the domain ([`may_pull`]),
+/// nobody else: a pull spends this instance's GitHub quota, and the server
+/// pulls every team domain on its own schedule anyway. The outcome is kept as
+/// the domain's last result, which the status read beside it shows.
+///
 /// The pull writes: it applies what the origin has to this instance's copy, so
 /// a read-only instance refuses it even though the status read beside it is
 /// served.
@@ -1481,7 +1571,9 @@ fn summarize_origin_domain(entry: &Value, owned: Value) -> Value {
     tag = "domains",
     operation_id = "sync_domain",
     summary = "Pull a team domain's origin now.",
-    description = "Admin only. Brings this instance's copy up to date with \
+    description = "Instance admins and managers of the domain (its manager \
+                   or owner, and on a domain GitHub governs a GitHub \
+                   maintainer or admin). Brings this instance's copy up to date with \
                    the domain's GitHub origin immediately, instead of waiting \
                    for the daemon's next poll: the same pull the poller runs, \
                    under the same per-domain lock. Refused on a read-only \
@@ -1516,7 +1608,10 @@ fn summarize_origin_domain(entry: &Value, owned: Value) -> Value {
         ),
         (
             status = 403,
-            description = "The caller is not an admin, the request did not \
+            description = "The caller is neither an instance admin nor a \
+                           manager of this domain (the detail names the \
+                           caller's access and says the server syncs the \
+                           domain on its own schedule), the request did not \
                            echo its CSRF token, this instance is read-only, or \
                            the trusted-header identity names a disabled \
                            account.",
@@ -1547,7 +1642,22 @@ pub async fn sync_now(
     identity: Identity,
     ApiPath(domain): ApiPath<String>,
 ) -> Result<Json<Value>, ApiError> {
-    identity.require_admin()?;
+    // An instance admin, or a manager of the domain: see [`may_pull`]. A
+    // domain the caller may not see is the 404 an unregistered name gets,
+    // decided before the right, so the refusal says nothing about it.
+    if identity.require_admin().is_err() {
+        identity.require_account()?;
+        require_domain_read(&state, &identity, &domain).await?;
+        if let Some(right) = pull_right(&state, &identity, &domain).await? {
+            crate::refuse_off_write_list(&state, &identity, &domain, Some(DomainRight::Manage))
+                .await?;
+            return Err(ApiError::forbidden(format!(
+                "your access to this domain is {}, and only an instance admin or a manager \
+                 of this domain may start a sync. The server syncs it on its own schedule.",
+                super::member_level_word(right)
+            )));
+        }
+    }
     refuse_read_only(&state)?;
     require_team_domain(&state, &domain, Refusal::Conflict)?;
     // The pull's own gate, not the status read's: see the doc comment.

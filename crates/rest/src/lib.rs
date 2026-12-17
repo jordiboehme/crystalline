@@ -1070,8 +1070,10 @@ fn routes(state: RestState) -> Router {
             get(kept::read).delete(kept::remove),
         )
         .route("/domains/{domain}/kept/{id}/file", get(kept::download))
-        // Admin only as well. The GET is a pure read and stays served on a
-        // read-only instance; the POST is a pull that writes, and does not.
+        // The GET is gated with the share verbs, a pure read that stays served
+        // on a read-only instance; the POST is a pull that writes, and does
+        // not, and it is open to an instance admin and a manager of the
+        // domain.
         .route(
             "/domains/{domain}/sync",
             get(domains_admin::sync_status).post(domains_admin::sync_now),
