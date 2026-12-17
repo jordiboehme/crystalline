@@ -983,3 +983,95 @@ async fn a_poll_tick_adopts_a_pulled_domain_name() {
     );
     assert_eq!(entry.canonical_seen.as_deref(), Some("brand"));
 }
+
+/// A pull started by hand (`origin_update`, behind the sync card's button and
+/// `update_domain`) is kept as the domain's last result, like the poller's
+/// own, so the card shows how the last pull went whoever started it. It does
+/// not schedule the poller: `next_due` stays empty until the first tick.
+#[tokio::test]
+async fn a_pull_started_by_hand_is_the_domains_last_result() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = Arc::new(MockProvider::new());
+    let commit = mock.add_commit(commit_files(&[("MANIFEST.md", manifest())]));
+    mock.set_branch("main", &commit);
+
+    let token_dir = tmp.path().join("token");
+    let eng = engine_with(
+        &tmp.path().join("config.yaml"),
+        &tmp.path().join("origins"),
+        &token_dir,
+        mock.clone(),
+        Some(60),
+    )
+    .await;
+    write_fake_token(&token_dir);
+    let root = tmp.path().join("brand-knowledge");
+    eng.origin_add(
+        "acme/brand-knowledge",
+        Some("brand"),
+        None,
+        None,
+        Some(root.to_str().unwrap()),
+        None,
+    )
+    .await
+    .unwrap();
+    let owner = crystalline_service::Scope::Unrestricted;
+    let before = eng.origin_schedule("brand", &owner);
+    assert_eq!(before.last_result, None);
+    assert_eq!(before.next_due, None);
+    assert_eq!(before.rate_limited_until, None);
+
+    let before_pull = crystalline_core::time::now();
+    eng.origin_update(Some("brand"), &owner).await.unwrap();
+    let schedule = eng.origin_schedule("brand", &owner);
+    let last = schedule.last_result.clone().unwrap();
+    assert_eq!(last["outcome"], "up_to_date", "{last}");
+    // When the pull finished, so the card shows the time of the last
+    // attempt rather than of the last successful check.
+    let at = crystalline_core::time::parse_rfc3339(last["at"].as_str().unwrap())
+        .unwrap()
+        .stamp();
+    assert!(
+        at >= before_pull - crystalline_core::time::seconds(1),
+        "{last}"
+    );
+    assert_eq!(schedule.next_due, None, "a pull by hand schedules nothing");
+
+    // An upstream edit pulled by hand is an applied result.
+    let next = mock.add_commit(commit_files(&[
+        ("MANIFEST.md", manifest()),
+        ("notes/alpha.md", engram("Alpha", "alpha", "version one")),
+    ]));
+    mock.set_branch("main", &next);
+    eng.origin_update(Some("brand"), &owner).await.unwrap();
+    let applied = eng.origin_schedule("brand", &owner).last_result.unwrap();
+    assert_eq!(applied["outcome"], "applied", "{applied}");
+    assert_eq!(applied["applied"], 1, "{applied}");
+    assert_eq!(applied["conflicts"], 0, "{applied}");
+
+    // A failed pull by hand is an error result, with the reason, and the
+    // status report's origins block says the same.
+    mock.fail_branch_head_offline("main");
+    let failed = eng.origin_update(Some("brand"), &owner).await.unwrap();
+    assert_eq!(failed["errors"].as_array().unwrap().len(), 1, "{failed}");
+    let error = eng.origin_schedule("brand", &owner).last_result.unwrap();
+    assert_eq!(error["outcome"], "error", "{error}");
+    assert!(error["at"].is_string(), "{error}");
+    assert!(
+        error["error"]
+            .as_str()
+            .unwrap()
+            .contains("connection refused"),
+        "{error}"
+    );
+    let status = eng.status_report().await.unwrap();
+    assert_eq!(
+        status["origins"]["domains"][0]["last_result"]["outcome"],
+        "error"
+    );
+    assert_eq!(
+        status["origins"]["domains"][0]["last_result"]["at"], error["at"],
+        "the status block carries the same time"
+    );
+}

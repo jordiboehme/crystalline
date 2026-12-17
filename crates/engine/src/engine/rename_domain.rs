@@ -1708,6 +1708,9 @@ impl Engine {
                 // The backup state moved with the folder; a backup still
                 // pending goes along under the new name.
                 self.backup_marks.rename(old, new);
+                // A restore that waits goes along too, its marker with the
+                // folder and its schedule here.
+                self.rename_restore_schedule(old, new);
                 // So does what the last walk saw of its Reflection: the
                 // renamed domain's next walk is no first walk.
                 self.rename_reflection_walk(old, new);

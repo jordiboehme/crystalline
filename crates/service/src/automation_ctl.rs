@@ -239,6 +239,23 @@ pub(crate) async fn mark_stale(
 /// The command [`mark_stale`] answers.
 pub const MARK_STALE_COMMAND: &str = "reflect_mark_stale";
 
+/// The command that ends a waiting Reflection restore without restoring
+/// (`crystalline reflect restore --skip`). The control socket's owner only.
+pub const SKIP_RESTORE_COMMAND: &str = "reflect_restore_skip";
+
+/// [`SKIP_RESTORE_COMMAND`]: the request names `domain`. Answers the
+/// engine's answer.
+pub(crate) async fn skip_restore(engine: &Arc<Engine>, request: &Value) -> Value {
+    let domain = match text(request, "domain") {
+        Ok(domain) => domain,
+        Err(f) => return envelope_err_kind(f.message, crystalline_remote::INVALID_KIND),
+    };
+    match engine.skip_reflection_restore(domain).await {
+        Ok(data) => envelope_ok(data),
+        Err(e) => envelope_err(e.to_string()),
+    }
+}
+
 async fn run_mark_stale(
     engine: &Arc<Engine>,
     request: &Value,

@@ -862,6 +862,83 @@ pub struct DatabaseConfig {
     /// [`validate_schema_name`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<String>,
+    /// Sign in to the Postgres database with an RDS IAM authentication token
+    /// instead of a password. Absent means off. Only valid with the postgres
+    /// backend; the URL then names the user and no password, and its
+    /// `sslmode` must be `verify-ca` or `verify-full`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iam_auth: Option<bool>,
+    /// The AWS Region the IAM token is signed for. Absent means the Region in
+    /// the RDS host name, then the AWS default chain's Region.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iam_region: Option<String>,
+    /// The host (and optional `:port`) the IAM token is signed for, when the
+    /// URL names another one: a custom DNS name or a tunnel. Absent means the
+    /// host and port the connection uses. Must pass [`validate_iam_host`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iam_host: Option<String>,
+}
+
+/// Check an `iam_host` value: a host name, an IPv4 address or an IPv6
+/// address in brackets, optionally followed by `:port` (1 to 65535). Nothing
+/// else, because the value becomes part of the URL the token signs.
+pub fn validate_iam_host(s: &str) -> Result<(), ConfigError> {
+    if split_iam_host(s).is_some() {
+        Ok(())
+    } else {
+        Err(ConfigError::Database(format!(
+            "the database iam_host '{s}' is not a host: use a host name, an IPv4 address or an IPv6 address in brackets such as [::1], optionally followed by :port"
+        )))
+    }
+}
+
+/// The host and the port of an `iam_host` value, or `None` when it is not
+/// one ([`validate_iam_host`]). The port is `None` when the value names none.
+pub fn split_iam_host(s: &str) -> Option<(&str, Option<u16>)> {
+    let (host, port) = if let Some(rest) = s.strip_prefix('[') {
+        let close = rest.find(']')?;
+        let host = &s[..close + 2];
+        let after = &rest[close + 1..];
+        let inner = &rest[..close];
+        inner.parse::<std::net::Ipv6Addr>().ok()?;
+        match after {
+            "" => (host, None),
+            p => (host, Some(p.strip_prefix(':')?)),
+        }
+    } else {
+        match s.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (s, None),
+        }
+    };
+    if !host.starts_with('[') {
+        let name_like = !host.is_empty()
+            && host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+        if !name_like {
+            return None;
+        }
+        // A name that ends in a number must be an IPv4 address, so
+        // `1.2.3.4.5` or `256.0.0.1` is refused (as the URL parser would).
+        let last = host.trim_end_matches('.').rsplit('.').next().unwrap_or("");
+        if last.bytes().all(|b| b.is_ascii_digit()) && host.parse::<std::net::Ipv4Addr>().is_err() {
+            return None;
+        }
+    }
+    let port = match port {
+        None => None,
+        Some(p) => {
+            if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            match p.parse::<u16>() {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => Some(n),
+            }
+        }
+    };
+    Some((host, port))
 }
 
 /// Check a Postgres schema name: a plain identifier of lowercase ASCII
@@ -900,6 +977,9 @@ impl std::fmt::Debug for DatabaseConfig {
             .field("backend", &self.backend)
             .field("url", &self.url.as_ref().map(|_| SECRET_DISPLAY))
             .field("schema", &self.schema)
+            .field("iam_auth", &self.iam_auth)
+            .field("iam_region", &self.iam_region)
+            .field("iam_host", &self.iam_host)
             .finish()
     }
 }
@@ -916,6 +996,20 @@ impl DatabaseConfig {
             && let Some(schema) = self.schema.as_deref()
         {
             validate_schema_name(schema)?;
+        }
+        // IAM sign-in exists only for Postgres. The host shape is checked
+        // here, before anything signs; what the URL itself must look like
+        // (a user, no password, a verifying sslmode) is checked where it is
+        // parsed the way a connect parses it, in crystalline-index.
+        if self.iam_auth == Some(true) && self.backend != DatabaseBackend::Postgres {
+            return Err(ConfigError::Database(
+                "database.iam_auth needs the postgres backend".to_string(),
+            ));
+        }
+        if self.backend == DatabaseBackend::Postgres
+            && let Some(host) = self.iam_host.as_deref()
+        {
+            validate_iam_host(host)?;
         }
         if self.backend == DatabaseBackend::Postgres {
             match self.url.as_deref() {
@@ -2831,6 +2925,7 @@ mod tests {
             backend: DatabaseBackend::Postgres,
             url: Some("postgres://u:secret@h/db".to_string()),
             schema: Some("team_a".to_string()),
+            ..Default::default()
         };
         let loc = AccountsLocation::resolve(&pg, dir.path());
         match &loc {
@@ -2897,6 +2992,7 @@ mod tests {
                 backend: DatabaseBackend::Postgres,
                 url: Some("postgres://crystalline:hunter2@db.example.test/crystalline".into()),
                 schema: None,
+                ..Default::default()
             }),
             ..GlobalConfig::default()
         };
@@ -3320,6 +3416,7 @@ mod tests {
                 backend: DatabaseBackend::Postgres,
                 url: Some("postgresql://localhost/db".to_string()),
                 schema: None,
+                ..Default::default()
             }),
             ..GlobalConfig::default()
         };
@@ -3340,6 +3437,7 @@ mod tests {
             backend: DatabaseBackend::Postgres,
             url: Some("postgres://localhost/db".to_string()),
             schema: Some("Team".to_string()),
+            ..Default::default()
         };
         assert!(db.validate().is_err());
     }
@@ -3371,11 +3469,111 @@ mod tests {
             backend: DatabaseBackend::Postgres,
             url: Some("postgres://u:hunter2@db/x".to_string()),
             schema: Some("team_a".to_string()),
+            ..Default::default()
         };
         let rendered = format!("{db:?}");
         assert!(rendered.contains("team_a"), "{rendered}");
         assert!(!rendered.contains("hunter2"), "{rendered}");
         assert!(rendered.contains(SECRET_DISPLAY), "{rendered}");
+    }
+
+    /// The IAM keys are never written when unset, so a config with a
+    /// database block reads and writes as before.
+    #[test]
+    fn unset_iam_keys_are_not_written() {
+        let yaml = "database:\n  backend: postgres\n  url: postgres://u@h/db\n";
+        let cfg: GlobalConfig = serde_yaml_ng::from_str(yaml).unwrap();
+        let db = cfg.database.clone().unwrap();
+        assert_eq!(
+            (db.iam_auth, db.iam_region.clone(), db.iam_host.clone()),
+            (None, None, None)
+        );
+        let written = serde_yaml_ng::to_string(&cfg).unwrap();
+        assert!(!written.contains("iam"), "{written}");
+        let set = "database:\n  backend: postgres\n  url: postgres://u@h/db\n  iam_auth: true\n  iam_region: eu-central-1\n  iam_host: kb.abc.eu-central-1.rds.amazonaws.com\n";
+        let cfg: GlobalConfig = serde_yaml_ng::from_str(set).unwrap();
+        let db = cfg.database.unwrap();
+        assert_eq!(db.iam_auth, Some(true));
+        assert_eq!(db.iam_region.as_deref(), Some("eu-central-1"));
+        assert!(db.validate().is_ok());
+    }
+
+    #[test]
+    fn iam_auth_needs_the_postgres_backend() {
+        let db = DatabaseConfig {
+            iam_auth: Some(true),
+            ..Default::default()
+        };
+        let err = db.validate().unwrap_err().to_string();
+        assert!(err.contains("iam_auth needs the postgres backend"), "{err}");
+        let off = DatabaseConfig {
+            iam_auth: Some(false),
+            ..Default::default()
+        };
+        assert!(off.validate().is_ok());
+    }
+
+    #[test]
+    fn iam_host_is_a_host_with_an_optional_port() {
+        for (ok, host, port) in [
+            (
+                "kb.abc.us-east-1.rds.amazonaws.com",
+                "kb.abc.us-east-1.rds.amazonaws.com",
+                None,
+            ),
+            ("kb.example:6543", "kb.example", Some(6543)),
+            ("10.0.0.5", "10.0.0.5", None),
+            ("10.0.0.5:5432", "10.0.0.5", Some(5432)),
+            ("[2001:db8::1]", "[2001:db8::1]", None),
+            ("[::1]:15432", "[::1]", Some(15432)),
+            ("kb.example.", "kb.example.", None),
+        ] {
+            assert_eq!(split_iam_host(ok), Some((host, port)), "{ok}");
+            assert!(validate_iam_host(ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "",
+            ":5432",
+            "kb.example:",
+            "kb.example:0",
+            "kb.example:65536",
+            "kb.example:54x",
+            "https://kb.example",
+            "user@kb.example",
+            "kb.example/db",
+            "kb example",
+            "::1",
+            "[::1",
+            "[not-an-ip]",
+            "[::1]5432",
+            "1.2.3.4.5",
+            "256.0.0.1",
+        ] {
+            assert!(validate_iam_host(bad).is_err(), "{bad}");
+        }
+        let db = DatabaseConfig {
+            backend: DatabaseBackend::Postgres,
+            url: Some("postgres://u@h/db".to_string()),
+            iam_host: Some("https://kb.example".to_string()),
+            ..Default::default()
+        };
+        assert!(db.validate().is_err());
+    }
+
+    #[test]
+    fn database_config_debug_shows_the_iam_keys() {
+        let db = DatabaseConfig {
+            backend: DatabaseBackend::Postgres,
+            url: Some("postgres://u@db/x".to_string()),
+            iam_auth: Some(true),
+            iam_region: Some("eu-central-1".to_string()),
+            iam_host: Some("kb.example:6543".to_string()),
+            ..Default::default()
+        };
+        let rendered = format!("{db:?}");
+        for part in ["iam_auth: Some(true)", "eu-central-1", "kb.example:6543"] {
+            assert!(rendered.contains(part), "{rendered}");
+        }
     }
 
     #[test]
@@ -3384,6 +3582,7 @@ mod tests {
             backend: DatabaseBackend::Turso,
             url: Some("/tmp/custom-index.db".to_string()),
             schema: None,
+            ..Default::default()
         };
         assert!(db.validate().is_ok());
     }
@@ -3394,6 +3593,7 @@ mod tests {
             backend: DatabaseBackend::Postgres,
             url: None,
             schema: None,
+            ..Default::default()
         };
         assert!(db.validate().is_err());
     }
@@ -3404,6 +3604,7 @@ mod tests {
             backend: DatabaseBackend::Postgres,
             url: Some("mysql://localhost/db".to_string()),
             schema: None,
+            ..Default::default()
         };
         assert!(db.validate().is_err());
     }

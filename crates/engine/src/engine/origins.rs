@@ -1,5 +1,7 @@
+use super::reflection_restore::{RestoreDecision, pending_restore_json, restore_json};
 use super::*;
 use crate::params::Readers;
+use crate::reflection_backup::BackupCause;
 use crystalline_core::config::EffectiveShareIdentity;
 
 /// What a connect to GitHub on an instance with a GitHub App is told when
@@ -33,6 +35,21 @@ enum ConnectReaders {
     Ignored,
     /// An App: the domain will be governed, readers as chosen.
     Governed(Readers),
+}
+
+/// One domain's pull schedule, as the sync card shows it: see
+/// [`Engine::origin_schedule`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OriginSchedule {
+    /// When the poller pulls the domain next, or `None` before its first tick.
+    pub next_due: Option<Stamp>,
+    /// How the last pull went, the poller's own or one started by hand, or
+    /// `None` before the first one. Shaped as the `status` origins block
+    /// shapes it.
+    pub last_result: Option<Value>,
+    /// Until when GitHub's rate limit holds every pull of this instance, or
+    /// `None` when no limit holds.
+    pub rate_limited_until: Option<Stamp>,
 }
 
 /// The MANIFEST's path in a domain and in every share of it.
@@ -518,6 +535,14 @@ impl Engine {
             ),
         );
 
+        // Whether this instance is the home of the domain's Reflection and
+        // its folder is empty, so the Reflection comes back from its backup
+        // branch. Decided before the domain is registered: a due restore's
+        // marker is on disk before any other part of this instance can see
+        // the domain, so no Reflection work and no backup runs on it until
+        // the restore finished.
+        let restore_due = self.connect_restore_decision(&domain_name, &root, &state_dir)?;
+
         // A private domain is recorded private before it is registered, so
         // there is no moment in which the registered domain is governed and
         // open to everyone signed in. Should the registration below fail,
@@ -598,8 +623,66 @@ impl Engine {
             let _ = tx.send(WatchEvent::Add(domain_name.clone(), root.clone()));
         }
 
-        progress_at(3, "indexing for search");
+        // The restore writes its files before the sync below, which
+        // indexes them with everything else. Now the domain is registered,
+        // the full home check is asked (on a shared database the host lock
+        // and an open host move); where the restore may not run here, the
+        // marker is taken back before any file was written.
+        let mut restore_due = restore_due;
+        if restore_due == RestoreDecision::Due
+            && !self.restore_runs_here(&domain_name).await.unwrap_or(false)
+        {
+            crystalline_remote::reflections_restore::take_back(&state_dir)?;
+            restore_due = RestoreDecision::NotHome;
+        }
+        let mut restore_fetched = None;
+        let mut restore_error = None;
+        if restore_due == RestoreDecision::Due {
+            progress_at(
+                3,
+                "restoring the Reflection from its backup branch, then indexing for search",
+            );
+            let now = std::time::Instant::now();
+            self.restore_marks
+                .mark(&domain_name, BackupCause::Settled, now);
+            match self
+                .fetch_reflection_restore(&domain_name, provider.as_ref(), &spec, &root, &state_dir)
+                .await
+            {
+                Ok(fetched) => restore_fetched = Some(fetched),
+                Err(e) => {
+                    restore_error = Some(e.to_string());
+                    // Logged at WARN by the failure watch, once per streak.
+                    self.settle_restore_attempt(&domain_name, &Err(e), now);
+                }
+            }
+        } else {
+            progress_at(3, "indexing for search");
+        }
+
         self.sync(Some(&domain_name)).await?;
+        let restore_report = match (restore_due, restore_fetched) {
+            (RestoreDecision::Due, Some(fetched)) => {
+                let outcome = self.finish_reflection_restore(
+                    &domain_name,
+                    &spec,
+                    &root,
+                    &state_dir,
+                    fetched,
+                )?;
+                self.settle_restore_attempt(
+                    &domain_name,
+                    &Ok(outcome.clone()),
+                    std::time::Instant::now(),
+                );
+                Some(restore_json(&outcome))
+            }
+            (RestoreDecision::Due, None) => Some(pending_restore_json(restore_error.as_deref())),
+            (RestoreDecision::NotEmpty, _) => Some(restore_json(
+                &crystalline_remote::reflections_restore::RestoreOutcome::SkippedNotEmpty,
+            )),
+            _ => None,
+        };
         self.refresh_names().await;
         // A reference elsewhere that already named this domain binds now.
         self.resolve_references_into(&domain_name).await;
@@ -629,6 +712,9 @@ impl Engine {
         }
         if let Some(note) = readers_note {
             result["readers_note"] = json!(note);
+        }
+        if let Some(restore) = restore_report {
+            result["reflection_restore"] = restore;
         }
         self.append_name_fields(&mut result, &domain_name).await?;
         self.note_beside_mounts(&mut result, &wanted, &domain_name, scope);
@@ -1174,7 +1260,19 @@ impl Engine {
         let mut errors = Vec::new();
         let actor = crate::scope::overlay_actor(scope);
         for (name, entry) in targets {
-            match self.origin_update_one(&name, &entry).await {
+            let pulled = self.origin_update_one(&name, &entry).await;
+            // A pull started by hand is the domain's last result too, so the
+            // sync card shows how the last pull went, whoever started it. The
+            // poller's schedule stays as it is.
+            self.origin_poller.record_result(
+                &name,
+                match &pulled {
+                    Ok(v) => poller::DomainPollOutcome::of_pull(v),
+                    Err(e) => poller::DomainPollOutcome::Error(e.to_string()),
+                },
+                time::now(),
+            );
+            match pulled {
                 Ok(mut v) => {
                     // The caller's own drafts, read after the pull let go of
                     // the origin lock, as status reads them. Only here and not
@@ -1199,15 +1297,16 @@ impl Engine {
 
     /// The review feedback `origin_update` would hand back, read from what the
     /// last pull stored, with no pull: for a caller that may read the domain
-    /// but may not start a pull (an account without the instance admin role,
-    /// see `update_domain` over MCP, which mirrors the admin-only
+    /// but may not start a pull (neither an instance admin nor a manager of
+    /// the domain, see `update_domain` over MCP, which mirrors
     /// `POST /api/v1/domains/{domain}/sync`).
     ///
     /// The same targets and the same hidden-domain rule as `origin_update`,
     /// and the same `open_proposals` rows, feedback included, so an agent
     /// reads one shape either way. Each row says it is stored (`pulled:
     /// false`), when the team's repository was last checked, and in `note`
-    /// that only an admin can start a new pull. Nothing touches the network,
+    /// that only an instance admin or a manager of the domain can start a new
+    /// pull. Nothing touches the network,
     /// the files or the index.
     pub async fn origin_feedback(
         &self,
@@ -1245,13 +1344,15 @@ impl Engine {
                     let note = match checked {
                         Some(at) => format!(
                             "Showing the review feedback stored at the last check of the team's \
-                             repository, at {}. Nothing was pulled: only an instance admin can \
-                             start a new pull. The server also pulls on its own schedule.",
+                             repository, at {}. Nothing was pulled: only an instance admin or a \
+                             manager of this domain can start a new pull. The server also pulls \
+                             on its own schedule.",
                             at.rfc3339_secs_z()
                         ),
                         None => "The team's repository has not been checked yet, so there is no \
                                  stored review feedback. Nothing was pulled: only an instance \
-                                 admin can start a pull. The server also pulls on its own schedule."
+                                 admin or a manager of this domain can start a pull. The server \
+                                 also pulls on its own schedule."
                             .to_string(),
                     };
                     domains.push(json!({
@@ -1266,6 +1367,40 @@ impl Engine {
             }
         }
         Ok(json!({ "domains": domains, "errors": errors }))
+    }
+
+    /// When `domain` was pulled last and how it went, and when the poller
+    /// pulls it next: the sync card's schedule. Read from the poller's own
+    /// record, so it costs no network call, and it is empty until the poller
+    /// or a pull started by hand has run for the domain.
+    ///
+    /// `last_result` has the shape the `status` origins block gives it
+    /// (`{ outcome: "up_to_date" }`, `{ outcome: "applied", applied,
+    /// conflicts }` or `{ outcome: "error", error }`, each with `at`, when the
+    /// pull finished). An error's text is the
+    /// full one for an instance admin and the machine owner, and is worded
+    /// for somebody who is not an admin otherwise, as a pull's own error row
+    /// is. `domain` is the domain's registered name, not an alias.
+    pub fn origin_schedule(&self, domain: &str, scope: &crate::scope::Scope) -> OriginSchedule {
+        let last_result = self.origin_poller.last_result(domain).map(|(outcome, at)| {
+            let mut json = origin::poll_result_json(&outcome, at);
+            if let Some(text) = json["error"].as_str()
+                && !matches!(
+                    scope,
+                    crate::scope::Scope::Unrestricted
+                        | crate::scope::Scope::User { admin: true, .. }
+                )
+                && let Some(plain) = plain_refusal_text(text)
+            {
+                json["error"] = Value::from(plain);
+            }
+            json
+        });
+        OriginSchedule {
+            next_due: self.origin_poller.next_due_at(domain),
+            last_result,
+            rate_limited_until: self.origin_poller.rate_limited_until(),
+        }
     }
 
     /// Pulls and syncs one domain, under its origin lock. The per-domain body
@@ -1315,6 +1450,16 @@ impl Engine {
         self.learn_old_draft_deletions(name, &report.applied).await;
 
         self.sync(Some(name)).await?;
+        // A pulled MANIFEST can make this instance the home of the
+        // Reflection, or switch it on: its folder may then come back from
+        // the backup branch.
+        if report
+            .applied
+            .iter()
+            .any(|path| path.eq_ignore_ascii_case(MANIFEST_PATH))
+        {
+            self.reflection_restore_after_change(name, true).await;
+        }
         // The pull advanced the base, so every draft standing over this domain
         // is asked whether the folder has caught up with it. After the sync,
         // not before: the pass reads the base snapshot for content but the rest
@@ -2225,15 +2370,11 @@ impl Engine {
                     } else {
                         tracing::debug!("origin poll: '{name}' is up to date");
                     }
-                    let outcome = if up_to_date {
-                        poller::DomainPollOutcome::UpToDate
-                    } else {
-                        poller::DomainPollOutcome::Applied {
-                            applied,
-                            conflicts: conflict_paths.len(),
-                        }
-                    };
-                    self.origin_poller.record_result(&name, outcome);
+                    self.origin_poller.record_result(
+                        &name,
+                        poller::DomainPollOutcome::of_pull(&v),
+                        wall_now,
+                    );
                 }
                 Err(EngineError::Remote(RemoteError::RateLimited { reset, .. })) => {
                     let until = reset.unwrap_or_else(|| wall_now + time::hours(1));
@@ -2250,8 +2391,11 @@ impl Engine {
                         &crate::failure_watch::job_error(&e),
                         now,
                     );
-                    self.origin_poller
-                        .record_result(&name, poller::DomainPollOutcome::Error(e.to_string()));
+                    self.origin_poller.record_result(
+                        &name,
+                        poller::DomainPollOutcome::Error(e.to_string()),
+                        wall_now,
+                    );
                 }
             }
         }
@@ -6764,7 +6908,7 @@ impl Engine {
     /// installation and token the App cached is forgotten too and the next
     /// call looks the repository up again (and says so when the App is gone).
     /// Only an App already loaded is touched: this never loads one.
-    fn drop_github_credential_on_auth(&self, e: &RemoteError) {
+    pub(super) fn drop_github_credential_on_auth(&self, e: &RemoteError) {
         if matches!(e, RemoteError::AuthExpired { .. }) {
             self.github_tokens.lock().unwrap().clear();
             if let Some(router) = self.github_app.read().unwrap().ready() {

@@ -2701,13 +2701,16 @@ fn seed_lab_feedback(ctx: &VisibilityCtx) {
 }
 
 /// **`update_domain` hands review feedback to a reader, and only an admin's
-/// call starts a pull.** `POST /api/v1/domains/{domain}/sync` is admin only,
-/// so an editor's or a viewer's agent may not start the same pull over MCP.
-/// It still gets the reviewers' comments: the call reads what the last pull
-/// stored, says nothing was pulled and when the repository was last checked,
-/// and never reaches the forge. An admin's call pulls.
+/// or a domain manager's call starts a pull.** `POST
+/// /api/v1/domains/{domain}/sync` is open to an instance admin and a manager
+/// of the domain, so an editor's or a viewer's agent may not start the same
+/// pull over MCP. It still gets the reviewers' comments: the call reads what
+/// the last pull stored, says nothing was pulled and when the repository was
+/// last checked, and never reaches the forge. An admin's call pulls, and so
+/// does a manager's call that names the domain; a manager's call for every
+/// domain stays the stored feedback.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn update_domain_shows_a_reader_the_feedback_and_pulls_only_for_an_admin() {
+async fn update_domain_shows_a_reader_the_feedback_and_pulls_only_for_an_admin_or_manager() {
     let ctx = mcp_team_ctx_with_forge().await;
     ctx.add_member("lab", "mem", crystalline_service::rest::MemberLevel::Editor)
         .await;
@@ -2731,8 +2734,9 @@ async fn update_domain_shows_a_reader_the_feedback_and_pulls_only_for_an_admin()
                 "{who} {args}: the comment text is there:\n{answer}"
             );
             assert!(
-                answer.contains("only an instance admin can start a new pull")
-                    && answer.contains("2026-11-01T09:30:00Z"),
+                answer.contains(
+                    "only an instance admin or a manager of this domain can start a new pull"
+                ) && answer.contains("2026-11-01T09:30:00Z"),
                 "{who} {args}: the answer says nothing was pulled, and since when:\n{answer}"
             );
             // A pull would have gone to the forge double, which holds no
@@ -2763,15 +2767,46 @@ async fn update_domain_shows_a_reader_the_feedback_and_pulls_only_for_an_admin()
     let pulled = boss
         .call_tool("update_domain", serde_json::json!({ "domain": "lab" }))
         .await;
-    assert!(
-        !pulled.contains("only an instance admin can start a new pull"),
-        "{pulled}"
-    );
+    assert!(!pulled.contains("can start a new pull"), "{pulled}");
     // The forge double holds no repository, so the pull it started comes
     // back as that domain's error row: proof the call went to the forge.
     assert!(
         pulled.contains("Could not find the GitHub repository acme/lab"),
         "the admin's call started a pull: {pulled}"
+    );
+
+    // A manager of the domain starts the pull of that domain too, but not a
+    // pull of every domain: that call reads the stored feedback. An instance
+    // editor, so the right comes from the membership alone.
+    ctx.store
+        .add_user("minder", "minder", None, Role::Editor, "pw12345678")
+        .await
+        .unwrap();
+    ctx.add_member(
+        "lab",
+        "minder",
+        crystalline_service::rest::MemberLevel::Manager,
+    )
+    .await;
+    let minder = McpTestSession::open(&ctx.addr, Some(&ctx.token_for("minder").await)).await;
+    let pulled = minder
+        .call_tool("update_domain", serde_json::json!({ "domain": "lab" }))
+        .await;
+    assert!(!pulled.contains("can start a new pull"), "{pulled}");
+    assert!(
+        pulled.contains("Could not find the GitHub repository acme/lab"),
+        "the manager's call started a pull: {pulled}"
+    );
+    let every = minder
+        .call_tool("update_domain", serde_json::json!({}))
+        .await;
+    assert!(
+        every.contains("only an instance admin or a manager of this domain can start a new pull"),
+        "{every}"
+    );
+    assert!(
+        !every.contains("Could not find the GitHub repository"),
+        "a pull of every domain stays an admin's: {every}"
     );
 }
 

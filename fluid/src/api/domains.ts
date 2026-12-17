@@ -116,6 +116,13 @@ export interface DomainSummary {
    * cannot tell an older server from a writable row by itself.
    */
   mayShare: boolean | null;
+  /**
+   * Whether this session may start a sync of the domain by hand: an
+   * instance admin or a manager of the domain. Such a session sees the team
+   * sync card even where it may not share. False when the listing did not
+   * say (an older server).
+   */
+  maySync: boolean;
 }
 
 /** An open rename question on a domain, as the listing names it. */
@@ -232,6 +239,7 @@ function readDomain(value: unknown): DomainSummary | null {
     renamePending: readRenamePending(record?.rename_pending),
     writeBlocked: record?.read_only === true,
     mayShare: typeof record?.may_share === "boolean" ? record.may_share : null,
+    maySync: record?.may_sync === true,
   };
 }
 

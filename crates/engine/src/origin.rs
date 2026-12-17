@@ -501,14 +501,14 @@ pub(crate) fn origin_poll_status_json(
     domain: &str,
     report: &OriginStatusReport,
     next_due: Option<Stamp>,
-    last_result: Option<&DomainPollOutcome>,
+    last_result: Option<&(DomainPollOutcome, Stamp)>,
 ) -> Value {
     json!({
         "domain": domain,
         "repo": report.repo,
         "branch": report.branch,
         "last_checked": report.last_checked.map(time::serde::stamp_json),
-        "last_result": last_result.map(poll_outcome_json),
+        "last_result": last_result.map(|(outcome, at)| poll_result_json(outcome, *at)),
         "next_due": next_due.map(time::serde::stamp_json),
         "open_proposals": report.open_proposals.len(),
         "declined_proposals": report.declined_proposals.len(),
@@ -551,10 +551,18 @@ fn kept_branches_json(report: &OriginStatusReport) -> Vec<Value> {
         .collect()
 }
 
+/// [`poll_outcome_json`] with `at`, when the pull finished: the shape the
+/// `status` origins block and the sync card give a domain's last result.
+pub(crate) fn poll_result_json(outcome: &DomainPollOutcome, at: Stamp) -> Value {
+    let mut json = poll_outcome_json(outcome);
+    json["at"] = time::serde::stamp_json(at);
+    json
+}
+
 /// Shapes one [`DomainPollOutcome`] for `origin_poll_status_json`: `{
 /// outcome: "up_to_date" }`, `{ outcome: "applied", applied, conflicts }` or
-/// `{ outcome: "error", error }`.
-fn poll_outcome_json(outcome: &DomainPollOutcome) -> Value {
+/// `{ outcome: "error", error }`. [`poll_result_json`] adds when it finished.
+pub(crate) fn poll_outcome_json(outcome: &DomainPollOutcome) -> Value {
     match outcome {
         DomainPollOutcome::UpToDate => json!({ "outcome": "up_to_date" }),
         DomainPollOutcome::Applied { applied, conflicts } => json!({
@@ -2096,10 +2104,13 @@ mod tests {
     fn origin_poll_status_json_carries_the_domain_and_every_field() {
         let report = poll_status_fixture();
         let next_due = time::now();
-        let outcome = DomainPollOutcome::Applied {
-            applied: 2,
-            conflicts: 0,
-        };
+        let outcome = (
+            DomainPollOutcome::Applied {
+                applied: 2,
+                conflicts: 0,
+            },
+            next_due,
+        );
         let v = origin_poll_status_json("eng", &report, Some(next_due), Some(&outcome));
         assert_eq!(v["domain"], "eng");
         assert_eq!(v["repo"], "acme/brand-knowledge");
@@ -2111,6 +2122,7 @@ mod tests {
         assert_eq!(v["next_due"], time::serde::stamp_json(next_due));
         assert_eq!(v["last_result"]["outcome"], "applied");
         assert_eq!(v["last_result"]["applied"], 2);
+        assert_eq!(v["last_result"]["at"], time::serde::stamp_json(next_due));
     }
 
     #[test]

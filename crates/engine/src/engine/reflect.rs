@@ -242,6 +242,8 @@ struct QueueScope {
     unreadable: Vec<String>,
     /// Left out: their Reflection waits for engrams to leave its folder.
     pending: Vec<String>,
+    /// Left out: their Reflection is being restored from its backup branch.
+    restoring: Vec<String>,
 }
 
 /// What one detection build finds: the items, the dismissals still in
@@ -1747,6 +1749,7 @@ impl Engine {
         let mut out = Vec::new();
         let mut unreadable = Vec::new();
         let mut pending = Vec::new();
+        let mut restoring = Vec::new();
         for name in names {
             if shadowed.contains(&name) || self.writes_refused(&name).await {
                 continue;
@@ -1754,6 +1757,9 @@ impl Engine {
             match self.reflection_state(&name).await {
                 Ok(ReflectionState::On { .. }) => out.push(name),
                 Ok(ReflectionState::Pending { .. }) => pending.push(name),
+                // Its home is here, but no work runs on it until its
+                // restore from the backup branch has finished.
+                Ok(ReflectionState::Restoring) => restoring.push(name),
                 // Not served here: another instance's queue, or nobody's yet.
                 Ok(
                     ReflectionState::Off
@@ -1773,6 +1779,7 @@ impl Engine {
             domains: out,
             unreadable,
             pending,
+            restoring,
         })
     }
 
@@ -1809,6 +1816,7 @@ impl Engine {
             domains: scope,
             mut unreadable,
             pending,
+            restoring,
         } = self.reflect_scope(&p.domains, p.skip_unavailable).await?;
         // A domain whose Reflection waits for engrams to leave its folder is
         // named, for a caller who reads that Reflection, so the person learns
@@ -1820,6 +1828,16 @@ impl Engine {
                 Ok((right, _)) if right >= ReflectionRight::Read
             ) {
                 waiting.push(domain);
+            }
+        }
+        // The same for a domain whose Reflection is being restored.
+        let mut restored_later = Vec::new();
+        for domain in restoring {
+            if matches!(
+                self.caller_reflection_right(&domain, caller).await,
+                Ok((right, _)) if right >= ReflectionRight::Read
+            ) {
+                restored_later.push(domain);
             }
         }
         for domain in scope {
@@ -1882,6 +1900,9 @@ impl Engine {
         }
         if !waiting.is_empty() {
             value["scope"]["pending"] = json!(waiting);
+        }
+        if !restored_later.is_empty() {
+            value["scope"]["restoring"] = json!(restored_later);
         }
         // The unreflected folders an agent dismissed, so a person can see
         // them and take one back (`undismiss`). A folder is engram

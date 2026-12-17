@@ -77,7 +77,11 @@ use crystalline_core::{manifest_template, policy_registry, starter_stanzas};
                            instance viewer. A row's `read_only`, sent only \
                            when true, says this session cannot write into \
                            the domain; on a domain GitHub governs it follows \
-                           the GitHub role too.\n\n\
+                           the GitHub role too. `may_sync` says whether this \
+                           session may start a sync of the domain by hand \
+                           (an instance admin or a manager of the domain); \
+                           a client shows the team sync card where either \
+                           this or `may_share` is true.\n\n\
                            For an instance admin, `mounted` lists the \
                            domains this machine offers from connected \
                            servers (`crystalline connect`): each one's \
@@ -111,6 +115,7 @@ use crystalline_core::{manifest_template, policy_registry, starter_stanzas};
                     "renaming": false,
                     "rename_pending": null,
                     "may_share": false,
+                    "may_sync": false,
                     "when_to_use": ["Route here for eng questions."]
                 }]
             }),
@@ -165,6 +170,14 @@ pub async fn list(
                 None => false,
             };
             row["may_share"] = json!(may_share);
+            // Whether this session may start a sync of the domain by hand
+            // (an instance admin or a manager of the domain): a client draws
+            // the team sync card for it even where it may not share.
+            let may_sync = match row.get("name").and_then(Value::as_str) {
+                Some(name) => super::domains_admin::may_pull(&state, &identity, name).await,
+                None => false,
+            };
+            row["may_sync"] = json!(may_sync);
         }
     }
     // The servers this machine is connected to are its owner's business: an

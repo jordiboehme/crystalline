@@ -86,14 +86,14 @@ An alert needs only two rules to start with. Alert on `level:error`. Alert on an
 
 ## More detail when a question stays open
 
-Turn on more lines only for the time you need them. Set `RUST_LOG` and restart the server. The default is `info,xet=warn`.
+Turn on more lines only for the time you need them. Set `RUST_LOG` and restart the server. The default is `info,xet=warn,rmcp=warn`. A `RUST_LOG` you set replaces the whole default, so keep `xet=warn,rmcp=warn` in it, or the download and MCP library lines come back.
 
 | Question | `RUST_LOG` |
 |---|---|
-| Which job or call is slow | `info,xet=warn,crystalline_engine::timing=debug` writes every job pass with its time |
-| What does the engine do between the lines | `info,xet=warn,crystalline_engine=debug` |
-| What does GitHub get and answer | `info,xet=warn,crystalline_remote=debug` writes the answers GitHub gave that the code expected, with `github_request_id` |
-| What does the store do | `info,xet=warn,crystalline_index=debug` |
+| Which job or call is slow | `info,xet=warn,rmcp=warn,crystalline_engine::timing=debug` writes every job pass with its time |
+| What does the engine do between the lines | `info,xet=warn,rmcp=warn,crystalline_engine=debug` |
+| What does GitHub get and answer | `info,xet=warn,rmcp=warn,crystalline_remote=debug` writes the answers GitHub gave that the code expected, with `github_request_id` |
+| What does the store do | `info,xet=warn,rmcp=warn,crystalline_index=debug` |
 | What does an MCP client send | `info,xet=warn,crystalline_service=debug,rmcp=debug` |
 | Only trouble | `warn` |
 

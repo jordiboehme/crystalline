@@ -1157,7 +1157,14 @@ mod document_tests {
     async fn config_set_database_url_refused_in_document_mode() {
         let doc = Arc::new(MemoryDocument::default());
         let (engine, _, _tmp) = engine_on(doc.clone()).await;
-        for key in ["database.url", "database.schema", "database.backend"] {
+        for key in [
+            "database.url",
+            "database.schema",
+            "database.backend",
+            "database.iam_auth",
+            "database.iam_region",
+            "database.iam_host",
+        ] {
             let err = engine
                 .configure(&set(key, "postgres://elsewhere/db"))
                 .await

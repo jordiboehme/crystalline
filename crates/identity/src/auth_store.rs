@@ -79,6 +79,8 @@ mod invites;
 mod lint;
 #[cfg(feature = "postgres")]
 mod pg;
+#[cfg(all(test, feature = "postgres"))]
+mod pg_iam_tests;
 #[cfg(feature = "postgres")]
 mod pg_migrations;
 mod provision;

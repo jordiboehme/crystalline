@@ -142,8 +142,7 @@ async fn open_postgres(
     let _ = resilient;
     let target = crate::postgres::PgTarget::from_config(cfg)?;
     let store = crate::postgres::PostgresStore::build_with(
-        &target.url,
-        target.schema,
+        &target,
         crate::postgres::default_readers(),
         opts,
     )
@@ -302,6 +301,7 @@ mod tests {
             backend: DatabaseBackend::Postgres,
             url: Some("postgres://user:secret@db.example:5432/kb?sslmode=require".to_string()),
             schema: None,
+            ..Default::default()
         };
         assert_eq!(
             store_location(&cfg, Some(Path::new("/ignored.db"))).as_deref(),

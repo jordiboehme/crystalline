@@ -333,6 +333,11 @@ impl Engine {
         // A draft moves no switch: the folder's MANIFEST decides.
         if overlay.is_none() {
             self.announce_switch_if_moved(domain, switch_before, change_label(scope));
+            // A switch-on that made this instance the home of an empty
+            // Reflection restores it now when GitHub can be asked.
+            if switching_on {
+                self.reflection_restore_after_change(domain, false).await;
+            }
         }
         let markdown = match overlay.as_deref() {
             None => self.manifest_markdown(domain).await?,

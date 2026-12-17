@@ -191,6 +191,7 @@ pub const MOUNTED_OPERATIONS: &[&str] = &[
     "GET /api/v1/reflection/domains",
     "GET /api/v1/reflection/missed",
     "GET /api/v1/domains/{domain}/reflection",
+    "POST /api/v1/domains/{domain}/reflection/restore/skip",
     "GET /api/v1/domains/{domain}/reflection/tree",
     "POST /api/v1/domains/{domain}/reflection/move",
     "POST /api/v1/domains/{domain}/reflection/disclose",
@@ -486,6 +487,9 @@ struct Inner {
     /// gate stays open once released - a second, racing download proceeds
     /// too, rather than hanging.
     tarball_gate: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Commits whose `tarball` download fails with `RemoteError::Offline`.
+    /// Set through `MockProvider::fail_tarball_of`.
+    failing_tarballs: HashSet<String>,
     /// The same kind of gate for `create_commit`, set through
     /// `MockProvider::block_commit`: a share waits on it after its files went
     /// up and before its commit is made.
@@ -885,6 +889,17 @@ impl MockProvider {
         inner.merge_with_the_move = Some(number);
     }
 
+    /// Makes the `tarball` download of `commit` fail as a network outage
+    /// would, or work again with `fails` false.
+    pub fn fail_tarball_of(&self, commit: &str, fails: bool) {
+        let mut inner = self.inner.lock().unwrap();
+        if fails {
+            inner.failing_tarballs.insert(commit.to_string());
+        } else {
+            inner.failing_tarballs.remove(commit);
+        }
+    }
+
     /// Arms a gate that blocks every `tarball` download until the returned
     /// sender flips it open, and starts counting `tarball` calls. The
     /// connect-race test uses it to park a first connect mid-download while
@@ -1281,6 +1296,9 @@ impl Provider for MockProvider {
             }
         }
         let inner = self.inner.lock().unwrap();
+        if inner.failing_tarballs.contains(commit) {
+            return Err(RemoteError::offline("api.github.com", "connection reset"));
+        }
         let c = inner
             .commits
             .get(commit)

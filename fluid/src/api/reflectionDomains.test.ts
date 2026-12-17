@@ -101,6 +101,14 @@ describe("reflection status", () => {
     ).toBe("hosted_elsewhere");
   });
 
+  it("reads a Reflection that is being restored", () => {
+    expect(
+      readReflectionDomains({
+        domains: [{ domain: "eng", state: "restoring", right: "read" }],
+      })[0]?.state,
+    ).toBe("restoring");
+  });
+
   it("orders the rights", () => {
     expect(atLeast("edit", "read")).toBe(true);
     expect(atLeast("read", "edit")).toBe(false);

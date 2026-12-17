@@ -156,6 +156,26 @@ pub struct PgTarget {
     pub url: String,
     /// The configured schema; `None` uses the database default.
     pub schema: Option<String>,
+    /// RDS IAM sign-in (`database.iam_auth`): what the token is signed for
+    /// where it differs from the connection. `None` signs in with the URL's
+    /// own password, as before.
+    pub iam: Option<IamSettings>,
+}
+
+/// How a target signs in with RDS IAM: the overrides of what the token is
+/// signed for. Plain data, read when a connection is opened; the token, the
+/// credentials and the refresh live in the process (`postgres::iam`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IamSettings {
+    /// The Region the token is signed for (`database.iam_region`). `None`
+    /// reads it from the RDS host name, then from the AWS default chain.
+    pub region: Option<String>,
+    /// The host the token is signed for (`database.iam_host`). `None` signs
+    /// for the host the connection uses.
+    pub host: Option<String>,
+    /// The port the token is signed for, from `database.iam_host`'s
+    /// `:port`. `None` signs for the port the connection uses.
+    pub port: Option<u16>,
 }
 
 impl std::fmt::Debug for PgTarget {
@@ -163,13 +183,51 @@ impl std::fmt::Debug for PgTarget {
         f.debug_struct("PgTarget")
             .field("url", &super::sanitize_url(&self.url))
             .field("schema", &self.schema)
+            .field("iam", &self.iam)
             .finish()
+    }
+}
+
+/// How the RDS IAM signer of this process stands, for `status`. Never
+/// carries the token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IamState {
+    /// The host the token is signed for.
+    pub host: String,
+    /// The port the token is signed for.
+    pub port: u16,
+    /// The database user the token is signed for.
+    pub user: String,
+    /// The Region the token is signed for, once known.
+    pub region: Option<String>,
+    /// Where the Region came from: `setting`, `host name` or `AWS chain`.
+    pub region_source: Option<&'static str>,
+    /// Until when the current token is good; `None` when there is no good
+    /// token.
+    pub good_until: Option<std::time::SystemTime>,
+    /// The last signing error, cleared by the next good signing.
+    pub last_error: Option<String>,
+}
+
+/// The RDS IAM signers this process started, one per signing target; empty
+/// when it made no IAM connection (or the build has no `rds-iam`).
+pub fn iam_states() -> Vec<IamState> {
+    #[cfg(feature = "rds-iam")]
+    {
+        super::iam::states()
+    }
+    #[cfg(not(feature = "rds-iam"))]
+    {
+        Vec::new()
     }
 }
 
 impl PgTarget {
     /// The target of a Postgres database block. Refuses a block that does not
-    /// pass validation, names another backend or has no URL.
+    /// pass validation, names another backend or has no URL. With
+    /// `iam_auth: true` it also refuses a URL that does not fit IAM sign-in
+    /// (a password in it, no user, a socket, an `sslmode` that does not
+    /// verify the server), and a build without the `rds-iam` feature.
     pub fn from_config(cfg: &DatabaseConfig) -> Result<PgTarget> {
         cfg.validate()
             .map_err(|e| IndexError::Invalid(e.to_string()))?;
@@ -181,9 +239,15 @@ impl PgTarget {
         let url = cfg.url.clone().ok_or_else(|| {
             IndexError::Invalid("the postgres backend requires a url".to_string())
         })?;
+        let iam = if cfg.iam_auth == Some(true) {
+            Some(iam_settings(cfg, &url)?)
+        } else {
+            None
+        };
         Ok(PgTarget {
             url,
             schema: cfg.schema.clone(),
+            iam,
         })
     }
 
@@ -241,6 +305,74 @@ impl PgTarget {
         };
         weak_tls_warning(&dial, socket, opts.get_ssl_mode(), defaulted)
             .map(|why| format!("the database connection to {place} {why}"))
+    }
+}
+
+/// The IAM overrides of `cfg`, after checking that `url` fits IAM sign-in.
+#[cfg(feature = "rds-iam")]
+fn iam_settings(cfg: &DatabaseConfig, url: &str) -> Result<IamSettings> {
+    let opts = PgConnectOptions::from_str(url).map_err(IndexError::from)?;
+    super::iam::check_iam_target(url, &opts)?;
+    let (host, port) = match cfg.iam_host.as_deref() {
+        Some(value) => {
+            let (host, port) =
+                crystalline_core::config::split_iam_host(value).ok_or_else(|| {
+                    IndexError::Invalid(format!(
+                        "the database iam_host '{value}' is not a host or host:port"
+                    ))
+                })?;
+            (Some(host.to_string()), port)
+        }
+        None => (None, None),
+    };
+    Ok(IamSettings {
+        region: cfg
+            .iam_region
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+            .map(str::to_string),
+        host,
+        port,
+    })
+}
+
+/// Without the `rds-iam` feature IAM sign-in is not compiled in, so a block
+/// that asks for it is refused instead of connecting without a password.
+#[cfg(not(feature = "rds-iam"))]
+fn iam_settings(_cfg: &DatabaseConfig, _url: &str) -> Result<IamSettings> {
+    Err(IndexError::Unsupported(NO_IAM_SUPPORT.to_string()))
+}
+
+/// The refusal of IAM sign-in in a build without it.
+#[cfg(not(feature = "rds-iam"))]
+const NO_IAM_SUPPORT: &str = "this build has no RDS IAM support; rebuild with the rds-iam feature or turn database.iam_auth off";
+
+/// The sentence a failed login gets while IAM sign-in is on.
+const IAM_LOGIN_HINT: &str = "With RDS IAM authentication check that the database user has GRANT rds_iam, that the IAM policy's rds-db:connect resource names this database's resource id and this user (case sensitive), and the Region and the signing host (database.iam_region, database.iam_host).";
+
+/// `e` with [`IAM_LOGIN_HINT`] added when `t` signs in with IAM and the
+/// server refused the login (SQLSTATE 28000 or 28P01, or RDS's PAM
+/// message).
+pub(crate) fn with_iam_hint(t: &PgTarget, e: IndexError) -> IndexError {
+    if t.iam.is_none() {
+        return e;
+    }
+    match e {
+        IndexError::Db {
+            message,
+            sqlstate,
+            source,
+        } if matches!(sqlstate.as_deref(), Some("28000" | "28P01"))
+            || message.contains("PAM authentication failed") =>
+        {
+            IndexError::Db {
+                message: format!("{message}. {IAM_LOGIN_HINT}"),
+                sqlstate,
+                source,
+            }
+        }
+        other => other,
     }
 }
 
@@ -323,7 +455,11 @@ const KEEPALIVES: [(&str, &str); 3] = [
 /// idle session and statement timeouts at the current owner timings
 /// ([`super::owner::lock_session_settings`]); for [`PgRole::Side`], the side
 /// channel's statement timeout ([`super::owner::SIDE_STATEMENT_TIMEOUT`]).
-pub(crate) fn connect_options(
+///
+/// With IAM sign-in on, the password is the current token of this process's
+/// signer for the target ([`super::iam::auth_for`]); the first call waits for
+/// the first token.
+pub(crate) async fn connect_options(
     t: &PgTarget,
     role: PgRole,
     o: &PgSessionOptions,
@@ -342,6 +478,15 @@ pub(crate) fn connect_options(
         }
         PgRole::Side => opts = opts.options([super::owner::side_session_setting()]),
         _ => {}
+    }
+    #[cfg(feature = "rds-iam")]
+    if let Some(iam) = &t.iam {
+        let token = super::iam::auth_for(iam, &opts)?.token().await?;
+        opts = opts.password(&token);
+    }
+    #[cfg(not(feature = "rds-iam"))]
+    if t.iam.is_some() {
+        return Err(IndexError::Unsupported(NO_IAM_SUPPORT.to_string()));
     }
     Ok(opts)
 }
@@ -404,10 +549,10 @@ pub(crate) async fn prepare_session(
 /// Open one bare `role` connection to `t`, routed to its schema and, for an
 /// owner-process role with a fence, refused when the lock is gone.
 pub async fn connect_one(t: &PgTarget, role: PgRole, o: &PgSessionOptions) -> Result<PgConnection> {
-    let opts = connect_options(t, role, o)?;
+    let opts = connect_options(t, role, o).await?;
     let mut conn = PgConnection::connect_with(&opts)
         .await
-        .map_err(IndexError::from)?;
+        .map_err(|e| with_iam_hint(t, IndexError::from(e)))?;
     if let Err(e) = prepare_session(&mut conn, t.schema.as_deref(), role, o.fence).await {
         let _ = conn.close().await;
         return Err(e.into());
@@ -507,6 +652,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://ada:s3cret-pw@db.internal:6543/crystalline?sslmode=require&sslpassword=other-secret".to_string(),
             schema: None,
+            iam: None,
         };
         let warning = t
             .tls_warning()
@@ -522,16 +668,19 @@ mod tests {
         let full = PgTarget {
             url: "postgres://ada:pw@db.internal/c?sslmode=verify-full".to_string(),
             schema: None,
+            iam: None,
         };
         assert!(full.tls_warning().is_none());
         let local = PgTarget {
             url: "postgres://ada:pw@127.0.0.1/c?sslmode=disable".to_string(),
             schema: None,
+            iam: None,
         };
         assert!(local.tls_warning().is_none());
         let socket = PgTarget {
             url: "postgres://ada:pw@%2Fvar%2Frun%2Fpostgresql/c?sslmode=disable".to_string(),
             schema: None,
+            iam: None,
         };
         assert!(socket.tls_warning().is_none());
         // `hostaddr` is what a connect dials: a loopback name in front of a
@@ -539,6 +688,7 @@ mod tests {
         let dialed = PgTarget {
             url: "postgres://ada:pw@localhost/c?hostaddr=10.0.0.5&sslmode=require".to_string(),
             schema: None,
+            iam: None,
         };
         let warning = dialed.tls_warning().expect("the dialed address is remote");
         assert!(warning.contains("10.0.0.5:5432"), "{warning}");
@@ -550,6 +700,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://ada:secret@db.internal:5432/crystalline?sslmode=require".to_string(),
             schema: Some("team_a".to_string()),
+            iam: None,
         };
         assert_eq!(t.describe(), "db.internal:5432/crystalline, schema team_a");
         let t = PgTarget { schema: None, ..t };
@@ -564,6 +715,7 @@ mod tests {
             let t = PgTarget {
                 url: url.to_string(),
                 schema: None,
+                iam: None,
             };
             assert_eq!(
                 t.address().as_deref(),
@@ -574,6 +726,7 @@ mod tests {
         let t = PgTarget {
             url: "postgresql://ada:secret@DB.internal:5432/crystalline".to_string(),
             schema: None,
+            iam: None,
         };
         assert_eq!(t.address().as_deref(), Some("DB.internal:5432/crystalline"));
         // Anything in doubt shows no address at all: an `@` in the query with
@@ -595,6 +748,7 @@ mod tests {
             let t = PgTarget {
                 url: url.to_string(),
                 schema: Some("team_a".to_string()),
+                iam: None,
             };
             assert_eq!(t.address(), None, "{url}");
             assert_eq!(t.describe(), "(address not shown), schema team_a", "{url}");
@@ -643,6 +797,7 @@ mod tests {
             let shown = PgTarget {
                 url: url.to_string(),
                 schema: None,
+                iam: None,
             }
             .address()
             .unwrap_or_default();
@@ -704,6 +859,7 @@ mod tests {
             backend: DatabaseBackend::Postgres,
             url: Some("postgres://u@h/db".to_string()),
             schema: Some("team_a".to_string()),
+            ..Default::default()
         };
         let t = PgTarget::from_config(&cfg).unwrap();
         assert_eq!(t.url, "postgres://u@h/db");
@@ -723,6 +879,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://alice:s3cret@db.example:5432/crys?password=other".to_string(),
             schema: Some("team_a".to_string()),
+            iam: None,
         };
         let shown = format!("{:?}", t.clone());
         assert!(!shown.contains("s3cret"), "{shown}");
@@ -735,17 +892,18 @@ mod tests {
     /// The application name and the keepalives go into every role's connect
     /// options, the URL's own options are kept, only the lock connection gets
     /// the idle timeout and only it and the side channel a statement timeout.
-    #[test]
-    fn connect_options_carry_the_name_keepalives_and_lock_timeouts() {
+    #[tokio::test]
+    async fn connect_options_carry_the_name_keepalives_and_lock_timeouts() {
         let t = PgTarget {
             url: "postgres://u@h/db?options=-c%20work_mem%3D4MB".to_string(),
             schema: Some("team_a".to_string()),
+            iam: None,
         };
         let o = PgSessionOptions {
             instance_tag: Some("0123456789abcdef".to_string()),
             fence: None,
         };
-        let pool = connect_options(&t, PgRole::Pool, &o).unwrap();
+        let pool = connect_options(&t, PgRole::Pool, &o).await.unwrap();
         assert_eq!(
             pool.get_application_name(),
             Some(application_name(owner_key(Some("team_a")), "01234567", PgRole::Pool).as_str())
@@ -759,25 +917,212 @@ mod tests {
         );
         assert!(pool_opts.contains("tcp_keepalives_count=3"), "{pool_opts}");
         assert!(!pool_opts.contains("statement_timeout"), "{pool_opts}");
-        let lock = connect_options(&t, PgRole::Lock, &o).unwrap();
+        let lock = connect_options(&t, PgRole::Lock, &o).await.unwrap();
         let lock_opts = lock.get_options().unwrap();
         assert!(
             lock_opts.contains("idle_session_timeout=15s"),
             "{lock_opts}"
         );
         assert!(lock_opts.contains("statement_timeout=3s"), "{lock_opts}");
-        let side = connect_options(&t, PgRole::Side, &o).unwrap();
+        let side = connect_options(&t, PgRole::Side, &o).await.unwrap();
         let side_opts = side.get_options().unwrap();
         assert!(side_opts.contains("statement_timeout=5s"), "{side_opts}");
         assert!(!side_opts.contains("idle_session_timeout"), "{side_opts}");
         assert!(side_opts.contains("tcp_keepalives_idle=10"), "{side_opts}");
-        let untagged = connect_options(&t, PgRole::Cli, &PgSessionOptions::default()).unwrap();
+        let untagged = connect_options(&t, PgRole::Cli, &PgSessionOptions::default())
+            .await
+            .unwrap();
         assert!(
             untagged
                 .get_application_name()
                 .unwrap()
                 .ends_with("/none/cli")
         );
+    }
+
+    /// A block with `iam_auth: true` gives a target that signs in with IAM,
+    /// with the `iam_host` port split off and an empty Region dropped.
+    #[cfg(feature = "rds-iam")]
+    #[test]
+    fn an_iam_block_gives_an_iam_target() {
+        let cfg = DatabaseConfig {
+            backend: DatabaseBackend::Postgres,
+            url: Some("postgres://crystalline@localhost:15432/kb?sslmode=verify-ca".to_string()),
+            iam_auth: Some(true),
+            iam_region: Some(" ".to_string()),
+            iam_host: Some("kb.abc.eu-central-1.rds.amazonaws.com:5432".to_string()),
+            ..Default::default()
+        };
+        let t = PgTarget::from_config(&cfg).unwrap();
+        assert_eq!(
+            t.iam,
+            Some(IamSettings {
+                region: None,
+                host: Some("kb.abc.eu-central-1.rds.amazonaws.com".to_string()),
+                port: Some(5432),
+            })
+        );
+        let refused = DatabaseConfig {
+            url: Some("postgres://crystalline:pw@localhost/kb?sslmode=verify-full".to_string()),
+            ..cfg.clone()
+        };
+        assert!(PgTarget::from_config(&refused).is_err());
+        let off = DatabaseConfig {
+            iam_auth: Some(false),
+            url: Some("postgres://crystalline:pw@localhost/kb".to_string()),
+            ..cfg
+        };
+        assert_eq!(PgTarget::from_config(&off).unwrap().iam, None);
+    }
+
+    /// Every role's connect options carry the signer's token as the
+    /// password, and the target's `Debug` does not.
+    #[cfg(feature = "rds-iam")]
+    #[tokio::test]
+    async fn every_role_connects_with_the_iam_token() {
+        use sqlx::ConnectOptions;
+        crate::postgres::iam::testing::use_fixed_token("iam_roles_user", "rolestoken0042");
+        let cfg = DatabaseConfig {
+            backend: DatabaseBackend::Postgres,
+            url: Some("postgres://iam_roles_user@db.example:5432/kb".to_string()),
+            iam_auth: Some(true),
+            ..Default::default()
+        };
+        let t = PgTarget::from_config(&cfg).unwrap();
+        assert!(!format!("{t:?}").contains("rolestoken0042"));
+        for role in ROLES {
+            let opts = connect_options(&t, role, &PgSessionOptions::default())
+                .await
+                .unwrap();
+            let url = opts.to_url_lossy();
+            assert!(
+                url.password() == Some("rolestoken0042"),
+                "{role:?} has no token"
+            );
+        }
+        assert!(
+            iam_states()
+                .iter()
+                .any(|s| s.user == "iam_roles_user" && s.good_until.is_some())
+        );
+    }
+
+    /// A store opened on an IAM target registers its write and read pools
+    /// with the signer, and the next refresh after the store is dropped
+    /// releases them. Runs against a role whose password is the test token.
+    #[cfg(feature = "rds-iam")]
+    #[tokio::test]
+    async fn an_iam_store_registers_its_pools_until_it_is_dropped() {
+        let Some(admin_url) = pg_url() else {
+            return;
+        };
+        let role = format!("iam_store_{}", std::process::id());
+        let token = format!("iamstoretoken{}", std::process::id());
+        let parsed = url::Url::parse(&admin_url).unwrap();
+        let database = parsed.path().trim_start_matches('/').to_string();
+        let mut admin = PgConnection::connect(&admin_url).await.unwrap();
+        for sql in [
+            // Grants on the database and DROP OWNED change one catalog row
+            // that other tests' roles change too; a shared advisory lock keeps
+            // them apart ("tuple concurrently updated").
+            "SELECT pg_advisory_lock(7401771)".to_string(),
+            format!("DROP ROLE IF EXISTS \"{role}\""),
+            format!("CREATE ROLE \"{role}\" LOGIN PASSWORD '{token}'"),
+            format!("GRANT CONNECT, CREATE ON DATABASE \"{database}\" TO \"{role}\""),
+            format!("GRANT USAGE ON SCHEMA public TO \"{role}\""),
+            "SELECT pg_advisory_unlock(7401771)".to_string(),
+        ] {
+            sqlx::raw_sql(AssertSqlSafe(sql))
+                .execute(&mut admin)
+                .await
+                .unwrap();
+        }
+        crate::postgres::iam::testing::use_fixed_token(&role, &token);
+        let scratch = ScratchSchema::new(&admin_url, "iamst");
+        let mut iam_url = parsed.clone();
+        iam_url.set_username(&role).unwrap();
+        iam_url.set_password(None).unwrap();
+        let cfg = DatabaseConfig {
+            backend: DatabaseBackend::Postgres,
+            url: Some(iam_url.to_string()),
+            schema: Some(scratch.name().to_string()),
+            iam_auth: Some(true),
+            ..Default::default()
+        };
+        let t = PgTarget::from_config(&cfg).unwrap();
+        let store = PostgresStore::build_with(&t, 1, &PgSessionOptions::default())
+            .await
+            .unwrap();
+        let auth = crate::postgres::iam::auth_for(
+            t.iam.as_ref().unwrap(),
+            &PgConnectOptions::from_str(&t.url).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(auth.pool_count(), 2, "the write and the read pool");
+        crate::store::ReadStore::domain_names(&store).await.unwrap();
+        let reader =
+            crate::store::Store::read_pool(&store).expect("the store has read connections");
+        reader.domain_names().await.unwrap();
+        drop(reader);
+        drop(store);
+        auth.refresh_with(&token);
+        assert_eq!(
+            auth.pool_count(),
+            0,
+            "the dropped store's pools are released"
+        );
+        drop(scratch);
+        for sql in [
+            // Grants on the database and DROP OWNED change one catalog row
+            // that other tests' roles change too; a shared advisory lock keeps
+            // them apart ("tuple concurrently updated").
+            "SELECT pg_advisory_lock(7401771)".to_string(),
+            format!(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = '{role}'"
+            ),
+            format!("DROP OWNED BY \"{role}\""),
+            format!("DROP ROLE IF EXISTS \"{role}\""),
+            "SELECT pg_advisory_unlock(7401771)".to_string(),
+        ] {
+            let _ = sqlx::raw_sql(AssertSqlSafe(sql)).execute(&mut admin).await;
+        }
+        let _ = admin.close().await;
+    }
+
+    /// A build without `rds-iam` refuses an IAM block instead of connecting
+    /// without a password.
+    #[cfg(not(feature = "rds-iam"))]
+    #[test]
+    fn a_build_without_rds_iam_refuses_an_iam_block() {
+        let cfg = DatabaseConfig {
+            backend: DatabaseBackend::Postgres,
+            url: Some("postgres://crystalline@db.example/kb?sslmode=verify-full".to_string()),
+            iam_auth: Some(true),
+            ..Default::default()
+        };
+        let err = PgTarget::from_config(&cfg).unwrap_err().to_string();
+        assert!(err.contains("rebuild with the rds-iam feature"), "{err}");
+    }
+
+    /// A refused login gets the IAM sentence only while IAM is on.
+    #[test]
+    fn a_refused_login_names_the_iam_checks() {
+        let refused = || IndexError::Db {
+            message: "password authentication failed".to_string(),
+            sqlstate: Some("28P01".to_string()),
+            source: None,
+        };
+        let mut t = PgTarget {
+            url: "postgres://u@h/db".to_string(),
+            schema: None,
+            iam: None,
+        };
+        assert!(!with_iam_hint(&t, refused()).to_string().contains("rds_iam"));
+        t.iam = Some(IamSettings::default());
+        let with = with_iam_hint(&t, refused()).to_string();
+        assert!(with.contains("GRANT rds_iam"), "{with}");
+        let other = IndexError::db("connection refused".to_string());
+        assert!(!with_iam_hint(&t, other).to_string().contains("rds_iam"));
     }
 
     /// A key with the high bit set in both halves is found by the sign-safe
@@ -796,6 +1141,7 @@ mod tests {
         let t = PgTarget {
             url: url.clone(),
             schema: None,
+            iam: None,
         };
         let mut conn = connect_one(&t, PgRole::Lock, &PgSessionOptions::default())
             .await
@@ -843,9 +1189,17 @@ mod tests {
             instance_tag: Some(tag.clone()),
             fence: None,
         };
-        let store = PostgresStore::build_with(&url, Some(scratch.name().to_string()), 1, &opts)
-            .await
-            .unwrap();
+        let store = PostgresStore::build_with(
+            &PgTarget {
+                url: url.clone(),
+                schema: Some(scratch.name().to_string()),
+                iam: None,
+            },
+            1,
+            &opts,
+        )
+        .await
+        .unwrap();
         store.domain_names().await.unwrap();
         let readers = store.readers.clone().unwrap();
         let lease = readers.lease().await.unwrap();
@@ -868,12 +1222,12 @@ mod tests {
 
     /// A one-connection pool with the store pool's session setup and a
     /// one-second acquire timeout.
-    fn short_pool(t: &PgTarget, o: &PgSessionOptions) -> sqlx::PgPool {
+    async fn short_pool(t: &PgTarget, o: &PgSessionOptions) -> sqlx::PgPool {
         let pool = sqlx::postgres::PgPoolOptions::new()
             .max_connections(1)
             .acquire_timeout(std::time::Duration::from_secs(1));
         crate::postgres::with_session_setup(pool, t.schema.clone(), PgRole::Pool, o.fence, None)
-            .connect_lazy_with(connect_options(t, PgRole::Pool, o).unwrap())
+            .connect_lazy_with(connect_options(t, PgRole::Pool, o).await.unwrap())
     }
 
     /// Take the owner lock of `schema` on a lock connection of its own and
@@ -882,6 +1236,7 @@ mod tests {
         let t = PgTarget {
             url: url.to_string(),
             schema: Some(schema.to_string()),
+            iam: None,
         };
         let mut lock = connect_one(&t, PgRole::Lock, &PgSessionOptions::default())
             .await
@@ -920,6 +1275,7 @@ mod tests {
         let t = PgTarget {
             url: url.clone(),
             schema: Some(scratch.name().to_string()),
+            iam: None,
         };
         let o = PgSessionOptions {
             instance_tag: Some("fcr".to_string()),
@@ -947,11 +1303,11 @@ mod tests {
         // A pool's connect retries a failed `after_connect` until its acquire
         // timeout, so a refused pool connection surfaces as a time-out: the
         // store's own pool after its 5 s, a short test pool at once.
-        let Err(err) = short_pool(&t, &o).acquire().await else {
+        let Err(err) = short_pool(&t, &o).await.acquire().await else {
             panic!("a pool connection went ahead");
         };
         assert!(matches!(err, sqlx::Error::PoolTimedOut), "{err}");
-        let refused = PostgresStore::build_with(&url, t.schema.clone(), 0, &o).await;
+        let refused = PostgresStore::build_with(&t, 0, &o).await;
         let Err(err) = refused else {
             panic!("the store open went ahead");
         };
@@ -992,6 +1348,7 @@ mod tests {
         let t = PgTarget {
             url: url.clone(),
             schema: Some(scratch.name().to_string()),
+            iam: None,
         };
         let o = PgSessionOptions {
             instance_tag: Some("fca".to_string()),
@@ -1003,14 +1360,12 @@ mod tests {
             .close()
             .await
             .unwrap();
-        let store = PostgresStore::build_with(&url, t.schema.clone(), 1, &o)
-            .await
-            .unwrap();
+        let store = PostgresStore::build_with(&t, 1, &o).await.unwrap();
         store
             .upsert_domain("one", None, crate::store::DomainKind::Virtual)
             .await
             .unwrap();
-        let pool = short_pool(&t, &o);
+        let pool = short_pool(&t, &o).await;
         drop(pool.acquire().await.unwrap());
         // Once the lock is released, a new connection of the same pool is
         // refused.
@@ -1021,7 +1376,7 @@ mod tests {
             .unwrap();
         assert!(released);
         pool.close().await;
-        let Err(err) = short_pool(&t, &o).acquire().await else {
+        let Err(err) = short_pool(&t, &o).await.acquire().await else {
             panic!("a pool connection went ahead after the lock was released");
         };
         assert!(matches!(err, sqlx::Error::PoolTimedOut), "{err}");
@@ -1035,7 +1390,11 @@ mod tests {
             eprintln!("skipped: CRYSTALLINE_TEST_POSTGRES_URL is not set");
             return;
         };
-        let t = PgTarget { url, schema: None };
+        let t = PgTarget {
+            url,
+            schema: None,
+            iam: None,
+        };
         let mut lock = connect_one(&t, PgRole::Lock, &PgSessionOptions::default())
             .await
             .unwrap();

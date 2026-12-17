@@ -36,18 +36,27 @@ export const PACT_PATH = "PACT.md";
  * never `off`, and never drawn as off.
  */
 export type ReflectionState =
-  "off" | "pending" | "homeless" | "hosted_elsewhere" | "on" | "elsewhere";
+  | "off"
+  | "pending"
+  | "homeless"
+  | "hosted_elsewhere"
+  | "restoring"
+  | "on"
+  | "elsewhere";
 /**
  * `hosted_elsewhere`: on a shared Postgres database another instance holds
  * the domain's host lock and serves its Reflection (backend Task 47); the
  * status names it in `host_label`. Listed here because the listing reader
- * reads an unknown word as `on`.
+ * reads an unknown word as `on`. `restoring`: this instance is the home,
+ * and the Reflection is being restored from its backup branch; nothing is
+ * read or written until that is done.
  */
 const STATES: readonly ReflectionState[] = [
   "off",
   "pending",
   "homeless",
   "hosted_elsewhere",
+  "restoring",
   "on",
   "elsewhere",
 ];

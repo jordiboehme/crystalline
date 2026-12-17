@@ -1351,10 +1351,25 @@ pub struct Engine {
     // before a due backup loses the mark, and the next change marks it again
     // and commits both (the backup diffs the whole folder).
     backup_marks: crate::reflection_backup::BackupMarks,
+    // The Reflections whose restore from the backup branch is due, with the
+    // wait after a failed attempt (`Engine::reflection_restore_tick`).
+    restore_marks: crate::reflection_backup::BackupMarks,
+    // The Reflections whose restore question could not be settled (the
+    // home check failed, or a marker sits on an instance that is not the
+    // home), with the moment the restore pass may look again.
+    restore_idle: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    // The error of the last failed restore attempt, by domain, until one
+    // lands or the restore is skipped: `crystalline status` shows it.
+    restore_errors: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    // The Reflections whose restore question is settled for good (a
+    // finished restore, a backup made here, a skip), so the gate asks the
+    // disk nothing more for them.
+    restore_settled: std::sync::Mutex<std::collections::HashSet<String>>,
     // The background jobs that fail for a while, by domain: one WARN when a
     // domain starts failing, an hourly reminder, one INFO when it recovers.
     origin_poll_failures: FailureWatch,
     backup_failures: FailureWatch,
+    restore_failures: FailureWatch,
     host_renew_failures: FailureWatch,
     pub(crate) coedit_save_failures: FailureWatch,
     // The engram files the syncs could not read, by domain and path, so a
@@ -2870,8 +2885,13 @@ impl Engine {
             #[cfg(any(test, feature = "testing"))]
             app_store_lookup: None,
             backup_marks: Default::default(),
+            restore_marks: Default::default(),
+            restore_idle: Default::default(),
+            restore_errors: Default::default(),
+            restore_settled: Default::default(),
             origin_poll_failures: FailureWatch::new("origin poll"),
             backup_failures: FailureWatch::new("reflection backup"),
+            restore_failures: FailureWatch::new("reflection restore"),
             host_renew_failures: FailureWatch::new("host lock renewal"),
             coedit_save_failures: FailureWatch::new("co-editing save"),
             unreadable_engrams: Default::default(),
@@ -5176,6 +5196,8 @@ impl Engine {
             // GitHub's answer in it, so each answer is logged at DEBUG.
             let attempt: Result<crystalline_remote::reflections_backup::BackupOutcome> =
                 crystalline_remote::github::answers_logged_quietly(async {
+                // Never a backup before the restore question is settled.
+                self.restore_before_backup(&domain, provider.as_ref()).await?;
                 let (spec, root, state_dir) = self.origin_spec_for_domain(&domain)?;
                 // Decided from the bytes that go out as well as from the
                 // index: a file edited on disk before the index read it is
@@ -5323,7 +5345,7 @@ impl Engine {
     /// database (Task 50): its rows may name files only the previous host's
     /// disk has. A move that could not be read counts as unresolved, so
     /// what waits on it waits for the next try.
-    async fn host_move_unresolved(&self, domain: &str) -> bool {
+    pub(crate) async fn host_move_unresolved(&self, domain: &str) -> bool {
         if !self.store_is_shared().await {
             return false;
         }
@@ -10120,7 +10142,7 @@ mod move_;
 mod name_report;
 mod names;
 mod origins;
-pub use origins::{READERS_REQUIRED, leave_out_for_non_admin};
+pub use origins::{OriginSchedule, READERS_REQUIRED, leave_out_for_non_admin};
 mod page_life;
 mod page_view;
 mod personal;
@@ -10135,14 +10157,15 @@ mod reflect;
 pub use reflect::{REFLECT_GUIDANCE, STRUCTURE_HINT};
 mod reflection;
 mod reflection_assets;
+mod reflection_restore;
 pub(crate) mod share_job;
 pub use fence::KEPT_HERE;
 pub use reflection::{
     ANONYMOUS_COMMENT, ANOTHER_INSTANCE, REFUSED_ELSEWHERE_START, REFUSED_HOMELESS,
     REFUSED_HOSTED_START, REFUSED_NOT_BY_A_COMMAND, REFUSED_OFF_START, REFUSED_PENDING,
     REFUSED_PENDING_NAMED, REFUSED_PENDING_SPELLINGS, REFUSED_PENDING_UNOPENED,
-    REFUSED_PENDING_UNREADABLE, REFUSED_UNCONNECTED_TEAM, ROOM_READ_NOTE, ROOM_WAITING_NOTE,
-    ReflectionSearch, SectionAuthors, TARGET_TAKEN,
+    REFUSED_PENDING_UNREADABLE, REFUSED_RESTORING, REFUSED_UNCONNECTED_TEAM, ROOM_READ_NOTE,
+    ROOM_WAITING_NOTE, ReflectionSearch, SectionAuthors, TARGET_TAKEN,
 };
 pub use reflection_assets::WrittenReflectionAsset;
 pub use share_job::{

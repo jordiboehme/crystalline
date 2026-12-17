@@ -28,6 +28,7 @@ pub mod progress;
 pub mod provider;
 pub mod provision_bundle;
 pub mod reflections_backup;
+pub mod reflections_restore;
 pub mod sealed;
 pub mod server_client;
 pub mod server_token;

@@ -500,6 +500,7 @@ impl AuthScratch {
             backend: crystalline_core::config::DatabaseBackend::Postgres,
             url: Some(self.url.clone()),
             schema: Some(self.schema.clone()),
+            ..Default::default()
         }
     }
 
@@ -523,7 +524,11 @@ impl Drop for AuthScratch {
             };
             let dropped = runtime.block_on(async {
                 tokio::time::timeout(Duration::from_secs(30), async {
-                    let target = PgTarget { url, schema: None };
+                    let target = PgTarget {
+                        url,
+                        schema: None,
+                        iam: None,
+                    };
                     let mut conn =
                         connect_one(&target, PgRole::Cli, &PgSessionOptions::default()).await?;
                     sqlx::raw_sql(AssertSqlSafe(format!(

@@ -58,6 +58,9 @@ pub const REFUSED_ELSEWHERE_START: &str = "this domain's Reflection lives at ";
 /// shared database serves, because it holds the domain's host lock; the
 /// host's label and the way to move it follow.
 pub const REFUSED_HOSTED_START: &str = "this domain's Reflection is served by ";
+/// The refusal while a home's Reflection is restored from its backup branch.
+pub const REFUSED_RESTORING: &str =
+    "this domain's Reflection is being restored from its backup; try again when that is done";
 
 /// The gate's refusal in a one-shot command on a shared
 /// database, when no instance of this machine holds the domain's lock: a
@@ -669,6 +672,32 @@ impl Engine {
         domain: &str,
         takes_over: bool,
     ) -> Result<ReflectionState> {
+        let state = self
+            .reflection_state_before_restore(domain, takes_over)
+            .await?;
+        // A home whose folder waits for its restore from the backup branch
+        // is not in effect for any work here until the restore finished.
+        // Decided here when it is still open, so no work writes into an
+        // empty home folder first (`Engine::reflection_restore_holds`).
+        if state
+            == (ReflectionState::On {
+                home: ReflectionHome::Here,
+            })
+            && self.reflection_restore_holds(domain).await
+        {
+            return Ok(ReflectionState::Restoring);
+        }
+        Ok(state)
+    }
+
+    /// [`Engine::reflection_state_as`] without the restore's gate: what the
+    /// state will be once a pending restore finished. The restore itself
+    /// asks this, since it runs while the gate is closed.
+    pub(crate) async fn reflection_state_before_restore(
+        &self,
+        domain: &str,
+        takes_over: bool,
+    ) -> Result<ReflectionState> {
         if self.reflection_switch(domain) == crystalline_core::ReflectionSwitch::Off {
             return Ok(ReflectionState::Off);
         }
@@ -982,6 +1011,9 @@ impl Engine {
                     "{REFUSED_HOSTED_START}no instance while '{domain}' is being renamed; try again when the rename is done"
                 )));
             }
+            ReflectionState::Restoring => {
+                return Err(EngineError::Refused(REFUSED_RESTORING.to_string()));
+            }
         };
         if let Some(label) = self.confirm_reflection_host(domain).await? {
             return Err(self.hosted_refusal_to(domain, &label, caller).await);
@@ -1044,6 +1076,8 @@ impl Engine {
             ReflectionState::On { home } => (Some(home.as_str()), None, None),
             ReflectionState::Elsewhere { url } => (Some("elsewhere"), Some(url.clone()), None),
             ReflectionState::HostedElsewhere { label } => (None, None, shown(label)),
+            // A restore runs only on the home, so the home is here.
+            ReflectionState::Restoring => (Some(ReflectionHome::Here.as_str()), None, None),
             ReflectionState::Off | ReflectionState::Pending { .. } | ReflectionState::Homeless => {
                 (None, None, None)
             }
@@ -1055,9 +1089,10 @@ impl Engine {
             | ReflectionState::Homeless
             | ReflectionState::Elsewhere { .. }
             | ReflectionState::HostedElsewhere { .. }
+            | ReflectionState::Restoring
             | ReflectionState::On { .. } => Vec::new(),
         };
-        Ok(json!({
+        let mut out = json!({
             "domain": domain,
             "enabled": !matches!(state, ReflectionState::Off),
             "state": state.word(),
@@ -1067,7 +1102,18 @@ impl Engine {
             "right": reflection_right_word(right),
             "engrams_visible": engrams_visible,
             "pending_engrams": pending,
-        }))
+        });
+        // How a waiting restore goes, for an instance admin and the machine
+        // owner only: the error text can name the repository and the
+        // connection.
+        let admin = matches!(
+            caller.scope,
+            Scope::Unrestricted | Scope::User { admin: true, .. }
+        );
+        if state == ReflectionState::Restoring && admin {
+            out["restore"] = self.reflection_restore_progress(domain);
+        }
+        Ok(out)
     }
 
     /// The caller's reflection right on `domain` and whether it reads the

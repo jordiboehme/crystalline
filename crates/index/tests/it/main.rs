@@ -6,6 +6,7 @@
 //! `#![cfg(feature = "local-embeddings")]`, which gates the module now.
 
 mod automation;
+mod connect_boundary;
 mod contradictions;
 mod covered;
 mod disclosures;
@@ -34,5 +35,7 @@ mod store;
 mod sync_phases;
 mod sync_slabs;
 mod sync_targeted;
+#[cfg(feature = "postgres")]
+mod text_search_pg;
 mod transactions;
 mod turso_only;

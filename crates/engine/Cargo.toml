@@ -14,9 +14,10 @@ path = "src/lib.rs"
 [features]
 # Both defaults only pass through to crystalline-index; this crate has no
 # candle or sqlx code of its own.
-default = ["local-embeddings", "postgres", "bedrock-embeddings"]
+default = ["local-embeddings", "postgres", "bedrock-embeddings", "rds-iam"]
 local-embeddings = ["crystalline-index/local-embeddings"]
 bedrock-embeddings = ["crystalline-index/bedrock-embeddings"]
+rds-iam = ["postgres", "crystalline-index/rds-iam"]
 postgres = ["crystalline-index/postgres"]
 # The test seams this crate carries outside plain `cfg(test)`: the engine's
 # arming methods and counters and nudge's share-walk counter. Off by

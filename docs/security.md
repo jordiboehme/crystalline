@@ -120,7 +120,7 @@ In its own folders:
 
 On macOS and Linux the `XDG_*` variables move these folders. On Windows, config and state are in the roaming profile.
 
-- The config folder holds `config.yaml`. An OIDC client secret or a `database.url` password set with `crystalline config set` is stored there in plain text. The environment variables `CRYSTALLINE_AUTH_OIDC_CLIENT_SECRET` and `CRYSTALLINE_DATABASE_URL` keep them out of the file. With a PostgreSQL database the settings live in the database instead, and a secret set with `crystalline config set` is stored there in plain text in the same way. The environment variables keep it out of the database too.
+- The config folder holds `config.yaml`. An OIDC client secret or a `database.url` password set with `crystalline config set` is stored there in plain text. The environment variables `CRYSTALLINE_AUTH_OIDC_CLIENT_SECRET` and `CRYSTALLINE_DATABASE_URL` keep them out of the file. With a PostgreSQL database the settings live in the database instead, and a secret set with `crystalline config set` is stored there in plain text in the same way. The environment variables keep it out of the database too. On Amazon RDS, `database.iam_auth` removes the database password altogether: each connection signs in with a short-lived IAM token made from the pod's role, which is never written or logged (see [Use RDS IAM authentication for the database](deployment.md#use-rds-iam-authentication-for-the-database)).
 - The state folder holds:
   - `index.db`, the search index, which holds engram text;
   - `web-auth.db`, the accounts and sessions (with a PostgreSQL database they live in the database and this file is not used);

@@ -19,7 +19,8 @@ use crate::engine::{
     ANONYMOUS_COMMENT, ASSET_EXISTS, EngineError, MOVE_ONTO_A_FILE, REFUSED_ELSEWHERE_START,
     REFUSED_HOMELESS, REFUSED_HOSTED_START, REFUSED_OFF_START, REFUSED_PENDING,
     REFUSED_PENDING_NAMED, REFUSED_PENDING_SPELLINGS, REFUSED_PENDING_UNOPENED,
-    REFUSED_PENDING_UNREADABLE, REFUSED_UNCONNECTED_TEAM, ReflectionSearch, TARGET_TAKEN,
+    REFUSED_PENDING_UNREADABLE, REFUSED_RESTORING, REFUSED_UNCONNECTED_TEAM, ReflectionSearch,
+    TARGET_TAKEN,
 };
 use crate::files::{AttachmentView, attachment_response};
 use crate::params::{DiscussParams, WriteReflectionParams};
@@ -63,7 +64,7 @@ pub(crate) async fn refuse_anonymous(
     Err(ApiError::unauthorized(sentence))
 }
 
-/// Engine errors as this surface answers them: the five Reflection states a
+/// Engine errors as this surface answers them: the six Reflection states a
 /// verb refuses on are 409 (the request is fine, the Reflection is not where
 /// it could serve it), with `home_url` when it lives elsewhere; a stale
 /// checksum, a create over an existing page, a move or delete of a page
@@ -87,6 +88,7 @@ pub(crate) fn reflection_error(e: EngineError) -> ApiError {
                 || text.contains(REFUSED_PENDING_UNOPENED)
                 || text.contains(REFUSED_PENDING_SPELLINGS)
                 || text == REFUSED_HOMELESS
+                || text == REFUSED_RESTORING
                 || text.contains(REFUSED_UNCONNECTED_TEAM) =>
         {
             // Worded before anybody knows who asked, so the full text, with its
@@ -146,10 +148,15 @@ pub(crate) fn reflection_error(e: EngineError) -> ApiError {
             description = "ReflectionDomains: `{ domains: [{ domain, state, right, \
                            engrams_visible, home, home_url, host_label, \
                            open_threads }] }`. `state` is `on`, `pending`, \
-                           `homeless`, `elsewhere` or `hosted_elsewhere` \
+                           `homeless`, `elsewhere`, `hosted_elsewhere` \
                            (another instance on this shared database holds \
-                           the domain's host lock and serves it); `home` is \
-                           `here`, `local`, `elsewhere` (then `home_url` is \
+                           the domain's host lock and serves it) or \
+                           `restoring` (this instance is the home, and the \
+                           Reflection is being restored from its backup \
+                           branch; nothing is read or written until that is \
+                           done); `home` is \
+                           `here` (`on` or `restoring`), `local`, `elsewhere` \
+                           (then `home_url` is \
                            set) or `null` (`pending`, `homeless`, \
                            `hosted_elsewhere`); `host_label` names the serving \
                            instance for `hosted_elsewhere` (`null` while a \
@@ -222,13 +229,20 @@ pub async fn domains(
                            `pending_engrams` lists the engrams still under \
                            `reflections/` for a caller with `engrams_visible`, \
                            and is empty for anyone else), `homeless`, `on`, \
-                           `elsewhere` (then `home_url` is set) or \
+                           `elsewhere` (then `home_url` is set), \
                            `hosted_elsewhere` (another instance on this shared \
                            database holds the domain's host lock and serves \
                            it; then `host_label` names that instance, or is \
                            `null` while a rename pauses a domain whose lock \
                            nobody holds, and it is `null` in every other \
-                           state). `member` is true \
+                           state) or `restoring` (this instance is the home, \
+                           and the Reflection is being restored from its \
+                           backup branch; every other Reflection route \
+                           answers 409 until that is done, and for an \
+                           instance admin `restore` carries `last_error` \
+                           and `next_try`, each `null` when not known; \
+                           `POST /domains/{domain}/reflection/restore/skip` \
+                           ends the wait). `member` is true \
                            when the caller holds a membership row it may \
                            leave; `collaborator` is true when it holds a \
                            per-domain Reflection grant it may give up \

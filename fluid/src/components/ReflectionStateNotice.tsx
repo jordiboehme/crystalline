@@ -15,7 +15,8 @@ import { HomeElsewhere } from "./ReflectionModeSwitch";
 /**
  * What stands where the Reflection would, while it cannot be shown: off,
  * waiting for engrams to leave `reflections/`, without a home, served by
- * another instance, or living elsewhere. Null while it is on.
+ * another instance, being restored from its backup, or living elsewhere.
+ * Null while it is on.
  */
 export function ReflectionStateNotice({
   status,
@@ -68,6 +69,15 @@ export function ReflectionStateNotice({
           {status.hostLabel !== null
             ? `This domain's Reflection is served by another instance: ${status.hostLabel}.`
             : "This domain is being renamed. Its Reflection opens again when the rename is done."}
+        </p>
+      );
+    case "restoring":
+      // This instance is the home, and the pages come back from the backup
+      // branch first; every other Reflection route answers 409 until then.
+      return (
+        <p className="text-sm">
+          The Reflection is being restored from its backup. It opens when that
+          is done.
         </p>
       );
     case "off":

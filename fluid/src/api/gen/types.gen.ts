@@ -5052,7 +5052,7 @@ export type ListDomainsResponses = {
      *
      * Every domain also carries `canonical_name` (the name its content carries), `aliases` (its former local names, still accepted as input), `name_origin` (`explicit` or `derived`, `null` for a legacy entry nothing has inferred yet), `shadowed` (whether another domain's local name already holds this one's canonical name - a bool, never naming the other domain), `renaming` (whether a rename has this domain paused right now; always present, so every row keeps the same columns) and `rename_pending` (`{from, to, seen_at}` when a sync saw this domain's MANIFEST `domain_name` change and nobody has finished the rename or kept the links yet, `null` otherwise).
      *
-     * Every domain carries `may_share`: whether this session may drive the domain's share surfaces (its sync status, the preview, the share, a withdrawal and a conflict), answered by the gate those routes use. On a domain GitHub governs it follows the GitHub role, so it can be true for an instance viewer. A row's `read_only`, sent only when true, says this session cannot write into the domain; on a domain GitHub governs it follows the GitHub role too.
+     * Every domain carries `may_share`: whether this session may drive the domain's share surfaces (its sync status, the preview, the share, a withdrawal and a conflict), answered by the gate those routes use. On a domain GitHub governs it follows the GitHub role, so it can be true for an instance viewer. A row's `read_only`, sent only when true, says this session cannot write into the domain; on a domain GitHub governs it follows the GitHub role too. `may_sync` says whether this session may start a sync of the domain by hand (an instance admin or a manager of the domain); a client shows the team sync card where either this or `may_share` is true.
      *
      * For an instance admin, `mounted` lists the domains this machine offers from connected servers (`crystalline connect`): each one's local `name`, its `source`, the server's `source_url`, its `remote_name` there and the `web_url` of its page on that server (`null` unless the address is http or https), built from the page address the server's last answer gave when one is kept, else from `source_url`. The listing reads only what this machine keeps and never asks a server. They are not served here.
      */
@@ -7078,7 +7078,7 @@ export type GetReflectionStatusError = GetReflectionStatusErrors[keyof GetReflec
 
 export type GetReflectionStatusResponses = {
     /**
-     * ReflectionStatus. `state` is `off`, `pending` (then `pending_engrams` lists the engrams still under `reflections/` for a caller with `engrams_visible`, and is empty for anyone else), `homeless`, `on`, `elsewhere` (then `home_url` is set) or `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it; then `host_label` names that instance, or is `null` while a rename pauses a domain whose lock nobody holds, and it is `null` in every other state). `member` is true when the caller holds a membership row it may leave; `collaborator` is true when it holds a per-domain Reflection grant it may give up (`DELETE /domains/{domain}/reflection-collaborators/{account}`). `governance` is `github` when access to the domain follows the GitHub App (then `member` is always false), else `crystalline`; `private` says whether the domain is private.
+     * ReflectionStatus. `state` is `off`, `pending` (then `pending_engrams` lists the engrams still under `reflections/` for a caller with `engrams_visible`, and is empty for anyone else), `homeless`, `on`, `elsewhere` (then `home_url` is set), `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it; then `host_label` names that instance, or is `null` while a rename pauses a domain whose lock nobody holds, and it is `null` in every other state) or `restoring` (this instance is the home, and the Reflection is being restored from its backup branch; every other Reflection route answers 409 until that is done, and for an instance admin `restore` carries `last_error` and `next_try`, each `null` when not known; `POST /domains/{domain}/reflection/restore/skip` ends the wait). `member` is true when the caller holds a membership row it may leave; `collaborator` is true when it holds a per-domain Reflection grant it may give up (`DELETE /domains/{domain}/reflection-collaborators/{account}`). `governance` is `github` when access to the domain follows the GitHub App (then `member` is always false), else `crystalline`; `private` says whether the domain is private.
      */
     200: {
         [key: string]: unknown;
@@ -7741,6 +7741,50 @@ export type RestoreReflectionResponses = {
 };
 
 export type RestoreReflectionResponse = RestoreReflectionResponses[keyof RestoreReflectionResponses];
+
+export type SkipReflectionRestoreData = {
+    body?: never;
+    path: {
+        /**
+         * The registered team domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/reflection/restore/skip';
+};
+
+export type SkipReflectionRestoreErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is neither an instance admin nor a manager of this domain, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * No restore of this domain's Reflection waits on this instance.
+     */
+    409: ProblemDetail;
+};
+
+export type SkipReflectionRestoreError = SkipReflectionRestoreErrors[keyof SkipReflectionRestoreErrors];
+
+export type SkipReflectionRestoreResponses = {
+    /**
+     * The restore is ended.
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type SkipReflectionRestoreResponse = SkipReflectionRestoreResponses[keyof SkipReflectionRestoreResponses];
 
 export type RetireReflectionData = {
     body: RetireReflectionBody;
@@ -8561,7 +8605,7 @@ export type GetDomainSyncStatusError = GetDomainSyncStatusErrors[keyof GetDomain
 
 export type GetDomainSyncStatusResponses = {
     /**
-     * The engine's own status report for this one domain, plus the mode it is synced in and this instance's GitHub connection. `local_changes` is the unshared-work count a client shows as pending, counting real work only: a refreshed folder listing (`index.md`) is derived from the engrams beside it and is never the reason for a share, riding along with one where the domain's MANIFEST declares `generated_indexes: shared` and staying on this machine where it does not. On a stacked chain the count is taken against the chain tip, so work an open proposal already carries is not counted as unshared and the count agrees with the share plan. `owned_changes` counts how many of those changes THIS session's account last wrote, by the changed file's own `generated.by` line - last-writer provenance, never authorship - so a surface can say `2 of 5 unshared changes are yours`. It is null when the request carries no session account or the domain's origin state cannot be read, which is a different thing from zero; `may_share` says whether this caller may share here: on a domain GitHub governs, an account that may read the domain gets this report with `may_share` false when it may not share, so a client can say what is missing (often only a GitHub link). In `connection`, `share_identity_reason`, `owner_identity` and `agent_identity` are for an instance admin only; `probe_error` is set when the live check could not reach GitHub and the rest of the report came from local state alone; `connection.connected` is false when no credential is on file, which is why a disconnected instance still answers here instead of refusing. `merged_unconsumed` names, by number, the proposals a live check found merged upstream that this domain has not pulled in yet: they stand in neither proposal list, and the next sync consumes them. Each proposal record carries `author_login`, the GitHub login the share that wrote it acted as - null on records shared before this was recorded and whenever the acting credential has no login to name, so a client shows it where it is present and nothing where it is not. `sharing` names the domain's policy and `direct_shares` the commits this machine put straight on the branch. `direct_refused` is null, or names the `branch`, the forge's `message`, `refused_at` and the `line` to show when the branch refused a direct commit made under the GitHub login this session's shares go out on; another login's refusal never shows, nor any on a domain that opens proposals. Show that line as given.
+     * The engine's own status report for this one domain, plus the mode it is synced in and this instance's GitHub connection. `local_changes` is the unshared-work count a client shows as pending, counting real work only: a refreshed folder listing (`index.md`) is derived from the engrams beside it and is never the reason for a share, riding along with one where the domain's MANIFEST declares `generated_indexes: shared` and staying on this machine where it does not. On a stacked chain the count is taken against the chain tip, so work an open proposal already carries is not counted as unshared and the count agrees with the share plan. `owned_changes` counts how many of those changes THIS session's account last wrote, by the changed file's own `generated.by` line - last-writer provenance, never authorship - so a surface can say `2 of 5 unshared changes are yours`. It is null when the request carries no session account or the domain's origin state cannot be read, which is a different thing from zero; `may_share` says whether this caller may share here: on a domain GitHub governs, an account that may read the domain gets this report with `may_share` false when it may not share, so a client can say what is missing (often only a GitHub link), and a manager of the domain who may not share gets it with `may_share` false in every mode. In `connection`, `share_identity_reason`, `owner_identity` and `agent_identity` are for an instance admin only; `probe_error` is set when the live check could not reach GitHub and the rest of the report came from local state alone; `connection.connected` is false when no credential is on file, which is why a disconnected instance still answers here instead of refusing. `merged_unconsumed` names, by number, the proposals a live check found merged upstream that this domain has not pulled in yet: they stand in neither proposal list, and the next sync consumes them. Each proposal record carries `author_login`, the GitHub login the share that wrote it acted as - null on records shared before this was recorded and whenever the acting credential has no login to name, so a client shows it where it is present and nothing where it is not. `sharing` names the domain's policy and `direct_shares` the commits this machine put straight on the branch. `direct_refused` is null, or names the `branch`, the forge's `message`, `refused_at` and the `line` to show when the branch refused a direct commit made under the GitHub login this session's shares go out on; another login's refusal never shows, nor any on a domain that opens proposals. Show that line as given.
      *
      * Four keys say where the domain's chain of stacked proposals stands. `stack_number` is the chain's number on the forge, null when nothing is stacked. `stack_wedged` lists the declined layers still carrying open layers above them, empty when the chain is sound - a client surfaces those numbers, because a wedged chain cannot grow until one of them is withdrawn or reopened. `repair_pending` and `stack_link_pending` are the two debts a caller settles by sharing or by checking status again: a rebuild left half-done, and a chain whose layers all exist but are not grouped on the forge yet. All four are always present, quiet rather than absent off the stacked path, so one reader handles either path.
      *
@@ -8570,6 +8614,8 @@ export type GetDomainSyncStatusResponses = {
      * On a domain that reviews changes three more keys say where the drafts stand. `my_drafts` counts this account's own draft changes, `drafts` counts every actor's (with `actor_display`, the account's display name, when it has one other than its login), and `out_of_band` names the changed files in the folder the team reviewed that no draft accounts for - work written past review mode, which a client surfaces because sharing carries it along. All three are absent on a domain that takes changes directly.
      *
      * `share_running` is true while a share of the domain runs: the status is then read from local state at once, without asking the forge. It is absent otherwise.
+     *
+     * Four keys say when the domain is pulled. `may_sync` is true when this caller may start a pull with `POST /domains/{domain}/sync` (an instance admin or a manager of the domain). `last_result` is how the last pull went, the server's own or one started by hand: `{ outcome: "up_to_date" }`, `{ outcome: "applied", applied, conflicts }` or `{ outcome: "error", error }`, where `error` is left out for a caller with `may_sync` false; null before the first pull since the server started. `next_due` is when the server pulls the domain next, and `rate_limited_until` until when GitHub's rate limit holds every pull; both null when not known or not set.
      */
     200: {
         [key: string]: unknown;
@@ -8596,7 +8642,7 @@ export type SyncDomainErrors = {
      */
     401: ProblemDetail;
     /**
-     * The caller is not an admin, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
+     * The caller is neither an instance admin nor a manager of this domain (the detail names the caller's access and says the server syncs the domain on its own schedule), the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
      */
     403: ProblemDetail;
     /**
@@ -10705,7 +10751,7 @@ export type ListReflectionDomainsData = {
 
 export type ListReflectionDomainsResponses = {
     /**
-     * ReflectionDomains: `{ domains: [{ domain, state, right, engrams_visible, home, home_url, host_label, open_threads }] }`. `state` is `on`, `pending`, `homeless`, `elsewhere` or `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it); `home` is `here`, `local`, `elsewhere` (then `home_url` is set) or `null` (`pending`, `homeless`, `hosted_elsewhere`); `host_label` names the serving instance for `hosted_elsewhere` (`null` while a rename pauses a domain nobody holds) and is `null` otherwise; `open_threads` is 0 unless `state` is `on`.
+     * ReflectionDomains: `{ domains: [{ domain, state, right, engrams_visible, home, home_url, host_label, open_threads }] }`. `state` is `on`, `pending`, `homeless`, `elsewhere`, `hosted_elsewhere` (another instance on this shared database holds the domain's host lock and serves it) or `restoring` (this instance is the home, and the Reflection is being restored from its backup branch; nothing is read or written until that is done); `home` is `here` (`on` or `restoring`), `local`, `elsewhere` (then `home_url` is set) or `null` (`pending`, `homeless`, `hosted_elsewhere`); `host_label` names the serving instance for `hosted_elsewhere` (`null` while a rename pauses a domain nobody holds) and is `null` otherwise; `open_threads` is 0 unless `state` is `on`.
      */
     200: {
         [key: string]: unknown;

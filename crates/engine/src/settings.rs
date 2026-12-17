@@ -377,6 +377,39 @@ pub fn registry() -> &'static [SettingSpec] {
             effective: database_schema_effective,
         },
         SettingSpec {
+            key: "database.iam_auth",
+            doc: "Sign in to the Postgres database with an RDS IAM authentication token instead of a password (default false). The URL then names the user and no password, and needs sslmode=verify-full (or verify-ca) with sslrootcert naming the RDS CA bundle; the credentials come from the AWS default chain, for example EKS Pod Identity. Refused on the embedded backend (applies at the next daemon start)",
+            kind: SettingKind::Bool,
+            startup_effective: true,
+            secret: false,
+            operator_only: true,
+            apply: set_database_iam_auth,
+            clear: clear_database_iam_auth,
+            effective: database_iam_auth_effective,
+        },
+        SettingSpec {
+            key: "database.iam_region",
+            doc: "The AWS Region the RDS IAM token is signed for, for example eu-central-1; unset reads it from the RDS endpoint in the URL, then from the AWS default chain (applies at the next daemon start)",
+            kind: SettingKind::String,
+            startup_effective: true,
+            secret: false,
+            operator_only: true,
+            apply: set_database_iam_region,
+            clear: clear_database_iam_region,
+            effective: database_iam_region_effective,
+        },
+        SettingSpec {
+            key: "database.iam_host",
+            doc: "The RDS endpoint the IAM token is signed for, as host or host:port, when the URL names another host or port: a custom DNS name or a tunnel; unset signs for the host and port the connection uses (applies at the next daemon start)",
+            kind: SettingKind::String,
+            startup_effective: true,
+            secret: false,
+            operator_only: true,
+            apply: set_database_iam_host,
+            clear: clear_database_iam_host,
+            effective: database_iam_host_effective,
+        },
+        SettingSpec {
             key: "search.salience_weight",
             doc: "How strongly a salient engram is lifted in hybrid ranking, 0.0 to 1.0 (default 0.15); a soft prior that reorders within a relevance band and never filters",
             kind: SettingKind::F64,
@@ -1853,6 +1886,91 @@ fn database_schema_effective(config: &GlobalConfig) -> (String, bool) {
     (stored.unwrap_or_default(), is_default)
 }
 
+// --- database.iam_auth -------------------------------------------------------
+
+fn set_database_iam_auth(config: &mut GlobalConfig, value: &str) -> Result<(), SettingsError> {
+    let parsed: bool = value.parse().map_err(|_| {
+        SettingsError(format!(
+            "database.iam_auth must be true or false, got '{value}'"
+        ))
+    })?;
+    config
+        .database
+        .get_or_insert_with(DatabaseConfig::default)
+        .iam_auth = Some(parsed);
+    Ok(())
+}
+
+fn clear_database_iam_auth(config: &mut GlobalConfig) {
+    if let Some(d) = config.database.as_mut() {
+        d.iam_auth = None;
+    }
+    drop_database_if_empty(config);
+}
+
+fn database_iam_auth_effective(config: &GlobalConfig) -> (String, bool) {
+    let stored = config.database.as_ref().and_then(|d| d.iam_auth);
+    (stored.unwrap_or(false).to_string(), stored.is_none())
+}
+
+// --- database.iam_region -----------------------------------------------------
+
+fn set_database_iam_region(config: &mut GlobalConfig, value: &str) -> Result<(), SettingsError> {
+    let region = value.trim();
+    let shaped = !region.is_empty()
+        && region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !shaped {
+        return Err(SettingsError(format!(
+            "database.iam_region must be an AWS Region such as eu-central-1, got '{value}'"
+        )));
+    }
+    config
+        .database
+        .get_or_insert_with(DatabaseConfig::default)
+        .iam_region = Some(region.to_string());
+    Ok(())
+}
+
+fn clear_database_iam_region(config: &mut GlobalConfig) {
+    if let Some(d) = config.database.as_mut() {
+        d.iam_region = None;
+    }
+    drop_database_if_empty(config);
+}
+
+fn database_iam_region_effective(config: &GlobalConfig) -> (String, bool) {
+    let stored = config.database.as_ref().and_then(|d| d.iam_region.clone());
+    let is_default = stored.is_none();
+    (stored.unwrap_or_default(), is_default)
+}
+
+// --- database.iam_host -------------------------------------------------------
+
+fn set_database_iam_host(config: &mut GlobalConfig, value: &str) -> Result<(), SettingsError> {
+    crystalline_core::config::validate_iam_host(value)
+        .map_err(|e| SettingsError(format!("database.iam_host: {e}")))?;
+    config
+        .database
+        .get_or_insert_with(DatabaseConfig::default)
+        .iam_host = Some(value.to_string());
+    Ok(())
+}
+
+fn clear_database_iam_host(config: &mut GlobalConfig) {
+    if let Some(d) = config.database.as_mut() {
+        d.iam_host = None;
+    }
+    drop_database_if_empty(config);
+}
+
+fn database_iam_host_effective(config: &GlobalConfig) -> (String, bool) {
+    let stored = config.database.as_ref().and_then(|d| d.iam_host.clone());
+    let is_default = stored.is_none();
+    (stored.unwrap_or_default(), is_default)
+}
+
 // --- search.salience_weight --------------------------------------------------
 
 fn set_salience_weight(config: &mut GlobalConfig, value: &str) -> Result<(), SettingsError> {
@@ -3236,7 +3354,7 @@ mod tests {
     }
 
     #[test]
-    fn registry_lists_exactly_the_fifty_one_keys_in_order() {
+    fn registry_lists_exactly_the_fifty_five_keys_in_order() {
         assert_eq!(
             known_keys(),
             vec![
@@ -3259,6 +3377,9 @@ mod tests {
                 "database.backend",
                 "database.url",
                 "database.schema",
+                "database.iam_auth",
+                "database.iam_region",
+                "database.iam_host",
                 "search.salience_weight",
                 "search.retired_weight",
                 "index.files",
@@ -3323,6 +3444,9 @@ mod tests {
                 "database.backend",
                 "database.url",
                 "database.schema",
+                "database.iam_auth",
+                "database.iam_region",
+                "database.iam_host",
                 "auth.trusted_header",
                 "auth.anonymous",
                 "auth.mcp",
@@ -3442,6 +3566,18 @@ mod tests {
                 ),
                 ("database.url", "CRYSTALLINE_DATABASE_URL".to_string()),
                 ("database.schema", "CRYSTALLINE_DATABASE_SCHEMA".to_string()),
+                (
+                    "database.iam_auth",
+                    "CRYSTALLINE_DATABASE_IAM_AUTH".to_string()
+                ),
+                (
+                    "database.iam_region",
+                    "CRYSTALLINE_DATABASE_IAM_REGION".to_string()
+                ),
+                (
+                    "database.iam_host",
+                    "CRYSTALLINE_DATABASE_IAM_HOST".to_string()
+                ),
                 (
                     "search.salience_weight",
                     "CRYSTALLINE_SEARCH_SALIENCE_WEIGHT".to_string()
@@ -4083,7 +4219,7 @@ mod tests {
         apply(&mut cfg, "github.enabled", "true").unwrap();
 
         let views = snapshot(&cfg, &EnvOverlay::default());
-        assert_eq!(views.len(), 52);
+        assert_eq!(views.len(), 55);
         assert_eq!(
             views.iter().map(|v| v.key.as_str()).collect::<Vec<_>>(),
             vec![
@@ -4106,6 +4242,9 @@ mod tests {
                 "database.backend",
                 "database.url",
                 "database.schema",
+                "database.iam_auth",
+                "database.iam_region",
+                "database.iam_host",
                 "search.salience_weight",
                 "search.retired_weight",
                 "index.files",
@@ -4231,48 +4370,60 @@ mod tests {
         assert_eq!(schema.value, "");
         assert_eq!(schema.source, SettingSource::Default);
 
-        let salience_weight = &views[19];
+        let iam_auth = &views[19];
+        assert_eq!(iam_auth.value, "false");
+        assert_eq!(iam_auth.source, SettingSource::Default);
+
+        let iam_region = &views[20];
+        assert_eq!(iam_region.value, "");
+        assert_eq!(iam_region.source, SettingSource::Default);
+
+        let iam_host = &views[21];
+        assert_eq!(iam_host.value, "");
+        assert_eq!(iam_host.source, SettingSource::Default);
+
+        let salience_weight = &views[22];
         assert_eq!(salience_weight.value, "0.15");
         assert_eq!(salience_weight.source, SettingSource::Default);
 
-        let retired_weight = &views[20];
+        let retired_weight = &views[23];
         assert_eq!(retired_weight.value, "0.6");
         assert_eq!(retired_weight.source, SettingSource::Default);
 
-        let index_files = &views[21];
+        let index_files = &views[24];
         assert_eq!(index_files.value, "true");
         assert_eq!(index_files.source, SettingSource::Default);
 
-        let capture_similar = &views[22];
+        let capture_similar = &views[25];
         assert_eq!(capture_similar.value, "true");
         assert_eq!(capture_similar.source, SettingSource::Default);
 
-        let contradictions = &views[23];
+        let contradictions = &views[26];
         assert_eq!(contradictions.key, "evolve.contradictions");
         assert_eq!(contradictions.value, "off");
         assert_eq!(contradictions.source, SettingSource::Default);
 
-        let recall_enabled = &views[24];
+        let recall_enabled = &views[27];
         assert_eq!(recall_enabled.value, "true");
         assert_eq!(recall_enabled.source, SettingSource::Default);
 
-        let recall_limit = &views[25];
+        let recall_limit = &views[28];
         assert_eq!(recall_limit.value, "3");
         assert_eq!(recall_limit.source, SettingSource::Default);
 
-        let recall_min_score = &views[26];
+        let recall_min_score = &views[29];
         assert_eq!(recall_min_score.value, "0.69");
         assert_eq!(recall_min_score.source, SettingSource::Default);
 
-        let identity_actor = &views[28];
+        let identity_actor = &views[31];
         assert_eq!(identity_actor.value, "");
         assert_eq!(identity_actor.source, SettingSource::Default);
 
-        let trusted_header = &views[29];
+        let trusted_header = &views[32];
         assert_eq!(trusted_header.value, "");
         assert_eq!(trusted_header.source, SettingSource::Default);
 
-        let anonymous = &views[30];
+        let anonymous = &views[33];
         assert_eq!(anonymous.value, "false");
         assert_eq!(anonymous.source, SettingSource::Default);
     }
@@ -4920,6 +5071,48 @@ mod tests {
 
         let yaml = serde_yaml_ng::to_string(&cfg).unwrap();
         assert!(!yaml.contains("database"), "{yaml}");
+    }
+
+    #[test]
+    fn the_iam_keys_set_and_unset_and_drop_an_emptied_block() {
+        let mut cfg = GlobalConfig::default();
+        apply(&mut cfg, "database.iam_auth", "true").unwrap();
+        apply(&mut cfg, "database.iam_region", "eu-central-1").unwrap();
+        apply(
+            &mut cfg,
+            "database.iam_host",
+            "kb.cluster-abc.eu-central-1.rds.amazonaws.com:5432",
+        )
+        .unwrap();
+        let db = cfg.database.clone().unwrap();
+        assert_eq!(db.iam_auth, Some(true));
+        assert_eq!(db.iam_region.as_deref(), Some("eu-central-1"));
+        assert_eq!(
+            db.iam_host.as_deref(),
+            Some("kb.cluster-abc.eu-central-1.rds.amazonaws.com:5432")
+        );
+        for key in ["database.iam_auth", "database.iam_region"] {
+            unset(&mut cfg, key).unwrap();
+            assert!(cfg.database.is_some(), "{key}: iam_host is still set");
+        }
+        unset(&mut cfg, "database.iam_host").unwrap();
+        assert!(cfg.database.is_none());
+    }
+
+    #[test]
+    fn the_iam_keys_refuse_values_that_are_no_bool_region_or_host() {
+        let mut cfg = GlobalConfig::default();
+        for (key, value) in [
+            ("database.iam_auth", "yes"),
+            ("database.iam_region", ""),
+            ("database.iam_region", "EU Central"),
+            ("database.iam_host", "postgres://kb.example"),
+            ("database.iam_host", "kb.example:99999"),
+        ] {
+            let err = apply(&mut cfg, key, value).unwrap_err();
+            assert!(err.to_string().contains(key), "{key}={value}: {err}");
+        }
+        assert!(cfg.database.is_none());
     }
 
     #[test]

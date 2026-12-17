@@ -42,6 +42,7 @@ async fn factory_opens_in_the_configured_schema() {
         backend: DatabaseBackend::Postgres,
         url: Some(scratch.url().to_string()),
         schema: Some(scratch.name().to_string()),
+        ..Default::default()
     };
     let store = crystalline_index::open_store(&cfg, None, false)
         .await

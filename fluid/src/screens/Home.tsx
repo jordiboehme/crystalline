@@ -248,6 +248,8 @@ function reflectionLine(row: ReflectionDomain): string {
       return row.hostLabel !== null
         ? `Served by another instance: ${row.hostLabel}`
         : "Being renamed. It opens again when the rename is done.";
+    case "restoring":
+      return "Being restored from its backup";
     default:
       // Pending or homeless: the Reflection home says why.
       return "Not open yet";

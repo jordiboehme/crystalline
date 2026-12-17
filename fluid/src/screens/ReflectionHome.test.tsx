@@ -860,6 +860,20 @@ describe("the Reflection home", () => {
     expect(screen.queryByText(/is off for this domain/)).toBeNull();
   });
 
+  it("says the Reflection is being restored from its backup", async () => {
+    asEditor({
+      "/domains/eng/reflection": () =>
+        status({ state: "restoring", home: "here" }),
+    });
+    renderApp("/d/eng/reflection");
+    expect(
+      await screen.findByText(
+        "The Reflection is being restored from its backup. It opens when that is done.",
+      ),
+    ).toBeVisible();
+    expect(screen.queryByText(/is off for this domain/)).toBeNull();
+  });
+
   it("says a rename holds the Reflection when no instance is named", async () => {
     asEditor({
       "/domains/eng/reflection": () =>
@@ -1229,6 +1243,7 @@ describe("the mode switch in the top bar", () => {
     ["pending", { state: "pending", home: null }],
     ["homeless", { state: "homeless", home: null }],
     ["hosted_elsewhere", { state: "hosted_elsewhere", host_label: "b" }],
+    ["restoring", { state: "restoring", home: "here" }],
   ])("keeps both halves while the Reflection is %s", async (_, over) => {
     asEditor({ "/domains/eng/reflection": () => status(over) });
     renderApp("/d/eng");

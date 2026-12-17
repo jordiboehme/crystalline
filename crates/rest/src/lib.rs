@@ -189,6 +189,7 @@ use crate::scope::{DomainAccess, DomainRight};
         kept::remove,
         domains_admin::sync_status,
         domains_admin::sync_now,
+        domains_admin::skip_reflection_restore,
         domains_admin::sync_summary,
         domains_admin::share_changes_preview,
         domains_admin::share_now,
@@ -1070,8 +1071,10 @@ fn routes(state: RestState) -> Router {
             get(kept::read).delete(kept::remove),
         )
         .route("/domains/{domain}/kept/{id}/file", get(kept::download))
-        // Admin only as well. The GET is a pure read and stays served on a
-        // read-only instance; the POST is a pull that writes, and does not.
+        // The GET is gated with the share verbs, a pure read that stays served
+        // on a read-only instance; the POST is a pull that writes, and does
+        // not, and it is open to an instance admin and a manager of the
+        // domain.
         .route(
             "/domains/{domain}/sync",
             get(domains_admin::sync_status).post(domains_admin::sync_now),
@@ -1248,6 +1251,11 @@ fn routes(state: RestState) -> Router {
         .route("/reflection/missed", get(reflection_pages::missed))
         .route("/domains/{domain}/reflection", get(reflections::status))
         .route("/domains/{domain}/reflection/tree", get(reflections::tree))
+        // The end of a waiting restore: an instance admin or a manager.
+        .route(
+            "/domains/{domain}/reflection/restore/skip",
+            post(domains_admin::skip_reflection_restore),
+        )
         .route(
             "/domains/{domain}/reflection/move",
             post(reflections::move_to),

@@ -272,6 +272,115 @@ fn env_app_source(overlay: &crate::EnvOverlay, api_url: Option<&str>) -> Option<
     }
 }
 
+/// How a process signs in to the Postgres database with RDS IAM
+/// (`database.iam_auth`), for `status` and `doctor`. Never carries the token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseAuth {
+    /// What the token is signed for, `user@host:port`; `None` while this
+    /// process has made no IAM connection.
+    pub signs_for: Option<String>,
+    /// The Region the token is signed for, once known.
+    pub region: Option<String>,
+    /// Where the Region came from: `setting`, `host name` or `AWS chain`.
+    pub region_source: Option<String>,
+    /// Until when the current token is good; `None` without a good token.
+    pub good_until: Option<Stamp>,
+    /// The last signing error.
+    pub last_error: Option<String>,
+}
+
+impl DatabaseAuth {
+    /// The line of the block.
+    pub fn line(&self) -> String {
+        let region = match (&self.region, &self.region_source) {
+            (Some(r), Some(from)) => format!(", Region {r} from the {from}"),
+            (Some(r), None) => format!(", Region {r}"),
+            _ => String::new(),
+        };
+        match (&self.signs_for, self.good_until, &self.last_error) {
+            (None, _, _) => "Database auth: IAM (this process has not signed a token)".to_string(),
+            (Some(who), Some(until), None) => format!(
+                "Database auth: IAM as {who} (token good until {}{region})",
+                stamp(until)
+            ),
+            (Some(who), Some(until), Some(e)) => format!(
+                "Database auth: IAM as {who} (token good until {}{region}; the last refresh failed: {e})",
+                stamp(until)
+            ),
+            (Some(who), None, e) => format!(
+                "Database auth: IAM as {who}, no valid token{region}: {}",
+                e.as_deref().unwrap_or("none was signed")
+            ),
+        }
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "auth": "iam",
+            "signs_for": self.signs_for,
+            "region": self.region,
+            "region_source": self.region_source,
+            "good_until": self.good_until.map(stamp),
+            "last_error": self.last_error,
+        })
+    }
+}
+
+/// How this process signs in to `cfg`'s database: `None` with a password,
+/// else what its RDS IAM signer holds now. A process signs only when it
+/// connects, so a command reports what its own probes signed.
+pub fn database_auth_here(cfg: &GlobalConfig) -> Option<DatabaseAuth> {
+    if cfg.database().iam_auth != Some(true) {
+        return None;
+    }
+    let state = crystalline_index::postgres::iam_states().into_iter().next();
+    Some(match state {
+        None => DatabaseAuth {
+            signs_for: None,
+            region: None,
+            region_source: None,
+            good_until: None,
+            last_error: None,
+        },
+        Some(s) => DatabaseAuth {
+            signs_for: Some(format!("{}@{}:{}", s.user, s.host, s.port)),
+            region: s.region,
+            region_source: s.region_source.map(str::to_string),
+            good_until: s.good_until.and_then(Stamp::from_system_time),
+            last_error: s.last_error,
+        },
+    })
+}
+
+/// Put the daemon's own sign-in state (`database_auth` of its `status`
+/// answer) in place of the command's in a block from
+/// [`DurableStateReport::block_lines`] and [`DurableStateReport::to_json`]:
+/// the daemon's signer is the one that keeps the instance connected.
+pub fn with_daemon_auth(lines: &mut [String], block: &mut Value, daemon: &Value) {
+    if !daemon.is_object() {
+        return;
+    }
+    let text = |key: &str| daemon[key].as_str().map(str::to_string);
+    let auth = DatabaseAuth {
+        signs_for: text("signs_for"),
+        region: text("region"),
+        region_source: text("region_source"),
+        good_until: daemon["good_until"]
+            .as_str()
+            .and_then(crystalline_core::time::parse_rfc3339)
+            .map(|t| t.stamp()),
+        last_error: text("last_error"),
+    };
+    for line in lines.iter_mut() {
+        if line.starts_with("Database auth:") {
+            *line = auth.line();
+        }
+    }
+    if let Value::Object(map) = block {
+        map.insert("database_auth".to_string(), daemon.clone());
+    }
+}
+
 /// The ownership and durable state of one Postgres database.
 #[derive(Debug, Clone)]
 pub struct DurableStateReport {
@@ -294,6 +403,8 @@ pub struct DurableStateReport {
     pub secrets: SecretsState,
     /// Where the GitHub App comes from.
     pub github_app: AppSource,
+    /// How this process signs in with RDS IAM; `None` with a password.
+    pub database_auth: Option<DatabaseAuth>,
     /// One sentence per thing left behind or lost, in the order of the spec.
     pub warnings: Vec<String>,
 }
@@ -370,8 +481,12 @@ impl DurableStateReport {
             ),
             None => format!("owner of postgres {}", self.database),
         };
+        let auth = match &self.database_auth {
+            Some(_) => "; database sign-in RDS IAM",
+            None => "",
+        };
         format!(
-            "durable state: {owner}; accounts in {}; {}; {}; {}; {}",
+            "durable state: {owner}{auth}; accounts in {}; {}; {}; {}; {}",
             self.accounts.as_str(),
             self.config.document_words(),
             self.config.base_words(),
@@ -386,6 +501,7 @@ impl DurableStateReport {
             format!("Database: postgres {}", self.database),
             format!("Role: {}", self.role),
         ];
+        lines.extend(self.database_auth.as_ref().map(DatabaseAuth::line));
         lines.push(match (&self.owner_state, &self.owner) {
             (OwnerState::Owned, Some(o)) => format!(
                 "Owner: {} ({}pid {}, version {}, since {})",
@@ -466,6 +582,7 @@ impl DurableStateReport {
             },
             "secrets": self.secrets.to_json(),
             "github_app": self.github_app.to_json(),
+            "database_auth": self.database_auth.as_ref().map(DatabaseAuth::to_json),
             "warnings": self.warnings,
         })
     }
@@ -663,6 +780,9 @@ fn report_of(
         config,
         secrets: SecretsState::default(),
         github_app: AppSource::default(),
+        // Read last: the owner read and the document read above are what
+        // made this process sign, when it is a command.
+        database_auth: database_auth_here(cfg),
         warnings,
     }
 }
@@ -699,8 +819,100 @@ mod tests {
                 error: None,
             },
             github_app: AppSource::Vault,
+            database_auth: None,
             warnings: vec!["the accounts file /x is not read".to_string()],
         }
+    }
+
+    fn iam_auth(good: bool, error: Option<&str>) -> DatabaseAuth {
+        DatabaseAuth {
+            signs_for: Some("crystalline@kb.abc.eu-central-1.rds.amazonaws.com:5432".to_string()),
+            region: Some("eu-central-1".to_string()),
+            region_source: Some("host name".to_string()),
+            good_until: good.then(|| Stamp::from_ymd_hms(2026, 12, 17, 17, 41, 0).unwrap()),
+            last_error: error.map(str::to_string),
+        }
+    }
+
+    /// With IAM on, the block names the sign-in, the token's end and the
+    /// last error, and the JSON carries `auth: iam`.
+    #[test]
+    fn the_block_names_the_iam_sign_in() {
+        let mut report = owned();
+        assert!(
+            !report
+                .block_lines()
+                .iter()
+                .any(|l| l.starts_with("Database auth"))
+        );
+        assert!(report.to_json()["database_auth"].is_null());
+
+        report.database_auth = Some(iam_auth(true, None));
+        let lines = report.block_lines();
+        assert_eq!(
+            lines[2],
+            "Database auth: IAM as crystalline@kb.abc.eu-central-1.rds.amazonaws.com:5432 (token good until 2026-12-17T17:41:00Z, Region eu-central-1 from the host name)"
+        );
+        let json = report.to_json();
+        assert_eq!(json["database_auth"]["auth"], "iam");
+        assert_eq!(json["database_auth"]["good_until"], "2026-12-17T17:41:00Z");
+        assert!(report.startup_line().contains("database sign-in RDS IAM"));
+
+        report.database_auth = Some(iam_auth(false, Some("No AWS credentials")));
+        assert!(
+            report.block_lines()[2].ends_with(
+                "no valid token, Region eu-central-1 from the host name: No AWS credentials"
+            ),
+            "{}",
+            report.block_lines()[2]
+        );
+        let unsigned = DatabaseAuth {
+            signs_for: None,
+            region: None,
+            region_source: None,
+            good_until: None,
+            last_error: None,
+        };
+        assert_eq!(
+            unsigned.line(),
+            "Database auth: IAM (this process has not signed a token)"
+        );
+    }
+
+    /// The daemon's state takes the place of the command's.
+    #[test]
+    fn the_daemons_iam_state_replaces_the_commands() {
+        let mut report = owned();
+        report.database_auth = Some(iam_auth(false, Some("the command could not sign")));
+        let mut lines = report.block_lines();
+        let mut json = report.to_json();
+        let daemon = iam_auth(true, None).to_json();
+        with_daemon_auth(&mut lines, &mut json, &daemon);
+        assert!(
+            lines[2].contains("token good until 2026-12-17T17:41:00Z"),
+            "{}",
+            lines[2]
+        );
+        assert_eq!(json["database_auth"], daemon);
+        // A daemon without IAM state changes nothing.
+        let before = lines.clone();
+        with_daemon_auth(&mut lines, &mut json, &Value::Null);
+        assert_eq!(lines, before);
+    }
+
+    /// The state of a process with IAM on and no signer yet, and none with a
+    /// password.
+    #[test]
+    fn database_auth_here_follows_the_setting() {
+        let mut cfg = GlobalConfig::default();
+        assert_eq!(database_auth_here(&cfg), None);
+        cfg.database = Some(crystalline_core::config::DatabaseConfig {
+            backend: crystalline_core::config::DatabaseBackend::Postgres,
+            url: Some("postgres://nobody_signed_here@db.example/kb".to_string()),
+            iam_auth: Some(true),
+            ..Default::default()
+        });
+        assert!(database_auth_here(&cfg).is_some());
     }
 
     /// The start line names the owner, the schema, the time and where the

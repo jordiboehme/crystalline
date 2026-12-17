@@ -3860,6 +3860,32 @@ pub fn render_status(data: &serde_json::Value, daemon_note: &str) {
         println!("{line}");
     }
 
+    // A Reflection that waits for its restore from the backup branch: no
+    // Reflection work runs on it here until the restore is done.
+    for waiting in data["reflection_restoring"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(name) = waiting["domain"].as_str() else {
+            continue;
+        };
+        println!(
+            "  '{name}': the Reflection is being restored from its backup branch; it opens when that is done"
+        );
+        if let Some(error) = waiting["last_error"].as_str() {
+            println!("    the last try failed: {error}");
+        }
+        if let Some(at) = waiting["next_try"].as_str() {
+            println!("    next try: {at}");
+        }
+        if waiting["last_error"].is_string() {
+            println!(
+                "    if the backup can never be read, end the wait: crystalline reflect restore --skip {name}"
+            );
+        }
+    }
+
     // What a host move left only on another instance of a shared
     // database: one line per domain, until a walk finds the files or a
     // sync with --accept-disk drops their rows.

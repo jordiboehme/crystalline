@@ -2988,6 +2988,9 @@ fn run() -> anyhow::Result<()> {
                     pages,
                     only_page,
                 } => automation::mark_stale(domain, pages, only_page, cli.json).await,
+                automation::ReflectCommand::Restore { skip } => {
+                    automation::skip_restore(skip, cli.json).await
+                }
             }
         }),
         Some(Command::Evolve {
@@ -3506,7 +3509,20 @@ async fn status_dispatch(
                 // A standby was answered above; the daemon's own role,
                 // active when its reply carries none.
                 let role = data["role"].as_str().unwrap_or("active");
-                cmd::durable_state_block(&loaded.effective, role, config.as_deref()).await
+                #[cfg_attr(not(feature = "postgres"), allow(unused_mut))]
+                let mut block =
+                    cmd::durable_state_block(&loaded.effective, role, config.as_deref()).await;
+                // The daemon's own RDS IAM signer keeps the instance
+                // connected, so its state replaces this command's.
+                #[cfg(feature = "postgres")]
+                if let Some((lines, json)) = block.as_mut() {
+                    crystalline_service::durable::with_daemon_auth(
+                        lines,
+                        json,
+                        &data["database_auth"],
+                    );
+                }
+                block
             }
             Err(_) => None,
         };

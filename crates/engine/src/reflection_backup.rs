@@ -108,6 +108,24 @@ impl BackupMarks {
             .insert(domain.to_string());
     }
 
+    /// Whether `domain` carries a mark, due or not.
+    pub fn is_marked(&self, domain: &str) -> bool {
+        self.marks
+            .lock()
+            .expect("backup marks")
+            .contains_key(domain)
+    }
+
+    /// When the next attempt of `domain` may run after a failed one, if it
+    /// waits.
+    pub fn retry_after(&self, domain: &str) -> Option<Instant> {
+        self.marks
+            .lock()
+            .expect("backup marks")
+            .get(domain)
+            .and_then(|m| m.retry_after)
+    }
+
     /// The domains due at `now`, sorted.
     pub fn due_domains(&self, now: Instant) -> Vec<String> {
         let marks = self.marks.lock().expect("backup marks");

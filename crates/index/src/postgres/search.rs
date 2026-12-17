@@ -331,6 +331,17 @@ async fn scored_lexical(
         _ => &["title", "description", "content"],
     };
     for term in terms {
+        // The default mode's word is one test of the search column (v39),
+        // which the trigram index serves. A word holding the column's field
+        // separator could match across two fields there, so it keeps the
+        // three-column form; `terms_of` splits on whitespace only, and
+        // U+001F is not whitespace, so such a word can reach here.
+        if cols.len() > 1 && !term.contains(SEARCH_SEPARATOR) {
+            clauses.push(search_term_clause(n));
+            params.push(Param::Text(like_pattern(term)));
+            n += 1;
+            continue;
+        }
         let mut ors: Vec<String> = Vec::new();
         for col in cols {
             let column = lexical_column(col);
@@ -606,6 +617,26 @@ const CANDIDATE_COLUMNS: &str = "e.id, d.name, e.permalink, e.title, e.engram_ty
 /// of a search page.
 const CONTENT_JOIN: &str = "LEFT JOIN engram_content ec ON ec.engram_id=e.id";
 
+/// The separator between the fields of `engram_content.search`: U+001F,
+/// written `chr(31)` in the v39 migration and its triggers.
+const SEARCH_SEPARATOR: char = '\u{1f}';
+
+/// One default-mode word of the lexical scan: a test of the search column
+/// (`lower(title) || U+001F || lower(description) || U+001F || lower(body)`,
+/// kept by the v39 triggers) against the word's `like_pattern` at `$n`.
+///
+/// One column, so the trigram index over it (`idx_engram_content_search_trgm`)
+/// answers each word with a bitmap index scan, where the three `lower(...)
+/// LIKE` of the old form spanned two tables and lowered every body on every
+/// search. The rows are the same: each field is lowered by itself exactly as
+/// before, and a word without the separator matches the joined column
+/// exactly when it matches one of the fields. Built here so the plan registry
+/// in `tests/it/plans.rs` explains the clause this store sends.
+#[doc(hidden)]
+pub fn search_term_clause(n: usize) -> String {
+    format!("ec.search LIKE ${n} ESCAPE '\\'")
+}
+
 /// Where a lexical column lives, now that the body sits in its own table.
 fn lexical_column(col: &str) -> String {
     if col == "content" {
@@ -664,16 +695,22 @@ pub fn filter_only_sql(
 /// The lexical candidate prefilter: every row matching the reader's terms and
 /// filters, capped, ranked afterwards in Rust.
 ///
-/// `ORDER BY e.id` is answered from the primary key, so this wide projection
-/// never reaches a sort node of its own, and the `LIMIT` in the same statement
-/// bounds it whatever the planner picks. Keep the bound and keep the order: any
-/// other ordering here, or a `GROUP BY`, would sort every matched body.
+/// The `LIMIT` in the same statement bounds it whatever the planner picks.
+/// Without the trigram index `ORDER BY e.id` can be answered from the primary
+/// key, so the projection reaches no sort node. With it (v39) postgres finds
+/// the matches through the index and sorts them by id under the `LIMIT`: a
+/// top-N sort that keeps at most `candidate_cap` rows. Keep the bound and keep
+/// the order: a sort without the bound, any other ordering, or a `GROUP BY`
+/// would sort every matched body.
 ///
 /// The turso twin of this builder is `crate::turso::search::lexical_candidate_sql`,
-/// with the same signature; the two texts differ only in the dialect of the
-/// fragments the caller hands in. Built here rather than inline so the plan
-/// registry in `tests/it/plans.rs` explains the statement this store issues rather
-/// than a copy of it.
+/// with the same signature and the same shape. The fragments the caller hands
+/// in differ beyond dialect: a default-mode word is one `ec.search LIKE` here
+/// ([`search_term_clause`]) and three `lower(...) LIKE` on turso, which has no
+/// search column. Through the `LEFT JOIN` that test only holds for a row with
+/// a body row, which every engram has since v39. Built here rather than inline
+/// so the plan registry in `tests/it/plans.rs` explains the statement this
+/// store issues rather than a copy of it.
 #[doc(hidden)]
 pub fn lexical_candidate_sql(
     actor_screen: &str,
