@@ -2254,6 +2254,106 @@ mod tests {
             .unwrap();
     }
 
+    /// v39 over rows written at v38, the step every existing install runs
+    /// once: an engram with a body row, one without (the fill adds an empty
+    /// one) and a draft beside the base row get the search column
+    /// `lower(title) U+001F lower(coalesce(description, '')) U+001F
+    /// lower(body)`, and a replay converges.
+    ///
+    /// Runs only when `CRYSTALLINE_TEST_POSTGRES_URL` is set.
+    #[tokio::test]
+    async fn v39_fills_the_search_column_over_rows_written_at_v38() {
+        let Ok(url) = std::env::var("CRYSTALLINE_TEST_POSTGRES_URL") else {
+            return;
+        };
+        if url.is_empty() {
+            return;
+        }
+        let schema = format!("mig39_{}", std::process::id());
+        let mut conn = sqlx::PgConnection::connect(&url).await.unwrap();
+        fresh_schema(&mut conn, &schema).await;
+
+        // A database at v38: everything up to but not including the column.
+        let v39 = MIGRATIONS
+            .iter()
+            .position(|m| m.version == 39)
+            .expect("there is a v39");
+        assert_eq!(v39, 38, "the steps before v39 are v1 to v38");
+        for m in &MIGRATIONS[..v39] {
+            sqlx::raw_sql(m.sql).execute(&mut conn).await.unwrap();
+        }
+        // The engram rows go in with the triggers of v39 not there yet, as
+        // a v38 install wrote them.
+        sqlx::raw_sql(
+            "INSERT INTO domain(name, path) VALUES ('d','/tmp/d'); \
+             INSERT INTO engram(domain_id, path, permalink, title, description, actor) \
+             SELECT id, 'a.md', 'a', 'Night Deploys', 'When The Harbour Is Quiet', '' \
+             FROM domain WHERE name='d'; \
+             INSERT INTO engram(domain_id, path, permalink, title, description, actor) \
+             SELECT id, 'a.md', 'a', 'Night Deploys', NULL, 'alice' FROM domain WHERE name='d'; \
+             INSERT INTO engram(domain_id, path, permalink, title, description, actor) \
+             SELECT id, 'b.md', 'b', 'No Body Yet', 'Only A Title', '' FROM domain WHERE name='d'; \
+             INSERT INTO engram_content(engram_id, content) \
+             SELECT id, 'Deploys RUN at night.' FROM engram WHERE path='a.md' AND actor=''; \
+             INSERT INTO engram_content(engram_id, content) \
+             SELECT id, 'Alice''s DRAFT body.' FROM engram WHERE path='a.md' AND actor='alice'",
+        )
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
+        sqlx::raw_sql(MIGRATIONS[v39].sql)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::raw_sql(MIGRATIONS[v39].sql)
+            .execute(&mut conn)
+            .await
+            .expect("v39 applies twice");
+
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT e.path, e.actor, ec.search, \
+                    lower(e.title) || chr(31) || lower(coalesce(e.description, '')) || chr(31) \
+                    || lower(ec.content) \
+             FROM engram e JOIN engram_content ec ON ec.engram_id = e.id \
+             ORDER BY e.path, e.actor",
+        )
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+        let sep = '\u{1f}';
+        let want = [
+            (
+                "a.md",
+                "",
+                format!("night deploys{sep}when the harbour is quiet{sep}deploys run at night."),
+            ),
+            (
+                "a.md",
+                "alice",
+                format!("night deploys{sep}{sep}alice's draft body."),
+            ),
+            ("b.md", "", format!("no body yet{sep}only a title{sep}")),
+        ];
+        assert_eq!(
+            rows.len(),
+            want.len(),
+            "every engram has its body row: {rows:?}"
+        );
+        for ((path, actor, search, formula), (want_path, want_actor, want_search)) in
+            rows.iter().zip(want.iter())
+        {
+            assert_eq!((path.as_str(), actor.as_str()), (*want_path, *want_actor));
+            assert_eq!(search, want_search, "{path} {actor}");
+            assert_eq!(search, formula, "{path} {actor}");
+        }
+
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+
     /// v15 against domains written before it: every existing domain row is
     /// backfilled as its own spelling, and a second application is a no-op
     /// rather than a failure, since the ledger stamp is a separate statement
