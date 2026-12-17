@@ -1344,7 +1344,8 @@ pub const SEARCH_INDEX: &str = "idx_engram_content_search_trgm";
 /// The extension the trigram index needs.
 pub const SEARCH_EXTENSION: &str = "pg_trgm";
 
-/// What [`ensure_search_index`] found or did.
+/// What the open-time check of the trigram index (`ensure_search_index`)
+/// found or did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SearchIndex {
     /// The index was there already.
