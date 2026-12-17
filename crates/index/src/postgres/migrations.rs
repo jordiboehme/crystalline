@@ -217,6 +217,11 @@ pub const MIGRATIONS: &[Migration] = &[
         label: "reflection dismissed folders",
         sql: SCHEMA_V38,
     },
+    Migration {
+        version: 39,
+        label: "text search column",
+        sql: SCHEMA_V39,
+    },
 ];
 
 /// A ledger and the ordered steps that raise it: the index set, and the
@@ -1061,6 +1066,105 @@ CREATE TABLE IF NOT EXISTS reflection_dismissal (
 );
 "#;
 
+// The search column of the text search: each engram's title, description
+// and body, each lowered by itself with `lower()` exactly as the old
+// per-column predicates lowered them, joined by U+001F (the unit separator,
+// `chr(31)`). The lexical scan tests one `ec.search LIKE` per word instead
+// of three `lower(...) LIKE` across two tables, so the trigram index the
+// start adds over it (`ensure_search_index`) can serve the scan, and a
+// search with no index still reads one precomputed column instead of
+// lowering every body. A word never holds the separator (the scan sends a
+// word that does down the old three-column form), so no word matches
+// across two fields, and a word matches the column exactly when it matches
+// one of the three fields.
+//
+// Kept current by triggers, so every write path is covered without the
+// store naming the column: a body written or rewritten computes its row's
+// column from the engram row (`BEFORE INSERT OR UPDATE OF content`), and a
+// title or description that changes recomputes it (`AFTER UPDATE OF title,
+// description`, only when one of them really changed: the upsert names both
+// on every write). Every engram also gets its body row when it is inserted
+// (an empty one, which the store's own body write then fills), and the fill
+// below adds the missing ones, so an engram whose body was never written is
+// still found by its title or description through an inner match on the
+// column. Every reader already reads a missing body as an empty one
+// (`COALESCE(ec.content, '')`), so the empty row changes nothing it sees.
+//
+// The functions run with their own schema as the search path, named at
+// migration time (`current_schema()`, where the tables were created), so
+// they always find the `engram` and `engram_content` beside them, whatever
+// path the writing session has: `FROM CURRENT` would keep the text
+// `"$user", public`, which another role's session reads as another schema. Guarded and replaceable, so a replay
+// converges. pg_trgm is not named here: a step is one transaction and
+// runs once, and the index has to appear on a later start too, once the
+// extension is granted.
+const SCHEMA_V39: &str = r#"
+ALTER TABLE engram_content ADD COLUMN IF NOT EXISTS search TEXT NOT NULL DEFAULT '';
+
+UPDATE engram_content ec
+SET search = lower(e.title) || chr(31) || lower(coalesce(e.description, '')) || chr(31)
+    || lower(ec.content)
+FROM engram e
+WHERE e.id = ec.engram_id;
+
+CREATE OR REPLACE FUNCTION engram_content_search() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    NEW.search := coalesce(
+        (SELECT lower(e.title) || chr(31) || lower(coalesce(e.description, '')) || chr(31)
+         FROM engram e WHERE e.id = NEW.engram_id),
+        chr(31) || chr(31)
+    ) || lower(NEW.content);
+    RETURN NEW;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION engram_search_follow() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        INSERT INTO engram_content (engram_id, content) VALUES (NEW.id, '')
+        ON CONFLICT (engram_id) DO NOTHING;
+    ELSE
+        UPDATE engram_content
+        SET search = lower(NEW.title) || chr(31) || lower(coalesce(NEW.description, ''))
+            || chr(31) || lower(content)
+        WHERE engram_id = NEW.id;
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+DO $$
+BEGIN
+    EXECUTE format('ALTER FUNCTION engram_content_search() SET search_path = %I', current_schema());
+    EXECUTE format('ALTER FUNCTION engram_search_follow() SET search_path = %I', current_schema());
+END
+$$;
+
+DROP TRIGGER IF EXISTS engram_content_search ON engram_content;
+CREATE TRIGGER engram_content_search
+BEFORE INSERT OR UPDATE OF content ON engram_content
+FOR EACH ROW EXECUTE FUNCTION engram_content_search();
+
+DROP TRIGGER IF EXISTS engram_content_row ON engram;
+CREATE TRIGGER engram_content_row
+AFTER INSERT ON engram
+FOR EACH ROW EXECUTE FUNCTION engram_search_follow();
+
+DROP TRIGGER IF EXISTS engram_search_follow ON engram;
+CREATE TRIGGER engram_search_follow
+AFTER UPDATE OF title, description ON engram
+FOR EACH ROW
+WHEN (OLD.title IS DISTINCT FROM NEW.title OR OLD.description IS DISTINCT FROM NEW.description)
+EXECUTE FUNCTION engram_search_follow();
+
+INSERT INTO engram_content (engram_id, content)
+SELECT e.id, '' FROM engram e
+WHERE NOT EXISTS (SELECT 1 FROM engram_content ec WHERE ec.engram_id = e.id)
+ON CONFLICT (engram_id) DO NOTHING;
+"#;
+
 const SCHEMA_V8: &str = r#"
 CREATE TABLE attachment (
     id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -1230,6 +1334,165 @@ pub async fn apply_locked_set(
             )))),
             tainted: true,
         },
+    }
+}
+
+/// The trigram index over `engram_content.search` (v39), which serves the
+/// lexical candidate scan's `ec.search LIKE` words.
+pub const SEARCH_INDEX: &str = "idx_engram_content_search_trgm";
+
+/// The extension the trigram index needs.
+pub const SEARCH_EXTENSION: &str = "pg_trgm";
+
+/// What [`ensure_search_index`] found or did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchIndex {
+    /// The index was there already.
+    Present,
+    /// This start built it.
+    Built,
+    /// It is missing and could not be built; the text search runs without
+    /// it (correct, slower). The cause, as Postgres gave it.
+    Missing(String),
+}
+
+/// Build [`SEARCH_INDEX`] when it is missing, at every open of the index
+/// schema, right after the migrations; never an error.
+///
+/// Not a migration step, for two reasons. A step is one transaction that runs
+/// once: a refused `CREATE EXTENSION` would roll the whole step back and fail
+/// the open, and once the step is stamped no later start would come back to
+/// build the index after the extension was granted. So the column and its
+/// triggers are v39, and the index is this: one catalog read on every start
+/// (no lock when the index is there), and on a start that finds it missing,
+/// under [`MIGRATION_LOCK`], `CREATE EXTENSION IF NOT EXISTS pg_trgm` (in
+/// `public`, as `vector` is) as a statement of its own, then the index.
+///
+/// The extension is trusted, so a role with CREATE on the database may
+/// create it; a role without that privilege, or a server without the
+/// extension, gets one WARN per start that names it, the cause and the fix,
+/// and the text search runs on the column without the index.
+///
+/// A plain `CREATE INDEX`, not `CONCURRENTLY`: it is atomic (an interrupted
+/// concurrent build leaves an INVALID index behind that `IF NOT EXISTS`
+/// would then skip for good), it runs once, at the start that first finds
+/// the extension, before this instance serves anything, and it holds back
+/// only writes to `engram_content` for its length (about 10 s for 20,000
+/// engrams with 90 MB of text). An invalid index someone else left is
+/// dropped and built again.
+///
+/// The operator class is named in the schema the extension really lives in,
+/// which is not `public` when someone installed it elsewhere before.
+///
+/// Returns what it found and whether the session may still hold the lock
+/// (the caller then closes it rather than pooling it).
+pub(crate) async fn ensure_search_index(
+    conn: &mut PgConnection,
+    extension: &str,
+) -> (SearchIndex, bool) {
+    if let Ok(Some(true)) = search_index_valid(conn).await {
+        return (SearchIndex::Present, false);
+    }
+    if let Err(e) = sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(MIGRATION_LOCK)
+        .execute(&mut *conn)
+        .await
+    {
+        let outcome = SearchIndex::Missing(format!("could not take the migration lock: {e}"));
+        warn_search_index(&outcome, extension);
+        return (outcome, true);
+    }
+    let outcome = build_search_index(conn, extension).await;
+    let released = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
+        .bind(MIGRATION_LOCK)
+        .fetch_one(&mut *conn)
+        .await;
+    warn_search_index(&outcome, extension);
+    (outcome, !matches!(released, Ok(true)))
+}
+
+/// The one line a start without the index writes.
+fn warn_search_index(outcome: &SearchIndex, extension: &str) {
+    if let SearchIndex::Missing(cause) = outcome {
+        tracing::warn!(
+            extension,
+            cause = %cause,
+            "the text search runs without its trigram index, so it is slower: the {extension} \
+             extension is not available. Run `CREATE EXTENSION {extension};` in this database as \
+             its owner (or a role with CREATE on it), then restart Crystalline"
+        );
+    }
+}
+
+/// Whether [`SEARCH_INDEX`] exists on this schema's `engram_content`, and
+/// whether it is valid; `None` when there is none.
+async fn search_index_valid(conn: &mut PgConnection) -> Result<Option<bool>> {
+    sqlx::query_scalar::<_, bool>(
+        "SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid \
+         WHERE i.indrelid = 'engram_content'::regclass AND c.relname = $1",
+    )
+    .bind(SEARCH_INDEX)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(IndexError::from)
+}
+
+/// The locked part of [`ensure_search_index`].
+async fn build_search_index(conn: &mut PgConnection, extension: &str) -> SearchIndex {
+    match search_index_valid(conn).await {
+        Ok(Some(true)) => return SearchIndex::Present,
+        Ok(Some(false)) => {
+            if let Err(e) = sqlx::raw_sql(AssertSqlSafe(format!("DROP INDEX {SEARCH_INDEX}")))
+                .execute(&mut *conn)
+                .await
+            {
+                return SearchIndex::Missing(format!("could not drop the invalid index: {e}"));
+            }
+        }
+        Ok(None) => {}
+        Err(e) => return SearchIndex::Missing(e.to_string()),
+    }
+    if let Err(e) = sqlx::raw_sql(AssertSqlSafe(format!(
+        "CREATE EXTENSION IF NOT EXISTS {} WITH SCHEMA public",
+        super::quote_ident(extension)
+    )))
+    .execute(&mut *conn)
+    .await
+    {
+        return SearchIndex::Missing(e.to_string());
+    }
+    let home: Option<String> = match sqlx::query_scalar(
+        "SELECT n.nspname::text FROM pg_extension x JOIN pg_namespace n ON n.oid = x.extnamespace \
+         WHERE x.extname = $1",
+    )
+    .bind(extension)
+    .fetch_optional(&mut *conn)
+    .await
+    {
+        Ok(home) => home,
+        Err(e) => return SearchIndex::Missing(e.to_string()),
+    };
+    let Some(home) = home else {
+        return SearchIndex::Missing(format!("the {extension} extension is not installed"));
+    };
+    let started = std::time::Instant::now();
+    match sqlx::raw_sql(AssertSqlSafe(format!(
+        "CREATE INDEX IF NOT EXISTS {SEARCH_INDEX} ON engram_content \
+         USING gin (search {}.gin_trgm_ops)",
+        super::quote_ident(&home)
+    )))
+    .execute(&mut *conn)
+    .await
+    {
+        Ok(_) => {
+            tracing::info!(
+                index = SEARCH_INDEX,
+                elapsed = ?started.elapsed(),
+                "built the trigram index of the text search"
+            );
+            SearchIndex::Built
+        }
+        Err(e) => SearchIndex::Missing(e.to_string()),
     }
 }
 
@@ -3666,5 +3929,211 @@ mod tests {
             .execute(&mut conn)
             .await
             .unwrap();
+    }
+
+    /// A sink for a test subscriber's lines.
+    #[derive(Clone, Default)]
+    struct Lines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+    impl std::io::Write for Lines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Lines {
+        fn take(&self) -> String {
+            String::from_utf8(std::mem::take(&mut *self.0.lock().unwrap())).unwrap()
+        }
+    }
+
+    /// A role that may not create the trigram extension (no CREATE on the
+    /// database, the case on a managed database whose owner kept it) still
+    /// opens and searches: the open logs one WARN that names `pg_trgm`, the
+    /// cause and the fix, and builds no index. Once the owner has created the
+    /// extension, the next open builds the index.
+    ///
+    /// A database of its own, because the test database has the extension
+    /// once any other test opened a store, and a role cannot be refused an
+    /// extension that is already there.
+    #[tokio::test]
+    async fn a_refused_trigram_extension_leaves_a_working_search_and_one_warning() {
+        let Ok(url) = std::env::var("CRYSTALLINE_TEST_POSTGRES_URL") else {
+            return;
+        };
+        if url.is_empty() {
+            return;
+        }
+        let name = format!("crys_trgm_{}", std::process::id());
+        let mut admin = sqlx::PgConnection::connect(&url).await.unwrap();
+        let cleanup = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+        sqlx::raw_sql(sqlx::AssertSqlSafe(cleanup.clone()))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP ROLE IF EXISTS {name}")))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE {name} LOGIN PASSWORD 'pw'"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        let fresh = url_for_database(&url, &name);
+        let mut owner = sqlx::PgConnection::connect(&fresh).await.unwrap();
+        // The vector extension is not trusted, so the owner creates it, as
+        // on a managed database; the role gets a schema of its own, which its
+        // default search path (`"$user", public`) finds.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public; \
+             CREATE SCHEMA {name} AUTHORIZATION {name};"
+        )))
+        .execute(&mut owner)
+        .await
+        .unwrap();
+        let mut as_role = url::Url::parse(&fresh).unwrap();
+        as_role.set_username(&name).unwrap();
+        as_role.set_password(Some("pw")).unwrap();
+        let as_role = as_role.to_string();
+
+        let lines = Lines::default();
+        let sink = lines.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || sink.clone())
+            .finish();
+        let guard = tracing::subscriber::set_default(subscriber);
+
+        let store = crate::PostgresStore::open(&as_role).await;
+        let first = lines.take();
+        let index_after_first: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+            .bind(format!("{name}.{SEARCH_INDEX}"))
+            .fetch_one(&mut owner)
+            .await
+            .unwrap();
+        let searched = match &store {
+            Ok(store) => {
+                use crate::ReadStore;
+                sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                    "INSERT INTO {name}.domain (name, path) VALUES ('d', '/tmp/d'); \
+                     INSERT INTO {name}.engram (domain_id, path, permalink, title) \
+                     SELECT id, 'a.md', 'a', 'Trigramless' FROM {name}.domain;"
+                )))
+                .execute(&mut owner)
+                .await
+                .unwrap();
+                store
+                    .search(&crate::SearchQuery::text("trigramless"))
+                    .await
+                    .map(|page| page.total)
+                    .map_err(|e| e.to_string())
+            }
+            Err(e) => Err(e.to_string()),
+        };
+        drop(store);
+
+        sqlx::raw_sql("CREATE EXTENSION pg_trgm WITH SCHEMA public")
+            .execute(&mut owner)
+            .await
+            .unwrap();
+        let again = crate::PostgresStore::open(&as_role).await.map(drop);
+        let second = lines.take();
+        let index_after_second: Option<String> = sqlx::query_scalar("SELECT to_regclass($1)::text")
+            .bind(format!("{name}.{SEARCH_INDEX}"))
+            .fetch_one(&mut owner)
+            .await
+            .unwrap();
+        drop(guard);
+        drop(owner);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(cleanup))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP ROLE {name}")))
+            .execute(&mut admin)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            searched,
+            Ok(1),
+            "the open succeeds and the search finds the engram"
+        );
+        assert_eq!(index_after_first, None, "no index without the extension");
+        let warnings: Vec<&str> = first
+            .lines()
+            .filter(|l| l.contains("WARN") && l.contains("trigram index"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "one warning: {first}");
+        for part in [
+            "pg_trgm",
+            "permission denied",
+            "CREATE EXTENSION pg_trgm;",
+            "restart",
+        ] {
+            assert!(
+                warnings[0].contains(part),
+                "the warning names {part:?}: {first}"
+            );
+        }
+        assert!(again.is_ok(), "the second open succeeds: {again:?}");
+        assert!(
+            index_after_second.is_some(),
+            "the open after the extension was created builds the index"
+        );
+        assert!(
+            second.contains("built the trigram index") && !second.contains("WARN"),
+            "{second}"
+        );
+    }
+
+    /// An extension the server does not have is a missing index and never a
+    /// failed open; an up-to-date index is found without the lock.
+    #[tokio::test]
+    async fn an_unavailable_extension_is_reported_and_a_present_index_found() {
+        let Ok(url) = std::env::var("CRYSTALLINE_TEST_POSTGRES_URL") else {
+            return;
+        };
+        if url.is_empty() {
+            return;
+        }
+        let scratch = crate::ScratchSchema::new(&url, "trgm_seam");
+        let store = crate::PostgresStore::open_in_schema(&url, scratch.name())
+            .await
+            .unwrap();
+        drop(store);
+        let mut conn = sqlx::PgConnection::connect(&url).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET search_path TO \"{}\", public",
+            scratch.name()
+        )))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+        let (found, tainted) = ensure_search_index(&mut conn, SEARCH_EXTENSION).await;
+        assert_eq!((found, tainted), (SearchIndex::Present, false));
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!("DROP INDEX {SEARCH_INDEX}")))
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let (found, tainted) = ensure_search_index(&mut conn, "no_such_extension_here").await;
+        assert!(!tainted);
+        match found {
+            SearchIndex::Missing(cause) => {
+                assert!(cause.contains("no_such_extension_here"), "{cause}")
+            }
+            other => panic!("expected a missing index, got {other:?}"),
+        }
+        let (found, _) = ensure_search_index(&mut conn, SEARCH_EXTENSION).await;
+        assert_eq!(found, SearchIndex::Built);
+        drop(conn);
     }
 }

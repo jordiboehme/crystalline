@@ -79,7 +79,8 @@ mod search;
 pub(crate) mod session;
 
 pub use migrations::{
-    INDEX_SET, INSTANCE_TABLES, LockedRun, Migration, MigrationSet, WIPE_TABLES, apply_locked_set,
+    INDEX_SET, INSTANCE_TABLES, LockedRun, Migration, MigrationSet, SEARCH_EXTENSION, SEARCH_INDEX,
+    SearchIndex, WIPE_TABLES, apply_locked_set,
 };
 pub use owner::{
     Acquired, ConfigDoc, EXIT_MARGIN, FENCE_DETECT_MAX, FenceState, GRACE, LOCK_IDLE_TIMEOUT,
@@ -109,7 +110,7 @@ pub use iam::testing as iam_testing;
 #[doc(hidden)]
 pub use search::{
     DEFAULT_MIN_SIMILARITY, filter_only_sql, lexical_candidate_sql, node_hydrate_sql,
-    semantic_hydrate_sql, semantic_phase1_sql,
+    search_term_clause, semantic_hydrate_sql, semantic_phase1_sql,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -519,6 +520,17 @@ impl PostgresStore {
             drop(conn);
         }
         let schema_version = run.version?;
+        // The text search's trigram index, which needs an extension the
+        // migrations cannot count on: built when missing, a warning when it
+        // cannot be, never a failed open (see `ensure_search_index`).
+        let mut conn = pool.acquire().await.map_err(IndexError::from)?;
+        let (_, tainted) =
+            migrations::ensure_search_index(&mut conn, migrations::SEARCH_EXTENSION).await;
+        if tainted {
+            drop(conn.detach());
+        } else {
+            drop(conn);
+        }
         let mut store = PostgresStore {
             pool,
             tx: TokioMutex::new(None),

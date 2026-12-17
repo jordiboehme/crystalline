@@ -534,3 +534,143 @@ async fn contains_filter_at_50k_postgres() {
     store.drop_schema().await.unwrap();
     assert!(missed.is_empty(), "{missed:?}");
 }
+
+/// The bodies of [`text_search_at_20k_postgres`]: hex fragments of an md5,
+/// the worst case for a trigram index (every body holds nearly every
+/// trigram of 16 letters, so the index narrows little and the recheck reads
+/// many bodies), or words drawn from a vocabulary of 5,000 with a skewed
+/// frequency, closer to real text (a rare word's trigrams are rare too).
+#[cfg(feature = "postgres")]
+const TEXT_SEARCH_CORPORA: [&str; 2] = ["hex", "words"];
+
+/// The default-mode text search on Postgres at 20,000 engrams in 41 domains
+/// with about 100 MB of body text, through the real store: `Store::search`
+/// for one word, two words, eight short fragments and a two-character word,
+/// the median of 11 warm runs each, over each of [`TEXT_SEARCH_CORPORA`].
+/// The corpus is written with plain SQL into a store opened in a schema of
+/// its own (the write path would take many minutes for this much text). The
+/// schemas are kept when `CRYSTALLINE_TEST_PERF_KEEP` is set.
+#[cfg(feature = "postgres")]
+#[tokio::test]
+#[ignore = "perf evidence: run by hand with --ignored --nocapture"]
+async fn text_search_at_20k_postgres() {
+    use crystalline_index::ReadStore;
+    use sqlx::Connection;
+    let Some(url) = std::env::var("CRYSTALLINE_TEST_POSTGRES_URL")
+        .ok()
+        .filter(|u| !u.is_empty())
+    else {
+        eprintln!("skipped: CRYSTALLINE_TEST_POSTGRES_URL is unset");
+        return;
+    };
+    for corpus in TEXT_SEARCH_CORPORA {
+        let schema = perf_schema();
+        let store = crystalline_index::PostgresStore::open_in_schema(&url, &schema)
+            .await
+            .unwrap();
+        let body = match corpus {
+            "hex" => "(SELECT string_agg(substr(md5((e.id * 1000 + k)::text), 1, 5 + k % 6), ' ') \
+                      FROM generate_series(1, 600) k)"
+                .to_string(),
+            _ => {
+                "(SELECT string_agg(vv.va[1 + floor(5000 * power(random(), 3))::int + 0 * k], ' ') \
+                  FROM generate_series(1, 700) k WHERE e.id IS NOT NULL)"
+                    .to_string()
+            }
+        };
+        let seeded = Instant::now();
+        let mut raw = sqlx::PgConnection::connect(&url).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "SET search_path TO {schema}, public; \
+             SELECT setseed(0.42); \
+             CREATE TABLE perf_vocab AS \
+             SELECT k, string_agg(chr(97 + get_byte(decode(md5(k || '-' || i), 'hex'), 0) % 26), '' \
+                                  ORDER BY i) AS w \
+             FROM generate_series(1, 5000) k, generate_series(1, 4 + k % 7) i GROUP BY k; \
+             INSERT INTO domain (name, path) SELECT 'd' || k, '/tmp/d' || k FROM generate_series(1, 41) k; \
+             INSERT INTO engram (domain_id, path, permalink, title, description, engram_type, status) \
+             SELECT (SELECT id FROM domain WHERE name = 'd' || (1 + g % 41)), \
+               'e/' || g || '.md', 'e' || g, 'Engram ' || g, 'About ' || substr(md5(g::text), 1, 12), \
+               'engram', 'current' \
+             FROM generate_series(1, 20000) g; \
+             INSERT INTO engram_content (engram_id, content) \
+             SELECT e.id, {body} \
+             FROM engram e, (SELECT array_agg(w ORDER BY k) AS va FROM perf_vocab) vv \
+             ON CONFLICT (engram_id) DO UPDATE SET content = EXCLUDED.content;"
+        )))
+        .execute(&mut raw)
+        .await
+        .unwrap();
+        let (bytes,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT sum(length(content))::bigint FROM {schema}.engram_content"
+        )))
+        .fetch_one(&mut raw)
+        .await
+        .unwrap();
+        let vocab: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT w FROM {schema}.perf_vocab ORDER BY k"
+        )))
+        .fetch_all(&mut raw)
+        .await
+        .unwrap();
+        raw.close().await.unwrap();
+        store.analyze().await.unwrap();
+        eprintln!(
+            "PERF text search postgres 20k {corpus}: seeded {} MB of body text in {:?}",
+            bytes / 1_000_000,
+            seeded.elapsed()
+        );
+        let cases: Vec<(String, &str)> = match corpus {
+            "hex" => vec![
+                ("e3b0c4".into(), "1 word"),
+                ("deadb 0f1e".into(), "2 words"),
+                (
+                    "a1b c2d e3f 4a5 b6c 7d8 e9f 0ab".into(),
+                    "8 short fragments",
+                ),
+                ("ab".into(), "1 word of 2 characters"),
+            ],
+            _ => vec![
+                (vocab[4989].clone(), "1 rare word"),
+                (vocab[0].clone(), "1 common word"),
+                (format!("{} {}", vocab[3999], vocab[3499]), "2 words"),
+                (
+                    (1..=8)
+                        .map(|i| vocab[i * 100].chars().take(3).collect::<String>())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    "8 short fragments",
+                ),
+                (vocab[0].chars().take(2).collect(), "1 word of 2 characters"),
+            ],
+        };
+        for (text, label) in cases {
+            let query = SearchQuery {
+                text: Some(text.clone()),
+                limit: 10,
+                page: 1,
+                ..SearchQuery::default()
+            };
+            let total = store.search(&query).await.unwrap().total;
+            let mut times = Vec::with_capacity(11);
+            for _ in 0..11 {
+                let started = Instant::now();
+                store.search(&query).await.unwrap();
+                times.push(started.elapsed());
+            }
+            times.sort();
+            eprintln!(
+                "PERF text search postgres 20k {corpus}, {label} ({text}): {total} hits, \
+                 median {} ms, fastest {} ms, slowest {} ms",
+                times[5].as_millis(),
+                times[0].as_millis(),
+                times[10].as_millis()
+            );
+        }
+        if std::env::var("CRYSTALLINE_TEST_PERF_KEEP").is_ok() {
+            eprintln!("PERF kept schema {schema}");
+        } else {
+            store.drop_schema().await.unwrap();
+        }
+    }
+}

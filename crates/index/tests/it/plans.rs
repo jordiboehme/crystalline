@@ -287,10 +287,17 @@ macro_rules! filter_only_entry {
 const LEXICAL_SCOPE_AND_TERM_TURSO: &str = "AND d.name IN (?1) AND (lower(e.title) LIKE ?2 ESCAPE '\\' \
      OR lower(e.description) LIKE ?3 ESCAPE '\\' OR lower(ec.content) LIKE ?4 ESCAPE '\\')";
 
-/// [`LEXICAL_SCOPE_AND_TERM_TURSO`] in the postgres dialect.
+/// [`LEXICAL_SCOPE_AND_TERM_TURSO`] on postgres, where a default-mode word is
+/// one test of the search column (v39) through the store's own builder.
 #[cfg(feature = "postgres")]
-const LEXICAL_SCOPE_AND_TERM_PG: &str = "AND d.name IN ($1) AND (lower(e.title) LIKE $2 ESCAPE '\\' \
-     OR lower(e.description) LIKE $3 ESCAPE '\\' OR lower(ec.content) LIKE $4 ESCAPE '\\')";
+fn lexical_scope_and_terms_pg(words: usize) -> String {
+    let mut out = "AND d.name IN ($1)".to_string();
+    for n in 2..2 + words {
+        out.push_str(" AND ");
+        out.push_str(&crystalline_index::postgres::search_term_clause(n));
+    }
+    out
+}
 
 pub fn registry() -> Vec<HotStatement> {
     vec![
@@ -612,7 +619,9 @@ pub fn registry() -> Vec<HotStatement> {
             // The term is in 21 of the 200 seed engrams of each domain (titles
             // and bodies of engram 7, 70 to 79 and 170 to 179) and in none of
             // the grown fixture's bulk rows, so it is selective at scale, the
-            // case where a walk in id order reads the whole table.
+            // case where a walk in id order reads the whole table. On postgres
+            // the word is one test of the search column (v39), which the
+            // trigram index answers; `engram` is then reached by primary key.
             issued_by: "search::scored_lexical",
             turso: || {
                 crystalline_index::turso::lexical_candidate_sql(
@@ -625,19 +634,19 @@ pub fn registry() -> Vec<HotStatement> {
             postgres: || {
                 crystalline_index::postgres::lexical_candidate_sql(
                     BASE_SCREEN,
-                    LEXICAL_SCOPE_AND_TERM_PG,
+                    &lexical_scope_and_terms_pg(1),
                     500,
                 )
             },
             literals: &["'d'", "'%engram 7%'", "'%engram 7%'", "'%engram 7%'"],
             #[cfg(feature = "postgres")]
-            literals_pg: None,
+            literals_pg: Some(&["'d'", "'%engram 7%'"]),
             scan_expected: &[],
             #[cfg(feature = "postgres")]
             scan_expected_pg: None,
             turso_must_seek: &[],
             #[cfg(feature = "postgres")]
-            postgres_must_seek: &["idx_engram_domain"],
+            postgres_must_seek: &[crystalline_index::postgres::SEARCH_INDEX],
         },
         filter_only_entry!(
             "search::filter_only (recorded, newest first)",
@@ -2579,8 +2588,9 @@ mod postgres_plans {
 
     /// The entries planned on the grown fixture rather than the plain one: the
     /// four `$contains` statements, whose claim is the side table driving the
-    /// join, and the scoped lexical scan, whose claim is the seek of the
-    /// domain. Postgres only prefers either once `engram` is too big to walk.
+    /// join, and the scoped lexical scan, whose claim is the trigram index
+    /// over the search column. Postgres only prefers either once `engram` is
+    /// too big to walk.
     /// Every other entry keeps the plain fixture its claim was measured on.
     fn planned_at_scale(entry: &HotStatement) -> bool {
         entry.issued_by.starts_with("search::metadata_clause")
@@ -2665,8 +2675,9 @@ mod postgres_plans {
                     );
                 }
                 // The scoped lexical scan's own claim at scale: `engram` is
-                // reached through the domain, never walked in id order with the
-                // domain as a filter. A walk of `engram_pkey` carries no `Index
+                // reached through an index condition (the trigram index's rows
+                // by primary key), never walked in id order with the domain
+                // and the word as a filter. A walk of `engram_pkey` carries no `Index
                 // Cond` of its own (the domain test sits in a `Filter` or in the
                 // `Join Filter` of the loop above it), so `unseeked_reads` alone
                 // does not see it.
@@ -2757,6 +2768,47 @@ mod postgres_plans {
                 entry.issued_by
             );
         }
+    }
+
+    /// A two-word text search reads `engram_content` through the trigram index
+    /// over the search column (v39), one bitmap index scan per word, and
+    /// never as a pass over every body: the claim that fixed a 2 s scan of
+    /// 41 domains. Unscoped, on the grown fixture, where 400 of 20,400
+    /// engrams hold both words.
+    #[tokio::test]
+    async fn a_two_word_text_search_is_served_by_the_trigram_index() {
+        let Some(scratch) = crate::pg::scratch("cp") else {
+            return;
+        };
+        let store = open_seeded(scratch.url(), scratch.name()).await;
+        grow_to_scale(&store, scratch.url(), scratch.name()).await;
+        let words = format!(
+            "AND {} AND {}",
+            crystalline_index::postgres::search_term_clause(1),
+            crystalline_index::postgres::search_term_clause(2)
+        );
+        let sql = bind_literals(
+            &crystalline_index::postgres::lexical_candidate_sql(
+                BASE_SCREEN,
+                &words,
+                crystalline_index::LEXICAL_CANDIDATE_CAP,
+            ),
+            &["'%engram%'", "'%points%'"],
+        );
+        let plan = store.explain_json(&sql).await.unwrap();
+        let mut all = Vec::new();
+        nodes(&plan, &mut all);
+        assert!(
+            all.iter()
+                .any(|node| node["Node Type"] == "Bitmap Index Scan"
+                    && node["Index Name"] == crystalline_index::postgres::SEARCH_INDEX),
+            "a two-word search must read {} by a bitmap index scan: {plan}",
+            crystalline_index::postgres::SEARCH_INDEX
+        );
+        assert!(
+            unseeked_reads(&plan).is_empty(),
+            "no guarded table is read without an index: {plan}"
+        );
     }
 
     /// The postgres guard fails when an index it depends on is gone.
