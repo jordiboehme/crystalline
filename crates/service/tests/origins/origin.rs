@@ -7614,6 +7614,7 @@ async fn standalone_on_postgres(
         backend: crystalline_core::config::DatabaseBackend::Postgres,
         url: Some(url.clone()),
         schema: Some(schema.clone()),
+        ..Default::default()
     });
     let config_path = tmp.join("config.yaml");
     crystalline_core::config::save_yaml(&config_path, &cfg).unwrap();

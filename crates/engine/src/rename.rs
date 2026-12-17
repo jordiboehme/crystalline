@@ -881,6 +881,7 @@ mod tests {
             backend: DatabaseBackend::Postgres,
             url: Some(url.to_string()),
             schema: Some("team_a".to_string()),
+            ..Default::default()
         };
         let owner = |url: &str| {
             let cfg = pg(url);

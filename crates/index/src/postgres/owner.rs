@@ -2013,6 +2013,7 @@ mod tests {
         PgTarget {
             url: url.to_string(),
             schema: Some(schema.name().to_string()),
+            iam: None,
         }
     }
 
@@ -2588,6 +2589,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://u@127.0.0.1:1/none".to_string(),
             schema: Some("side_unit".to_string()),
+            iam: None,
         };
         let o = PgOwner::start_with(t, identity("aaaaaaaa", "a"), fast()).unwrap();
         let side = o.side();
@@ -2636,6 +2638,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://u@127.0.0.1:1/none".to_string(),
             schema: Some("vault_unit".to_string()),
+            iam: None,
         };
         let o = PgOwner::start_with(t, identity("aaaaaaaa", "a"), fast()).unwrap();
         let on_thread = o.side();
@@ -2898,6 +2901,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://u@127.0.0.1:1/none".to_string(),
             schema: Some("side_unit".to_string()),
+            iam: None,
         };
         PgOwner::start_with(t, identity("aaaaaaaa", "a"), fast()).unwrap()
     }

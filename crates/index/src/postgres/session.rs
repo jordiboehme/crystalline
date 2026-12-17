@@ -156,6 +156,26 @@ pub struct PgTarget {
     pub url: String,
     /// The configured schema; `None` uses the database default.
     pub schema: Option<String>,
+    /// RDS IAM sign-in (`database.iam_auth`): what the token is signed for
+    /// where it differs from the connection. `None` signs in with the URL's
+    /// own password, as before.
+    pub iam: Option<IamSettings>,
+}
+
+/// How a target signs in with RDS IAM: the overrides of what the token is
+/// signed for. Plain data, read when a connection is opened; the token, the
+/// credentials and the refresh live in the process (`postgres::iam`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IamSettings {
+    /// The Region the token is signed for (`database.iam_region`). `None`
+    /// reads it from the RDS host name, then from the AWS default chain.
+    pub region: Option<String>,
+    /// The host the token is signed for (`database.iam_host`). `None` signs
+    /// for the host the connection uses.
+    pub host: Option<String>,
+    /// The port the token is signed for, from `database.iam_host`'s
+    /// `:port`. `None` signs for the port the connection uses.
+    pub port: Option<u16>,
 }
 
 impl std::fmt::Debug for PgTarget {
@@ -163,6 +183,7 @@ impl std::fmt::Debug for PgTarget {
         f.debug_struct("PgTarget")
             .field("url", &super::sanitize_url(&self.url))
             .field("schema", &self.schema)
+            .field("iam", &self.iam)
             .finish()
     }
 }
@@ -184,6 +205,7 @@ impl PgTarget {
         Ok(PgTarget {
             url,
             schema: cfg.schema.clone(),
+            iam: None,
         })
     }
 
@@ -507,6 +529,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://ada:s3cret-pw@db.internal:6543/crystalline?sslmode=require&sslpassword=other-secret".to_string(),
             schema: None,
+            iam: None,
         };
         let warning = t
             .tls_warning()
@@ -522,16 +545,19 @@ mod tests {
         let full = PgTarget {
             url: "postgres://ada:pw@db.internal/c?sslmode=verify-full".to_string(),
             schema: None,
+            iam: None,
         };
         assert!(full.tls_warning().is_none());
         let local = PgTarget {
             url: "postgres://ada:pw@127.0.0.1/c?sslmode=disable".to_string(),
             schema: None,
+            iam: None,
         };
         assert!(local.tls_warning().is_none());
         let socket = PgTarget {
             url: "postgres://ada:pw@%2Fvar%2Frun%2Fpostgresql/c?sslmode=disable".to_string(),
             schema: None,
+            iam: None,
         };
         assert!(socket.tls_warning().is_none());
         // `hostaddr` is what a connect dials: a loopback name in front of a
@@ -539,6 +565,7 @@ mod tests {
         let dialed = PgTarget {
             url: "postgres://ada:pw@localhost/c?hostaddr=10.0.0.5&sslmode=require".to_string(),
             schema: None,
+            iam: None,
         };
         let warning = dialed.tls_warning().expect("the dialed address is remote");
         assert!(warning.contains("10.0.0.5:5432"), "{warning}");
@@ -550,6 +577,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://ada:secret@db.internal:5432/crystalline?sslmode=require".to_string(),
             schema: Some("team_a".to_string()),
+            iam: None,
         };
         assert_eq!(t.describe(), "db.internal:5432/crystalline, schema team_a");
         let t = PgTarget { schema: None, ..t };
@@ -564,6 +592,7 @@ mod tests {
             let t = PgTarget {
                 url: url.to_string(),
                 schema: None,
+                iam: None,
             };
             assert_eq!(
                 t.address().as_deref(),
@@ -574,6 +603,7 @@ mod tests {
         let t = PgTarget {
             url: "postgresql://ada:secret@DB.internal:5432/crystalline".to_string(),
             schema: None,
+            iam: None,
         };
         assert_eq!(t.address().as_deref(), Some("DB.internal:5432/crystalline"));
         // Anything in doubt shows no address at all: an `@` in the query with
@@ -595,6 +625,7 @@ mod tests {
             let t = PgTarget {
                 url: url.to_string(),
                 schema: Some("team_a".to_string()),
+                iam: None,
             };
             assert_eq!(t.address(), None, "{url}");
             assert_eq!(t.describe(), "(address not shown), schema team_a", "{url}");
@@ -643,6 +674,7 @@ mod tests {
             let shown = PgTarget {
                 url: url.to_string(),
                 schema: None,
+                iam: None,
             }
             .address()
             .unwrap_or_default();
@@ -704,6 +736,7 @@ mod tests {
             backend: DatabaseBackend::Postgres,
             url: Some("postgres://u@h/db".to_string()),
             schema: Some("team_a".to_string()),
+            ..Default::default()
         };
         let t = PgTarget::from_config(&cfg).unwrap();
         assert_eq!(t.url, "postgres://u@h/db");
@@ -723,6 +756,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://alice:s3cret@db.example:5432/crys?password=other".to_string(),
             schema: Some("team_a".to_string()),
+            iam: None,
         };
         let shown = format!("{:?}", t.clone());
         assert!(!shown.contains("s3cret"), "{shown}");
@@ -740,6 +774,7 @@ mod tests {
         let t = PgTarget {
             url: "postgres://u@h/db?options=-c%20work_mem%3D4MB".to_string(),
             schema: Some("team_a".to_string()),
+            iam: None,
         };
         let o = PgSessionOptions {
             instance_tag: Some("0123456789abcdef".to_string()),
@@ -796,6 +831,7 @@ mod tests {
         let t = PgTarget {
             url: url.clone(),
             schema: None,
+            iam: None,
         };
         let mut conn = connect_one(&t, PgRole::Lock, &PgSessionOptions::default())
             .await
@@ -882,6 +918,7 @@ mod tests {
         let t = PgTarget {
             url: url.to_string(),
             schema: Some(schema.to_string()),
+            iam: None,
         };
         let mut lock = connect_one(&t, PgRole::Lock, &PgSessionOptions::default())
             .await
@@ -920,6 +957,7 @@ mod tests {
         let t = PgTarget {
             url: url.clone(),
             schema: Some(scratch.name().to_string()),
+            iam: None,
         };
         let o = PgSessionOptions {
             instance_tag: Some("fcr".to_string()),
@@ -992,6 +1030,7 @@ mod tests {
         let t = PgTarget {
             url: url.clone(),
             schema: Some(scratch.name().to_string()),
+            iam: None,
         };
         let o = PgSessionOptions {
             instance_tag: Some("fca".to_string()),
@@ -1035,7 +1074,11 @@ mod tests {
             eprintln!("skipped: CRYSTALLINE_TEST_POSTGRES_URL is not set");
             return;
         };
-        let t = PgTarget { url, schema: None };
+        let t = PgTarget {
+            url,
+            schema: None,
+            iam: None,
+        };
         let mut lock = connect_one(&t, PgRole::Lock, &PgSessionOptions::default())
             .await
             .unwrap();

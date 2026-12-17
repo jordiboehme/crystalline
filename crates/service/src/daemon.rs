@@ -7656,6 +7656,7 @@ mod tests {
         let target = PgTarget {
             url: url.clone(),
             schema: Some(scratch.name().to_string()),
+            iam: None,
         };
         let identity = |tag: &str| OwnerIdentity {
             instance_id: format!("{tag}-0000-4000-8000-000000000000"),

@@ -147,6 +147,7 @@ async fn serve(opts: Options) -> Fixture {
             backend: DatabaseBackend::Postgres,
             url: Some(MARK_DB_URL.to_string()),
             schema: None,
+            ..Default::default()
         });
         let github = cfg.github.get_or_insert_with(GitHubConfig::default);
         github.api_url = Some(MARK_API_URL.to_string());

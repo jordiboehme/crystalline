@@ -1894,6 +1894,8 @@ dependencies = [
  "aws-config",
  "aws-credential-types",
  "aws-sdk-bedrockruntime",
+ "aws-sigv4",
+ "aws-smithy-runtime-api",
  "aws-types",
  "axum",
  "candle-core",

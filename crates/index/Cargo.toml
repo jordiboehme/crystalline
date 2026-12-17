@@ -15,7 +15,7 @@ path = "src/lib.rs"
 # Both on by default so the shipped binary embeds locally with no external
 # service and can honor `backend: postgres` at runtime. `--no-default-features`
 # drops candle and sqlx entirely for a lean, Turso-only build.
-default = ["local-embeddings", "postgres", "bedrock-embeddings"]
+default = ["local-embeddings", "postgres", "bedrock-embeddings", "rds-iam"]
 local-embeddings = [
     "dep:candle-core",
     "dep:candle-nn",
@@ -36,6 +36,21 @@ postgres = ["dep:sqlx", "dep:pgvector", "dep:url"]
 # config loader and the Bedrock runtime client. Without it a `bedrock`
 # provider is refused at start.
 bedrock-embeddings = ["dep:aws-config", "dep:aws-sdk-bedrockruntime", "dep:aws-credential-types"]
+# RDS IAM database authentication for the Postgres backend
+# (`database.iam_auth`): the token is signed locally with SigV4 and the
+# credentials come from the AWS default chain. Without it `iam_auth: true` is
+# refused at start.
+rds-iam = [
+    "postgres",
+    "dep:aws-config",
+    "dep:aws-sigv4",
+    "dep:aws-credential-types",
+    "dep:aws-smithy-runtime-api",
+]
+# The test seams another crate's tests read (a fixed RDS IAM token for one
+# database user, `postgres::iam_testing`) and nothing else. Off in every
+# released binary.
+testing = []
 
 [dependencies]
 crystalline-core = { workspace = true }
@@ -61,6 +76,9 @@ url = { workspace = true, optional = true }
 aws-config = { workspace = true, optional = true }
 aws-sdk-bedrockruntime = { workspace = true, optional = true }
 aws-credential-types = { workspace = true, optional = true }
+# The RDS IAM token signer, gated by `rds-iam`.
+aws-sigv4 = { workspace = true, optional = true }
+aws-smithy-runtime-api = { workspace = true, optional = true }
 
 # Local embedding stack, gated by `local-embeddings`. CPU everywhere except on
 # Apple Silicon Macs, where the target table below adds candle's `metal`

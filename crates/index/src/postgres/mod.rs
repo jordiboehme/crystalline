@@ -71,6 +71,8 @@
 //!   on any error raised inside it, so a retry fails again with "current
 //!   transaction is aborted".
 
+#[cfg(feature = "rds-iam")]
+mod iam;
 mod migrations;
 mod owner;
 mod search;
@@ -88,9 +90,14 @@ pub use owner::{
     probe_owner, read_config_document, read_owner_row, timing_scale,
 };
 pub use session::{
-    OwnerFence, PgRole, PgSessionOptions, PgTarget, application_name, connect_one, lock_key,
-    owner_key, stays_on_this_machine, weak_tls_warning,
+    IamSettings, OwnerFence, PgRole, PgSessionOptions, PgTarget, application_name, connect_one,
+    lock_key, owner_key, stays_on_this_machine, weak_tls_warning,
 };
+
+/// The RDS IAM test seam: a fixed token for one database user.
+#[cfg(all(feature = "rds-iam", any(test, feature = "testing")))]
+#[doc(hidden)]
+pub use iam::testing as iam_testing;
 
 /// The search statements the plan registry (`tests/it/plans.rs`) reads, reachable
 /// from outside the crate and from nowhere else in it. `search` is a private
@@ -448,6 +455,7 @@ impl PostgresStore {
         let target = PgTarget {
             url: url.to_string(),
             schema: schema.clone(),
+            iam: None,
         };
         let connect = session::connect_options(&target, PgRole::Pool, opts)?;
         let pool = with_session_setup(

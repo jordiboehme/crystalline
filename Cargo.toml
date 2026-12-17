@@ -125,6 +125,13 @@ aws-sdk-bedrockruntime = { version = "1.161.0", default-features = false, featur
 # credentials is told apart from a network failure. Already in the tree
 # through the SDK.
 aws-credential-types = "1.4.0"
+# RDS IAM database authentication (crates/index `postgres/iam.rs`, feature
+# `rds-iam`): the token is a SigV4 presigned URL made locally with these two,
+# so no RDS client is needed. Already in the tree through the SDK.
+# aws-sigv4 keeps its default features (`sign-http`, `http1`); `client` on
+# aws-smithy-runtime-api is where `Identity` lives.
+aws-sigv4 = "1.7.1"
+aws-smithy-runtime-api = { version = "1.23.0", features = ["client"] }
 # The SDK's environment and file system shims, for the Bedrock tests only:
 # they hand the default credential chain a fake environment instead of the
 # process's own.

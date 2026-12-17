@@ -661,8 +661,13 @@ impl EnvOverlay {
 
         // The combined backend-and-url check env gets eagerly, so a container
         // with a mismatched pair dies at startup naming both variables rather
-        // than at the first store open.
-        scratch.database().validate().map_err(|e| {
+        // than at the first store open. `iam_auth` is left out: the backend
+        // it needs may come from config.yaml, which this check does not see,
+        // and the store open checks the whole block. `iam_host` was checked
+        // by its setter above, naming its own variable.
+        let mut pair = scratch.database();
+        pair.iam_auth = None;
+        pair.validate().map_err(|e| {
             OverlayError(format!(
                 "invalid environment variables CRYSTALLINE_DATABASE_BACKEND and CRYSTALLINE_DATABASE_URL: {e}"
             ))
@@ -1877,6 +1882,53 @@ mod tests {
             err.to_string().contains("CRYSTALLINE_DATABASE_SCHEMA"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn iam_envs_map_to_the_database_iam_keys() {
+        let ov = overlay(&[
+            ("CRYSTALLINE_DATABASE_IAM_AUTH", "true"),
+            ("CRYSTALLINE_DATABASE_IAM_REGION", "eu-central-1"),
+            (
+                "CRYSTALLINE_DATABASE_IAM_HOST",
+                "kb.abc.eu-central-1.rds.amazonaws.com:5432",
+            ),
+        ])
+        .unwrap();
+        for key in [
+            "database.iam_auth",
+            "database.iam_region",
+            "database.iam_host",
+        ] {
+            assert!(ov.overrides_key(key), "{key}");
+        }
+        let db = ov.apply(&GlobalConfig::default()).database();
+        assert_eq!(db.iam_auth, Some(true));
+        assert_eq!(db.iam_region.as_deref(), Some("eu-central-1"));
+        assert_eq!(
+            db.iam_host.as_deref(),
+            Some("kb.abc.eu-central-1.rds.amazonaws.com:5432")
+        );
+    }
+
+    /// `iam_auth` alone is accepted: the postgres backend it needs may come
+    /// from config.yaml, which the eager check does not see.
+    #[test]
+    fn iam_auth_env_alone_is_not_refused_before_the_file_is_merged() {
+        overlay(&[("CRYSTALLINE_DATABASE_IAM_AUTH", "true")]).unwrap();
+    }
+
+    #[test]
+    fn invalid_iam_envs_name_the_variable() {
+        for (var, value) in [
+            ("CRYSTALLINE_DATABASE_IAM_AUTH", "yes"),
+            ("CRYSTALLINE_DATABASE_IAM_REGION", "EU Central"),
+            ("CRYSTALLINE_DATABASE_IAM_HOST", "https://db.example"),
+            ("CRYSTALLINE_DATABASE_IAM_HOST", "db.example:0"),
+        ] {
+            let err = overlay(&[(var, value)]).unwrap_err();
+            assert!(err.to_string().contains(var), "{var}: {err}");
+        }
     }
 
     #[test]

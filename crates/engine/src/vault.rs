@@ -204,6 +204,7 @@ mod tests {
             PgTarget {
                 url: "postgres://u@127.0.0.1:1/none".to_string(),
                 schema: Some("vault_engine_unit".to_string()),
+                iam: None,
             },
             identity(),
         )
@@ -243,6 +244,7 @@ mod tests {
             PgTarget {
                 url: url.clone(),
                 schema: Some(scratch.name().to_string()),
+                iam: None,
             },
             identity(),
         )
