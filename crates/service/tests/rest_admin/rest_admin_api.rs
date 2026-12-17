@@ -4321,11 +4321,119 @@ async fn a_domain_manager_may_sync_and_an_editor_reads_the_schedule() {
     let pulled = post(&eddy).await.unwrap();
     assert_eq!(pulled.status(), 200, "{}", pulled.text().await.unwrap());
     let status: serde_json::Value = get(&eddy).await.unwrap().json().await.unwrap();
-    assert_eq!(
-        status["last_result"],
-        serde_json::json!({ "outcome": "up_to_date" }),
-        "{status}"
+    assert_eq!(status["last_result"]["outcome"], "up_to_date", "{status}");
+    assert!(
+        status["last_result"]["at"].is_string(),
+        "the time of the last attempt: {status}"
     );
+}
+
+/// A manager of a team domain reads its sync card in instance mode too, where
+/// the share verbs are an admin's: the status is served with `may_share`
+/// false and `may_sync` true, the listing row says `may_sync`, the connection
+/// block is trimmed as for every non-admin, and every share verb stays
+/// closed. A plain editor is still refused the status, as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_domain_manager_reads_the_sync_card_in_instance_mode() {
+    let fx = serve_team().await;
+    let admin = login(fx.addr, "root", "rootpw").await;
+    register_kb(&fx, &admin).await;
+    let eddy = login(fx.addr, "eddy", "eddypw").await;
+    let get = |path: &'static str, session: &(String, String)| {
+        as_session(fx.addr, reqwest::Method::GET, path, session).send()
+    };
+
+    // A plain editor: refused, as before.
+    let refused = get("/api/v1/domains/kb/sync", &eddy).await.unwrap();
+    assert_eq!(refused.status(), 403);
+    let listing: serde_json::Value = get("/api/v1/domains", &eddy)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let row = |listing: &serde_json::Value| {
+        listing["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["name"] == "kb")
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(row(&listing)["may_sync"], false, "{listing}");
+    assert_eq!(row(&listing)["may_share"], false, "{listing}");
+
+    // Made the domain's manager, the same editor reads the card.
+    let private = as_session(
+        fx.addr,
+        reqwest::Method::PUT,
+        "/api/v1/domains/kb/visibility",
+        &admin,
+    )
+    .json(&serde_json::json!({"private": true}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(private.status(), 204, "{}", private.text().await.unwrap());
+    let invited = as_session(
+        fx.addr,
+        reqwest::Method::PUT,
+        "/api/v1/domains/kb/members/eddy",
+        &admin,
+    )
+    .json(&serde_json::json!({"level": "manager"}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(invited.status(), 204, "{}", invited.text().await.unwrap());
+
+    let status = get("/api/v1/domains/kb/sync", &eddy).await.unwrap();
+    assert_eq!(status.status(), 200, "{}", status.text().await.unwrap());
+    let status: serde_json::Value = status.json().await.unwrap();
+    assert_eq!(status["may_sync"], true, "{status}");
+    assert_eq!(status["may_share"], false, "{status}");
+    for admin_only in ["share_identity_reason", "owner_identity", "agent_identity"] {
+        assert!(
+            status["connection"].get(admin_only).is_none(),
+            "{admin_only} stays an admin's: {status}"
+        );
+    }
+    let listing: serde_json::Value = get("/api/v1/domains", &eddy)
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(row(&listing)["may_sync"], true, "{listing}");
+    assert_eq!(row(&listing)["may_share"], false, "{listing}");
+
+    // The share verbs stay closed to a manager here.
+    let preview = get("/api/v1/domains/kb/sync/changes", &eddy).await.unwrap();
+    assert_eq!(preview.status(), 403, "{}", preview.text().await.unwrap());
+    let shared = as_session(
+        fx.addr,
+        reqwest::Method::POST,
+        "/api/v1/domains/kb/sync/share",
+        &eddy,
+    )
+    .json(&serde_json::json!({}))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(shared.status(), 403, "{}", shared.text().await.unwrap());
+
+    // And the sync itself is theirs.
+    let pulled = as_session(
+        fx.addr,
+        reqwest::Method::POST,
+        "/api/v1/domains/kb/sync",
+        &eddy,
+    )
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(pulled.status(), 200, "{}", pulled.text().await.unwrap());
 }
 
 /// The instance-wide summary follows the same rule, and it is the half that

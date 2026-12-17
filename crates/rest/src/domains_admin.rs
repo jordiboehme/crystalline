@@ -103,7 +103,7 @@ fn connection_for(identity: &Identity, mut connection: Value) -> Value {
 /// [`DomainRight::Manage`] or above (its manager or owner, and on a domain
 /// GitHub governs a GitHub maintainer or admin). Everybody else waits for
 /// the server's own schedule: a pull spends this instance's GitHub quota.
-async fn may_pull(state: &RestState, identity: &Identity, domain: &str) -> bool {
+pub(crate) async fn may_pull(state: &RestState, identity: &Identity, domain: &str) -> bool {
     matches!(pull_right(state, identity, domain).await, Ok(None))
 }
 
@@ -921,7 +921,10 @@ fn single_domain(
 /// the report every share surface is drawn from - which layers are open, who
 /// authored them, what is wedged - so whoever may share has to be able to read
 /// it, or they would be sharing blind into a card they cannot see. In instance
-/// mode that is admin only, byte for byte what it always was.
+/// mode that is admin only, byte for byte what it always was. A manager of
+/// the domain (see [`may_pull`]) reads it too, in every mode, with
+/// `may_share` false: they may start a sync, so they see the card that
+/// offers it, and every share verb stays closed to them.
 ///
 /// The report also carries the domain's pull schedule (`may_sync`,
 /// `last_result`, `next_due`, `rate_limited_until`), so the card can say when
@@ -952,7 +955,9 @@ fn single_domain(
     summary = "Where a team domain stands relative to its GitHub origin.",
     description = "Admin only, or an editor when this instance shares with \
                    personal GitHub identities (`github.share_identity` = \
-                   `personal`, the default with a GitHub App): this is the report every share surface is \
+                   `personal`, the default with a GitHub App), or a manager \
+                   of the domain in every mode (served with `may_share` \
+                   false, since a manager may start a sync but not share): this is the report every share surface is \
                    drawn from, so it is gated with the share verbs rather \
                    than with the plain admin reads. A pure read, served even \
                    on a read-only \
@@ -991,7 +996,9 @@ fn single_domain(
                            on a domain GitHub governs, an account that may read \
                            the domain gets this report with `may_share` false \
                            when it may not share, so a client can say what is \
-                           missing (often only a GitHub link). In `connection`, \
+                           missing (often only a GitHub link), and a manager \
+                           of the domain who may not share gets it with \
+                           `may_share` false in every mode. In `connection`, \
                            `share_identity_reason`, `owner_identity` and \
                            `agent_identity` are for an instance admin only; \
                            `probe_error` is set when the live check could not \
@@ -1156,13 +1163,23 @@ pub async fn sync_status(
     ApiPath(domain): ApiPath<String>,
 ) -> Result<Json<Value>, ApiError> {
     // The share verbs' own gate: whoever may share reads the report they would
-    // be sharing into. See the doc comment. On a domain GitHub governs an account
+    // be sharing into, and so does whoever may start a sync. See the doc
+    // comment. On a domain GitHub governs an account
     // that may read the domain reads it too, with `may_share` false, so a share
     // dialog can say what is missing: often only a GitHub link. Every share verb
     // stays closed to it. Where GitHub does not govern, nothing changes.
+    // A manager of the domain reads it too, in every mode, also with
+    // `may_share` false: they may start a sync (see [`may_pull`]), so the card
+    // that offers it is theirs to see. Asked only after the share gate refused,
+    // and a domain the caller may not see is no manager's, so its refusal
+    // stays the share gate's own.
     let (caller, may_share) = match require_share_role_on(&state, &identity, &domain).await {
         Ok(caller) => (caller, true),
-        Err(e) if e.status == StatusCode::FORBIDDEN && state.access.governs(&domain) => {
+        Err(e)
+            if e.status == StatusCode::FORBIDDEN
+                && (state.access.governs(&domain)
+                    || may_pull(&state, &identity, &domain).await) =>
+        {
             let Ok(account) = identity.require_account() else {
                 return Err(e);
             };

@@ -1022,11 +1022,19 @@ async fn a_pull_started_by_hand_is_the_domains_last_result() {
     assert_eq!(before.next_due, None);
     assert_eq!(before.rate_limited_until, None);
 
+    let before_pull = crystalline_core::time::now();
     eng.origin_update(Some("brand"), &owner).await.unwrap();
     let schedule = eng.origin_schedule("brand", &owner);
-    assert_eq!(
-        schedule.last_result,
-        Some(serde_json::json!({ "outcome": "up_to_date" }))
+    let last = schedule.last_result.clone().unwrap();
+    assert_eq!(last["outcome"], "up_to_date", "{last}");
+    // When the pull finished, so the card shows the time of the last
+    // attempt rather than of the last successful check.
+    let at = crystalline_core::time::parse_rfc3339(last["at"].as_str().unwrap())
+        .unwrap()
+        .stamp();
+    assert!(
+        at >= before_pull - crystalline_core::time::seconds(1),
+        "{last}"
     );
     assert_eq!(schedule.next_due, None, "a pull by hand schedules nothing");
 
@@ -1049,6 +1057,7 @@ async fn a_pull_started_by_hand_is_the_domains_last_result() {
     assert_eq!(failed["errors"].as_array().unwrap().len(), 1, "{failed}");
     let error = eng.origin_schedule("brand", &owner).last_result.unwrap();
     assert_eq!(error["outcome"], "error", "{error}");
+    assert!(error["at"].is_string(), "{error}");
     assert!(
         error["error"]
             .as_str()
@@ -1060,5 +1069,9 @@ async fn a_pull_started_by_hand_is_the_domains_last_result() {
     assert_eq!(
         status["origins"]["domains"][0]["last_result"]["outcome"],
         "error"
+    );
+    assert_eq!(
+        status["origins"]["domains"][0]["last_result"]["at"], error["at"],
+        "the status block carries the same time"
     );
 }

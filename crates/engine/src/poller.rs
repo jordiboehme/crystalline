@@ -133,9 +133,9 @@ struct DomainPollState {
     /// `origins` block (an `Instant` carries no epoch, so it cannot be
     /// serialized on its own).
     next_due_at: Option<Stamp>,
-    /// The most recently completed poll's outcome, `None` before the first
-    /// completed poll.
-    last_result: Option<DomainPollOutcome>,
+    /// The most recently completed pull's outcome and when it finished,
+    /// `None` before the first completed pull.
+    last_result: Option<(DomainPollOutcome, Stamp)>,
 }
 
 /// The origin poller's observable state: every domain's schedule and most
@@ -182,10 +182,10 @@ impl OriginPollerState {
     }
 
     /// Records `domain`'s most recently completed pull outcome, the poller's
-    /// own or one started by hand.
-    pub(crate) fn record_result(&self, domain: &str, outcome: DomainPollOutcome) {
+    /// own or one started by hand, and when it finished.
+    pub(crate) fn record_result(&self, domain: &str, outcome: DomainPollOutcome, at: Stamp) {
         let mut domains = self.domains.lock().unwrap();
-        domains.entry(domain.to_string()).or_default().last_result = Some(outcome);
+        domains.entry(domain.to_string()).or_default().last_result = Some((outcome, at));
     }
 
     /// `domain`'s next-due wall-clock instant, for the offline status block.
@@ -197,9 +197,9 @@ impl OriginPollerState {
             .and_then(|d| d.next_due_at)
     }
 
-    /// `domain`'s most recently completed poll outcome, for the offline
-    /// status block.
-    pub(crate) fn last_result(&self, domain: &str) -> Option<DomainPollOutcome> {
+    /// `domain`'s most recently completed pull outcome and when it finished,
+    /// for the offline status block and the sync card.
+    pub(crate) fn last_result(&self, domain: &str) -> Option<(DomainPollOutcome, Stamp)> {
         self.domains
             .lock()
             .unwrap()
@@ -365,10 +365,11 @@ mod tests {
     fn state_record_result_round_trips() {
         let state = OriginPollerState::default();
         assert_eq!(state.last_result("brand"), None);
-        state.record_result("brand", DomainPollOutcome::UpToDate);
+        let at = time::now();
+        state.record_result("brand", DomainPollOutcome::UpToDate, at);
         assert_eq!(
             state.last_result("brand"),
-            Some(DomainPollOutcome::UpToDate)
+            Some((DomainPollOutcome::UpToDate, at))
         );
     }
 

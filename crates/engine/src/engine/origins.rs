@@ -1199,6 +1199,7 @@ impl Engine {
                     Ok(v) => poller::DomainPollOutcome::of_pull(v),
                     Err(e) => poller::DomainPollOutcome::Error(e.to_string()),
                 },
+                time::now(),
             );
             match pulled {
                 Ok(mut v) => {
@@ -1304,13 +1305,14 @@ impl Engine {
     ///
     /// `last_result` has the shape the `status` origins block gives it
     /// (`{ outcome: "up_to_date" }`, `{ outcome: "applied", applied,
-    /// conflicts }` or `{ outcome: "error", error }`). An error's text is the
+    /// conflicts }` or `{ outcome: "error", error }`, each with `at`, when the
+    /// pull finished). An error's text is the
     /// full one for an instance admin and the machine owner, and is worded
     /// for somebody who is not an admin otherwise, as a pull's own error row
     /// is. `domain` is the domain's registered name, not an alias.
     pub fn origin_schedule(&self, domain: &str, scope: &crate::scope::Scope) -> OriginSchedule {
-        let last_result = self.origin_poller.last_result(domain).map(|outcome| {
-            let mut json = origin::poll_outcome_json(&outcome);
+        let last_result = self.origin_poller.last_result(domain).map(|(outcome, at)| {
+            let mut json = origin::poll_result_json(&outcome, at);
             if let Some(text) = json["error"].as_str()
                 && !matches!(
                     scope,
@@ -2287,8 +2289,11 @@ impl Engine {
                     } else {
                         tracing::debug!("origin poll: '{name}' is up to date");
                     }
-                    self.origin_poller
-                        .record_result(&name, poller::DomainPollOutcome::of_pull(&v));
+                    self.origin_poller.record_result(
+                        &name,
+                        poller::DomainPollOutcome::of_pull(&v),
+                        wall_now,
+                    );
                 }
                 Err(EngineError::Remote(RemoteError::RateLimited { reset, .. })) => {
                     let until = reset.unwrap_or_else(|| wall_now + time::hours(1));
@@ -2305,8 +2310,11 @@ impl Engine {
                         &crate::failure_watch::job_error(&e),
                         now,
                     );
-                    self.origin_poller
-                        .record_result(&name, poller::DomainPollOutcome::Error(e.to_string()));
+                    self.origin_poller.record_result(
+                        &name,
+                        poller::DomainPollOutcome::Error(e.to_string()),
+                        wall_now,
+                    );
                 }
             }
         }
