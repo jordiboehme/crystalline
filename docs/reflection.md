@@ -462,13 +462,19 @@ To move the home to a new `service.public_url` or to another server, copy the `r
 
 ## Restore from the backup
 
+A home restores its Reflection by itself. This happens when the instance adds a domain from GitHub, or when it becomes the home of the domain's Reflection later (a pulled MANIFEST, or a switch-on in the domain policies). If the domain's `reflections/` folder holds no page, thread, pact or file, the instance takes them back from the `crystalline/reflections` branch. A `PACT.md` that is still the starter text counts as empty. The restored pages become the baseline, the Reflection is indexed again, and the next backup commits nothing. A folder that already holds files is never touched, and an instance that is not the home never restores.
+
+Until the restore is done, no Reflection work runs on the domain on this instance. Its state is `restoring`, its tools and routes refuse with "this domain's Reflection is being restored from its backup", reflect runs leave it out and the backup waits. A restore that fails (no network, a rate limit, GitHub collaboration switched off) is tried again later, with a growing wait up to one hour, and a restart goes on with it. A file over 5 MB stays on the branch and is named in the log. The answer of the connect says what happened, in `reflection_restore`: `restored`, `nothing_to_restore`, `skipped_not_empty` or `pending`.
+
+To restore by hand:
+
 1. Stop the daemon.
 2. Download the branch: `git clone --branch crystalline/reflections --single-branch <repo> /tmp/reflection-backup`, or use the forge's "Download ZIP" for that branch.
 3. Copy its `reflections/` folder over the domain's `reflections/` folder. The copy includes the threads and `PACT.md`. The branch has no `.reflected/` folder: remove a local `.reflected/` folder first, or it stays the baseline. The restored pages then become the new baseline. A section that is still as it was last reflected is no person's change, and open feedback from before the restore (a person's change the agent had not taken in yet) is not restored.
 4. Start the daemon.
 5. Run `crystalline reindex` to bring the reflection index back.
 
-The next backup commits whatever differs from the head of the branch. When the backup state is lost (a new home, a lost state folder), the next backup lists the branch head and removes every file of this Reflection it does not send.
+The next backup commits whatever differs from the head of the branch. When the backup state is lost (a new home, a lost state folder), the next backup lists the branch head and removes every file of this Reflection it does not send. A home with an empty folder restores first, as described above, so it never empties the branch.
 
 A domain export (the archive download in Fluid or `crystalline domain export`) also carries the Reflection while the switch is on: its pages, threads, files and the hidden baseline in `.reflected/`. An import leaves `reflections/` out where a Reflection keeps that folder, because its pages are not engrams. Restore a Reflection from its backup branch as above.
 
