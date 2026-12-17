@@ -103,7 +103,7 @@ pub(crate) fn collect(
                 continue;
             }
             let rel = crystalline_core::slash_rel(root, entry.path());
-            if !layout.classify(&rel).backs_up() || is_baseline(&rel) {
+            if !backs_up_in(&layout, &rel) {
                 continue;
             }
             let repo = match prefix {
@@ -118,6 +118,18 @@ pub(crate) fn collect(
     Ok(out)
 }
 
+/// Whether a backup carries the domain-relative path `rel`: the layout's
+/// `backs_up` with the Reflection in effect, less the hidden baselines. The
+/// one rule a backup collects by and a restore takes files back by.
+pub(crate) fn backs_up(rel: &str) -> bool {
+    let layout = crystalline_core::DomainLayout::bare(crystalline_core::ReflectionMode::Effective);
+    backs_up_in(&layout, rel)
+}
+
+fn backs_up_in(layout: &crystalline_core::DomainLayout, rel: &str) -> bool {
+    layout.classify(rel).backs_up() && !is_baseline(rel)
+}
+
 /// Whether the domain-relative path `rel` is a hidden baseline: a file
 /// under `.reflected/` in the Reflection folder (any spelling of its name).
 fn is_baseline(rel: &str) -> bool {
@@ -129,14 +141,14 @@ fn is_baseline(rel: &str) -> bool {
     })
 }
 
-fn load(state_dir: &Path) -> BackupState {
+pub(crate) fn load(state_dir: &Path) -> BackupState {
     std::fs::read(state_dir.join(STATE_FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
-fn save(state_dir: &Path, state: &BackupState) -> Result<(), RemoteError> {
+pub(crate) fn save(state_dir: &Path, state: &BackupState) -> Result<(), RemoteError> {
     std::fs::create_dir_all(state_dir)?;
     let bytes = serde_json::to_vec_pretty(state).map_err(|e| RemoteError::State(e.to_string()))?;
     // Through a temp file and a rename, so a crash mid-write leaves the old
