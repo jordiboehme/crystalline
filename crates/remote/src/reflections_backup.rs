@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::error::RemoteError;
-use crate::provider::{OriginSpec, Provider, TreeContent, TreeWrite};
+use crate::provider::{CompareResult, OriginSpec, Provider, TreeContent, TreeWrite};
 
 /// The branch a Reflection is backed up to. It shares the `crystalline/`
 /// prefix with the share branches, so a cleanup that ever deletes branches
@@ -28,6 +28,11 @@ pub struct BackupState {
     pub head: Option<String>,
     /// Repo path to SHA-256 of what that commit holds.
     pub files: BTreeMap<String, String>,
+    /// The commit a backup was about to move the branch to. Still set when
+    /// the backup stopped before it could record the move, so the next one
+    /// knows that commit as its own.
+    #[serde(default)]
+    pub pending_head: Option<String>,
 }
 
 /// What one backup did.
@@ -41,6 +46,12 @@ pub enum BackupOutcome {
         sha: String,
         /// How many paths the commit wrote or removed.
         files: usize,
+    },
+    /// Another server changed this domain's files on the branch, and the
+    /// caller asked for a guard: nothing was written.
+    HeadMoved {
+        /// The commit [`BACKUP_BRANCH`] points at.
+        head: String,
     },
 }
 
@@ -203,13 +214,55 @@ async fn moved_by_others_only(
     remote: &str,
     prefix: Option<&str>,
 ) -> bool {
-    match provider.compare(spec, saved, remote).await {
-        Ok(cmp) if !cmp.truncated => !cmp.files.iter().any(|change| {
+    provider
+        .compare(spec, saved, remote)
+        .await
+        .is_ok_and(|cmp| untouched(&cmp, prefix))
+}
+
+/// Whether a whole comparison names no file of this domain's Reflection.
+fn untouched(cmp: &CompareResult, prefix: Option<&str>) -> bool {
+    !cmp.truncated
+        && !cmp.files.iter().any(|change| {
             is_ours(&change.path, prefix)
                 || matches!(&change.kind, crate::provider::ChangeKind::Renamed { previous } if is_ours(previous, prefix))
-        }),
-        _ => false,
+        })
+}
+
+/// Whether the files of this domain at `head` are the ones this instance put
+/// there: `head` is the saved or the pending commit, or only other domains
+/// changed something since. With neither of the two known, a branch without
+/// any file of this domain holds nothing of another server either. A
+/// comparison that cannot be made answers no, and one that failed on the way
+/// is an error, so a short outage does not read as another server.
+async fn is_own_head(
+    provider: &dyn Provider,
+    spec: &OriginSpec,
+    state: &BackupState,
+    head: &str,
+) -> Result<bool, RemoteError> {
+    let own: Vec<&str> = [&state.head, &state.pending_head]
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    if own.contains(&head) {
+        return Ok(true);
     }
+    let sub = prefix(spec);
+    if own.is_empty() {
+        let paths = crate::archive::tarball_paths(&provider.tarball(spec, head).await?)?;
+        return Ok(!paths.iter().any(|path| is_ours(path, sub)));
+    }
+    for saved in own {
+        match provider.compare(spec, saved, head).await {
+            Ok(cmp) if untouched(&cmp, sub) => return Ok(true),
+            // The commit is gone, or was never pushed.
+            Ok(_) | Err(RemoteError::RepoNotFound { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(false)
 }
 
 /// Commit what changed under `domain_root/reflections` since the last
@@ -230,7 +283,7 @@ pub async fn backup_reflections(
     held: &BTreeSet<String>,
 ) -> Result<BackupOutcome, RemoteError> {
     let files = collect_backup(spec, domain_root)?;
-    backup_collected(provider, spec, state_dir, message, files, held).await
+    backup_collected(provider, spec, state_dir, message, files, held, false).await
 }
 
 /// The files a backup of the domain at `domain_root` pushes, by repo path,
@@ -252,6 +305,11 @@ pub fn reflection_path<'a>(spec: &OriginSpec, path: &'a str) -> Option<&'a str> 
 
 /// [`backup_reflections`] for `files` read already ([`collect_backup`]):
 /// exactly these bytes go out, less `held`.
+///
+/// With `guard`, a branch another server changed this domain's files on is
+/// not written over: the answer is [`BackupOutcome::HeadMoved`], and neither
+/// the branch nor the saved state changes. Without it the backup writes over
+/// whatever the branch holds.
 pub async fn backup_collected(
     provider: &dyn Provider,
     spec: &OriginSpec,
@@ -259,6 +317,7 @@ pub async fn backup_collected(
     message: &str,
     mut files: BTreeMap<String, Vec<u8>>,
     held: &BTreeSet<String>,
+    guard: bool,
 ) -> Result<BackupOutcome, RemoteError> {
     let mut state = load(state_dir);
     if !held.is_empty() {
@@ -277,6 +336,12 @@ pub async fn backup_collected(
     // branch with: no commit, and no endless retry.
     if files.is_empty() && remote_head.is_none() {
         return Ok(BackupOutcome::NothingToBackUp);
+    }
+    if guard
+        && let Some(head) = &remote_head
+        && !is_own_head(provider, spec, &state, head).await?
+    {
+        return Ok(BackupOutcome::HeadMoved { head: head.clone() });
     }
     // A head this instance did not write (the state file was lost, a crash
     // came between the branch move and the state save, or the branch moved
@@ -309,6 +374,8 @@ pub async fn backup_collected(
             // branch.
             let tree = provider.create_root_tree(spec, &writes).await?;
             let commit = provider.create_commit(spec, message, &tree, &[]).await?;
+            state.pending_head = Some(commit.clone());
+            save(state_dir, &state)?;
             provider.create_branch(spec, BACKUP_BRANCH, &commit).await?;
             commit
         }
@@ -345,6 +412,7 @@ pub async fn backup_collected(
                 state.v = 1;
                 state.head = Some(head);
                 state.files = hashes;
+                state.pending_head = None;
                 save(state_dir, &state)?;
                 return Ok(BackupOutcome::NothingToBackUp);
             }
@@ -352,6 +420,8 @@ pub async fn backup_collected(
             let commit = provider
                 .create_commit(spec, message, &tree, std::slice::from_ref(&head))
                 .await?;
+            state.pending_head = Some(commit.clone());
+            save(state_dir, &state)?;
             provider
                 .update_branch(spec, BACKUP_BRANCH, &commit, false)
                 .await?;
@@ -361,6 +431,7 @@ pub async fn backup_collected(
     state.v = 1;
     state.head = Some(sha.clone());
     state.files = hashes;
+    state.pending_head = None;
     save(state_dir, &state)?;
     Ok(BackupOutcome::Committed {
         sha,
