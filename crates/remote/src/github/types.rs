@@ -230,10 +230,12 @@ pub(super) struct IssueCommentResponse {
     pub(super) created_at: Option<String>,
 }
 
-/// `GET .../pulls?state=open` entry, trimmed to the head and base refs.
+/// `GET .../pulls?state=open` entry, trimmed to its address and the head and
+/// base refs.
 #[derive(Debug, Deserialize)]
 pub(super) struct OpenProposalListItem {
     pub(super) number: u64,
+    pub(super) html_url: String,
     pub(super) head: HeadRef,
     pub(super) base: BaseRef,
 }

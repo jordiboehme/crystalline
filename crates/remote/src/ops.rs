@@ -7409,21 +7409,29 @@ struct ChangeEntries {
 
 /// Builds a share branch name: `crystalline/share-<slug>-<timestamp>-<hex4>`.
 ///
-/// `slug` is `domain_name` lowercased with every character outside
-/// `[a-z0-9-]` replaced, one for one, by `-`: a direct character map, not
-/// [`crystalline_core::slugify`]'s segment-aware collapsing (consecutive
-/// replaced characters are not merged into one hyphen). `timestamp` is the
+/// `slug` is [`branch_slug`] of `domain_name`. `timestamp` is the
 /// current UTC time as `yymmddHHMMSS`, keeping repeated shares of the same
 /// domain from colliding on the same branch name, and a 4-hex-char suffix
 /// drawn from a random UUID v4 keeps two shares in the same second from
 /// colliding on one branch name.
+fn share_branch_name(domain_name: &str) -> String {
+    let slug = branch_slug(domain_name);
+    let timestamp = time::now().yymmddhhmmss();
+    let suffix = &uuid::Uuid::new_v4().simple().to_string()[..4];
+    format!("crystalline/share-{slug}-{timestamp}-{suffix}")
+}
+
+/// `domain_name` as part of a branch name: lowercased, with every character
+/// outside `[a-z0-9-]` replaced, one for one, by `-`. A direct character map,
+/// not [`crystalline_core::slugify`]'s segment-aware collapsing (consecutive
+/// replaced characters are not merged into one hyphen).
 ///
 /// GitHub's client does not percent-encode URL path segments, so a branch
 /// name carrying any character outside `[a-z0-9-]` would break a proposal's
-/// browser URL; the fixed `crystalline/share-` prefix's own `/` is safe
-/// because it sits outside the sanitized segment, not inside it.
-fn share_branch_name(domain_name: &str) -> String {
-    let slug: String = domain_name
+/// browser URL; the `/` of the fixed `crystalline/` prefix is safe because it
+/// sits outside the sanitized segment, not inside it.
+pub(crate) fn branch_slug(domain_name: &str) -> String {
+    domain_name
         .to_lowercase()
         .chars()
         .map(|c| {
@@ -7433,10 +7441,7 @@ fn share_branch_name(domain_name: &str) -> String {
                 '-'
             }
         })
-        .collect();
-    let timestamp = time::now().yymmddhhmmss();
-    let suffix = &uuid::Uuid::new_v4().simple().to_string()[..4];
-    format!("crystalline/share-{slug}-{timestamp}-{suffix}")
+        .collect()
 }
 
 /// `singular` when `count == 1`, else `plural`. Every noun this module

@@ -1330,10 +1330,10 @@ async fn list_open_proposals_pages_until_a_short_page() {
             let page: usize = q.get("page").unwrap().parse().unwrap();
             let rows: Vec<serde_json::Value> = if page == 1 {
                 (1..=100)
-                    .map(|n| serde_json::json!({"number": n, "head": {"ref": format!("b{n}"), "sha": format!("s{n}")}, "base": {"ref": "main"}}))
+                    .map(|n| serde_json::json!({"number": n, "html_url": format!("https://github.com/acme/brand-knowledge/pull/{n}"), "head": {"ref": format!("b{n}"), "sha": format!("s{n}")}, "base": {"ref": "main"}}))
                     .collect()
             } else {
-                vec![serde_json::json!({"number": 101, "head": {"ref": "b101", "sha": "s101"}, "base": {"ref": "main"}})]
+                vec![serde_json::json!({"number": 101, "html_url": "https://github.com/acme/brand-knowledge/pull/101", "head": {"ref": "b101", "sha": "s101"}, "base": {"ref": "main"}})]
             };
             Json(serde_json::Value::Array(rows))
         }),
@@ -1343,6 +1343,10 @@ async fn list_open_proposals_pages_until_a_short_page() {
     let open = provider.list_open_proposals(&origin()).await.unwrap();
     assert_eq!(open.len(), 101);
     assert_eq!(open[0].number, 1);
+    assert_eq!(
+        open[0].url,
+        "https://github.com/acme/brand-knowledge/pull/1"
+    );
     assert_eq!(open[0].branch, "b1");
     assert_eq!(open[0].head_sha, "s1");
     assert_eq!(open[0].base, "main");
@@ -1354,7 +1358,7 @@ async fn an_open_pull_request_without_a_base_is_not_listed_as_based_nowhere() {
     let app = Router::new().route(
         "/repos/acme/brand-knowledge/pulls",
         get(|| async {
-            Json(serde_json::json!([{"number": 1, "head": {"ref": "b1", "sha": "s1"}}]))
+            Json(serde_json::json!([{"number": 1, "html_url": "https://github.com/acme/brand-knowledge/pull/1", "head": {"ref": "b1", "sha": "s1"}}]))
         }),
     );
     let base = spawn(app).await;
@@ -1371,9 +1375,9 @@ async fn list_open_proposals_reads_the_head_repository_when_there_is_one() {
         "/repos/acme/brand-knowledge/pulls",
         get(|| async {
             Json(serde_json::json!([
-                {"number": 1, "head": {"ref": "b1", "sha": "s1", "repo": {"full_name": "acme/brand-knowledge"}}, "base": {"ref": "main"}},
-                {"number": 2, "head": {"ref": "b2", "sha": "s2", "repo": null}, "base": {"ref": "main"}},
-                {"number": 3, "head": {"ref": "b3", "sha": "s3"}, "base": {"ref": "main"}},
+                {"number": 1, "html_url": "https://github.com/acme/brand-knowledge/pull/1", "head": {"ref": "b1", "sha": "s1", "repo": {"full_name": "acme/brand-knowledge"}}, "base": {"ref": "main"}},
+                {"number": 2, "html_url": "https://github.com/acme/brand-knowledge/pull/2", "head": {"ref": "b2", "sha": "s2", "repo": null}, "base": {"ref": "main"}},
+                {"number": 3, "html_url": "https://github.com/acme/brand-knowledge/pull/3", "head": {"ref": "b3", "sha": "s3"}, "base": {"ref": "main"}},
             ]))
         }),
     );

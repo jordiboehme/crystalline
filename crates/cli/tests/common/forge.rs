@@ -366,6 +366,7 @@ impl Provider for Forge {
             .filter(|(_, (_, _, state))| *state == ProposalState::Open)
             .map(|(number, (branch, base, _))| OpenProposalRef {
                 number: *number,
+                url: format!("https://github.test/acme/pull/{number}"),
                 branch: branch.clone(),
                 head_sha: inner.branches.get(branch).cloned().unwrap_or_default(),
                 base: base.clone(),

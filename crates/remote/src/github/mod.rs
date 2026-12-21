@@ -841,6 +841,7 @@ impl Provider for GitHubProvider {
             for item in items {
                 out.push(OpenProposalRef {
                     number: item.number,
+                    url: item.html_url,
                     branch: item.head.reference,
                     head_sha: item.head.sha,
                     base: item.base.reference,

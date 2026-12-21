@@ -1210,6 +1210,7 @@ impl Provider for MockProvider {
                 .unwrap_or_else(|| Some(origin.repo.clone()));
             out.push(OpenProposalRef {
                 number: *number,
+                url: format!("https://github.test/pulls/{number}"),
                 branch,
                 head_sha,
                 base,

@@ -1594,6 +1594,7 @@ impl Provider for MockProvider {
             let head_sha = inner.branches.get(&branch).cloned().unwrap_or_default();
             out.push(OpenProposalRef {
                 number: *number,
+                url: format!("https://github.test/{branch}/pull/{number}"),
                 branch,
                 head_sha,
                 base: inner

@@ -208,6 +208,8 @@ pub struct Feedback {
 pub struct OpenProposalRef {
     /// The proposal number.
     pub number: u64,
+    /// The web URL a human reviews the proposal at.
+    pub url: String,
     /// The branch carrying the proposed commits.
     pub branch: String,
     /// The commit that branch currently points at.
