@@ -7112,7 +7112,7 @@
           "reflection"
         ],
         "summary": "End a waiting restore of a Reflection without restoring.",
-        "description": "Instance admins and managers of the domain (its manager or owner, and on a domain GitHub governs a GitHub maintainer or admin). A home instance whose Reflection folder is empty restores it from the backup branch `crystalline/reflections`, and the Reflection is `restoring` until that is done. When the backup can never be read (a repository this server may not read, a token that was taken back), this ends the wait: nothing is restored, the Reflection opens with its folder as it is, and the next backup removes from the head of the branch every file the folder does not hold (the branch history keeps them). The same as `crystalline reflect restore --skip <domain>`.",
+        "description": "Instance admins and managers of the domain (its manager or owner, and on a domain GitHub governs a GitHub maintainer or admin). A home instance whose Reflection folder is empty restores it from the backup branch `crystalline/reflections`, and the Reflection is `restoring` until that is done. When the backup can never be read (a repository this server may not read, a token that was taken back), this ends the wait: nothing is restored, the Reflection opens with its folder as it is, and the next backup removes from the head of the branch every file the folder does not hold (the branch history keeps them). The restore of a takeover from another server is stopped by an instance admin only: the old folder comes back, and the backup waits for a choice. The same as `crystalline reflect restore --skip <domain>`.",
         "operationId": "skip_reflection_restore",
         "parameters": [
           {
@@ -7151,7 +7151,7 @@
             }
           },
           "403": {
-            "description": "The caller is neither an instance admin nor a manager of this domain, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.",
+            "description": "The caller is neither an instance admin nor a manager of this domain, a manager asked to stop a takeover, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.",
             "content": {
               "application/problem+json": {
                 "schema": {

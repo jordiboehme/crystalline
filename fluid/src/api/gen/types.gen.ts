@@ -7760,7 +7760,7 @@ export type SkipReflectionRestoreErrors = {
      */
     401: ProblemDetail;
     /**
-     * The caller is neither an instance admin nor a manager of this domain, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
+     * The caller is neither an instance admin nor a manager of this domain, a manager asked to stop a takeover, the request did not echo its CSRF token, this instance is read-only, or the trusted-header identity names a disabled account.
      */
     403: ProblemDetail;
     /**
