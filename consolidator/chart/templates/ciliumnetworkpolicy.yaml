@@ -1,0 +1,56 @@
+{{- if ((.Values.network | default dict).cilium | default dict).enabled -}}
+{{- $region := include "consolidator.setting" (dict "root" . "name" "AWS_REGION") -}}
+{{- $dns := .Values.network.dns | default dict -}}
+# Bedrock and STS by host name, for a cluster on Cilium without VPC endpoints. It adds to the
+# NetworkPolicy: Cilium allows what either policy allows.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "consolidator.fullname" . }}
+  labels:
+    {{- include "consolidator.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "consolidator.selectorLabels" . | nindent 6 }}
+  egress:
+    # toFQDNs learns addresses only from DNS answers that pass Cilium's DNS proxy.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $dns.namespace | quote }}
+            {{- range $k, $v := $dns.podSelector }}
+            k8s:{{ $k }}: {{ $v | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
+    {{- with $dns.cidrs }}
+    # A DNS cache on a node address (NodeLocal DNSCache), through the same DNS proxy.
+    - toCIDR:
+        {{- range . }}
+        - {{ . | quote }}
+        {{- end }}
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
+    {{- end }}
+    - toFQDNs:
+        - matchName: {{ printf "bedrock-runtime.%s.amazonaws.com" $region | quote }}
+        - matchName: {{ printf "sts.%s.amazonaws.com" $region | quote }}
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+{{- end }}

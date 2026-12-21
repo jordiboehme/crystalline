@@ -1,0 +1,603 @@
+# crystalline-consolidator
+
+A runner for Crystalline's two maintenance loops, **reflect** and **evolve**, with Claude on AWS Bedrock. It is one
+small Python service. It runs as one Kubernetes pod that reaches only the Crystalline server and Bedrock.
+
+- The **reflect loop** answers the people who use a domain's Reflection: feedback on a page, a thread that waits for an
+  answer, a page whose engrams changed or whose freshness ran out.
+- The **evolve loop** works the mechanical findings of `evolve_engrams` on the engrams themselves and shares the result
+  as a pull request.
+
+Crystalline never starts a program itself. A runner outside it asks which domains are due, takes the domain's lease for
+that loop, starts an agent with the prompt the server gives, shares the result, records the run and releases the lease.
+This service is such a runner.
+
+**The name.** In psychology, consolidation is how memories are sorted, linked and strengthened at rest, and weak ones let
+go. The consolidator does that for a domain while nobody is at the keyboard: evolve tidies the engrams, and reflect brings
+what people read in line with them.
+
+The design, with every decision and its reason, is [`docs/design.md`](docs/design.md). Where this README and the code
+differ, the code is right and this README has a bug.
+
+## Contents
+
+- [How it relates to `crystalline <loop> run`](#how-it-relates-to-crystalline-loop-run)
+- [What the Crystalline server needs](#what-the-crystalline-server-needs)
+- [Schedules](#schedules)
+- [Settings](#settings)
+- [Bedrock](#bedrock)
+- [The Helm chart](#the-helm-chart)
+- [Operations](#operations)
+- [Known limits](#known-limits)
+- [What was checked live and what was not](#what-was-checked-live-and-what-was-not)
+- [Development](#development)
+
+## How it relates to `crystalline <loop> run`
+
+Crystalline ships its own runner, `crystalline <loop> run` and `crystalline <loop> watch`. It starts Claude Code, one
+process per run, and works the due domains one after another.
+
+This service behaves the same way towards the server. Its rules for leases, renewing, sharing, outcomes, failure kinds,
+retries and the run record are ported from Crystalline's `crates/cli/src/automation/run.rs` at **v0.40.2**, and each
+ported rule names the `run.rs` function it comes from. A domain cannot tell which runner worked it, except by the runner
+label on the lease and the record.
+
+It differs in four ways:
+
+| | `crystalline <loop> run` / `watch` | crystalline-consolidator |
+|---|---|---|
+| Agent | Claude Code, one process per run | Pydantic AI in one Python process, no shell, no files, no web |
+| Model | Claude as Claude Code is set up | Claude on AWS Bedrock |
+| Domains | one after another | several at once, up to `CONSOLIDATOR_MAX_PARALLEL` runs, never two runs of one loop on one domain |
+| Loops | one loop per command | both loops in one process, each on its own schedule |
+
+The agent sees only the Crystalline MCP tools, minus the tools the server forbids for that loop. It gets no other tool.
+
+The contract (the request and answer shapes, the headers, the read-only tool list) was read from Crystalline v0.40.2's
+source. At start the runner reads the server's version from one prompt and refuses a server older than v0.40.2. It can
+read the version only when an enabled loop lists a domain it may work; otherwise it logs `version_not_checked` and starts
+anyway, and the first run's prompt checks the version then, before that run takes its lease: an older server stops the
+process with exit code 2 and no lease is taken. Nothing has run against a real Crystalline server yet (see
+[What was checked live](#what-was-checked-live-and-what-was-not)).
+
+## What the Crystalline server needs
+
+1. **Crystalline v0.40.2 or newer.**
+2. **`auth.mcp` on.** Agents of the loops exist only then.
+3. **An agent of the loops** with each loop this runner works. Run this where the server keeps its accounts (on its
+   machine, or inside its container or pod):
+
+   ```sh
+   crystalline agents add consolidator --loops reflect,evolve
+   ```
+
+   It prints the agent's token once: `cag_` and 64 hex characters. One token can carry both loops, or you make one agent
+   per loop (`--loops reflect`, `--loops evolve`) and give each loop its own token (see [Settings](#settings)).
+   The token expires after 90 days unless `--expires DAYS` (1 to 365) says otherwise. Issue a new one with
+   `crystalline agents token` before then, put it in the runner's Secret and restart the pod.
+4. **The `skills` tool served** on the MCP endpoint. The runner checks this at start and refuses to run without it.
+5. **The host name in `CRYSTALLINE_SERVICE_ALLOWED_HOSTS`.** The server checks the `Host` header of every request. When
+   the runner reaches the server by a name people do not use, such as a cluster service name
+   (`crystalline.knowledge.svc`), add that name to the server's `CRYSTALLINE_SERVICE_ALLOWED_HOSTS`.
+
+Where a loop may run is the server's decision. Reflect runs only on a domain's Reflection home (the instance that serves
+the domain's Reflection pages). Evolve on a team domain runs only on its evolve home (the one instance a team domain's
+evolve runs on); elsewhere the status says `runs on <home>`, the domain is never due here, and the runner
+logs `domain_runs_elsewhere` once.
+
+The runner talks to two routes, both derived from `CRYSTALLINE_REMOTE_URL`:
+
+- the control route, `POST <url>/api/v1/ctl`, with `Authorization: Bearer <token>`;
+- the MCP endpoint, `<url>/` over Streamable HTTP. A run's session sends three headers: `Authorization`,
+  `X-Crystalline-Run-Domain` and `X-Crystalline-Run-Loop`. It opens only after the lease is taken.
+
+## Schedules
+
+Each loop has a schedule of its own:
+
+| Value | Meaning |
+|---|---|
+| `@due` | Ask the loop's status every `CONSOLIDATOR_POLL_INTERVAL_SECONDS` (default 30) and run what is due as soon as it is due. For reflect, also wake early when the status says a page falls due before the next check. |
+| a five-field cron expression | `minute hour day-of-month month day-of-week`. Ask the status once at each tick and run whatever is due then. A tick with nothing due starts nothing. A tick missed while the process was down is not made up. |
+| empty (`""`) | The loop is off. |
+
+Defaults: reflect is `@due` when `CONSOLIDATOR_REFLECT_SCHEDULE` is unset; evolve is off when
+`CONSOLIDATOR_EVOLVE_SCHEDULE` is unset. Setting the reflect schedule to `""` turns reflect off. At least one loop must be
+on, or the process does not start.
+
+Only `@due` and five cron fields are accepted. Shortcuts such as `@daily` or `@hourly` are refused at start, as are a bad
+cron expression and one with six fields (seconds first); the message names the variable.
+
+Cron times are in `CONSOLIDATOR_SCHEDULE_TZ`, an IANA time zone name such as `Europe/Berlin` (default `UTC`). Across a
+daylight-saving change there are two cases:
+
+- When the minute and the hour are both fixed (neither field starts with `*`, as in `30 2 * * *`), a time that does not
+  exist moves to the first moment after it, and a time that happens twice ticks once, at its first occurrence.
+- When the minute or the hour field starts with `*` (as in `*/30 * * * *` or `30 * * * *`), ticks follow real time: none
+  in the skipped hour, and one at each occurrence in the repeated hour.
+
+When all `CONSOLIDATOR_MAX_PARALLEL` slots are busy, a beat waits for a free slot rather than dropping a due domain, so a
+loop that ticks once a day still starts what was due at its tick. Each cron loop logs its next tick at start
+(`next_tick`).
+
+### Examples
+
+Reflect as soon as something is due, evolve once a day at 03:00 Berlin time:
+
+```sh
+CONSOLIDATOR_REFLECT_SCHEDULE="@due"
+CONSOLIDATOR_EVOLVE_SCHEDULE="0 3 * * *"
+CONSOLIDATOR_SCHEDULE_TZ="Europe/Berlin"
+```
+
+Reflect at set times (07:00, 12:00 and 17:00 UTC, Monday to Friday), evolve weekly on Sunday at 03:00 UTC:
+
+```sh
+CONSOLIDATOR_REFLECT_SCHEDULE="0 7,12,17 * * 1-5"
+CONSOLIDATOR_EVOLVE_SCHEDULE="0 3 * * 0"
+```
+
+Evolve only, every day at 02:30 UTC:
+
+```sh
+CONSOLIDATOR_REFLECT_SCHEDULE=""
+CONSOLIDATOR_EVOLVE_SCHEDULE="30 2 * * *"
+```
+
+## Settings
+
+Every setting is an environment variable, read once at start. The process takes no command-line arguments except
+`-h`/`--help`, which prints a short usage text. A missing or bad value stops the process with exit code 2 and one log line
+`config_error` that names the variable.
+
+A value that is empty or only spaces counts as unset, except for the two schedules, where `""` means off.
+
+### Per-loop settings
+
+Settings marked **per loop** below have three forms. For the reflect loop the runner reads, in order:
+
+1. `CONSOLIDATOR_REFLECT_<NAME>`, the loop's own value;
+2. `CONSOLIDATOR_<NAME>`, the shared value;
+3. the default.
+
+The evolve loop does the same with `CONSOLIDATOR_EVOLVE_<NAME>`. Example: `CONSOLIDATOR_MODEL_ID` for both loops, and
+`CONSOLIDATOR_REFLECT_MODEL_ID` to give reflect a different model.
+
+### Tokens
+
+Each token can be given as a value or as a file. The value wins when both are set. A file's content is read once at
+start, with surrounding white space removed; an empty or unreadable file stops the process.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CRYSTALLINE_REMOTE_TOKEN` or `CRYSTALLINE_REMOTE_TOKEN_FILE` | required unless every enabled loop has its own | The `cag_` token of an agent of the loops, shared by both loops. The file is read only when a loop has no token of its own. |
+| `CONSOLIDATOR_REFLECT_TOKEN` or `CONSOLIDATOR_REFLECT_TOKEN_FILE` | the shared token | A token for the reflect loop only. |
+| `CONSOLIDATOR_EVOLVE_TOKEN` or `CONSOLIDATOR_EVOLVE_TOKEN_FILE` | the shared token | A token for the evolve loop only. |
+
+`CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN(_FILE)` are the names Crystalline's own runner reads, so one
+Kubernetes Secret serves both.
+
+A token shorter than 8 characters is refused. Every token is cut out of every log line, and a very short one would cut
+ordinary words.
+
+### All settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CRYSTALLINE_REMOTE_URL` | required | The Crystalline server's base URL, `http://` or `https://`. |
+| `AWS_REGION` | required | Bedrock's region. |
+| `CONSOLIDATOR_MODEL_ID` (per loop) | required | The Bedrock model or inference profile id, for example `eu.anthropic.claude-sonnet-5-5`. Required for every enabled loop. |
+| `CONSOLIDATOR_REFLECT_SCHEDULE` | `@due` | When the reflect loop runs (see [Schedules](#schedules)). `""` is off. |
+| `CONSOLIDATOR_EVOLVE_SCHEDULE` | off | When the evolve loop runs. |
+| `CONSOLIDATOR_SCHEDULE_TZ` | `UTC` | The IANA time zone of the cron times. |
+| `CONSOLIDATOR_POLL_INTERVAL_SECONDS` | `30` | Seconds between status checks of a `@due` loop. A whole number, 1 or more. |
+| `CONSOLIDATOR_MAX_PARALLEL` | `2` | Runs at once in the whole process, both loops together. 1 or more. |
+| `CONSOLIDATOR_DOMAINS` (per loop) | every domain | A comma-separated list of the domains the loop may work. Unset means every domain the token may run the loop on. An empty per-loop value counts as unset, so it falls back to the shared one. |
+| `CONSOLIDATOR_MAX_ITEMS` (per loop) | `20` | The most queue items one run works; passed to the server's prompt. 1 to 4294967295 (the server reads a 32-bit number). |
+| `CONSOLIDATOR_MAX_TURNS` (per loop) | `60` | The most model requests in one run. Reaching it fails the run. 1 or more. |
+| `CONSOLIDATOR_MAX_COST_USD` (per loop) | none | A cost cap per run, in US dollars, above zero. See [The cost cap](#the-cost-cap). |
+| `CONSOLIDATOR_PRICE_INPUT_PER_MTOK` (per loop) | none | US dollars per million input tokens, for a model the bundled price data does not know. |
+| `CONSOLIDATOR_PRICE_OUTPUT_PER_MTOK` (per loop) | none | The same for output tokens. |
+| `CONSOLIDATOR_SHARE` (per loop) | `true` | `false` keeps a run's changes unshared, like `crystalline <loop> run --no-share`. |
+| `CONSOLIDATOR_LABEL` | `consolidator` | The runner label on the lease and on the run record. 1 to 128 bytes after trimming, the server's limit. |
+| `CONSOLIDATOR_TRANSCRIPT` | `false` | `true` logs each model response as a `transcript` line, for debugging. Tokens are still cut out. |
+| `CONSOLIDATOR_HEARTBEAT_PATH` | `/tmp/consolidator-heartbeat` | The file the liveness timer touches. The chart sets it. |
+| `AWS_BEARER_TOKEN_BEDROCK` | none | A Bedrock API key. When set, Bedrock is called with it instead of the AWS credential chain. It has no `_FILE` form. |
+
+Booleans are exactly `true` or `false`; any other spelling is refused. Cost values are finite numbers, not negative.
+
+## Bedrock
+
+The agent calls Claude through Bedrock's Converse API, with prompt caching on (cache points after the tool definitions,
+the instructions and the messages). The runner sets no `max_tokens`, so for a Claude model whose maximum output Pydantic
+AI knows, Pydantic AI asks for that maximum and streams each request (`ConverseStream`), so that the read timeout limits
+only the wait between chunks, not the whole answer. For a model it does not know, it calls `Converse` without streaming.
+
+### Credentials
+
+Pick one:
+
+| Way | How | What the pod needs on the network |
+|---|---|---|
+| **IRSA** (IAM roles for service accounts) | Annotate the service account with `eks.amazonaws.com/role-arn: arn:aws:iam::<account>:role/<role>`. | STS (AWS's security token service), to trade the service account token for role credentials. |
+| **EKS Pod Identity** | Associate the role with the pod's service account in EKS. No annotation. | The Pod Identity agent at `169.254.170.23`, port 80. |
+| **Bedrock API key** | Set `AWS_BEARER_TOKEN_BEDROCK`. | Bedrock only. |
+
+The first two use the default AWS credential chain, which tries IRSA before Pod Identity. When
+`AWS_BEARER_TOKEN_BEDROCK` is set in the environment, Bedrock is called with that key and the pod's AWS role is not used
+for Bedrock at all. The client library reads that variable from the environment by itself, so set it only when you mean
+to use a key.
+
+### IAM permissions
+
+The role needs both actions: `InvokeModel` for `Converse`, and `InvokeModelWithResponseStream` for `ConverseStream`,
+which a Claude model gets (see above):
+
+- `bedrock:InvokeModel`
+- `bedrock:InvokeModelWithResponseStream`
+
+Grant them on the model or inference profile you name in `CONSOLIDATOR_MODEL_ID`. A cross-region inference profile (an id
+such as `eu.anthropic.claude-sonnet-5-5`) routes to foundation models in several regions, so grant them on those too. The
+foundation model's id is the profile's id without its geographic prefix (`anthropic.claude-sonnet-5-5` for
+`eu.anthropic.claude-sonnet-5-5`). These ARN forms are AWS's documented ones; they have not been checked against a real
+account here.
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "bedrock:InvokeModel",
+        "bedrock:InvokeModelWithResponseStream"
+      ],
+      "Resource": [
+        "arn:aws:bedrock:<region>:<account>:inference-profile/<profile id>",
+        "arn:aws:bedrock:*::foundation-model/<model id>"
+      ]
+    }
+  ]
+}
+```
+
+The model must be enabled for the account in Bedrock.
+
+With a Bedrock API key, the IAM identity behind the key needs the same two actions. AWS's documentation on Bedrock API keys
+names any further permission the key itself needs.
+
+### The model and its price
+
+`CONSOLIDATOR_MODEL_ID` (or per loop) names the model or inference profile. There is no default.
+
+A price is needed only for the cost cap. The runner first looks the model up in the price data bundled with Pydantic AI
+(never fetched from the network). For a model that data does not know, give `CONSOLIDATOR_PRICE_INPUT_PER_MTOK` and
+`CONSOLIDATOR_PRICE_OUTPUT_PER_MTOK`. Configured prices are used only then: for a model the bundled data knows, they are
+ignored. With those configured prices, a cache read costs 10 % of the input price and a cache write 125 %, Claude's usual
+ratios. A model the bundled data knows uses its own cache prices.
+
+### The cost cap
+
+`CONSOLIDATOR_MAX_COST_USD` (or per loop) caps the cost of one run. The runner adds up the cost of each model response
+and stops the agent as soon as the total reaches the cap. The run is recorded `failed` (transient), and its changes are
+shared like those of any run whose agent ended by itself.
+
+A cap with no known price for the model stops the process at start (exit 2, `config_error`). Without a cap no price is
+needed.
+
+`CONSOLIDATOR_MAX_TURNS` caps the number of model requests in one run, with or without a cost cap.
+
+## The Helm chart
+
+The chart is in [`chart/`](chart). It makes:
+
+- a Deployment with one replica, `strategy: Recreate`, `terminationGracePeriodSeconds: 30`, user 65532, a read-only root
+  file system, all capabilities dropped and `automountServiceAccountToken: false` (the process never calls the
+  Kubernetes API);
+- a ServiceAccount (`serviceAccount.create`, default on) with free annotations, for IRSA or Pod Identity;
+- a NetworkPolicy that denies all ingress and allows egress only to the peers below;
+- with `network.cilium.enabled`, a CiliumNetworkPolicy that allows Bedrock and STS by host name.
+
+It creates no Secret. The settings of [Settings](#settings) go under `env` as strings. A key set to `""` is passed as
+`""` (for `CONSOLIDATOR_REFLECT_SCHEDULE` that turns reflect off); remove a key, or set it to `null`, to get the
+process's default.
+
+No registry is chosen: set `image.repository` and `image.tag` to your copy of the image. The image is distroless and
+built for linux/amd64 and linux/arm64 (see [The image](#the-image)).
+
+### Required values
+
+| Value | Why |
+|---|---|
+| `env.CRYSTALLINE_REMOTE_URL` | The server. |
+| `env.AWS_REGION` | Bedrock's region; the Cilium option builds its host names from it. |
+| `env.CONSOLIDATOR_MODEL_ID`, or `env.CONSOLIDATOR_<LOOP>_MODEL_ID` for each enabled loop | The model. |
+| `secrets.remoteToken`, unless every enabled loop has its own (`secrets.reflectToken`, `secrets.evolveToken`) | The agent token. |
+| `network.crystalline`: `podSelector` (with `namespaceSelector` for another namespace) or `cidrs`, and `port` | The route to the server. |
+| one Bedrock route: `network.bedrock.endpointCidrs` or `network.cilium.enabled` | The route to Bedrock. |
+| one credential route: `secrets.bedrockApiKey`, `network.podIdentity`, or for IRSA `network.sts.endpointCidrs` or `network.cilium.enabled` | What the AWS credentials need. |
+
+No egress peer has a default, so an install never quietly opens or quietly blocks a path.
+
+### Secrets, by reference
+
+Each entry under `secrets` names an existing Secret and a key in it:
+
+```yaml
+secrets:
+  remoteToken:
+    name: consolidator-tokens
+    key: agent
+```
+
+- The agent tokens (`remoteToken`, `reflectToken`, `evolveToken`) are mounted as files under
+  `/var/run/secrets/consolidator/` and passed through the `_TOKEN_FILE` settings. They never appear in the environment.
+- The Bedrock key (`bedrockApiKey`) is passed as `AWS_BEARER_TOKEN_BEDROCK` through a `secretKeyRef`, because the AWS
+  client reads it from the environment.
+
+### Network routes
+
+A Kubernetes NetworkPolicy cannot match host names, so every route outside the cluster is given as address ranges. For
+AWS services that means a VPC interface endpoint: a private address of the service inside your VPC, whose subnet ranges
+the policy allows.
+
+| Route | Values | What the policy allows |
+|---|---|---|
+| DNS | `network.dns.namespace`, `network.dns.podSelector` (default `kube-system`, `k8s-app: kube-dns`); `network.dns.cidrs` (default none) | Port 53, UDP and TCP, to the cluster DNS pods. Always on. A cluster with NodeLocal DNSCache resolves through a node address (often `169.254.20.10`): add it to `cidrs` (on Cilium it gets the same DNS proxy rule), or the pod gets no DNS and exits 2 saying the server could not be reached. |
+| Crystalline | `network.crystalline.podSelector` (and `namespaceSelector`) or `network.crystalline.cidrs`, and `network.crystalline.port` | That port, TCP. |
+| Bedrock by VPC endpoint | `network.bedrock.endpointCidrs`: the subnet ranges of the `bedrock-runtime` VPC interface endpoint | Port 443 to those ranges. |
+| STS by VPC endpoint (IRSA) | `network.sts.endpointCidrs`: the subnet ranges of the STS VPC interface endpoint | Port 443 to those ranges. |
+| Pod Identity agent | `network.podIdentity: true` | `169.254.170.23/32`, port 80. |
+| Bedrock and STS by host name (Cilium) | `network.cilium.enabled: true` | `bedrock-runtime.<region>.amazonaws.com` and `sts.<region>.amazonaws.com` on 443, through Cilium's DNS proxy. |
+
+About the Crystalline port: a NetworkPolicy sees the port after a Service has translated it. With `podSelector`, give the
+Crystalline container's own port, which may differ from the Service port in `CRYSTALLINE_REMOTE_URL`. With `cidrs`, give
+the port actually dialled. A wrong port blocks the path, and the pod exits 2 saying the server could not be reached.
+
+**Cilium does not cover Pod Identity.** The Cilium option opens Bedrock and STS by host name, which covers IRSA. The Pod
+Identity agent is a link-local address, not a host name: with Pod Identity set `network.podIdentity: true` as well.
+
+An IRSA annotation always needs an STS route (`network.sts.endpointCidrs` or `network.cilium.enabled`), even when you mean
+to use Pod Identity, because the AWS client tries IRSA first. A Bedrock API key needs no credential route.
+
+**Resources.** The defaults request 100m CPU, 256Mi memory and 64Mi ephemeral storage, and limit them to 1 CPU, 512Mi
+and 128Mi. They are starting points until the live check measures a real run. Memory grows with
+`CONSOLIDATOR_MAX_PARALLEL` (each run holds its message history and an MCP session), so raise the memory limit with it.
+Keep a CPU limit of 500m or more: a lower one can throttle the agent's JSON and TLS work. The chart refuses to render
+without a memory and a CPU limit.
+
+Two example value files, used by CI, are in [`chart/ci/`](chart/ci): `cidr-values.yaml` (VPC endpoints and IRSA) and
+`cilium-values.yaml` (Cilium, Pod Identity, a Bedrock API key and one token per loop).
+
+### When the chart does not render
+
+The chart checks the values and lists every problem at once. Each message and its fix:
+
+| Message | Fix |
+|---|---|
+| `env.CRYSTALLINE_REMOTE_URL is required`, `env.AWS_REGION is required` | Set it under `env`. |
+| `env.CONSOLIDATOR_MODEL_ID (or CONSOLIDATOR_<LOOP>_MODEL_ID) is required: the <loop> loop is on` | Set a model for that loop, or turn the loop off. |
+| `env.<name> must not be set: give credentials by reference in secrets.*` | A token or an AWS credential (`CRYSTALLINE_REMOTE_TOKEN(_FILE)`, `CONSOLIDATOR_<LOOP>_TOKEN(_FILE)`, `AWS_BEARER_TOKEN_BEDROCK`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) was put in `env`. Move it to a Secret and name it under `secrets`. |
+| `env.CONSOLIDATOR_HEARTBEAT_PATH is set by the chart` | Remove it: the liveness probe reads the path the chart sets. |
+| `secrets.<key> needs both name and key` | Give both, or neither. |
+| `secrets.remoteToken (name and key) is required unless every enabled loop has its own token` | Name the shared token's Secret, or give each enabled loop its own. |
+| `network.crystalline needs the Crystalline server as podSelector ... or as cidrs` | Set one of them. |
+| `network.crystalline.namespaceSelector needs network.crystalline.podSelector` | A namespace selector only narrows a pod selector. Add `podSelector`, or use `cidrs` alone. |
+| `network.crystalline.port is required` | Set the port (see the note on Service ports above). |
+| `network.dns needs namespace and podSelector` | Name the cluster DNS pods. |
+| `network.bedrock.endpointCidrs ... is required, or network.cilium.enabled` | Give the Bedrock VPC endpoint's ranges, or turn on the Cilium option. |
+| `serviceAccount.annotations names eks.amazonaws.com/role-arn (IRSA), which needs STS` | Set `network.sts.endpointCidrs` or `network.cilium.enabled`, or give `secrets.bedrockApiKey`. |
+| `a credential route for Bedrock is required` | Give `secrets.bedrockApiKey`, set `network.podIdentity`, or for IRSA set `network.sts.endpointCidrs` or `network.cilium.enabled`. |
+| `resources.limits.memory is required`, `resources.limits.cpu is required` | Set both limits (see Resources above). |
+| `serviceAccount.name is required when serviceAccount.create is false` | Name the existing service account. |
+
+`helm lint` reports a template's failure only as information, so run `helm template` to see these messages.
+
+### Installing
+
+```sh
+helm install consolidator ./chart -n knowledge -f my-values.yaml
+```
+
+## Operations
+
+### Exit codes
+
+| Code | When |
+|---|---|
+| 0 | A clean stop after SIGTERM or SIGINT (also a stop during the start checks), or `--help`. |
+| 1 | A loop ended by itself, which is a bug. The process exits so the pod restarts, rather than living on with a heartbeat and no beat. |
+| 2 | A bad setting or an unknown command-line argument; a cost cap with no price; a start check that refused the server (an older version, no `skills` tool, a server that cannot be reached, a refused status or prompt); or the version and `skills` re-check refused after a run saw the server's version change. |
+
+Every refusal is one log line, never a stack trace and never a token. Under Kubernetes, a refusal shows as a pod that
+restarts and backs off; its last log line says why.
+
+### Liveness
+
+The process touches its heartbeat file every 10 seconds, on a timer of its own (a cron loop may beat once a day). The
+chart's liveness probe is an exec probe that fails when the file is older than 60 seconds. The process opens no port.
+
+### Stopping
+
+On SIGTERM the runner starts no new run, stops every agent, records each run as `failed` (transient) and releases its
+lease, all within 25 seconds. The chart's grace period is 30 seconds. A lease the runner could not release goes stale on
+the server within 5 minutes, as with Crystalline's own runner. The runner keeps no state on disk.
+
+### Server version changes
+
+When a run's prompt names a server version other than the one checked (or the first version, when none could be checked
+at start), the runner checks the server again: the version and the `skills` tool. The run that saw the version waits for
+that check and takes its lease only when it passed; every other run is held meanwhile, with no lease taken. A refusal
+holds the run that saw it too, and stops the process with exit code 2 once the runs already holding a lease have ended.
+
+### Logs
+
+Every event is one JSON line on stdout:
+
+```json
+{"ts": "2026-12-18T03:00:00.123456+00:00", "event": "run_recorded", "loop": "evolve", "domain": "team", "outcome": "done", "done": 3}
+```
+
+`ts` is the time in UTC and `event` the event's name; the other fields depend on the event. A field whose name would
+clash with `ts` or `event` gets a trailing `_`. Every token is replaced by `[secret]`. A tool call is logged with its name
+and whether it succeeded, never with its arguments.
+
+The events:
+
+| Event | Meaning |
+|---|---|
+| `config_error` | A setting is missing or bad; the process exits 2. |
+| `start_checks_passed` | The checks at start passed. |
+| `start_refused` | A check at start, or a re-check after a version change, refused the server; the process exits 2. |
+| `server_version` | The server's version, after a check passed (at start, or when the first run read it after `version_not_checked`). |
+| `server_version_changed` | A run's prompt named a server version other than the one checked; a re-check starts, and that run waits for it. |
+| `version_not_checked` | No enabled loop listed a domain this runner may work, so the version could not be read at start. |
+| `next_tick` | A cron loop's next tick, logged at start and after each tick. |
+| `beat` | A loop asks its status. |
+| `beat_failed` | A beat could not read the status, or the status did not answer within 30 s (`the status took too long`); the next beat tries again. |
+| `domain_runs_elsewhere` | The status says the loop runs on another instance for this domain (logged when it changes). |
+| `domain_waiting` | The status gives a reason the domain is not due, such as a backoff or a hold (logged when it changes). |
+| `domain_notes` | The status carries notes for the domain, such as a connected server that did not answer, so nothing is due from it (logged when they change). |
+| `domain_unbindable` | The domain's name is not visible ASCII, so it is skipped (see [Known limits](#known-limits)). Once per domain and loop. |
+| `run_held` | A run was not started, with no lease taken, because the server's version is being re-checked (a later beat tries again) or a re-check refused the server (the run that saw the new version included). |
+| `run_not_started` | The prompt or the lease was refused, or a run that had its lease could not start; the reason is given. |
+| `run_error` | A run ended with an unexpected error; the beat goes on. |
+| `lease_busy` | Another run holds the lease, or the loop runs elsewhere; the run ends quietly with no record. |
+| `lease_taken` | The lease was taken, with the renew interval. |
+| `lease_note` | What the lease take said about the domain's evolve home. |
+| `run_start` | The agent starts. |
+| `tool_call` | The agent called a tool: its name and whether it succeeded. |
+| `transcript` | One model response's text and tool names. Only with `CONSOLIDATOR_TRANSCRIPT=true`. |
+| `ctl_renew_failed` | One lease renew failed; it is tried again. |
+| `lease_renew_broken` | The renewer itself broke (a bug); the agent stops and a new renewer keeps the lease for the record. |
+| `lease_lost` | A renew was refused: another run holds the lease. The agent stops. |
+| `agent_stop_slow` | The agent did not stop within its grace; the run goes on to its record. |
+| `run_outcome` | How the agent ended, the outcome, the count done and the failure kind. |
+| `share` | The share's answer: its outcome and, when there is one, the pull request's URL. |
+| `share_failed` | The share failed; the run record says the changes stay unshared. |
+| `share_stopped` | A stop came before the share answered. |
+| `ctl_record_retry` | A run record failed and is tried again. |
+| `run_recorded` | The run was recorded; that releases the lease. |
+| `run_not_recorded` | The record failed after every try. |
+| `lease_released` | The lease was released after a failed record, or after a run that raised or was cancelled. |
+| `lease_release_failed` | That release failed too; the lease goes stale within 5 minutes. |
+| `heartbeat_failed` | The heartbeat file could not be touched (logged once until it works again). |
+| `heartbeat_restored` | The heartbeat file can be touched again. |
+| `loop_died` | A loop ended by itself; the process exits 1. |
+| `signal` | SIGTERM or SIGINT arrived. |
+| `stopping` | The stop begins with runs going; the number of runs. |
+| `stop_slow` | Runs were still going when the stop budget ran out. |
+| `stopped` | The process stops. |
+
+### Transcript
+
+`CONSOLIDATOR_TRANSCRIPT=true` adds one `transcript` line per model response, with the agent's text and the names of the
+tools it called. Use it for debugging only: the text can be long, and it can quote the domain's content. Tokens are still
+replaced by `[secret]`.
+
+## Known limits
+
+- **A domain whose name is not visible ASCII cannot be worked.** Crystalline v0.40.2 reads the run-domain header as
+  visible ASCII, so the run's session could not be bound to such a domain. The runner skips it before taking its lease,
+  logs `domain_unbindable` once, and never retries it in that process.
+- **The cost cap assumes Bedrock's `input_tokens` include the cache tokens.** With configured prices, the runner prices
+  the uncached input as `input_tokens` minus the cache reads and writes. If Bedrock reports cache tokens outside
+  `input_tokens`, a run's cost is counted too low. This is not checked against Bedrock yet.
+- **An expired agent token shows only in the logs.** The runner does not read the token's expiry. Once it expires,
+  every beat logs `beat_failed` with the error `the server did not accept the token` (the server's 401) while the pod
+  stays live; only a restart turns it into exit code 2. Renew the token before it ends (see
+  [What the Crystalline server needs](#what-the-crystalline-server-needs)).
+- **The server allows an agent 30 lease takes in 10 minutes.** Crystalline v0.40.2 counts every take an agent tries,
+  refused ones included, in a sliding window of 10 minutes, and refuses the 31st with "This agent tried to take 30
+  leases in the last 10 minutes … Try again in N seconds." Both loops share that budget when they share a token; a token
+  per loop gives each its own. A beat that waited for a free slot can spend takes on domains that are no longer due. When
+  the budget is spent, each refused take logs `run_not_started` with that text, and the next beats try again.
+- **No webhook trigger.** The runner polls or follows its schedule; it accepts no incoming connection.
+- **Remote mode only.** It works against the server that is the domain's home; it does not run an instance of its own.
+- **Bedrock only.** No other model provider is built.
+
+## What was checked live and what was not
+
+**Not yet live.** Everything so far is tested against a fake Crystalline server (the control route and a Streamable HTTP
+MCP server, in `tests/fakes/`) and a scripted model. A fake proves the runner against our idea of Crystalline, not
+against Crystalline. The chart is checked with `helm lint` and `helm template`; it has not been installed on a cluster.
+
+Nothing has run against a live Crystalline server, against real Bedrock, or on a cluster. Not checked live:
+
+- the Bedrock call itself (`ConverseStream` for a Claude model, prompt caching, both auth modes);
+- whether Bedrock's `input_tokens` include the cache tokens, which the cost cap with configured prices relies on;
+- IRSA and EKS Pod Identity with `automountServiceAccountToken: false`;
+- the NetworkPolicy's Crystalline port as seen after Service translation;
+- the Cilium host-name rules, and that `toFQDNs` learns the addresses through Cilium's DNS proxy;
+- `network.dns.cidrs` with NodeLocal DNSCache, with and without Cilium;
+- on Cilium, whether `toCIDR` matches a node-local DNS address at all: Cilium may give such an address the `host`
+  identity, which a CIDR rule does not select (if DNS is blocked there, try a DNS rule with `toEntities: [host]`);
+- the version re-check against a real server whose version changes;
+- every request and answer shape against a real Crystalline v0.40.2 (they were read from its source);
+- the `crystalline agents add` command and the server settings above (read from v0.40.2's documentation, not run);
+- the IAM resource ARNs for a cross-region inference profile;
+- whether the bundled price data knows the real Bedrock model id, and so whether a cost cap needs configured prices.
+
+The live check is for a person with Bedrock access. Against a real Crystalline v0.40.2 with a test domain and real
+Bedrock, it runs: a reflect run that answers a feedback item and shares, an evolve run that fixes a mechanical finding and
+opens its pull request, reflect and evolve on one domain at once, two domains at once, a cron tick, a stop mid-run, and
+the run records and backoff the server shows afterwards. Its record goes into `docs/live-check.md`, and this section is
+updated then.
+
+## Development
+
+Python 3.15 and uv 0.14.0. Dependencies are locked with hashes in `uv.lock`; change the lock only with uv 0.14.0 (for
+example `uvx uv@0.14.0 lock`), since an older uv rewrites it. The chart tests need Helm 4 (CI uses v4.3.3).
+
+From this folder:
+
+```sh
+uv sync --locked
+uv run pytest            # unit tests, the fake server and the chart tests
+uv run ruff check
+uv run ruff format --check
+uv run pyright           # strict, on src/
+```
+
+The chart:
+
+```sh
+for values in chart/ci/*.yaml; do
+  helm lint --strict chart -f "$values"
+  helm template consolidator chart -f "$values" > /dev/null
+done
+```
+
+### The image
+
+The image is distroless: `gcr.io/distroless/cc-debian13:nonroot` (the C runtime and CA certificates, user 65532) with a
+standalone CPython 3.15 that uv installs at `/python`, and the locked dependencies in `/app/.venv`. It has no shell and no
+package manager. It is built for linux/amd64 and linux/arm64, from wheels only; nothing is compiled. TLS uses the
+distroless CA bundle, which the image names in `SSL_CERT_FILE` (`/etc/ssl/certs/ca-certificates.crt`), and, for
+Bedrock, botocore's own bundle.
+
+```sh
+docker build -t crystalline-consolidator:dev .
+docker build --platform linux/amd64 -t crystalline-consolidator:amd64 .   # the other architecture, emulated
+docker run --rm --read-only --tmpfs /tmp crystalline-consolidator:dev --help
+```
+
+With no shell, `kubectl exec` cannot open one. To look inside a running pod, attach a debug container that shares its
+process namespace:
+
+```sh
+kubectl debug -it <pod> --image=<a debug image with a shell> --target=consolidator -- sh
+```
+
+To update the pins:
+
+- **Python patch:** change `ARG PYTHON_VERSION` in the `Dockerfile` to a version that the pinned uv offers
+  (`uv python list --only-downloads`). uv checks the download against its own checksum.
+- **Distroless and builder bases:** resolve the new index digest with
+  `docker buildx imagetools inspect gcr.io/distroless/cc-debian13:nonroot` (and the same for `debian:trixie-slim`),
+  check that it lists linux/amd64 and linux/arm64, and replace the digest and the date on the line above it.
+- **uv:** the same, for `ghcr.io/astral-sh/uv:<version>`; also move `version:` in the workflow's `setup-uv` step.
+
+CI runs all of the above on every change under this folder (`.github/workflows/consolidator.yml` at the repository
+root). It builds the image on a native runner for each architecture and checks each one: the usage on a read-only root,
+exit code 2 with no settings, user 65532, CA certificates, and no shell. It never pushes an image.

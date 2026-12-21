@@ -63,6 +63,11 @@ jobs:
   # include_str!'d into crystalline-core, and the fixture engrams under tests/ and
   # evals/ are what the suites and `verify-action` read.
   #
+  # consolidator/ is the other exception: a Python service that no job here
+  # builds, with checks of its own in consolidator.yml. Two of its files are
+  # code all the same, because the drift test in crates/cli compiles them in:
+  # src/consolidator/contract.py and tests/fixtures/run-outcomes.json.
+  #
   # The classifier fails safe in every direction: an unknown event, a missing,
   # zeroed or unreachable base, a force push, a git error or an empty file list
   # all set code=true. The gate below reads `!cancelled() && ... != 'false'`, so
@@ -182,6 +187,11 @@ jobs:
               # no Rust test or build script reads them (the NLI parity fixture
               # lives under evals/nli, not here). Its fixtures stay code.
               evals/skill-training/pyproject.toml|evals/skill-training/uv.lock|evals/skill-training/*.py) verdict=docs ;;
+              # The two consolidator files the Rust drift test compiles in
+              # (crates/cli/src/automation/run/consolidator_drift.rs). They
+              # come before the rest of the folder, which has its own workflow.
+              consolidator/src/consolidator/contract.py|consolidator/tests/fixtures/run-outcomes.json) verdict=code ;;
+              consolidator/*)      verdict=own-workflow ;;
               # Anything else in a subdirectory, markdown included.
               */*)                 verdict=code ;;
               *.md)                verdict=docs ;;
@@ -197,7 +207,7 @@ jobs:
           if [ "$code" = true ]; then
             echo "changes: this diff touches code, so every job runs."
           else
-            echo "changes: documentation only, so the heavy jobs are skipped. style still runs."
+            echo "changes: nothing the heavy jobs build or test, so they are skipped. style still runs."
           fi
 
       # Only artifacts of runs whose head is in this repository count: a fork's

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: crystalline-consolidator
+description: Runs Crystalline's reflect and evolve loops with Claude on Amazon Bedrock, as one pod that talks only to the Crystalline server and Bedrock.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

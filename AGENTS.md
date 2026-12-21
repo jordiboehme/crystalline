@@ -26,6 +26,7 @@ Cargo workspace, Rust edition 2024, pinned toolchain in rust-toolchain.toml.
 - `crates/rest` (crystalline-rest) - the JSON API, sign-in and the co-editing socket
 - `crates/service` (crystalline-service) - single-instance daemon, MCP server, control protocol; the facade the CLI and the integration tests reach everything through
 - `crates/cli` (crystalline) - the single user-facing binary
+- `consolidator/` (not a crate) - a Python runner of the reflect and evolve loops on Claude through Amazon Bedrock, with its own toolchain (uv), image and Helm chart. It ports the rules of `crates/cli/src/automation/run.rs`; its `docs/crystalline-contract.md` names every fact it depends on. A change to the headless read tools, the summary block, the outcome rules, the time limits or the run headers changes its copy and `consolidator/tests/fixtures/run-outcomes.json` in the same change (`crates/cli/src/automation/run/consolidator_drift.rs` fails otherwise)
 
 Dates go through `crystalline_core::time` (jiff behind it since 0.34.0): no crate other than crystalline-core names jiff, and none names chrono; `crates/core/tests/it/time_boundary.rs` enforces both.
 
@@ -41,6 +42,7 @@ Dependency direction: core <- index <- identity <- engine <- rest <- service <- 
 - Rustdoc links: `RUSTDOCFLAGS="-D rustdoc::private_intra_doc_links" cargo doc --no-deps --workspace` (CI runs it since 0.25.1)
 - Style check: `bash scripts/style-lint.sh`
 - Fluid (from `fluid/`): `npm run build`, `npm test -- --run`, `npm run lint`, `pnpm run format:check`, `pnpm typecheck`; CI runs all five, so a change that skips the format check or the typecheck goes red on main. CI splits the unit tests over the `fluid-unit` matrix (vitest's `--shard`, one leg per number in its `shard` list) and `fluid-unit-total` checks that the legs ran every test file once; repeat one leg locally with `pnpm test --shard=2/4`. A change that adds, moves or renames a control also runs the browser smoke, `bash fluid/e2e/run-smoke.sh` (needs `pnpm build`, `cargo build -p crystalline` and the chromium install; on a mac export `CRYSTALLINE_TEST_NO_KEYCHAIN=1` first), and greps `fluid/e2e/*.spec.ts` for the accessible names it changed
+- Consolidator (from `consolidator/`, needs uv 0.14.0 and Helm 4): `uv sync --locked`, `uv run pytest`, `uv run ruff check`, `uv run ruff format --check`, `uv run pyright`, and `helm lint --strict` plus `helm template` of `chart` with each file in `chart/ci/`; `.github/workflows/consolidator.yml` runs them and builds the image
 - Browser smoke in CI: `fluid-smoke-build` builds the binary once and checks the split, then the `fluid-smoke` matrix runs each shard (`SMOKE_SHARDS` in ci.yml, at the root and under `/crystalline`) with its own daemon. `fluid/scripts/smoke-shards.ts` picks a shard's spec files by measured time; repeat one leg locally with `bash fluid/e2e/run-smoke.sh $(cd fluid && node scripts/smoke-shards.ts 2 5)`, after `export FLUID_E2E_BASE_PATH=/crystalline` for a path leg. A new spec file needs no entry there, but its time in the script's table keeps the shards even
 
 ## Toolchain
@@ -53,7 +55,7 @@ rustup enforces the `rust-toolchain.toml` pin: inside this repo every proxy reso
 
 A merge releases, and only a merge: a hand-pushed `v*` tag no longer releases.
 
-- The last pull request of a version carries the release: the version bump (Cargo.toml, fluid/package.json, the three pins in docs/evolve.md, `scripts/version-pins.sh` checks them) and `release-notes/v<version>.md`, opening with an H1 that is the release's motto
+- The last pull request of a version carries the release: the version bump (Cargo.toml, fluid/package.json, the three pins in docs/evolve.md, `CHECKED_AGAINST` in consolidator/src/consolidator/contract.py, `scripts/version-pins.sh` checks them) and `release-notes/v<version>.md`, opening with an H1 that is the release's motto
 - The branch must be up to date with main before it merges (the `main` ruleset requires it, with `ci-passed` as the required check), so the push to main carries the tree the pull request tested and CI there skips the tests
 - On that push, after `ci-passed`, the `release-check` job in ci.yml runs `scripts/release-check.sh`: a version that is already tagged and released is a no-op with one line; a tag with no GitHub release behind it is looked up again for a few minutes (a release that is publishing has its tag before its release) and then fails the job, naming the stray tag and how to delete it; a new version without its notes file fails the job; a new version with its notes calls `release.yml` with `tag: v<version>`, which creates the annotated tag at the tested commit and publishes the release, the images and the Homebrew formula
 - A failed release is retried with a re-run of the failed jobs of that CI run; the next push to main also retries it, at its own commit, as long as the tag does not exist
@@ -62,6 +64,8 @@ A merge releases, and only a merge: a hand-pushed `v*` tag no longer releases.
 - The `release` environment admits only main, and the signing keys live there, so `release.yml` has no tag-push trigger. Never push a `v*` tag by hand: it starts nothing, and when it names the workspace version `scripts/release-check.sh` then fails on every push to main until the tag is deleted (`git push origin :refs/tags/v<version>`; the "release tags" ruleset lets only an admin delete a tag). The release check looks the release up with `gh api` (GH_TOKEN in CI, `gh auth login` locally)
 - A manual run of the Release workflow is a dry run that publishes nothing, from any branch or tag. On main it also makes, signs and checks `SHA256SUMS` under the trusted comment `tag:v<version>-dry-run`, which no updater accepts, so a dry run on main proves the secret key against the compiled-in keys before a release depends on them; from any other ref the signing jobs skip
 - Try the decision locally with `bash scripts/release-check.sh`
+
+- `CHECKED_AGAINST` is not a mechanical bump: read `consolidator/docs/crystalline-contract.md` against the new version first, port what changed in the automation code, then set it. Raise `CRYSTALLINE_VERSION` in the same file, the oldest server the consolidator accepts, only when the ported change needs the newer server
 
 ## Local folders (gitignored)
 

@@ -1,0 +1,125 @@
+name: consolidator
+
+# The checks of consolidator/, a Python service with a toolchain of its own. It
+# runs only when that folder or this file changes, so it reports nothing on any
+# other pull request and is not part of `ci-passed`. Nothing here builds or needs
+# Crystalline, and ci.yml skips its Rust and Fluid jobs for a change to this
+# folder alone. The two meet in one place: the drift test in crates/cli
+# (src/automation/run/consolidator_drift.rs), which ci.yml runs. A new
+# Crystalline version always runs this workflow too, because
+# scripts/version-pins.sh wants CHECKED_AGAINST in contract.py moved with it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - consolidator/**
+      - .github/workflows/consolidator.yml
+  pull_request:
+    paths:
+      - consolidator/**
+      - .github/workflows/consolidator.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: consolidator-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: consolidator
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.14.0"
+      # Helm before pytest: tests/test_chart.py renders the chart, and fails in CI without helm.
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v4.3.3
+      - run: uv sync --locked
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run pyright
+      - run: uv run pytest -v
+      # `helm lint` reports a template's `fail` only as info, so `helm template` must render too.
+      - name: helm lint and template
+        run: |
+          for values in chart/ci/*.yaml; do
+            helm lint --strict chart -f "$values"
+            helm template consolidator chart -f "$values" > /dev/null
+          done
+
+  image:
+    # Native runners per architecture: no emulation, and each image runs every check.
+    # ubuntu-24.04-arm is offered to public repositories; where it is not, the arm64 job queues
+    # with no runner (timeout-minutes does not count queued time). HANDOVER.md, "ARM runners",
+    # gives the fallback: linux/arm64 under QEMU on ubuntu-latest.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            platform: linux/amd64
+          - runner: ubuntu-24.04-arm
+            platform: linux/arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      IMAGE: crystalline-consolidator:ci
+      RUN: docker run --rm --read-only --tmpfs /tmp --platform ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # No registry is chosen: each image is built and loaded locally, never pushed, and no
+      # combined index is made.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: consolidator
+          platforms: ${{ matrix.platform }}
+          push: false
+          load: true
+          tags: ${{ env.IMAGE }}
+      - name: the image prints its usage on a read-only root
+        run: $RUN "$IMAGE" --help
+      - name: the image refuses a start without settings, with exit code 2
+        run: |
+          set +e
+          $RUN "$IMAGE"
+          code=$?
+          set -e
+          test "$code" -eq 2
+      - name: the liveness probe's Python imports the code as user 65532 on the right architecture
+        run: >-
+          $RUN --entrypoint /app/.venv/bin/python "$IMAGE" -c
+          "import os, platform, consolidator.main, consolidator.agent;
+          assert os.getuid() == 65532, os.getuid();
+          assert platform.machine() == {'linux/amd64': 'x86_64', 'linux/arm64': 'aarch64'}['${{ matrix.platform }}'], platform.machine()"
+      - name: TLS has CA certificates (the distroless bundle and botocore's own)
+        run: >-
+          $RUN --entrypoint /app/.venv/bin/python "$IMAGE" -c
+          "import ssl, botocore.httpsession as h;
+          assert ssl.create_default_context().cert_store_stats()['x509_ca'] > 0;
+          assert ssl.create_default_context(cafile=h.get_cert_path(True)).cert_store_stats()['x509_ca'] > 0"
+      # Only the runtime's "not found" proves the shell is absent: docker exits 127 when the
+      # container's command does not exist, and 125 when docker itself fails (daemon, pull).
+      - name: the image has no shell
+        run: |
+          set +e
+          out=$($RUN --entrypoint /bin/sh "$IMAGE" -c true 2>&1)
+          code=$?
+          set -e
+          echo "$out"
+          if [ "$code" -ne 127 ] || ! grep -q '/bin/sh: no such file or directory' <<<"$out"; then
+            echo "expected exit 127 and '/bin/sh: no such file or directory', got exit $code" >&2
+            exit 1
+          fi

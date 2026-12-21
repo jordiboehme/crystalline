@@ -1,0 +1,357 @@
+"""The agent of a run (design D5): Claude on Amazon Bedrock over Crystalline's MCP tools only.
+
+Names read in the installed source of pydantic-ai-slim 2.82.0 (site-packages paths):
+
+- `pydantic_ai/mcp.py:789` `MCPToolset`; `:981` its `__init__(client, *, id=..., headers=...)`
+  (`headers` at `:1013`), `include_instructions=False` by default, so the server's MCP
+  instructions are not added to the prompt; `:1588` `list_tools()`. A toolset keeps using a
+  session the server dropped (pydantic-ai issue #13456), so a run builds a fresh one.
+- `pydantic_ai/toolsets/abstract.py:317` `AbstractToolset.filtered(filter_func)`, `filter_func(ctx,
+  tool_def)`; no `prefixed`, so tool names stay Crystalline's.
+- `pydantic_ai/models/bedrock.py:923` `BedrockConverseModel(model_name, *, provider, settings)`;
+  `:799` `BedrockModelSettings`; `:1891` a `SystemPromptPart` becomes a system block as it is;
+  `:1870` a conversation with a system prompt only gets a synthetic user turn `.`, so the server's
+  prompt is the system prompt and nothing of ours is added; `:2161` the instruction cache point
+  goes after the system prompt when there are no instructions.
+- `Agent(system_prompt=...)`, not `instructions=`: instructions are stripped of leading and
+  trailing whitespace (`pydantic_ai/_instructions.py:296`), a system prompt is kept verbatim.
+- `pydantic_ai/providers/bedrock.py:928` `BedrockProvider(region_name=..., api_key=...)`; `:968`
+  without `api_key` it still reads `AWS_BEARER_TOKEN_BEDROCK`, and only without either does it use
+  the credential chain.
+- `pydantic_ai/settings.py:750` `ModelSettings.cache` (`True`: cache points after the tool
+  definitions, the instructions and the messages).
+- `pydantic_ai/usage.py:552` `UsageLimits`, `:570` `request_limit`; its `cost_limit` only warns
+  when genai-prices has no price, so the cost cap is ours (`CostCapReached`).
+- `pydantic_ai/_agent_graph.py:8153` `capture_run_messages()` (keeps the messages when the run
+  raises); `pydantic_ai/agent/abstract.py:2538` `Agent.is_call_tools_node` (the node after each model
+  response, before its tools run).
+- `pydantic_ai/exceptions.py:590` `UsageLimitExceeded`; `:892` `ModelConnectionError`; `:137`
+  `ToolFailed` (with `tool_error_behavior="failed"`, a tool error uses no retry); `:669`
+  `ToolRetriesExceeded`, raised by `pydantic_ai/tool_manager.py:697` once a tool's retries (also
+  for an unknown tool name, `:1052`) reach `Agent(retries={"tools": n})`
+  (`pydantic_ai/agent/abstract.py:121` `AgentRetries`; the default is 1).
+- `pydantic_ai/models/function.py:58` `FunctionModel`; `pydantic_ai/models/__init__.py:4023`
+  `ALLOW_MODEL_REQUESTS` (tests only).
+"""
+
+import asyncio
+from contextlib import AsyncExitStack
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+
+from pydantic_ai import Agent, capture_run_messages
+from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.models import Model
+from pydantic_ai.models.bedrock import BedrockConverseModel, BedrockModelSettings
+from pydantic_ai.providers.bedrock import BedrockProvider
+from pydantic_ai.tools import RunContext, ToolDefinition
+from pydantic_ai.toolsets import AbstractToolset, WrapperToolset
+from pydantic_ai.toolsets.abstract import ToolsetTool
+from pydantic_ai.usage import RequestUsage, UsageLimits
+
+from consolidator import log, pricing
+from consolidator.config import LoopSettings, StartupError
+from consolidator.contract import (
+    HEADLESS_READ_TOOLS,
+    RUN_DOMAIN_HEADER,
+    RUN_LOOP_HEADER,
+    Loop,
+    queue_tool,
+)
+from consolidator.judge import Ended, EndKind, Session
+from consolidator.log import Secret, redact
+
+TOOLSET_ID = "crystalline"
+
+
+def _mcp_url(server_url: str) -> str:
+    # client.rs: remote_mcp_config (the MCP endpoint is the root of the server URL)
+    return f"{server_url.rstrip('/')}/"
+
+
+def mcp_headers(token: Secret, domain: str, loop: Loop) -> dict[str, str]:
+    """The three headers of a run's MCP session (client.rs: remote_mcp_config).
+
+    The domain is passed as given. Callers check `contract.bindable` first (run.py): a domain
+    that is not visible ASCII cannot be sent, as httpx2 encodes a header as ASCII and
+    Crystalline v0.40.2 reads it with `HeaderValue::to_str`.
+    """
+    return {
+        "Authorization": f"Bearer {token.reveal()}",
+        RUN_DOMAIN_HEADER: domain,
+        RUN_LOOP_HEADER: loop.value,
+    }
+
+
+@dataclass
+class LoggedCalls(WrapperToolset[None]):
+    """Logs one `tool_call` event per call (design D12): the name and whether it succeeded.
+
+    Never the arguments, the result or the error's text, which may hold what the domain holds.
+    A call fails when the tool raised (an MCP error result included: `tool_error_behavior`
+    turns it into `ToolFailed`).
+    """
+
+    loop: Loop
+    domain: str
+
+    async def call_tool(
+        self,
+        name: str,
+        tool_args: dict[str, Any],
+        ctx: RunContext[None],
+        tool: ToolsetTool[None],
+    ) -> Any:
+        try:
+            result = await self.wrapped.call_tool(name, tool_args, ctx, tool)
+        except Exception as e:
+            log.event(
+                "tool_call",
+                loop=self.loop.value,
+                domain=self.domain,
+                tool=name,
+                ok=False,
+                error=type(e).__name__,
+            )
+            raise
+        log.event(
+            "tool_call", loop=self.loop.value, domain=self.domain, tool=name, ok=True
+        )
+        return result
+
+
+def crystalline_toolset(
+    server_url: str, token: Secret, domain: str, loop: Loop, disallowed: list[str]
+) -> LoggedCalls:
+    """A new MCP toolset for one run, without the tools the server forbids, names unprefixed."""
+    forbidden = frozenset(disallowed)
+    mcp = MCPToolset[None](
+        _mcp_url(server_url),
+        id=TOOLSET_ID,
+        headers=mcp_headers(token, domain, loop),
+        # A tool's error is shown to the model and uses no retry (ToolFailed), as Claude Code
+        # shows it and carries on (pydantic_ai/exceptions.py:137, mcp.py:1715).
+        tool_error_behavior="failed",
+    )
+
+    def allowed(_ctx: RunContext[None], tool: ToolDefinition) -> bool:
+        return tool.name not in forbidden
+
+    return LoggedCalls(mcp.filtered(allowed), loop=loop, domain=domain)
+
+
+def bedrock_model(
+    model_id: str, region: str, api_key: Secret | None
+) -> BedrockConverseModel:
+    """Claude on Bedrock: the key when one is given, else the credential chain; caching on."""
+    if api_key is None:
+        provider = BedrockProvider(region_name=region)
+    else:
+        provider = BedrockProvider(region_name=region, api_key=api_key.reveal())
+    return BedrockConverseModel(
+        model_id, provider=provider, settings=BedrockModelSettings(cache=True)
+    )
+
+
+def usage_limits(s: LoopSettings) -> UsageLimits:
+    """The request limit only; the cost cap is checked by `run_agent`."""
+    return UsageLimits(request_limit=s.max_turns)
+
+
+class CostCapReached(Exception):
+    """The run's cost reached `max_cost_usd`."""
+
+
+@dataclass
+class AgentResult:
+    ended: Ended
+    last_text: str | None
+    session: Session
+
+
+def _flags(messages: list[ModelMessage], loop: Loop) -> tuple[bool, bool]:
+    """(wrote, read_queue) from every tool call the model made, answered or not (run.rs:884 `writes`)."""
+    queue = queue_tool(loop)
+    wrote = read_queue = False
+    for message in messages:
+        if not isinstance(message, ModelResponse):
+            continue
+        for part in message.parts:
+            if isinstance(part, ToolCallPart):
+                wrote = wrote or part.tool_name not in HEADLESS_READ_TOOLS
+                read_queue = read_queue or part.tool_name == queue
+    return wrote, read_queue
+
+
+def _last_model_text(messages: list[ModelMessage]) -> str | None:
+    for message in reversed(messages):
+        if not isinstance(message, ModelResponse):
+            continue
+        texts = [p.content for p in message.parts if isinstance(p, TextPart)]
+        if texts:
+            return "".join(texts)
+    return None
+
+
+@dataclass
+class _Spend:
+    """The run's cost so far, the sum of each model response's own price.
+
+    Each response is priced alone: a price tier (genai-prices `TieredPrices`, by the input tokens
+    of one request, as on Bedrock's Haiku 5.5 above 100k) must not apply to the whole run.
+    """
+
+    price: pricing.Price
+    cap: Decimal
+    total: Decimal = Decimal(0)
+
+    def add(self, usage: RequestUsage) -> None:
+        self.total += self.price.cost(usage)
+        if self.total >= self.cap:
+            raise CostCapReached(
+                f"the run's cost ${self.total:.6f} reached its cap of ${self.cap}"
+            )
+
+
+async def run_agent(
+    model: Model,
+    toolset: AbstractToolset[None],
+    prompt: str,
+    s: LoopSettings,
+    loop: Loop,
+    *,
+    domain: str = "",
+    transcript: bool = False,
+) -> AgentResult:
+    """One agent run. Never raises, except `asyncio.CancelledError`, which the caller maps.
+
+    With `transcript`, each model response is logged as one `transcript` event (design D12):
+    its text, redacted, and the names of the tools it called.
+    """
+    cap = Decimal(str(s.max_cost_usd)) if s.max_cost_usd is not None else None
+    price = pricing.price_for(s.model_id, s) if cap is not None else None
+    if cap is not None and price is None:
+        return _broken(f"no price is known for the model {s.model_id!r}")
+    spend = _Spend(price, cap) if price is not None and cap is not None else None
+
+    # Every exception below is caught on purpose: `run_agent` never raises (`BaseException`s,
+    # `asyncio.CancelledError` among them, pass through).
+    try:
+        agent = Agent(
+            model,
+            deps_type=type(None),
+            system_prompt=prompt,
+            toolsets=[toolset],
+            # A refused, unknown or badly called tool goes back to the model, as in Claude
+            # Code, and never ends the run: the request limit bounds it first.
+            retries={"tools": s.max_turns},
+        )
+    except Exception as e:  # noqa: BLE001
+        return _broken(log.error_text(e))
+
+    messages: list[ModelMessage] = []
+    output: str | None = None
+    ended: Ended | None = None
+    max_turns = False
+    try:
+        async with AsyncExitStack() as stack:
+            try:
+                # Open the MCP session before the run, so a session that cannot open is BROKEN.
+                await stack.enter_async_context(toolset)
+            except Exception as e:  # noqa: BLE001
+                return _broken(log.error_text(e))
+            with capture_run_messages() as messages:
+                try:
+                    async with agent.iter(usage_limits=usage_limits(s)) as run:
+                        async for node in run:
+                            # After each model response, before its tools run.
+                            if not Agent.is_call_tools_node(node):
+                                continue
+                            if transcript:
+                                _log_response(node.model_response, loop, domain)
+                            if spend is not None:
+                                spend.add(node.model_response.usage)
+                    result = run.result
+                    output = result.output if result is not None else None
+                    ended = Ended(EndKind.EXITED_OK)
+                except UsageLimitExceeded as e:
+                    # Only the request limit is set (usage_limits), so this is the turn limit.
+                    max_turns = True
+                    ended = Ended(EndKind.EXITED_ERROR, log.error_text(e))
+                except Exception as e:  # noqa: BLE001
+                    # The model, the toolset, CostCapReached: never the turn limit.
+                    _reraise_if_cancelled(e)
+                    ended = Ended(EndKind.EXITED_ERROR, log.error_text(e))
+    except Exception as e:  # noqa: BLE001
+        # Closing the MCP session failed; the run's own end stands.
+        _reraise_if_cancelled(e)
+        if ended is None:
+            ended = Ended(EndKind.EXITED_ERROR, log.error_text(e))
+    assert ended is not None
+
+    wrote, read_queue = _flags(messages, loop)
+    # run.rs:898: success is Claude Code's `success` result, whatever its text (D4).
+    succeeded = ended.kind is EndKind.EXITED_OK
+    last_text = output if output else _last_model_text(messages)
+    return AgentResult(
+        ended=ended,
+        last_text=last_text,
+        session=Session(
+            succeeded=succeeded, wrote=wrote, read_queue=read_queue, max_turns=max_turns
+        ),
+    )
+
+
+def _log_response(response: ModelResponse, loop: Loop, domain: str) -> None:
+    text = "".join(p.content for p in response.parts if isinstance(p, TextPart))
+    tools = [p.tool_name for p in response.parts if isinstance(p, ToolCallPart)]
+    log.event(
+        "transcript",
+        loop=loop.value,
+        domain=domain,
+        text=redact(text),
+        tool_calls=tools,
+    )
+
+
+def _reraise_if_cancelled(e: Exception) -> None:
+    """A cleanup that raised while a cancellation unwound must not swallow the cancellation."""
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError from e
+
+
+def _broken(detail: str) -> AgentResult:
+    return AgentResult(
+        ended=Ended(EndKind.BROKEN, detail),
+        last_text=None,
+        session=Session(
+            succeeded=False, wrote=False, read_queue=False, max_turns=False
+        ),
+    )
+
+
+async def check_server_tools(server_url: str, token: Secret) -> None:
+    """Raise `StartupError` unless the server's MCP endpoint serves the `skills` tool.
+
+    The session carries the bearer only, no run headers: it holds no lease.
+    """
+    url = _mcp_url(server_url)
+    mcp = MCPToolset[None](
+        url, id=TOOLSET_ID, headers={"Authorization": f"Bearer {token.reveal()}"}
+    )
+    try:
+        async with mcp:
+            tools = await mcp.list_tools()
+    except Exception as e:  # noqa: BLE001 (any failure to read the tools refuses the start)
+        raise StartupError(
+            f"the MCP endpoint {url} could not be read: {log.error_text(e)}"
+        ) from None
+    if not any(t.name == "skills" for t in tools):
+        raise StartupError(
+            f"the MCP endpoint {url} serves no `skills` tool; this Crystalline is too old "
+            "or not set up for agents of the loops"
+        )
