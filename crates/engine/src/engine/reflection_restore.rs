@@ -363,15 +363,36 @@ impl Engine {
     /// gives the old folder back instead, and the backup waits for an admin's
     /// choice (`super::reflection_takeover`). The caller decides who may: the
     /// control socket's owner, an instance admin or a manager of the domain.
-    pub async fn skip_reflection_restore(&self, domain: &str) -> Result<Value> {
+    /// A takeover only stops with `may_stop_takeover`, which an instance
+    /// admin and the machine owner have. A stop that comes while the folder is
+    /// replaced waits for that and gives the old folder back.
+    pub async fn skip_reflection_restore(
+        &self,
+        domain: &str,
+        may_stop_takeover: bool,
+    ) -> Result<Value> {
         self.domain_entry(domain)?;
+        let _stop = may_stop_takeover.then(|| self.ask_takeover_to_stop(domain));
+        let running = self.running_takeover_restore(domain);
         let lock = self.origin_lock(domain);
         let _guard = lock.lock().await;
         let dir = self.origin_state_dir(domain)?;
-        if !restore::is_pending(&dir) {
+        if !restore::is_pending(&dir)
+            && !(may_stop_takeover && self.reopen_finished_takeover(domain, running)?)
+        {
             return Err(EngineError::Refused(format!(
                 "no restore of the Reflection of '{domain}' waits here"
             )));
+        }
+        if self.restore_is_a_takeover(&dir) {
+            if !may_stop_takeover {
+                return Err(EngineError::Forbidden(format!(
+                    "a takeover restores the Reflection of '{domain}', and only an instance admin may stop it"
+                )));
+            }
+            if self.read_only {
+                self.takeover_may_work(domain).await?;
+            }
         }
         if !self.stop_reflection_takeover(domain).await? {
             restore::finish_skipped(&dir)?;
@@ -738,6 +759,10 @@ impl Engine {
             };
             if !restore::is_pending(&dir) {
                 self.restore_marks.clear(&domain);
+                continue;
+            }
+            // A takeover waits for its reason to go away; the status says it.
+            if self.restore_is_a_takeover(&dir) && self.takeover_may_work(&domain).await.is_err() {
                 continue;
             }
             let goes_on = matches!(self.takeover_goes_on(&domain).await, Ok(true));

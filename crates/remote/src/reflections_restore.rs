@@ -240,7 +240,9 @@ pub async fn fetch(provider: &dyn Provider, spec: &OriginSpec) -> Result<Fetched
     Ok(fetch_dated(provider, spec).await?.0)
 }
 
-/// [`fetch`] with the time of the backup, when the download tells it.
+/// [`fetch`] with the time of the backup, when the download tells it: the
+/// time of the branch's newest commit. With files of another domain on the
+/// branch that commit may be the other domain's, so there is no time then.
 pub async fn fetch_dated(
     provider: &dyn Provider,
     spec: &OriginSpec,
@@ -254,7 +256,20 @@ pub async fn fetch_dated(
         return Ok((none, None));
     };
     let bytes = provider.tarball(spec, &commit).await?;
-    let made_at = crate::archive::tarball_time(&bytes);
+    let ours = |path: &str| {
+        let rel = match spec.subpath.as_deref().map(|s| s.trim_matches('/')) {
+            Some(sub) if !sub.is_empty() => path
+                .strip_prefix(sub)
+                .and_then(|rest| rest.strip_prefix('/')),
+            _ => Some(path),
+        };
+        rel.is_some_and(reflections_backup::backs_up)
+    };
+    let made_at = crate::archive::tarball_paths(&bytes)?
+        .iter()
+        .all(|path| ours(path))
+        .then(|| crate::archive::tarball_time(&bytes))
+        .flatten();
     let (extracted, large) = crate::archive::extract_tarball(&bytes, spec.subpath.as_deref())?;
     let prefix = spec
         .subpath

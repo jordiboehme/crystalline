@@ -27,8 +27,13 @@ pub const TAKEOVER_VERSION: u32 = 1;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", rename_all = "snake_case")]
 pub enum Step {
-    /// The MANIFEST commit is on its way.
+    /// The MANIFEST commit is next. Nothing was sent to GitHub yet.
     ChangingHome,
+    /// The MANIFEST commit was sent. Without an answer it may have landed.
+    SendingHome,
+    /// The connected branch names this server, and the pull is next. The
+    /// change is never sent again.
+    HomeLanded,
     /// The change waits in a pull request.
     WaitingMerge {
         /// The pull request's number.
@@ -42,6 +47,12 @@ pub enum Step {
     Done,
     /// The pull request was closed without a merge, so nothing changed.
     Declined,
+    /// The connected branch names another home than this server after all, so
+    /// the takeover ended and nothing was replaced.
+    Superseded {
+        /// The home it names, if any.
+        home: Option<String>,
+    },
     /// The backup waits for an admin, because its branch holds a commit this
     /// server did not write.
     BackupHeld {

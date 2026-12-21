@@ -693,7 +693,7 @@ async fn a_restore_that_cannot_finish_is_ended_by_hand() {
     assert_eq!(added["reflection_restore"]["state"], "pending", "{added}");
     assert_eq!(b.state().await, "restoring");
 
-    let skipped = b.eng.skip_reflection_restore("eng").await.unwrap();
+    let skipped = b.eng.skip_reflection_restore("eng", true).await.unwrap();
     assert_eq!(skipped["skipped"], true, "{skipped}");
     assert_eq!(b.state().await, "on");
     assert!(!b.state_dir().join("reflections-restore.pending").exists());
@@ -706,7 +706,11 @@ async fn a_restore_that_cannot_finish_is_ended_by_hand() {
             .is_none()
     );
     // Nothing waits any more, and nothing is decided again.
-    let again = b.eng.skip_reflection_restore("eng").await.unwrap_err();
+    let again = b
+        .eng
+        .skip_reflection_restore("eng", true)
+        .await
+        .unwrap_err();
     assert!(again.to_string().contains("no restore"), "{again}");
     assert!(
         b.eng

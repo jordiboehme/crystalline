@@ -751,10 +751,14 @@ impl Engine {
         // Nor is one whose Reflection folder is replaced, and a swap waits for
         // the walks counted here.
         let mut quiet = Vec::new();
+        let mut restoring = Vec::new();
         targets.retain(|(name, _)| {
             let pass = self.takeovers.try_enter_pass(name);
             let free = pass.is_some();
             quiet.extend(pass);
+            if !free {
+                restoring.push(json!({ "domain": name, "restoring": true }));
+            }
             free
         });
         let hooks = DaemonReindexHooks {
@@ -776,7 +780,8 @@ impl Engine {
         self.release_taken_hosts().await;
         let reports = reindexed?;
         let lost = std::mem::take(&mut *hooks.lost.lock().unwrap());
-        let skipped = std::mem::take(&mut *hooks.skipped.lock().unwrap());
+        let mut skipped = std::mem::take(&mut *hooks.skipped.lock().unwrap());
+        skipped.append(&mut restoring);
         Ok(json!({
             "full": full,
             "reports": serde_json::to_value(&reports).unwrap_or(Value::Null),

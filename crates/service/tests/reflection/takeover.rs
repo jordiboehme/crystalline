@@ -372,7 +372,7 @@ async fn a_waiting_takeover_can_be_cancelled_until_it_is_merged() {
     let b = new_server(tmp.path(), &mock).await;
     let cancel = async |b: &Instance| {
         b.eng
-            .cancel_reflection_takeover("eng")
+            .cancel_reflection_takeover("eng", ShareActor::Owner, "owner")
             .await
             .map_err(|e| e.to_string())
     };
@@ -401,7 +401,11 @@ async fn a_takeover_that_could_not_reach_github_can_be_cancelled() {
     mock.set_offline_writes(true);
     assert_eq!(b.start().await["step"], "changing_home");
     mock.set_offline_writes(false);
-    let status = b.eng.cancel_reflection_takeover("eng").await.unwrap();
+    let status = b
+        .eng
+        .cancel_reflection_takeover("eng", ShareActor::Owner, "owner")
+        .await
+        .unwrap();
     assert_eq!(status["step"], "declined", "{status}");
     assert_eq!(status["last_error"], Value::Null);
     assert_eq!(b.pass().await["step"], "declined");
@@ -700,12 +704,16 @@ async fn a_folder_that_is_not_mounted_is_never_replaced_or_put_back() {
     // The MANIFEST in memory is gone too, so the pass leaves it alone, and a
     // stop by hand says why it cannot.
     b.eng.reflection_restore_tick(later()).await;
-    let refused = b.eng.skip_reflection_restore("eng").await.unwrap_err();
+    let refused = b
+        .eng
+        .skip_reflection_restore("eng", true)
+        .await
+        .unwrap_err();
     assert!(refused.to_string().contains("MANIFEST.md"), "{refused}");
     assert!(tree(&b.root()).is_empty());
     std::fs::remove_dir_all(b.root()).unwrap();
     std::fs::rename(&away, b.root()).unwrap();
-    b.eng.skip_reflection_restore("eng").await.unwrap();
+    b.eng.skip_reflection_restore("eng", true).await.unwrap();
     assert_eq!(b.page("own.md"), OWN);
 }
 
@@ -1035,7 +1043,7 @@ async fn a_stop_gives_the_old_folder_back_and_holds_the_backup() {
     b.put("overview.md", OVERVIEW);
     b.put("PACT.md", "# From the backup\n");
 
-    b.eng.skip_reflection_restore("eng").await.unwrap();
+    b.eng.skip_reflection_restore("eng", true).await.unwrap();
     let status = b.status().await;
     assert_eq!(status["step"], "backup_held", "{status}");
     assert_eq!(b.state().await, "on");
@@ -1072,7 +1080,7 @@ async fn a_held_backup_can_be_restored_again() {
     let mock = forge_with(HOME, "sharing: direct\n");
     let b = stopped_in_the_swap(tmp.path(), &mock).await;
     let first = b.status().await["set_aside"].clone();
-    b.eng.skip_reflection_restore("eng").await.unwrap();
+    b.eng.skip_reflection_restore("eng", true).await.unwrap();
     b.put("new.md", OWN);
     let status = b.resolve(BackupChoice::RestoreAgain).await;
     assert_ne!(status["set_aside"], first, "a copy of its own");
@@ -1215,7 +1223,7 @@ async fn an_unreadable_record_keeps_the_guard_and_says_so() {
     std::fs::write(marker(&b), "{}").unwrap();
     let before = tree(&b.folder());
     b.pass().await;
-    assert!(b.eng.skip_reflection_restore("eng").await.is_err());
+    assert!(b.eng.skip_reflection_restore("eng", true).await.is_err());
     assert_eq!(tree(&b.folder()), before);
     assert!(marker(&b).exists());
     // A new start is the way out.
@@ -1512,6 +1520,28 @@ async fn an_instance_that_does_not_hold_the_domain_is_refused_on_postgres() {
     }
     let free = both[0].reflection_takeover_status("eng").await.unwrap();
     assert_eq!(free["refusal"], Value::Null, "{free}");
+    // The host took the domain over from another machine, and files of that
+    // machine are still missing.
+    {
+        let store = both[0].store();
+        let store = store.lock().await;
+        let id = store.domain_id("eng").await.unwrap().unwrap();
+        let moved = crystalline_index::HostMove {
+            at: "2026-12-21T12:00:00Z".into(),
+            claimant: Some("alpha".into()),
+            walked: false,
+            only_elsewhere: Default::default(),
+        };
+        store.set_host_move(id, Some(&moved)).await.unwrap();
+    }
+    let moved = both[0].reflection_takeover_status("eng").await.unwrap();
+    let refusal = moved["refusal"].as_str().unwrap_or_default();
+    assert!(refusal.contains("are still missing here"), "{moved}");
+    let refused = both[0]
+        .start_reflection_takeover("eng", ShareActor::Owner, "owner")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), refusal);
     let status = both[1].reflection_takeover_status("eng").await.unwrap();
     let refusal = status["refusal"].as_str().unwrap_or_default();
     assert!(refusal.contains("is served by alpha"), "{status}");
@@ -1521,4 +1551,564 @@ async fn an_instance_that_does_not_hold_the_domain_is_refused_on_postgres() {
             .await
             .is_err()
     );
+}
+
+fn guest(name: &str) -> ShareActor {
+    ShareActor::Account(name.to_string())
+}
+
+/// Put `text` as the MANIFEST on `main`, on top of what is there.
+fn put_manifest(mock: &MockProvider, text: Vec<u8>) -> String {
+    let head = mock.branch_commit("main").unwrap();
+    let mut files: Tree = mock
+        .commit_paths(&head)
+        .into_iter()
+        .map(|p| (p.clone(), mock.commit_file(&head, &p).unwrap()))
+        .collect();
+    files.insert("MANIFEST.md".into(), text);
+    let next = mock.add_commit_on(files, Some(&head));
+    mock.set_branch("main", &next);
+    next
+}
+
+impl Instance {
+    async fn cancel(&self, by: &str) -> Result<Value, String> {
+        self.eng
+            .cancel_reflection_takeover("eng", guest(by), by)
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+const THIRD: &str = "https://third.example.com";
+
+/// A takeover whose direct commit is on `main` while the MANIFEST here has a
+/// conflict.
+async fn landed_with_a_conflict(tmp: &Path, mock: &Arc<MockProvider>) -> Instance {
+    let b = new_server(tmp, mock).await;
+    let edited = b.local_manifest().replace(HOME, "https://mine.example.com");
+    std::fs::write(b.root().join("MANIFEST.md"), &edited).unwrap();
+    let status = b.start().await;
+    assert_eq!(status["step"], "changing_home", "{status}");
+    assert!(text(mock, "main", "MANIFEST.md").contains(OTHER));
+    b
+}
+
+#[tokio::test]
+async fn a_merge_that_names_another_home_ends_the_takeover() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    let before = tree(&b.folder());
+    b.start().await;
+    put_manifest(&mock, manifest_of(THIRD, ""));
+    mock.set_proposal_state(1, ProposalState::Merged);
+    let status = b.pass().await;
+    assert_eq!(status["step"], "declined", "{status}");
+    let said = status["last_error"].as_str().unwrap_or_default();
+    assert!(said.contains(THIRD), "{status}");
+    assert!(said.contains("nothing was replaced"), "{status}");
+    assert_eq!(tree(&b.folder()), before);
+    // The reason is still there after a restart.
+    let b = restarted(b, &mock).await;
+    assert_eq!(b.status().await["last_error"], said);
+
+    // Named as the home much later, no old takeover starts.
+    put_manifest(&mock, manifest_of(OTHER, ""));
+    b.pull().await;
+    b.pass().await;
+    assert_eq!(b.page("own.md"), OWN);
+    assert_eq!(b.status().await["step"], "declined");
+}
+
+#[tokio::test]
+async fn a_merge_that_names_another_home_can_be_cancelled() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    b.start().await;
+    put_manifest(&mock, manifest_of(THIRD, ""));
+    mock.set_proposal_state(1, ProposalState::Merged);
+    let status = b.cancel("ada").await.unwrap();
+    assert_eq!(status["step"], "declined", "{status}");
+}
+
+#[tokio::test]
+async fn a_home_that_moved_on_after_our_commit_is_not_taken_back() {
+    for (home, cancel) in [(THIRD, false), (HOME, false), (THIRD, true), (HOME, true)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, "sharing: direct\n");
+        let b = landed_with_a_conflict(tmp.path(), &mock).await;
+        let refused = b.cancel("ada").await.unwrap_err();
+        assert!(refused.contains("on GitHub already"), "{refused}");
+        let before = tree(&b.folder());
+        let moved = put_manifest(&mock, manifest_of(home, "sharing: direct\n"));
+        let status = if cancel {
+            b.cancel("ada").await.unwrap()
+        } else {
+            b.pass().await
+        };
+        assert_eq!(mock.branch_commit("main"), Some(moved), "no second commit");
+        assert_eq!(status["step"], "declined", "{status}");
+        if !cancel {
+            let said = status["last_error"].as_str().unwrap_or_default();
+            assert!(said.contains(home), "{status}");
+        }
+        assert_eq!(tree(&b.folder()), before);
+        assert_eq!(mock.proposal_body(1), None);
+    }
+}
+
+/// The change was never sent, and meanwhile the home went to a third server.
+#[tokio::test]
+async fn a_home_somebody_else_took_first_is_not_taken_from_them() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = new_server(tmp.path(), &mock).await;
+    mock.set_offline_writes(true);
+    b.start().await;
+    mock.set_offline_writes(false);
+    let moved = put_manifest(&mock, manifest_of(THIRD, "sharing: direct\n"));
+    let status = b.pass().await;
+    assert_eq!(mock.branch_commit("main"), Some(moved));
+    assert_eq!(status["step"], "declined", "{status}");
+    assert!(status["last_error"].to_string().contains(THIRD), "{status}");
+}
+
+#[tokio::test]
+async fn a_start_without_a_usable_credential_saves_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = new_server(tmp.path(), &mock).await;
+    let main = mock.branch_commit("main");
+    b.eng.refuse_next_personal_credential();
+    b.try_start().await.unwrap_err();
+    assert!(!record_file(&b).exists());
+    assert_eq!(mock.branch_commit("main"), main);
+    b.start().await;
+    assert_taken_over(&b).await;
+}
+
+#[tokio::test]
+async fn another_admin_cancels_with_the_credential_that_works() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    b.start().await;
+    // Neither the account that started nor the one that cancels has one.
+    b.eng.refuse_next_personal_credential();
+    let status = b.cancel("ada").await.unwrap();
+    assert_eq!(status["step"], "declined", "{status}");
+    assert!(mock.calls().contains(&"close_proposal:1".to_string()));
+}
+
+#[tokio::test]
+async fn a_change_that_was_never_sent_is_cancelled_without_github() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    mock.set_offline_writes(true);
+    b.start().await;
+    // It may have landed, and GitHub cannot say.
+    mock.fail_branch_head_offline("main");
+    let refused = b.cancel("ada").await.unwrap_err();
+    assert!(refused.contains("may be on GitHub"), "{refused}");
+    assert_eq!(b.status().await["step"], "changing_home");
+    // Stopped before the first call.
+    patch_record(&b, json!({"step": {"name": "changing_home"}}));
+    let b = restarted(b, &mock).await;
+    let status = b.cancel("ada").await.unwrap();
+    assert_eq!(status["step"], "declined", "{status}");
+}
+
+#[tokio::test]
+async fn a_start_by_another_admin_takes_a_failed_change_over() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    mock.set_offline_writes(true);
+    b.start().await;
+    let branch = takeover_branch(&b);
+    mock.set_offline_writes(false);
+    let status = b
+        .eng
+        .start_reflection_takeover("eng", guest("ada"), "ada")
+        .await
+        .unwrap();
+    assert_eq!(status["step"], "waiting_merge", "{status}");
+    assert_eq!(record(&b)["by"], "ada");
+    assert_eq!(takeover_branch(&b), branch);
+}
+
+/// The same server with its engine read-only.
+async fn read_only(b: Instance, mock: &Arc<MockProvider>) -> Instance {
+    let Instance { eng, dir } = restarted(b, mock).await;
+    let eng = Arc::try_unwrap(eng).ok().unwrap().with_read_only(true);
+    Instance {
+        eng: Arc::new(eng),
+        dir,
+    }
+}
+
+#[tokio::test]
+async fn a_read_only_restart_waits_with_the_home_and_with_the_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = new_server(tmp.path(), &mock).await;
+    mock.set_offline_writes(true);
+    b.start().await;
+    mock.set_offline_writes(false);
+    let b = read_only(b, &mock).await;
+    let (calls, main) = (mock.calls(), mock.branch_commit("main"));
+    let status = b.pass().await;
+    assert_eq!(mock.calls(), calls, "no write call");
+    assert_eq!(mock.branch_commit("main"), main);
+    assert_eq!(status["step"], "changing_home", "{status}");
+    let said = status["last_error"].as_str().unwrap_or_default();
+    assert!(said.contains("read-only"), "{status}");
+
+    // The home is here, and the folder waits half replaced.
+    let b = restarted(b, &mock).await;
+    let hold = b.eng.hold_next_reflection_swap();
+    let eng = b.eng.clone();
+    let run = tokio::spawn(async move { eng.reflection_restore_tick(later()).await });
+    hold.reached().await;
+    run.abort();
+    let _ = run.await;
+    std::fs::remove_file(b.folder().join("own.md")).unwrap();
+    let before = tree(&b.folder());
+    let b = read_only(b, &mock).await;
+    let status = b.pass().await;
+    assert_eq!(tree(&b.folder()), before);
+    assert_eq!(status["step"], "restoring", "{status}");
+    let said = status["last_error"].as_str().unwrap_or_default();
+    assert!(said.contains("read-only"), "{status}");
+    assert_eq!(b.state().await, "restoring");
+
+    let b = restarted(b, &mock).await;
+    b.pass().await;
+    assert_taken_over(&b).await;
+}
+
+#[tokio::test]
+async fn a_domain_made_read_only_or_switched_off_waits() {
+    for (line, says) in [("read_only: on\n", "read-only"), ("", "switched off")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, "");
+        let b = new_server(tmp.path(), &mock).await;
+        mock.set_offline_writes(true);
+        b.start().await;
+        mock.set_offline_writes(false);
+        let whole = b.local_manifest();
+        let changed = if line.is_empty() {
+            whole.replace("reflection: on\n", "reflection: off\n")
+        } else {
+            whole.replace("reflection: on\n", &format!("reflection: on\n{line}"))
+        };
+        std::fs::write(b.root().join("MANIFEST.md"), changed).unwrap();
+        let calls = mock.calls();
+        let status = b.pass().await;
+        assert_eq!(mock.calls(), calls, "no write call: {line}");
+        let said = status["last_error"].as_str().unwrap_or_default();
+        assert!(said.contains(says), "{status}");
+        assert_eq!(status["step"], "changing_home");
+
+        std::fs::write(b.root().join("MANIFEST.md"), &whole).unwrap();
+        let status = b.pass().await;
+        assert_eq!(status["step"], "waiting_merge", "{status}");
+
+        // With the home here, the folder waits the same way.
+        merge(&mock, 1, &takeover_branch(&b));
+        let hold = b.eng.hold_next_reflection_swap();
+        let eng = b.eng.clone();
+        let run =
+            tokio::spawn(async move { eng.origin_update(Some("eng"), &Scope::Unrestricted).await });
+        hold.reached().await;
+        run.abort();
+        let _ = run.await;
+        let whole = b.local_manifest();
+        let changed = if line.is_empty() {
+            whole.replace("reflection: on\n", "reflection: off\n")
+        } else {
+            whole.replace("reflection: on\n", &format!("reflection: on\n{line}"))
+        };
+        std::fs::write(b.root().join("MANIFEST.md"), changed).unwrap();
+        let before = tree(&b.folder());
+        let status = b.pass().await;
+        assert_eq!(tree(&b.folder()), before);
+        assert_eq!(status["step"], "restoring", "{status}");
+        let said = status["last_error"].as_str().unwrap_or_default();
+        assert!(said.contains(says), "{status}");
+        std::fs::write(b.root().join("MANIFEST.md"), &whole).unwrap();
+        b.pass().await;
+        assert_taken_over(&b).await;
+    }
+}
+
+#[tokio::test]
+async fn only_an_instance_admin_stops_a_takeover() {
+    use crate::rest::{Session, serve_fx};
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = stopped_in_the_swap(tmp.path(), &mock).await;
+    let served = serve_fx(
+        crate::fixture::Fx {
+            tmp: tempfile::tempdir().unwrap(),
+            engine: b.eng.clone(),
+            root: b.root(),
+        },
+        true,
+    )
+    .await;
+    served
+        .auth
+        .add_user(
+            "boss",
+            "boss",
+            None,
+            crystalline_service::rest::Role::Admin,
+            "pw12345678",
+        )
+        .await
+        .unwrap();
+    let path = "/api/v1/domains/eng/reflection/restore/skip";
+    let manager = Session::login(served.addr, "keeper").await;
+    let (status, body) = manager.send(reqwest::Method::POST, path, None).await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.to_string().contains("instance admin"), "{body}");
+    assert_eq!(b.status().await["step"], "restoring");
+    let admin = Session::login(served.addr, "boss").await;
+    let (status, body) = admin.send(reqwest::Method::POST, path, None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(b.status().await["step"], "backup_held");
+}
+
+/// A restore that is no takeover stays a manager's to end.
+#[tokio::test]
+async fn a_manager_still_ends_an_ordinary_restore() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge(HOME);
+    let head = first_home(tmp.path(), &mock).await;
+    mock.fail_tarball_of(&head, true);
+    let b = instance(&tmp.path().join("b"), mock.clone(), HOME).await;
+    b.connect().await;
+    b.eng.skip_reflection_restore("eng", false).await.unwrap();
+    assert_eq!(b.state().await, "on");
+}
+
+#[tokio::test]
+async fn a_swap_waits_for_the_index_and_goes_on_with_the_next_try() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = new_server(tmp.path(), &mock).await;
+    let before = tree(&b.folder());
+    let pass = b.eng.hold_index_pass("eng", Duration::from_millis(20));
+    let status = b.start().await;
+    assert_eq!(status["step"], "restoring", "{status}");
+    let said = status["last_error"].as_str().unwrap_or_default();
+    assert!(said.contains("is being updated"), "{status}");
+    assert_eq!(tree(&b.folder()), before);
+    drop(pass);
+    b.pass().await;
+    assert_taken_over(&b).await;
+}
+
+/// The registration goes away while the backup is downloaded.
+#[tokio::test]
+async fn a_start_leaves_nothing_under_a_name_that_went_away() {
+    for home in [OTHER, HOME] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, "sharing: direct\n");
+        let b = if home == OTHER {
+            new_server(tmp.path(), &mock).await
+        } else {
+            home_with_other_pages(tmp.path(), &mock).await
+        };
+        let downloads = mock.tarball_calls();
+        let gate = mock.block_tarball();
+        let eng = b.eng.clone();
+        let run = tokio::spawn(async move {
+            eng.start_reflection_takeover("eng", ShareActor::Owner, "owner")
+                .await
+        });
+        while mock.tarball_calls() == downloads {
+            tokio::task::yield_now().await;
+        }
+        let main = mock.branch_commit("main");
+        b.eng
+            .unregister_domain("eng", &Scope::Unrestricted, false, &[])
+            .await
+            .unwrap();
+        gate.send(true).unwrap();
+        assert!(run.await.unwrap().is_err());
+        assert!(!record_file(&b).exists());
+        assert!(!marker(&b).exists());
+        assert_eq!(mock.branch_commit("main"), main);
+        assert_eq!(b.page("own.md"), OWN);
+    }
+}
+
+#[tokio::test]
+async fn unregistering_in_the_middle_of_a_replace_gives_the_old_folder_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = stopped_in_the_swap(tmp.path(), &mock).await;
+    std::fs::remove_file(b.folder().join("own.md")).unwrap();
+    b.put("PACT.md", "# From the backup\n");
+    b.eng
+        .unregister_domain("eng", &Scope::Unrestricted, false, &[])
+        .await
+        .unwrap();
+    assert_eq!(b.page("own.md"), OWN);
+    assert!(!b.folder().join("PACT.md").exists());
+    assert!(!record_file(&b).exists());
+    assert!(!marker(&b).exists());
+}
+
+/// The watcher tells of a file once. When the swap fails, nothing else would
+/// look at it.
+#[tokio::test]
+async fn a_failed_swap_still_indexes_what_changed_meanwhile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = new_server(tmp.path(), &mock).await;
+    let hold = b.eng.hold_next_reflection_swap();
+    let eng = b.eng.clone();
+    let run = tokio::spawn(async move {
+        eng.start_reflection_takeover("eng", ShareActor::Owner, "owner")
+            .await
+            .unwrap()
+    });
+    hold.reached().await;
+    let copy = b.status().await["set_aside"].as_str().unwrap().to_string();
+    std::fs::remove_file(Path::new(&copy).join("complete.json")).unwrap();
+    std::fs::write(
+        b.root().join("runbooks/new.md"),
+        engram("New", "runbooks/new", "- [fact] the walrus"),
+    )
+    .unwrap();
+    b.eng
+        .sync_paths("eng", vec!["runbooks/new.md".into()])
+        .await
+        .unwrap();
+    // A reindex says that it left the domain out.
+    let reindexed = b.eng.reindex(false).await.unwrap();
+    assert_eq!(
+        reindexed["skipped"],
+        json!([{"domain": "eng", "restoring": true}])
+    );
+    hold.release();
+    let status = run.await.unwrap();
+    assert!(status["last_error"].is_string(), "{status}");
+    let rows = b.eng.store();
+    let id = rows.lock().await.domain_id("eng").await.unwrap().unwrap();
+    let wanted = ["runbooks/new.md".to_string()];
+    let indexed = rows.lock().await.base_paths(id, &wanted).await.unwrap();
+    assert_eq!(indexed.len(), 1);
+}
+
+#[tokio::test]
+async fn a_stop_during_the_download_works_before_a_file_changed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge(HOME);
+    let b = home_with_other_pages(tmp.path(), &mock).await;
+    let backup = mock.branch_commit(BACKUP_BRANCH).unwrap();
+    mock.fail_tarball_of(&backup, true);
+    assert!(b.try_start().await.is_err());
+    mock.fail_tarball_of(&backup, false);
+    let before = tree(&b.folder());
+    // A restore whose first download failed, so the pass downloads again.
+    let hold = b.eng.hold_next_reflection_swap();
+    let eng = b.eng.clone();
+    let run = tokio::spawn(async move {
+        eng.start_reflection_takeover("eng", ShareActor::Owner, "owner")
+            .await
+    });
+    hold.reached().await;
+    run.abort();
+    let _ = run.await;
+    std::fs::remove_dir_all(b.state_dir().join("reflections-set-aside")).unwrap();
+    let downloads = mock.tarball_calls();
+    let gate = mock.block_tarball();
+    let eng = b.eng.clone();
+    let run = tokio::spawn(async move { eng.reflection_restore_tick(later()).await });
+    while mock.tarball_calls() == downloads {
+        tokio::task::yield_now().await;
+    }
+    let eng = b.eng.clone();
+    let stop = tokio::spawn(async move { eng.skip_reflection_restore("eng", true).await });
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    gate.send(true).unwrap();
+    run.await.unwrap();
+    stop.await.unwrap().unwrap();
+    assert_eq!(b.status().await["step"], "backup_held");
+    assert_eq!(tree(&b.folder()), before);
+    assert!(
+        !b.state_dir().join("reflections-set-aside").exists(),
+        "no copy was needed"
+    );
+}
+
+#[tokio::test]
+async fn a_stop_during_the_replace_waits_and_gives_the_old_folder_back() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = new_server(tmp.path(), &mock).await;
+    let before = tree(&b.folder());
+    let hold = b.eng.hold_next_reflection_swap();
+    let eng = b.eng.clone();
+    let run = tokio::spawn(async move {
+        eng.start_reflection_takeover("eng", ShareActor::Owner, "owner")
+            .await
+            .unwrap()
+    });
+    hold.reached().await;
+    let eng = b.eng.clone();
+    let stop = tokio::spawn(async move { eng.skip_reflection_restore("eng", true).await });
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    hold.release();
+    run.await.unwrap();
+    stop.await.unwrap().unwrap();
+    let status = b.status().await;
+    assert_eq!(status["step"], "backup_held", "{status}");
+    assert_eq!(tree(&b.folder()), before);
+    assert_eq!(b.state().await, "on");
+}
+
+#[tokio::test]
+async fn the_preview_tells_no_time_of_another_domains_backup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = new_server(tmp.path(), &mock).await;
+    let parent = mock.branch_commit(BACKUP_BRANCH).unwrap();
+    let mut files: Tree = mock
+        .commit_paths(&parent)
+        .into_iter()
+        .map(|p| (p.clone(), mock.commit_file(&parent, &p).unwrap()))
+        .collect();
+    mock.set_commit_time(Some(1_700_000_000));
+    let alone = b.eng.reflection_takeover_preview("eng").await.unwrap();
+    assert_eq!(alone["backup_at"], "2023-11-14T22:13:20Z", "{alone}");
+    files.insert("two/reflections/b.md".into(), b"# B\n".to_vec());
+    let both = mock.add_commit_on(files, Some(&parent));
+    mock.set_branch(BACKUP_BRANCH, &both);
+    let shared = b.eng.reflection_takeover_preview("eng").await.unwrap();
+    assert_eq!(shared["backup_at"], Value::Null, "{shared}");
+}
+
+#[tokio::test]
+async fn the_preview_wants_the_folder_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    std::fs::rename(b.root(), b.dir.join("away")).unwrap();
+    std::fs::create_dir_all(b.root()).unwrap();
+    let shown = b.eng.reflection_takeover_preview("eng").await.unwrap_err();
+    let started = b.try_start().await.unwrap_err();
+    assert_eq!(shown.to_string(), started);
+    assert!(started.contains("holds no MANIFEST.md"), "{started}");
 }

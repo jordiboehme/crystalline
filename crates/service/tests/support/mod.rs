@@ -453,6 +453,9 @@ struct Inner {
     /// with `RemoteError::Offline`. Set through
     /// `MockProvider::set_offline_writes`.
     offline_writes: bool,
+    /// The commit time a tarball's files carry. Set through
+    /// `MockProvider::set_commit_time`.
+    commit_time: Option<u64>,
     /// Whether `create_tree` refuses a delete (`sha: null`) of a path its
     /// base does not hold, with a 422, instead of ignoring it. Set through
     /// `MockProvider::refuse_deletes_of_nothing`.
@@ -993,6 +996,12 @@ impl MockProvider {
         self.inner.lock().unwrap().offline_writes = offline;
     }
 
+    /// Every tarball's files carry `secs` (unix time) from now on, as git
+    /// writes the commit's time into an archive.
+    pub fn set_commit_time(&self, secs: Option<u64>) {
+        self.inner.lock().unwrap().commit_time = secs;
+    }
+
     /// Makes `create_tree` answer a delete of a path its base does not hold
     /// with a 422, so a test proves no such delete is ever sent.
     pub fn refuse_deletes_of_nothing(&self) {
@@ -1312,6 +1321,7 @@ impl Provider for MockProvider {
             let mut header = Header::new_gnu();
             header.set_size(content.len() as u64);
             header.set_mode(0o644);
+            header.set_mtime(inner.commit_time.unwrap_or(0));
             header.set_cksum();
             builder
                 .append_data(&mut header, format!("{top}/{path}"), content.as_slice())

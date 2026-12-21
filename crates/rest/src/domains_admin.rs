@@ -1712,8 +1712,10 @@ pub async fn sync_now(
                    restored, the Reflection opens with its folder as it is, \
                    and the next backup removes from the head of the branch \
                    every file the folder does not hold (the branch history \
-                   keeps them). The same as `crystalline reflect restore \
-                   --skip <domain>`.",
+                   keeps them). The restore of a takeover from another \
+                   server is stopped by an instance admin only: the old \
+                   folder comes back, and the backup waits for a choice. The \
+                   same as `crystalline reflect restore --skip <domain>`.",
     params(("domain" = String, Path, description = "The registered team domain.")),
     responses(
         (
@@ -1731,7 +1733,8 @@ pub async fn sync_now(
         (
             status = 403,
             description = "The caller is neither an instance admin nor a \
-                           manager of this domain, the request did not echo \
+                           manager of this domain, a manager asked to stop a \
+                           takeover, the request did not echo \
                            its CSRF token, this instance is read-only, or the \
                            trusted-header identity names a disabled account.",
             body = ProblemDetail,
@@ -1760,7 +1763,8 @@ pub async fn skip_reflection_restore(
     // An instance admin, or a manager of the domain, as for a pull by hand.
     // A domain the caller may not see is the 404 an unregistered name gets,
     // decided first, so it says nothing about the domain.
-    if identity.require_admin().is_err() {
+    let instance_admin = identity.require_admin().is_ok();
+    if !instance_admin {
         require_domain_read(&state, &identity, &domain).await?;
         identity.require_account()?;
         if let Some(right) = pull_right(&state, &identity, &domain).await? {
@@ -1772,7 +1776,11 @@ pub async fn skip_reflection_restore(
         }
     }
     refuse_read_only(&state)?;
-    match state.engine.skip_reflection_restore(&domain).await {
+    let skipped = state
+        .engine
+        .skip_reflection_restore(&domain, instance_admin)
+        .await;
+    match skipped {
         Ok(answer) => Ok(Json(answer)),
         Err(EngineError::Refused(text)) => Err(ApiError::conflict(text)),
         Err(e) => Err(e.into()),
