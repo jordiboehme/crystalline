@@ -303,8 +303,7 @@ It creates no Secret. The settings of [Settings](#settings) go under `env` as st
 process's default.
 
 The image is `ghcr.io/jordiboehme/crystalline-reverie`, tagged with the Crystalline version whose release
-published it; the first one comes with the release after 0.40.2. Until then, or for a build of your own, set
-`image.repository` and `image.tag`. The image is distroless and built for linux/amd64 and linux/arm64 (see [The image](#the-image)).
+published it (since 0.40.3). For a build of your own, set `image.repository` and `image.tag`. The image is distroless and built for linux/amd64 and linux/arm64 (see [The image](#the-image)).
 
 ### Required values
 

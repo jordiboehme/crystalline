@@ -10,6 +10,10 @@ commit itself, and every line still says what is written here. Since then the te
 the fixed texts, the summary block or the outcome rules change in Rust and not here. It does not cover the control route
 and the request and answer shapes: read those again by hand.
 
+Read against v0.40.3 on 2026-12-21: of the files named below only `client.rs`, `core` (a test), `mcp.rs` and the reflect
+prompt changed since v0.40.2. The run domain header is percent-encoded now (see [The MCP session](#the-mcp-session)) and
+the reflect prompt has three more rules, which the server sends. The line numbers below are still those of v0.40.2.
+
 Every new Crystalline version needs this read again: read each line below at that version. Where a fact changed, change
 the runner file named in the last column and the tests that port it. Then set `CHECKED_AGAINST` in `contract.py` to the
 version. The release's pull request fails without it (`scripts/version-pins.sh`).
