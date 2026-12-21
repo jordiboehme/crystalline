@@ -1365,6 +1365,9 @@ pub struct Engine {
     // finished restore, a backup made here, a skip), so the gate asks the
     // disk nothing more for them.
     restore_settled: std::sync::Mutex<std::collections::HashSet<String>>,
+    // What the takeovers of a Reflection from another server keep in memory
+    // (`Engine::start_reflection_takeover`).
+    takeovers: reflection_takeover::Takeovers,
     // The background jobs that fail for a while, by domain: one WARN when a
     // domain starts failing, an hourly reminder, one INFO when it recovers.
     origin_poll_failures: FailureWatch,
@@ -2889,6 +2892,7 @@ impl Engine {
             restore_idle: Default::default(),
             restore_errors: Default::default(),
             restore_settled: Default::default(),
+            takeovers: Default::default(),
             origin_poll_failures: FailureWatch::new("origin poll"),
             backup_failures: FailureWatch::new("reflection backup"),
             restore_failures: FailureWatch::new("reflection restore"),
@@ -5133,6 +5137,7 @@ impl Engine {
         std::result::Result<crystalline_remote::reflections_backup::BackupOutcome, String>,
     )> {
         use crystalline_remote::RemoteError;
+        use crystalline_remote::reflections_backup::BackupOutcome;
         let mut out = Vec::new();
         if !self.config.read().unwrap().github_enabled() {
             return out;
@@ -5181,6 +5186,14 @@ impl Engine {
                 }
                 continue;
             }
+            // An admin decides first what happens to the branch. The mark
+            // stays, so the backup goes out after that.
+            if self
+                .origin_state_dir(&domain)
+                .is_ok_and(|dir| self.reflection_backup_waits(&dir))
+            {
+                continue;
+            }
             if !self.backs_up_reflection_here(&domain).await {
                 self.backup_marks.clear(&domain);
                 self.backup_failures.forget(&domain);
@@ -5198,15 +5211,23 @@ impl Engine {
                 crystalline_remote::github::answers_logged_quietly(async {
                 // Never a backup before the restore question is settled.
                 self.restore_before_backup(&domain, provider.as_ref()).await?;
+                // Never beside a takeover, which replaces the folder and the
+                // state this works from. One that waits now marks the domain
+                // again when it is done.
+                let lock = self.origin_lock(&domain);
+                let _origin = lock.lock().await;
                 let (spec, root, state_dir) = self.origin_spec_for_domain(&domain)?;
+                if crystalline_remote::reflections_restore::is_pending(&state_dir)
+                    || self.reflection_backup_waits(&state_dir)
+                {
+                    return Ok(BackupOutcome::NothingToBackUp);
+                }
                 // Decided from the bytes that go out as well as from the
                 // index: a file edited on disk before the index read it is
                 // held back too.
                 let files = crystalline_remote::reflections_backup::collect_backup(&spec, &root)?;
-                let mut pages: BTreeSet<String> =
-                    self.too_wide_pages(&domain).await?.into_iter().collect();
-                pages.extend(self.too_wide_in_files(&domain, &spec, &files).await?);
-                held_pages = pages.into_iter().collect();
+                let held;
+                (held_pages, held) = self.held_from_backup(&domain, &spec, &files).await?;
                 // What `refuse` would hold back and `full` sends: said once
                 // per page below, so an operator sees what reached the
                 // repository (pages held back under 0.35 go out after an
@@ -5218,35 +5239,27 @@ impl Engine {
                         tracing::debug!(domain = %domain, "reflection backup: the full check failed: {e}");
                         Vec::new()
                     });
-                let assets = self
-                    .held_assets(&domain, &held_pages, &spec, &files)
-                    .await?;
-                let held: std::collections::BTreeSet<String> = held_pages
-                    .iter()
-                    .flat_map(|page| {
-                        // The baselines never go out at all
-                        // (`reflections_backup::collect_backup`).
-                        [
-                            page.clone(),
-                            crystalline_core::reflection::threads_path(page),
-                        ]
-                    })
-                    .chain(assets)
-                    .collect();
-                Ok(crystalline_remote::reflections_backup::backup_collected(
+                let outcome = crystalline_remote::reflections_backup::backup_collected(
                     provider.as_ref(),
                     &spec,
                     &state_dir,
                     &format!("Back up the Reflection of {domain}"),
                     files,
                     &held,
-                    false,
+                    // After a takeover the old server may still write there.
+                    crystalline_remote::reflections_takeover::exists(&state_dir),
                 )
-                .await?)
+                .await?;
+                if let BackupOutcome::HeadMoved { head } = &outcome {
+                    self.hold_reflection_backup(&domain, &state_dir, head)?;
+                }
+                Ok(outcome)
             })
             .await;
             let mut paused = false;
             match &attempt {
+                // Not backed up: the domain keeps its mark.
+                Ok(BackupOutcome::HeadMoved { .. }) => {}
                 Ok(_) => {
                     self.backup_failures.succeeded(&domain);
                     self.backup_marks.clear_if_unchanged(&domain, now);
@@ -5307,6 +5320,34 @@ impl Engine {
             }
         }
         out
+    }
+
+    /// What the source rules hold back from a backup of `files`: the pages, and
+    /// every file that stays off the branch with them (their threads and the
+    /// files only they link), by their paths below the Reflection folder.
+    async fn held_from_backup(
+        &self,
+        domain: &str,
+        spec: &OriginSpec,
+        files: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<(Vec<String>, BTreeSet<String>)> {
+        let mut pages: BTreeSet<String> = self.too_wide_pages(domain).await?.into_iter().collect();
+        pages.extend(self.too_wide_in_files(domain, spec, files).await?);
+        let pages: Vec<String> = pages.into_iter().collect();
+        let assets = self.held_assets(domain, &pages, spec, files).await?;
+        let held = pages
+            .iter()
+            .flat_map(|page| {
+                // The baselines never go out at all
+                // (`reflections_backup::collect_backup`).
+                [
+                    page.clone(),
+                    crystalline_core::reflection::threads_path(page),
+                ]
+            })
+            .chain(assets)
+            .collect();
+        Ok((pages, held))
     }
 
     /// Whether this instance backs up `domain`'s Reflection: it is its home
@@ -10159,6 +10200,7 @@ pub use reflect::{REFLECT_GUIDANCE, STRUCTURE_HINT};
 mod reflection;
 mod reflection_assets;
 mod reflection_restore;
+mod reflection_takeover;
 pub(crate) mod share_job;
 pub use fence::KEPT_HERE;
 pub use reflection::{
@@ -10169,6 +10211,7 @@ pub use reflection::{
     ROOM_WAITING_NOTE, ReflectionSearch, SectionAuthors, TARGET_TAKEN,
 };
 pub use reflection_assets::WrittenReflectionAsset;
+pub use reflection_takeover::BackupChoice;
 pub use share_job::{
     SHARE_SHUTDOWN_WAIT, SHARE_WAIT, ShareJob, ShareJobState, ShareRequest, ShareRun, ShareStep,
 };

@@ -1208,6 +1208,8 @@ impl Engine {
         // may hold up the next registry change or join.
         drop(fence);
         drop(admin);
+        // A restore that runs is waited for, so not under the guards either.
+        self.drop_reflection_takeover(name).await;
         self.announce_skills_changed().await;
         Ok(report)
     }

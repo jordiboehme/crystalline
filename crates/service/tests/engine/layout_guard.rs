@@ -211,6 +211,13 @@ fn every_domain_walk_asks_the_layout() {
             "remote/src/changes.rs",
             "the_walk_keeps_the_os_code_the_4395_check_reads",
         ),
+        // Lists every file of a Reflection folder that is about to be copied
+        // and replaced, hidden and stray ones included: whatever the layout
+        // would call each one, none may be lost.
+        ("remote/src/reflections_restore.rs", "all_files"),
+        // Helpers of its `#[cfg(test)]` unit tests, over a temporary folder.
+        ("remote/src/reflections_restore.rs", "hidden"),
+        ("remote/src/reflections_restore.rs", "texts"),
     ];
     let mut strays: Vec<(String, String)> = fn_bodies()
         .into_iter()

@@ -192,6 +192,12 @@ impl Engine {
                 skipped.push(json!({ "domain": name, "renaming": true }));
                 continue;
             };
+            // Nor while its Reflection folder is replaced: a page that is
+            // missing for a moment would lose its row. The swap syncs after.
+            let Some(_quiet) = self.takeovers.try_enter_pass(name) else {
+                skipped.push(json!({ "domain": name, "restoring": true }));
+                continue;
+            };
             if let Some(reason) = &anonymous {
                 if only.is_some() {
                     return Err(EngineError::Conflict(reason.clone()));
@@ -588,7 +594,11 @@ impl Engine {
             return Err(EngineError::Conflict(reason));
         }
         // Skipped while a rename has the domain paused; see `sync_take_over`.
-        let Some(_pass) = self.try_enter_sync(name) else {
+        // Or while its Reflection folder is replaced; see `sync_walk`.
+        let (Some(_pass), Some(_quiet)) = (
+            self.try_enter_sync(name),
+            self.takeovers.try_enter_pass(name),
+        ) else {
             return Ok((
                 SyncReport {
                     domain: name.to_string(),
@@ -738,6 +748,15 @@ impl Engine {
         // A domain a rename has paused is left to the sync that ends it.
         let mut targets = self.sync_targets(None)?;
         targets.retain(|(name, _)| !self.is_renaming(name));
+        // Nor is one whose Reflection folder is replaced, and a swap waits for
+        // the walks counted here.
+        let mut quiet = Vec::new();
+        targets.retain(|(name, _)| {
+            let pass = self.takeovers.try_enter_pass(name);
+            let free = pass.is_some();
+            quiet.extend(pass);
+            free
+        });
         let hooks = DaemonReindexHooks {
             engine: self,
             collab: !self.instance_id.is_empty(),

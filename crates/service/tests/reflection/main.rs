@@ -37,5 +37,6 @@ mod search;
 mod sources;
 mod stale_queue;
 mod switch;
+mod takeover;
 mod threads;
 mod unattended;

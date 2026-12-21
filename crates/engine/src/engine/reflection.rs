@@ -2949,17 +2949,19 @@ impl Engine {
     /// the switch-off is about to land. See
     /// [`Engine::close_reflection_rooms_if_switching_off`].
     pub(crate) async fn close_reflection_rooms(&self, domain: &str) {
+        self.end_reflection_rooms(domain, "switched_off").await;
+    }
+
+    /// Save and close every reflection room of `domain`, telling each socket
+    /// `reason`.
+    pub(crate) async fn end_reflection_rooms(&self, domain: &str, reason: &str) {
         if let Some(rooms) = self.collab_rooms() {
             // Boxed because the recursion is in the types only: `close_docs`
             // runs room saves, and a MANIFEST room's save can reach this
             // function. At run time it never recurses: `close_docs` closes
             // reflection rooms, whose saves never write the MANIFEST.
-            Box::pin(rooms.close_docs(
-                domain,
-                crystalline_core::ContentKind::Reflection,
-                "switched_off",
-            ))
-            .await;
+            Box::pin(rooms.close_docs(domain, crystalline_core::ContentKind::Reflection, reason))
+                .await;
         }
     }
 
@@ -3015,11 +3017,12 @@ impl Engine {
         // shows and retries) instead of writing ids and bookkeeping into it.
         // Before the domain's own write check, whose host gate would answer
         // a moved lock in the words of an engram write.
-        if !matches!(
-            self.reflection_state_as(domain, true).await?,
-            ReflectionState::On { .. }
-        ) || self.confirm_reflection_host(domain).await?.is_some()
-        {
+        // A takeover that is about to replace the folder lets the rooms save
+        // once more, so their text is in its copy of the old one.
+        let state = self.reflection_state_as(domain, true).await?;
+        let open = matches!(state, ReflectionState::On { .. })
+            || (state == ReflectionState::Restoring && self.takeovers.is_draining(domain));
+        if !open || self.confirm_reflection_host(domain).await?.is_some() {
             return Err(EngineError::Refused(format!(
                 "the Reflection of '{domain}' is not on here any more, so this room's text is not saved; this tab keeps a copy, and if the page closes the server keeps one too"
             )));

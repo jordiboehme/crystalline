@@ -938,3 +938,19 @@ async fn the_share_reads_stay_open_on_an_archived_domain() {
     assert_ne!(answer["detail"], SENTENCE, "{path}: {status} {answer}");
     assert_eq!(status, 404, "{path}: {answer}");
 }
+
+/// A takeover ends in a commit and later backups, which the repository no
+/// longer takes.
+#[tokio::test]
+async fn a_reflection_is_not_taken_over_while_the_repository_is_archived() {
+    let fx = instance().await;
+    archive(&fx).await;
+    let status = fx.eng.reflection_takeover_status(KB).await.unwrap();
+    assert_eq!(status["refusal"], SENTENCE, "{status}");
+    let refused = fx
+        .eng
+        .start_reflection_takeover(KB, crystalline_service::ShareActor::Owner, "owner")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), SENTENCE);
+}
