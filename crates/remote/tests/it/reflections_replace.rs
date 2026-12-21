@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use crystalline_core::reflection::{PROVENANCE_KEY, section_hash, seed_baseline, split_sections};
 use crystalline_remote::RemoteError;
 use crystalline_remote::provider::OriginSpec;
-use crystalline_remote::reflections_backup::{BACKUP_BRANCH, collect_backup};
+use crystalline_remote::reflections_backup::{BACKUP_BRANCH, backup_collected, collect_backup};
 use crystalline_remote::reflections_restore::{
-    Fetched, SkippedLarge, begin, difference, fetch, finish, put_back, replace, set_aside,
-    set_aside_name, set_aside_path,
+    Fetched, SkippedLarge, begin, difference, fetch, fetch_and_write, finish, put_back, replace,
+    set_aside, set_aside_name, set_aside_path,
 };
 
 use crate::mock::MockProvider;
@@ -641,4 +641,123 @@ async fn a_link_is_never_followed() {
     fx.set_aside().unwrap_err();
     difference(&fx.spec, &fx.root(), &fx.fetched().await).unwrap_err();
     assert_eq!(tree(&outside).len(), 2);
+}
+
+/// The live folder and the backup spell the folder's name differently, which
+/// a disk that keeps case takes for two folders.
+#[tokio::test]
+async fn a_folder_in_another_case_leaves_one_folder_on_the_branch() {
+    let fx = Fx::new(&[], &[("a.md", "# A\n"), ("b.md", "# B\n")]);
+    write(&fx.root().join("Reflections/a.md"), "# Old\n");
+    fx.set_aside().unwrap();
+    fx.replace(&[]).await.unwrap();
+    let fetched = fx.fetched().await;
+    finish(&fx.spec, &fx.root(), &fx.state_dir(), fetched).unwrap();
+
+    // b.md is deleted here, so the next backup takes it off the branch.
+    std::fs::remove_file(fx.root().join("Reflections/b.md")).unwrap();
+    backup_collected(
+        &fx.mock,
+        &fx.spec,
+        &fx.state_dir(),
+        "Back up",
+        collect_backup(&fx.spec, &fx.root()).unwrap(),
+        &BTreeSet::new(),
+        true,
+    )
+    .await
+    .unwrap();
+    let head = fx.mock.branch_commit(BACKUP_BRANCH).unwrap();
+    let paths: Vec<String> = fx.mock.commit_tree(&head).unwrap().into_keys().collect();
+    assert_eq!(paths, ["Reflections/a.md"]);
+
+    begin(&fx.state_dir()).unwrap();
+    fx.replace(&[]).await.unwrap();
+    assert_eq!(
+        tree(&fx.root().join("Reflections")),
+        expected(&[("a.md", "# A\n")])
+    );
+}
+
+/// The same for the automatic restore into an empty folder.
+#[tokio::test]
+async fn an_automatic_restore_records_the_paths_of_the_branch() {
+    let fx = Fx::new(&[], &[("a.md", "# A\n")]);
+    std::fs::create_dir_all(fx.root().join("Reflections")).unwrap();
+    let (root, state) = (fx.root(), fx.state_dir());
+    let fetched = fetch_and_write(&fx.mock, &fx.spec, &root, &state, &|_, _| false)
+        .await
+        .unwrap();
+    finish(&fx.spec, &root, &state, fetched).unwrap();
+    let files = collect_backup(&fx.spec, &root).unwrap();
+    backup_collected(
+        &fx.mock,
+        &fx.spec,
+        &state,
+        "Back up",
+        files,
+        &BTreeSet::new(),
+        true,
+    )
+    .await
+    .unwrap();
+    let head = fx.mock.branch_commit(BACKUP_BRANCH).unwrap();
+    let paths: Vec<String> = fx.mock.commit_tree(&head).unwrap().into_keys().collect();
+    assert_eq!(paths, ["Reflections/a.md"]);
+}
+
+/// Nothing on the branch says which of two folders is the current one, and
+/// the other may hold pages that were deleted since.
+#[tokio::test]
+async fn two_folders_on_the_branch_restore_nothing() {
+    let fx = Fx::new(&LIVE, &[]);
+    fx.set_backup(BTreeMap::from([
+        ("Reflections/a.md".to_string(), b"# A\n".to_vec()),
+        (
+            "reflections/deleted.md".to_string(),
+            b"# Deleted\n".to_vec(),
+        ),
+    ]));
+    fx.set_aside().unwrap();
+    fx.replace(&[]).await.unwrap_err();
+    difference(&fx.spec, &fx.root(), &fx.fetched().await).unwrap_err();
+    assert_eq!(fx.live(), expected(&LIVE));
+
+    std::fs::remove_dir_all(fx.folder()).unwrap();
+    let refused = fetch_and_write(&fx.mock, &fx.spec, &fx.root(), &fx.state_dir(), &|_, _| {
+        false
+    })
+    .await
+    .unwrap_err();
+    assert!(refused.to_string().contains("two folders"), "{refused}");
+    assert!(!fx.folder().exists(), "refused before a write");
+}
+
+/// An unmounted volume is no domain without a Reflection.
+#[tokio::test]
+async fn a_missing_domain_folder_is_refused() {
+    let fx = Fx::new(&LIVE, &BACKUP);
+    std::fs::rename(fx.root(), fx.tmp.path().join("away")).unwrap();
+    fx.set_aside().unwrap_err();
+    difference(&fx.spec, &fx.root(), &fx.fetched().await).unwrap_err();
+    std::fs::rename(fx.tmp.path().join("away"), fx.root()).unwrap();
+    fx.set_aside().unwrap();
+    std::fs::rename(fx.root(), fx.tmp.path().join("away")).unwrap();
+    fx.replace(&[]).await.unwrap_err();
+    fx.put_back().unwrap_err();
+    assert!(!fx.root().exists());
+}
+
+#[tokio::test]
+async fn a_page_spelled_in_another_case_leaves_no_empty_baseline() {
+    let live = [
+        ("Guides/Plan.md", "# Old\n"),
+        (".reflected/Guides/Plan.md", "old baseline"),
+    ];
+    let fx = Fx::new(&live, &[("guides/plan.md", "# Plan\n")]);
+    fx.set_aside().unwrap();
+    fx.replace(&[]).await.unwrap();
+    assert_eq!(fx.live(), expected(&[("guides/plan.md", "# Plan\n")]));
+    fx.put_back().unwrap();
+    assert_eq!(fx.live(), expected(&live));
 }

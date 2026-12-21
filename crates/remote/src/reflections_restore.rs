@@ -96,10 +96,29 @@ impl Fetched {
         self.branch.is_empty()
     }
 
+    /// Refuse a branch that holds the Reflection folder in two spellings:
+    /// nothing says which one is current, and the other may hold pages that
+    /// were deleted since.
+    fn one_folder(&self, spec: &OriginSpec) -> Result<(), RemoteError> {
+        let folders: BTreeSet<String> = self
+            .branch
+            .keys()
+            .map(|repo| repo_folder(spec, repo))
+            .collect();
+        if folders.len() > 1 {
+            let names: Vec<String> = folders.into_iter().map(|f| format!("'{f}'")).collect();
+            return Err(RemoteError::Refused(format!(
+                "the backup branch {BACKUP_BRANCH} holds two folders whose names differ only in case, {}; remove the older one there, then try again",
+                names.join(" and ")
+            )));
+        }
+        Ok(())
+    }
+
     /// The files by their path below the Reflection folder. A path that
-    /// could leave the folder is refused, and so are two folders of the
-    /// name, whose files would land on each other.
+    /// could leave the folder is refused.
     fn by_inner_path(&self, spec: &OriginSpec) -> Result<BTreeMap<String, &[u8]>, RemoteError> {
+        self.one_folder(spec)?;
         let mut files = BTreeMap::new();
         for (repo, bytes) in &self.branch {
             let inner = reflections_backup::reflection_path(spec, repo)
@@ -109,11 +128,7 @@ impl Fetched {
                         "the backup branch {BACKUP_BRANCH} holds the path '{repo}', which cannot be restored"
                     ))
                 })?;
-            if files.insert(inner.to_string(), bytes.as_slice()).is_some() {
-                return Err(RemoteError::Refused(format!(
-                    "the backup branch {BACKUP_BRANCH} holds '{inner}' in two folders whose names differ only in case; remove one of them there, then try again"
-                )));
-            }
+            files.insert(inner.to_string(), bytes.as_slice());
         }
         Ok(files)
     }
@@ -267,6 +282,7 @@ pub async fn fetch_and_write(
         remove_stale_temps(&domain_root.join(folder));
     }
     let fetched = fetch(provider, spec).await?;
+    fetched.one_folder(spec)?;
     // The folder as the domain spells it on disk; with none there, as the
     // backup spells it, so the next backup reads the same paths.
     let disk_folder = disk_folder(domain_root);
@@ -320,10 +336,22 @@ pub fn finish(
     let outcome = match &fetched.commit {
         Some(commit) if !fetched.branch.is_empty() => {
             let on_disk = reflections_backup::collect_backup(spec, domain_root)?;
+            // By the path below the folder: the domain may spell the folder's
+            // name in another case than the branch. The state gets the path
+            // on the branch, so the next backup removes that spelling.
+            let branch: BTreeMap<Option<&str>, (&String, &Vec<u8>)> = fetched
+                .branch
+                .iter()
+                .map(|(path, bytes)| {
+                    let inner = reflections_backup::reflection_path(spec, path);
+                    (inner, (path, bytes))
+                })
+                .collect();
             let mut files = BTreeMap::new();
             for path in on_disk.keys() {
-                if let Some(bytes) = fetched.branch.get(path) {
-                    files.insert(path.clone(), crate::state::sha256_hex(bytes));
+                let inner = reflections_backup::reflection_path(spec, path);
+                if let Some((path, bytes)) = branch.get(&inner) {
+                    files.insert(path.to_string(), crate::state::sha256_hex(bytes));
                 }
             }
             let restored = files.len();
@@ -449,7 +477,8 @@ pub fn set_aside_path(state_dir: &Path, name: &str) -> PathBuf {
 /// left alone, because the folder may be half replaced by now.
 ///
 /// A symbolic link in the folder is not followed and not copied. A folder
-/// that is not there gives a finished copy without files.
+/// that is not there gives a finished copy without files; a domain that is
+/// not there is an error.
 pub fn set_aside(root: &Path, state_dir: &Path, name: &str) -> Result<(), RemoteError> {
     if SetAside::open(state_dir, name)?.is_some() {
         return Ok(());
@@ -462,7 +491,6 @@ pub fn set_aside(root: &Path, state_dir: &Path, name: &str) -> Result<(), Remote
             files: BTreeMap::new(),
         },
     };
-    std::fs::create_dir_all(&aside.dir)?;
     if let Some(folder) = LiveFolder::find(root)? {
         aside.listing.folder = Some(folder.name.clone());
         remove_stale_temps(&aside.dir);
@@ -501,8 +529,10 @@ pub fn set_aside(root: &Path, state_dir: &Path, name: &str) -> Result<(), Remote
 /// files. The local copy of a file too large to restore stays too, and so
 /// does a stray file no backup carries.
 ///
-/// A file changed here after it was set aside has no copy yet: it is copied
-/// beside the set-aside folder before it is written over or deleted. Nothing
+/// A file changed here after it was set aside, also while this runs, has no
+/// copy yet. So no live file is written over or deleted: it is renamed to a
+/// hidden name first, and goes only when its bytes have a copy, beside the
+/// set-aside folder where they are new. Nothing
 /// goes through a symbolic link: one in the way is refused before the first
 /// write. Stopped at any point, the same call again ends in the same folder.
 pub fn replace(
@@ -534,6 +564,7 @@ pub fn replace(
         None => LiveFolder::named(root, repo_folder(spec, repo)),
     };
     remove_stale_temps(&folder.path());
+    folder.release_parked(&aside)?;
 
     let live = folder.files()?;
     let mut names: BTreeSet<&str> = wanted.keys().map(String::as_str).collect();
@@ -567,11 +598,17 @@ pub fn replace(
         let baseline = crystalline_core::reflection::baseline_path(inner);
         let seed = seed_for(inner, bytes);
         if !seed.is_empty() || folder.read(&baseline)?.is_some() {
-            folder.put(&aside, &baseline, seed.as_bytes())?;
+            folder.put(&baseline, seed.as_bytes())?;
         }
-        folder.put(&aside, inner, bytes)?;
+        folder.put(inner, bytes)?;
     }
-    let written_names: BTreeSet<&str> = written.keys().copied().collect();
+    // The baselines too: one that stands for none is looked up by its page.
+    let baselines: Vec<String> = written
+        .keys()
+        .map(|inner| crystalline_core::reflection::baseline_path(inner))
+        .collect();
+    let mut written_names: BTreeSet<&str> = written.keys().copied().collect();
+    written_names.extend(baselines.iter().map(String::as_str));
     folder.respell(&written_names)?;
     for (inner, bytes) in &written {
         folder.check(inner, &crate::state::sha256_hex(bytes))?;
@@ -584,7 +621,7 @@ pub fn replace(
     for inner in &live {
         if is_backed_up(inner) && !names.contains(inner.as_str()) && !respelled.contains_key(inner)
         {
-            folder.remove(&aside, inner)?;
+            folder.remove(inner)?;
         }
     }
     let empty = crate::state::sha256_hex(b"");
@@ -602,10 +639,10 @@ pub fn replace(
             && aside.listing.files.get(inner) != Some(&empty)
             && folder.read(inner)?.is_some_and(|b| b.is_empty());
         if gone || dropped {
-            folder.remove(&aside, inner)?;
+            folder.remove(inner)?;
         }
     }
-    Ok(())
+    folder.release_parked(&aside)
 }
 
 /// Give the domain at `root` the folder that was set aside under `name`
@@ -629,8 +666,9 @@ pub fn put_back(root: &Path, state_dir: &Path, name: &str) -> Result<(), RemoteE
         folder.writable(inner)?;
     }
     remove_stale_temps(&folder.path());
+    folder.release_parked(&aside)?;
     for inner in aside.listing.files.keys() {
-        folder.put(&aside, inner, &aside.read(inner)?)?;
+        folder.put(inner, &aside.read(inner)?)?;
     }
     let names: BTreeSet<&str> = aside.listing.files.keys().map(String::as_str).collect();
     folder.respell(&names)?;
@@ -643,10 +681,10 @@ pub fn put_back(root: &Path, state_dir: &Path, name: &str) -> Result<(), RemoteE
         let ours = crystalline_core::reflection::classify(inner)
             != crystalline_core::reflection::ReflectionFile::Other;
         if ours && !names.contains(inner.as_str()) && !respelled.contains_key(inner) {
-            folder.remove(&aside, inner)?;
+            folder.remove(inner)?;
         }
     }
-    Ok(())
+    folder.release_parked(&aside)
 }
 
 /// Whether a backup carries `inner`, a path below the Reflection folder.
@@ -796,12 +834,14 @@ struct LiveFolder {
 }
 
 impl LiveFolder {
-    /// The folder as the domain at `root` spells it, if there is one.
+    /// The folder as the domain at `root` spells it, if there is one. A
+    /// `root` that is not there is an error.
     fn find(root: &Path) -> Result<Option<LiveFolder>, RemoteError> {
         let entries = match std::fs::read_dir(root) {
             Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(RemoteError::working_tree(".", e)),
+            // Not a domain without a Reflection: a volume that is not
+            // mounted would read as one, and its pages as gone.
+            Err(e) => return Err(RemoteError::working_tree(root.display().to_string(), e)),
         };
         let mut found: Option<LiveFolder> = None;
         for entry in entries {
@@ -848,10 +888,33 @@ impl LiveFolder {
         format!("{}/{inner}", self.name)
     }
 
-    /// Every regular file by its path below the folder, less the temp files
-    /// of a stopped restore. A name that is not UTF-8 is an error: it has no
-    /// path here, so the file could not be told from one that is gone.
+    /// Every file of [`LiveFolder::all_files`] less the temp files and the
+    /// parked files of a stopped call.
     fn files(&self) -> Result<BTreeSet<String>, RemoteError> {
+        let mut files = self.all_files()?;
+        files.retain(|inner| {
+            let name = inner.rsplit('/').next().unwrap_or(inner);
+            !is_temp_name(name) && original_name(name).is_none()
+        });
+        Ok(files)
+    }
+
+    /// The parked files, each with the path it had.
+    fn parked(&self) -> Result<Vec<(String, String)>, RemoteError> {
+        let files = self.all_files()?.into_iter();
+        Ok(files
+            .filter_map(|parked| {
+                let dir = parked.len() - parked.rsplit('/').next()?.len();
+                let inner = format!("{}{}", &parked[..dir], original_name(&parked[dir..])?);
+                Some((parked, inner))
+            })
+            .collect())
+    }
+
+    /// Every regular file by its path below the folder. A name that is not
+    /// UTF-8 is an error: it has no path here, so the file could not be told
+    /// from one that is gone.
+    fn all_files(&self) -> Result<BTreeSet<String>, RemoteError> {
         let base = self.path();
         let mut out = BTreeSet::new();
         match std::fs::symlink_metadata(&base) {
@@ -878,9 +941,7 @@ impl LiveFolder {
                     entry.path().display()
                 )));
             }
-            if !entry.file_name().to_str().is_some_and(is_temp_name) {
-                out.insert(crystalline_core::slash_rel(&base, entry.path()));
-            }
+            out.insert(crystalline_core::slash_rel(&base, entry.path()));
         }
         Ok(out)
     }
@@ -926,32 +987,92 @@ impl LiveFolder {
         }
     }
 
-    /// Give `inner` these bytes, unless it has them. What it held has a copy
-    /// first.
-    fn put(&self, aside: &SetAside, inner: &str, bytes: &[u8]) -> Result<(), RemoteError> {
-        match self.read(inner)? {
-            Some(there) if there == bytes => return Ok(()),
-            Some(there) => aside.hold(inner, &there)?,
-            None => {}
+    /// Give `inner` these bytes, unless it has them. What it held is parked,
+    /// for [`LiveFolder::release_parked`]. A file saved there in between is
+    /// never written over: it is parked too.
+    fn put(&self, inner: &str, bytes: &[u8]) -> Result<(), RemoteError> {
+        if self.read(inner)?.as_deref() == Some(bytes) {
+            return Ok(());
         }
-        write_atomic(&self.writable(inner)?, bytes)
-            .map_err(|e| RemoteError::working_tree(self.label(inner), e))
+        let failed = |e| RemoteError::working_tree(self.label(inner), e);
+        // Written before the old file goes, so the page is missing for no
+        // longer than two renames take.
+        let tmp = write_temp(&self.writable(inner)?, bytes, false).map_err(failed)?;
+        for _ in 0..PARK_TRIES {
+            step();
+            self.park(inner)?;
+            step();
+            match place_new(&tmp, &self.writable(inner)?, bytes) {
+                Ok(()) => {
+                    step();
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(failed(e)),
+            }
+        }
+        Err(self.busy(inner))
     }
 
-    /// Delete `inner`, which has a copy first, and the folders that are empty
-    /// without it.
-    fn remove(&self, aside: &SetAside, inner: &str) -> Result<(), RemoteError> {
-        let Some(there) = self.read(inner)? else {
-            return Ok(());
-        };
-        aside.hold(inner, &there)?;
+    /// Take `inner` out of the folder: it is parked, for
+    /// [`LiveFolder::release_parked`], and so is one saved there meanwhile.
+    fn remove(&self, inner: &str) -> Result<(), RemoteError> {
+        for _ in 0..PARK_TRIES {
+            step();
+            if !self.park(inner)? {
+                return Ok(());
+            }
+        }
+        Err(self.busy(inner))
+    }
+
+    fn busy(&self, inner: &str) -> RemoteError {
+        RemoteError::Refused(format!(
+            "'{}' is written again and again, so the Reflection cannot be restored now",
+            self.label(inner)
+        ))
+    }
+
+    /// Rename the file at `inner` to a hidden name beside it, whatever it
+    /// holds by now, and answer whether there was one. The rename is one
+    /// step, so a save lands before it and is parked, or after it and finds
+    /// no file.
+    fn park(&self, inner: &str) -> Result<bool, RemoteError> {
         let path = self.writable(inner)?;
-        std::fs::remove_file(&path).map_err(|e| RemoteError::working_tree(self.label(inner), e))?;
+        let name = inner.rsplit('/').next().unwrap_or(inner);
+        match std::fs::rename(&path, path.with_file_name(parked_name(name))) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(RemoteError::working_tree(self.label(inner), e)),
+        }
+    }
+
+    /// Delete every parked file, those of a stopped call too, each after its
+    /// bytes have a copy, and the folders that are empty without it.
+    fn release_parked(&self, aside: &SetAside) -> Result<(), RemoteError> {
         let base = self.path();
-        for dir in path.ancestors().skip(1).take_while(|dir| *dir != base) {
-            // Only an empty folder can be removed this way.
-            if std::fs::remove_dir(dir).is_err() {
-                break;
+        for (parked, inner) in self.parked()? {
+            let failed = |e| RemoteError::working_tree(self.label(&parked), e);
+            let path = self.writable(&parked)?;
+            let mut bytes = std::fs::read(&path).map_err(failed)?;
+            loop {
+                step();
+                aside.hold(&inner, &bytes)?;
+                step();
+                // An editor that opened the page before it was parked may
+                // write to it still.
+                let again = std::fs::read(&path).map_err(failed)?;
+                if again == bytes {
+                    break;
+                }
+                bytes = again;
+            }
+            std::fs::remove_file(&path).map_err(failed)?;
+            for dir in path.ancestors().skip(1).take_while(|dir| *dir != base) {
+                // Only an empty folder can be removed this way.
+                if std::fs::remove_dir(dir).is_err() {
+                    break;
+                }
             }
         }
         Ok(())
@@ -962,7 +1083,7 @@ impl LiveFolder {
         match self.read(inner)? {
             Some(bytes) if crate::state::sha256_hex(&bytes) == hash => Ok(()),
             _ => Err(RemoteError::Refused(format!(
-                "'{}' does not read as it was written, perhaps because another file has the same name in another case; nothing was deleted",
+                "'{}' does not read as it was written, perhaps because it was saved just now or because another file has the same name in another case; nothing was deleted",
                 self.label(inner)
             ))),
         }
@@ -1013,6 +1134,59 @@ impl LiveFolder {
         Ok(())
     }
 }
+
+/// How often a file saved while it is replaced is parked before the call
+/// gives up.
+const PARK_TRIES: usize = 100;
+
+/// The end of a parked file's name. Not [`TEMP_SUFFIX`]: a temp file is
+/// deleted unread, and a parked one can be the only copy of a page.
+const PARKED_SUFFIX: &str = ".restore.parked";
+
+/// A new hidden name for the file `name`, one that the index, the watcher and
+/// the backup all pass over (`.NAME.<hex>.restore.parked`). A very long name
+/// is cut, so the new one still fits.
+fn parked_name(name: &str) -> String {
+    let mut end = name.len().min(200);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    let id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    format!(".{}.{id}{PARKED_SUFFIX}", &name[..end])
+}
+
+/// The name a parked file had, `None` for any other file.
+fn original_name(parked: &str) -> Option<&str> {
+    let (name, _) = parked
+        .strip_prefix('.')?
+        .strip_suffix(PARKED_SUFFIX)?
+        .rsplit_once('.')?;
+    (!name.is_empty()).then_some(name)
+}
+
+/// Move `tmp` to `path` only when there is no file, which a rename cannot
+/// promise. On a disk without hard links the file is written in place.
+fn place_new(tmp: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    match std::fs::hard_link(tmp, path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Err(e),
+        Err(_) => std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(bytes)?,
+    }
+    // One that stays is removed with the stale temp files.
+    let _ = std::fs::remove_file(tmp);
+    Ok(())
+}
+
+/// Called between two steps on a live file, so a test can edit a page or
+/// stop the call right there.
+#[cfg(not(test))]
+fn step() {}
+#[cfg(test)]
+use swap_tests::step;
 
 /// The refusal for something at `path` that a restore would have to go
 /// through.
@@ -1092,14 +1266,28 @@ fn join_inner(folder: &Path, inner: &str) -> PathBuf {
 /// Write `bytes` to `path` through a hidden temp file beside it and a
 /// rename, so a reader sees the old file or the new one, never half of one.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    write_through_temp(path, bytes, false)
+    std::fs::rename(write_temp(path, bytes, false)?, path)
 }
 
-/// [`write_atomic`] for a set-aside copy: on disk before the rename, so a
-/// power loss leaves no finished copy with empty files, and read back.
+/// [`write_atomic`] for a set-aside copy: the file is on disk before the
+/// rename and the folders it is in after it, so it survives a power loss, and
+/// it is read back.
 fn write_durable(path: &Path, bytes: &[u8]) -> Result<(), RemoteError> {
     let failed = |e| RemoteError::working_tree(path.display().to_string(), e);
-    write_through_temp(path, bytes, true).map_err(failed)?;
+    // Up to the first folder that is there already: the new ones are entries
+    // in it.
+    let mut folders = Vec::new();
+    for folder in path.ancestors().skip(1) {
+        folders.push(folder);
+        if folder.is_dir() {
+            break;
+        }
+    }
+    let tmp = write_temp(path, bytes, true).map_err(failed)?;
+    std::fs::rename(&tmp, path).map_err(failed)?;
+    for folder in folders.into_iter().filter(|_| SYNC) {
+        sync_folder(folder).map_err(failed)?;
+    }
     if std::fs::read(path).map_err(failed)? != bytes {
         return Err(RemoteError::State(format!(
             "the copy at {} does not read as it was written",
@@ -1109,7 +1297,35 @@ fn write_durable(path: &Path, bytes: &[u8]) -> Result<(), RemoteError> {
     Ok(())
 }
 
-fn write_through_temp(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<()> {
+/// The tests in this file make hundreds of copies, and a sync takes some
+/// milliseconds. The tests in `tests/it` run with it.
+const SYNC: bool = !cfg!(test);
+
+/// Put the entries of `folder` on disk. Some network disks cannot do that for
+/// a folder, which is no reason to refuse the copy.
+#[cfg(unix)]
+fn sync_folder(folder: &Path) -> std::io::Result<()> {
+    match std::fs::File::open(folder)?.sync_all() {
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+/// Windows has no such call for a folder.
+#[cfg(not(unix))]
+fn sync_folder(_folder: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Write `bytes` to the hidden temp file beside `path`, and answer its path.
+fn write_temp(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<PathBuf> {
     let parent = path
         .parent()
         .ok_or_else(|| std::io::Error::other("a file to restore has no folder"))?;
@@ -1121,11 +1337,10 @@ fn write_through_temp(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<
     let tmp = parent.join(format!(".{name}{TEMP_SUFFIX}"));
     let mut file = std::fs::File::create(&tmp)?;
     file.write_all(bytes)?;
-    if sync {
+    if sync && SYNC {
         file.sync_all()?;
     }
-    drop(file);
-    std::fs::rename(&tmp, path)
+    Ok(tmp)
 }
 
 #[cfg(test)]
@@ -1200,6 +1415,34 @@ mod tests {
     }
 
     #[test]
+    fn a_parked_file_is_no_page_and_knows_its_name() {
+        let long = format!("{}.md", "\u{e9}".repeat(120));
+        for inner in ["a.md", "assets/x.png", ".reflected/a.md", "a.b.md", &long] {
+            let (dir, name) = inner.rsplit_once('/').unwrap_or(("", inner));
+            let parked = parked_name(name);
+            assert!(parked.len() < 255, "{parked}");
+            assert!(name.starts_with(original_name(&parked).unwrap()));
+            assert!(!is_temp_name(&parked), "a temp file is deleted unread");
+            let at = format!("{dir}/{parked}");
+            assert!(!is_backed_up(at.trim_start_matches('/')), "{at}");
+            assert_eq!(
+                crystalline_core::reflection::classify(at.trim_start_matches('/')),
+                crystalline_core::reflection::ReflectionFile::Other
+            );
+        }
+        assert_eq!(original_name(&parked_name("a.b.md")), Some("a.b.md"));
+        assert_ne!(parked_name("a.md"), parked_name("a.md"));
+        for other in [
+            "a.md",
+            ".a.md.restore.tmp",
+            ".restore.parked",
+            "a.restore.parked",
+        ] {
+            assert_eq!(original_name(other), None, "{other}");
+        }
+    }
+
+    #[test]
     fn the_folder_is_taken_from_the_repo_path() {
         let spec = OriginSpec {
             repo: "acme/kb".into(),
@@ -1212,5 +1455,242 @@ mod tests {
             ..spec
         };
         assert_eq!(repo_folder(&root, "reflections/x/a.md"), "reflections");
+    }
+}
+
+/// A page saved, or the server stopped, between two steps of [`replace`] and
+/// [`put_back`]: whatever was in the folder once has a copy afterwards.
+#[cfg(test)]
+mod swap_tests {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+    use std::rc::Rc;
+
+    use super::*;
+
+    type Hook = Box<dyn FnMut(usize)>;
+
+    thread_local! {
+        static HOOK: RefCell<(usize, Option<Hook>)> = const { RefCell::new((0, None)) };
+    }
+
+    pub(super) fn step() {
+        // Taken out while it runs, so a panic in it leaves none behind.
+        let (at, hook) = HOOK.with_borrow_mut(|(at, hook)| {
+            *at += 1;
+            (*at, hook.take())
+        });
+        if let Some(mut hook) = hook {
+            hook(at);
+            HOOK.with_borrow_mut(|(_, slot)| *slot = Some(hook));
+        }
+    }
+
+    /// Run `call` with `hook`, and answer how many steps it had.
+    fn with_hook(hook: Hook, call: impl FnOnce()) -> usize {
+        HOOK.set((0, Some(hook)));
+        call();
+        HOOK.replace((0, None)).0
+    }
+
+    /// The stop of a [`with_hook`] that panics on purpose.
+    struct Stopped;
+
+    const NAME: &str = "20261221T140200Z-0a1b2c3d";
+
+    struct Fx {
+        tmp: tempfile::TempDir,
+        spec: OriginSpec,
+        fetched: Fetched,
+    }
+
+    impl Fx {
+        /// `changed.md` and `gone.md` have a copy. With `late`, both were
+        /// edited after it. `new.md` comes with the backup.
+        fn new(late: bool) -> Fx {
+            let backup = [("changed.md", "backup"), ("new.md", "new")];
+            let fx = Fx {
+                tmp: tempfile::tempdir().unwrap(),
+                spec: OriginSpec {
+                    repo: "team/knowledge".into(),
+                    subpath: None,
+                    branch: "main".into(),
+                },
+                fetched: Fetched {
+                    commit: Some("abc".into()),
+                    branch: backup
+                        .iter()
+                        .map(|(p, b)| (format!("reflections/{p}"), b.as_bytes().to_vec()))
+                        .collect(),
+                    skipped_large: Vec::new(),
+                },
+            };
+            std::fs::create_dir_all(fx.live("")).unwrap();
+            for inner in ["changed.md", "deep/gone.md", ".reflected/changed.md"] {
+                fx.save(inner, &format!("old {inner}"));
+            }
+            begin(&fx.state()).unwrap();
+            set_aside(&fx.root(), &fx.state(), NAME).unwrap();
+            if late {
+                fx.save("changed.md", "late changed");
+                fx.save("deep/gone.md", "late gone");
+            }
+            fx
+        }
+
+        fn root(&self) -> PathBuf {
+            self.tmp.path().join("domain")
+        }
+
+        fn state(&self) -> PathBuf {
+            self.tmp.path().join("state")
+        }
+
+        fn live(&self, inner: &str) -> PathBuf {
+            self.root().join("reflections").join(inner)
+        }
+
+        fn save(&self, inner: &str, text: &str) {
+            save(&self.live(inner), text);
+        }
+
+        fn run(&self, back: bool) -> Result<(), RemoteError> {
+            if back {
+                put_back(&self.root(), &self.state(), NAME)
+            } else {
+                let keep = BTreeSet::new();
+                replace(
+                    &self.spec,
+                    &self.root(),
+                    &self.state(),
+                    NAME,
+                    &self.fetched,
+                    &keep,
+                )
+            }
+        }
+
+        /// Every text in the domain and in the state folder.
+        fn texts(&self) -> BTreeSet<String> {
+            walkdir::WalkDir::new(self.tmp.path())
+                .into_iter()
+                .map(|e| e.unwrap())
+                .filter(|e| e.file_type().is_file())
+                .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                .collect()
+        }
+
+        fn hidden(&self) -> Vec<String> {
+            walkdir::WalkDir::new(self.live(""))
+                .into_iter()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .filter(|n| n.ends_with(".parked") || n.ends_with(".tmp"))
+                .collect()
+        }
+    }
+
+    /// Save as an editor does: a file beside it, renamed over the page.
+    fn save(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let tmp = path.with_file_name("editor.txt");
+        std::fs::write(&tmp, text).unwrap();
+        std::fs::rename(&tmp, path).unwrap();
+    }
+
+    fn cases() -> impl Iterator<Item = (bool, bool)> {
+        [(false, false), (false, true), (true, false), (true, true)].into_iter()
+    }
+
+    #[test]
+    fn a_page_saved_between_two_steps_has_a_copy() {
+        for (back, late) in cases() {
+            for inner in ["changed.md", "deep/gone.md", "new.md"] {
+                for at in 1.. {
+                    let fx = Fx::new(late);
+                    if back {
+                        fx.run(false).unwrap();
+                        if late {
+                            fx.save(inner, "late again");
+                        }
+                    }
+                    let before = fx.texts();
+                    let path = fx.live(inner);
+                    // What the editor itself writes over is not ours to keep.
+                    let edited = Rc::new(RefCell::new(None));
+                    let by_editor = edited.clone();
+                    let steps = with_hook(
+                        Box::new(move |now| {
+                            if now == at {
+                                *by_editor.borrow_mut() = std::fs::read_to_string(&path).ok();
+                                save(&path, "edit");
+                            }
+                        }),
+                        || {
+                            // An edit that lands on a written page stops the
+                            // call, and the next one finishes.
+                            let _ = fx.run(back);
+                        },
+                    );
+                    if steps < at {
+                        assert!(at > 3, "no step was reached");
+                        break;
+                    }
+                    let context = format!("back {back}, late {late}, {inner}, step {at}");
+                    let mut before = before;
+                    if let Some(text) = edited.borrow().as_ref() {
+                        before.remove(text);
+                    }
+                    let after = fx.texts();
+                    assert!(after.contains("edit"), "{context}");
+                    assert!(before.is_subset(&after), "{context}: {before:?} {after:?}");
+                    fx.run(back).unwrap();
+                    let after = fx.texts();
+                    assert!(after.contains("edit"), "{context}, repeated");
+                    assert!(before.is_subset(&after), "{context}, repeated");
+                    assert!(fx.hidden().is_empty(), "{context}: {:?}", fx.hidden());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_stop_between_two_steps_leaves_a_copy_of_everything() {
+        for (back, late) in cases() {
+            // Stopped in one call and continued with either.
+            for next in [false, true] {
+                for at in 1.. {
+                    let fx = Fx::new(late);
+                    if back {
+                        fx.run(false).unwrap();
+                        fx.save("new.md", "late new");
+                    }
+                    let before = fx.texts();
+                    let steps = with_hook(
+                        Box::new(move |now| {
+                            if now == at {
+                                resume_unwind(Box::new(Stopped));
+                            }
+                        }),
+                        || {
+                            let _ = catch_unwind(AssertUnwindSafe(|| fx.run(back).unwrap()));
+                        },
+                    );
+                    if steps < at {
+                        assert!(at > 3, "no step was reached");
+                        break;
+                    }
+                    let context = format!("back {back}, late {late}, next {next}, step {at}");
+                    assert!(before.is_subset(&fx.texts()), "{context}");
+                    fx.run(next).unwrap();
+                    let after = fx.texts();
+                    assert!(before.is_subset(&after), "{context}: {before:?} {after:?}");
+                    assert!(fx.hidden().is_empty(), "{context}: {:?}", fx.hidden());
+                    let text = std::fs::read_to_string(fx.live("changed.md")).unwrap();
+                    let want = if next { "old changed.md" } else { "backup" };
+                    assert_eq!(text, want, "{context}");
+                }
+            }
+        }
     }
 }
