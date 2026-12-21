@@ -7,7 +7,7 @@ from urllib.parse import quote
 # The Crystalline version whose source this file and docs/crystalline-contract.md were last
 # read against. Every Crystalline release moves it, after that read: scripts/version-pins.sh
 # compares it with the workspace version, so keep it on one line in this form.
-CHECKED_AGAINST = "0.40.2"
+CHECKED_AGAINST = "0.40.3"
 
 # The oldest server the runner accepts (beats.py refuses an older one). A release does not
 # move it. Raise it only when a ported change needs the newer server.

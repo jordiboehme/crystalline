@@ -87,7 +87,7 @@ runner refuses a server older than its version floor. `docs/design.md` D14 lists
 
 ### Pinned versions
 
-Crystalline: checked against **v0.40.2** (`contract.CHECKED_AGAINST`). The runner refuses a server older than v0.40.2
+Crystalline: checked against **v0.40.3** (`contract.CHECKED_AGAINST`). The runner refuses a server older than v0.40.2
 (`contract.CRYSTALLINE_VERSION`). Every Crystalline release moves the first one, after somebody read the contract against
 it; `scripts/version-pins.sh` fails the release's pull request until then. The second one moves only when a ported change
 needs the newer server.
@@ -174,13 +174,13 @@ All three were decided on 2026-12-21:
 ### A domain whose name is not ASCII (closed)
 
 Crystalline accepts any alphanumeric character in a domain name, Unicode included, but v0.40.2 reads the run headers as
-visible ASCII only, so no runner could bind a run's session to a domain such as `café`. Since the version after 0.40.2 the
+visible ASCII only, so no runner could bind a run's session to a domain such as `café`. Since 0.40.3 the
 runners percent-encode the name in `X-Crystalline-Run-Domain` and the server decodes it. This runner still skips such a
 domain on an older server (`contract.ENCODED_DOMAINS_SINCE`, `bindable`).
 
 ### Three rules for the shipped reflect prompt (closed)
 
-Learned from headless reflect runs, and in `crates/core/src/automation/reflect-prompt.md` since the version after 0.40.2:
+Learned from headless reflect runs, and in `crates/core/src/automation/reflect-prompt.md` since 0.40.3:
 never probe a write tool or send placeholder text to a real page, read a page right before changing it, and read the answer
 of a refused write instead of trying variants. The runner itself adds nothing to the server's prompt, so it gets the rules
 from a server that has them.

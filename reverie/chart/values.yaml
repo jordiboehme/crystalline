@@ -6,7 +6,7 @@
 # never quietly opens or quietly blocks a path.
 
 image:
-  # Published by every Crystalline release after 0.40.2, for amd64 and arm64.
+  # Published by every Crystalline release since 0.40.3, for amd64 and arm64.
   repository: ghcr.io/jordiboehme/crystalline-reverie
   # Defaults to the chart's appVersion.
   tag: ""
