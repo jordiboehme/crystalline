@@ -266,13 +266,20 @@ fn no_backup(domain: &str) -> EngineError {
 }
 
 /// Why a takeover ended that found another home on GitHub.
-fn superseded(domain: &str, home: Option<&str>) -> String {
+fn superseded(domain: &str, home: Option<&str>, left_open: Option<u64>) -> String {
     let names = match home {
         Some(home) => format!("names {home} as"),
         None => "names no server as".to_string(),
     };
+    let open = left_open
+        .map(|number| {
+            format!(
+                "; pull request #{number} of this takeover is still open, so close it on GitHub"
+            )
+        })
+        .unwrap_or_default();
     format!(
-        "MANIFEST.md on GitHub {names} the home of the Reflection of '{domain}' now, so the takeover ended and nothing was replaced; start it again if this server should be the home"
+        "MANIFEST.md on GitHub {names} the home of the Reflection of '{domain}' now, so the takeover ended and nothing was replaced; start it again if this server should be the home{open}"
     )
 }
 
@@ -359,8 +366,8 @@ impl Engine {
         } else {
             progress["next_try"].clone()
         };
-        if let Step::Superseded { home } = &record.step {
-            out["last_error"] = json!(superseded(domain, home.as_deref()));
+        if let Step::Superseded { home, left_open } = &record.step {
+            out["last_error"] = json!(superseded(domain, home.as_deref(), *left_open));
         }
         // It goes on by itself once the reason is gone, so there is no time.
         if (is_running(&record.step) || restore::is_pending(&dir))
@@ -630,17 +637,20 @@ impl Engine {
                     }
                 }
             };
-            if let Some(number) = number
-                && provider.proposal_state(&spec, number).await? == ProposalState::Open
-            {
-                self.close_takeover_proposal(provider, &actor, &spec, number)
-                    .await?;
-                // It may have been merged in the same moment.
-                if provider.proposal_state(&spec, number).await? == ProposalState::Merged {
-                    self.refuse_landed_home(domain, provider, &spec, &record)
-                        .await?;
+            let closed = match number {
+                Some(number)
+                    if provider.proposal_state(&spec, number).await? == ProposalState::Open =>
+                {
+                    self.close_takeover_proposal(provider, &actor, &spec, number)
+                        .await
                 }
-            }
+                _ => Ok(()),
+            };
+            // A merge can come between any two calls, so this is the last one.
+            // It also says more than a close a merge refused.
+            self.refuse_landed_home(domain, provider, &spec, &record)
+                .await?;
+            closed?;
         }
         self.end_takeover_unchanged(domain, &dir, &record, Step::Declined)?;
         tracing::info!(domain = %domain, by = %by, "reflection takeover: cancelled for {domain}");
@@ -691,6 +701,36 @@ impl Engine {
             instance.close_proposal(spec, number).await?;
         }
         Ok(())
+    }
+
+    /// Another server became the home: close the pull request whose answer was
+    /// lost, if there is one, or it would wait on GitHub with nobody told. An
+    /// error means that GitHub cannot say, and the takeover does not end yet.
+    async fn superseded_by(
+        &self,
+        domain: &str,
+        spec: &OriginSpec,
+        record: &Takeover,
+        home: Option<String>,
+    ) -> Result<Step> {
+        let instance = self.resolve_origin_provider()?;
+        let branch = record.branch.as_deref().unwrap_or_default();
+        let open = answers_logged_quietly(takeover::open_proposal(instance.as_ref(), spec, branch))
+            .await
+            .map_err(as_refusal)?;
+        let mut left_open = None;
+        if let Some(HomeChange::Proposed { number, .. }) = open
+            && let Err(e) = self
+                .close_takeover_proposal(instance.as_ref(), &admin(&record.by), spec, number)
+                .await
+        {
+            tracing::warn!(
+                domain = %domain,
+                "reflection takeover: pull request #{number} of the ended takeover of {domain} could not be closed: {e}"
+            );
+            left_open = Some(number);
+        }
+        Ok(Step::Superseded { home, left_open })
     }
 
     /// Settle a backup that is held ([`Step::BackupHeld`]) the way an admin
@@ -976,6 +1016,15 @@ impl Engine {
                     return Ok(());
                 }
                 record = next;
+                // After the step is saved: without it a retry would send the
+                // change again.
+                let branch = record.branch.as_deref().unwrap_or_default();
+                if let Err(e) = takeover::note_branch(provider, &spec, &dir, branch).await {
+                    tracing::warn!(
+                        domain = %domain,
+                        "reflection takeover: the branch {branch} may stay on GitHub, because GitHub did not say what it holds: {e}"
+                    );
+                }
             }
             if record.step != Step::HomeLanded {
                 return Ok(());
@@ -1020,7 +1069,7 @@ impl Engine {
         ))
         .await;
         let step = match (third.into_inner().unwrap(), change) {
-            (Some(home), _) => Step::Superseded { home },
+            (Some(home), _) => self.superseded_by(domain, spec, record, home).await?,
             (None, change) => match change.map_err(as_refusal)? {
                 HomeChange::Committed { .. } | HomeChange::AlreadyHome => Step::HomeLanded,
                 HomeChange::Proposed { number, url, .. } => {
@@ -1044,7 +1093,6 @@ impl Engine {
                 }
             },
         };
-        takeover::note_branch(provider, spec, dir, &branch).await?;
         Ok(Takeover {
             step,
             ..record.clone()
@@ -1069,7 +1117,8 @@ impl Engine {
             return Ok(());
         };
         if home.as_ref() != Some(&record.new_home) {
-            return self.end_takeover_unchanged(domain, &dir, &record, Step::Superseded { home });
+            let end = self.superseded_by(domain, &spec, &record, home).await?;
+            return self.end_takeover_unchanged(domain, &dir, &record, end);
         }
         self.origin_update_one(domain, &entry).await?;
         if self.names_this_instance_home(domain) {

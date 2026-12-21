@@ -52,6 +52,9 @@ pub enum Step {
     Superseded {
         /// The home it names, if any.
         home: Option<String>,
+        /// Our pull request, when it is still open because closing it failed.
+        #[serde(default)]
+        left_open: Option<u64>,
     },
     /// The backup waits for an admin, because its branch holds a commit this
     /// server did not write.

@@ -152,11 +152,15 @@ impl Engine {
         };
 
         let backup = Arc::new(fetched);
-        let gate = self.close_swap_gate(domain).await?;
-        let swapped = self
-            .swap_in_backup(gate, &spec, &root, &dir, &name, backup.clone(), keep)
-            .await;
-        // Also after a failure: the passes that came meanwhile were sent away.
+        let swapped = match self.close_swap_gate(domain).await {
+            Ok(gate) => {
+                self.swap_in_backup(gate, &spec, &root, &dir, &name, backup.clone(), keep)
+                    .await
+            }
+            Err(e) => Err(e),
+        };
+        // Also after a failure, and after a wait for the gate that gave up:
+        // the passes that came meanwhile were sent away.
         let synced = self.sync(Some(domain)).await;
         swapped?;
         synced?;
@@ -292,13 +296,15 @@ impl Engine {
         if let Some(name) = record.set_aside.clone() {
             require_mounted(domain, &root)?;
             self.drain_reflection_rooms(domain).await;
-            let gate = self.close_swap_gate(domain).await?;
             let state = dir.clone();
-            let back = on_folder(gate, move || {
-                repeated(|| restore::put_back(&root, &state, &name))
-            })
-            .await
-            .map(drop);
+            let back = match self.close_swap_gate(domain).await {
+                Ok(gate) => on_folder(gate, move || {
+                    repeated(|| restore::put_back(&root, &state, &name))
+                })
+                .await
+                .map(drop),
+                Err(e) => Err(e),
+            };
             let synced = self.sync(Some(domain)).await;
             back?;
             synced?;

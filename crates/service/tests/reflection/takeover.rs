@@ -1633,6 +1633,85 @@ async fn a_merge_that_names_another_home_can_be_cancelled() {
     assert_eq!(status["step"], "declined", "{status}");
 }
 
+/// Somebody merges while the cancel talks to GitHub, before the call named.
+#[tokio::test]
+async fn a_merge_during_a_cancel_is_never_called_cancelled() {
+    for (step, call, close_fails) in [
+        ("waiting_merge", "proposal_state", false),
+        ("waiting_merge", "close_proposal", false),
+        ("waiting_merge", "close_proposal", true),
+        ("sending_home", "list_open_proposals", false),
+        ("sending_home", "close_proposal", true),
+    ] {
+        let at = format!("{step}, {call}, close fails: {close_fails}");
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, "");
+        let b = new_server(tmp.path(), &mock).await;
+        b.start().await;
+        let branch = takeover_branch(&b);
+        if step == "sending_home" {
+            patch_record(&b, json!({"step": {"name": step}}));
+        }
+        if close_fails {
+            mock.fail_close_proposal(1);
+        }
+        mock.before_next(call, move |mock| merge(mock, 1, &branch));
+        let answer = b.cancel("ada").await;
+        let refused = answer.expect_err(&at);
+        assert!(refused.contains("on GitHub already"), "{at}: {refused}");
+        b.pass().await;
+        assert_taken_over(&b).await;
+    }
+}
+
+/// The commit landed, and only the look at our branch after it failed.
+#[tokio::test]
+async fn a_commit_that_landed_is_saved_before_anything_else_is_asked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    mock.before_next("update_branch:main", |mock| {
+        mock.rate_limit_branch_ref(Some(crystalline_core::time::now()));
+    });
+    let b = landed_with_a_conflict(tmp.path(), &mock).await;
+    mock.rate_limit_branch_ref(None);
+    let moved = put_manifest(&mock, manifest_of(HOME, "sharing: direct\n"));
+    let status = b.pass().await;
+    assert_eq!(mock.branch_commit("main"), Some(moved), "no second commit");
+    assert_eq!(status["step"], "declined", "{status}");
+}
+
+/// The answer to our pull request was lost, and a third server is the home by
+/// now.
+#[tokio::test]
+async fn a_pull_request_nobody_knows_of_is_closed_or_named_at_the_end() {
+    for (step, close_fails) in [
+        ("sending_home", false),
+        ("sending_home", true),
+        ("home_landed", false),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, "");
+        let b = new_server(tmp.path(), &mock).await;
+        b.start().await;
+        patch_record(&b, json!({"step": {"name": step}}));
+        put_manifest(&mock, manifest_of(THIRD, ""));
+        if close_fails {
+            mock.fail_close_proposal(1);
+        }
+        let status = b.pass().await;
+        assert_eq!(status["step"], "declined", "{status}");
+        assert!(
+            mock.calls().contains(&"close_proposal:1".to_string()),
+            "{step}"
+        );
+        let b = restarted(b, &mock).await;
+        let status = b.status().await;
+        let said = status["last_error"].as_str().unwrap_or_default();
+        assert!(said.contains(THIRD), "{status}");
+        assert_eq!(said.contains("pull request #1"), close_fails, "{status}");
+    }
+}
+
 #[tokio::test]
 async fn a_home_that_moved_on_after_our_commit_is_not_taken_back() {
     for (home, cancel) in [(THIRD, false), (HOME, false), (THIRD, true), (HOME, true)] {
@@ -2067,6 +2146,46 @@ async fn a_failed_swap_still_indexes_what_changed_meanwhile() {
     let wanted = ["runbooks/new.md".to_string()];
     let indexed = rows.lock().await.base_paths(id, &wanted).await.unwrap();
     assert_eq!(indexed.len(), 1);
+}
+
+/// The wait for the gate turns index passes away too, and then gives up.
+#[tokio::test]
+async fn a_swap_that_never_began_still_indexes_what_changed_meanwhile() {
+    for stop in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, "sharing: direct\n");
+        let b = if stop {
+            stopped_in_the_swap(tmp.path(), &mock).await
+        } else {
+            new_server(tmp.path(), &mock).await
+        };
+        let _pass = b.eng.hold_index_pass("eng", Duration::from_secs(2));
+        let eng = b.eng.clone();
+        let run = tokio::spawn(async move {
+            if stop {
+                eng.skip_reflection_restore("eng", true).await.map(drop)
+            } else {
+                eng.start_reflection_takeover("eng", ShareActor::Owner, "owner")
+                    .await
+                    .map(drop)
+            }
+        });
+        // Until the swap waits, an index pass still gets in.
+        while b.eng.reindex(false).await.unwrap()["skipped"] == json!([]) {
+            tokio::task::yield_now().await;
+        }
+        let new = b.root().join("runbooks/new.md");
+        std::fs::write(new, engram("New", "runbooks/new", "- [fact] the walrus")).unwrap();
+        let wanted = ["runbooks/new.md".to_string()];
+        b.eng.sync_paths("eng", wanted.to_vec()).await.unwrap();
+        let rows = b.eng.store();
+        let id = rows.lock().await.domain_id("eng").await.unwrap().unwrap();
+        let indexed = rows.lock().await.base_paths(id, &wanted).await.unwrap();
+        assert_eq!(indexed.len(), 0, "the swap waits, stop: {stop}");
+        assert_eq!(run.await.unwrap().is_err(), stop);
+        let indexed = rows.lock().await.base_paths(id, &wanted).await.unwrap();
+        assert_eq!(indexed.len(), 1, "stop: {stop}");
+    }
 }
 
 #[tokio::test]

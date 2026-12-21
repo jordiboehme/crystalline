@@ -661,7 +661,11 @@ fn number_list(numbers: &[u64]) -> String {
 /// An in-memory forge implementing [`Provider`] for the origin engine tests.
 pub struct MockProvider {
     inner: Mutex<Inner>,
+    /// Set through `MockProvider::before_next`.
+    before: Mutex<Option<(&'static str, Hook)>>,
 }
+
+type Hook = Box<dyn FnOnce(&MockProvider) + Send>;
 
 impl Default for MockProvider {
     fn default() -> Self {
@@ -678,6 +682,7 @@ impl MockProvider {
                 current_user: "mock-user".to_string(),
                 ..Inner::default()
             }),
+            before: Mutex::new(None),
         }
     }
 
@@ -1066,6 +1071,29 @@ impl MockProvider {
     /// reaches the second one.
     pub fn forbid_writes(&self) {
         self.inner.lock().unwrap().forbid_writes = true;
+    }
+
+    /// Runs `hook` once, right before the next `call` is answered: what
+    /// somebody else does on the forge between two calls. Known calls:
+    /// `proposal_state`, `close_proposal`, `list_open_proposals` and
+    /// `update_branch:<name>`.
+    pub fn before_next(
+        &self,
+        call: &'static str,
+        hook: impl FnOnce(&MockProvider) + Send + 'static,
+    ) {
+        *self.before.lock().unwrap() = Some((call, Box::new(hook)));
+    }
+
+    fn answering(&self, call: &str) {
+        let hook = self
+            .before
+            .lock()
+            .unwrap()
+            .take_if(|(wanted, _)| *wanted == call);
+        if let Some((_, hook)) = hook {
+            hook(self);
+        }
     }
 
     /// Makes `close_proposal` fail with a 500 for `number`.
@@ -1490,6 +1518,7 @@ impl Provider for MockProvider {
         commit: &str,
         force: bool,
     ) -> Result<(), RemoteError> {
+        self.answering(&format!("update_branch:{name}"));
         let mut inner = self.inner.lock().unwrap();
         if inner.offline_writes {
             return Err(RemoteError::offline("api.github.com", "connection refused"));
@@ -1550,6 +1579,7 @@ impl Provider for MockProvider {
     }
 
     async fn close_proposal(&self, _origin: &OriginSpec, number: u64) -> Result<(), RemoteError> {
+        self.answering("close_proposal");
         let mut inner = self.inner.lock().unwrap();
         // Logged before the failure check, like every other call here, so an
         // injected failure still leaves a trace of the attempt.
@@ -1560,9 +1590,12 @@ impl Provider for MockProvider {
                 format!("injected close failure for {number}"),
             ));
         }
-        inner
-            .proposal_states
-            .insert(number, ProposalState::Declined);
+        // A merged one stays merged.
+        if inner.proposal_states.get(&number) != Some(&ProposalState::Merged) {
+            inner
+                .proposal_states
+                .insert(number, ProposalState::Declined);
+        }
         Ok(())
     }
 
@@ -1586,6 +1619,7 @@ impl Provider for MockProvider {
         &self,
         origin: &OriginSpec,
     ) -> Result<Vec<OpenProposalRef>, RemoteError> {
+        self.answering("list_open_proposals");
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push("list_open_proposals".to_string());
         if inner.open_list_fails {
@@ -1645,6 +1679,7 @@ impl Provider for MockProvider {
         _origin: &OriginSpec,
         number: u64,
     ) -> Result<ProposalState, RemoteError> {
+        self.answering("proposal_state");
         let inner = self.inner.lock().unwrap();
         inner
             .proposal_states
