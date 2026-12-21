@@ -1712,6 +1712,70 @@ async fn a_pull_request_nobody_knows_of_is_closed_or_named_at_the_end() {
     }
 }
 
+/// A maintainer writes the change to `main` by hand and closes the pull
+/// request.
+#[tokio::test]
+async fn a_change_made_by_hand_counts_although_the_pull_request_was_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    b.start().await;
+    put_manifest(&mock, manifest_of(OTHER, ""));
+    mock.set_proposal_state(1, ProposalState::Declined);
+    // GitHub cannot say what the MANIFEST holds, so nothing ends yet.
+    mock.fail_branch_head_offline("main");
+    let status = b.pass().await;
+    assert_eq!(status["step"], "waiting_merge", "{status}");
+    mock.clear_branch_head_offline("main");
+    b.eng
+        .reflection_restore_tick(later() + Duration::from_secs(7200))
+        .await;
+    assert_taken_over(&b).await;
+}
+
+/// The cancel closed the pull request, and its last look at GitHub failed.
+#[tokio::test]
+async fn a_cancel_that_stops_half_way_opens_no_second_pull_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    b.start().await;
+    patch_record(&b, json!({"step": {"name": "sending_home"}}));
+    mock.before_next("close_proposal", |mock| {
+        mock.fail_branch_head_offline("main");
+    });
+    let refused = b.cancel("ada").await.unwrap_err();
+    assert!(refused.contains("cannot say right now"), "{refused}");
+    let status = b.status().await;
+    assert_eq!(status["step"], "waiting_merge", "{status}");
+    assert_eq!(status["number"], 1, "{status}");
+    mock.clear_branch_head_offline("main");
+    assert_eq!(b.pass().await["step"], "declined");
+    assert_eq!(mock.proposal_body(2), None, "no second pull request");
+}
+
+/// The credential may write files and not list pull requests.
+#[tokio::test]
+async fn without_a_branch_of_ours_no_pull_request_is_looked_for() {
+    for cancel in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, "sharing: direct\n");
+        let b = new_server(tmp.path(), &mock).await;
+        mock.fail_open_proposals();
+        mock.set_offline_writes(true);
+        b.start().await;
+        mock.set_offline_writes(false);
+        assert_eq!(record(&b)["step"]["name"], "sending_home");
+        put_manifest(&mock, manifest_of(THIRD, "sharing: direct\n"));
+        let status = if cancel {
+            b.cancel("ada").await.unwrap()
+        } else {
+            b.pass().await
+        };
+        assert_eq!(status["step"], "declined", "{status}");
+    }
+}
+
 #[tokio::test]
 async fn a_home_that_moved_on_after_our_commit_is_not_taken_back() {
     for (home, cancel) in [(THIRD, false), (HOME, false), (THIRD, true), (HOME, true)] {

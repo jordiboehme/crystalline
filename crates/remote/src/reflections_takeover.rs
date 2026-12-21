@@ -412,11 +412,18 @@ pub async fn change_home(
 
 /// The open pull request from this repository's `branch` into the connected
 /// branch, if there is one. A fork's branch of the same name is not ours.
+///
+/// Without the branch there is none, and the pull requests are not listed: a
+/// credential that commits onto the connected branch may lack the right to
+/// read them.
 pub async fn open_proposal(
     provider: &dyn Provider,
     spec: &OriginSpec,
     branch: &str,
 ) -> Result<Option<HomeChange>, RemoteError> {
+    if provider.branch_ref(spec, branch).await?.is_none() {
+        return Ok(None);
+    }
     let open = provider.list_open_proposals(spec).await?;
     Ok(open
         .into_iter()

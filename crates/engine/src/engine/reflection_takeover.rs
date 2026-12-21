@@ -283,6 +283,13 @@ fn superseded(domain: &str, home: Option<&str>, left_open: Option<u64>) -> Strin
     )
 }
 
+/// The step changed under the caller: a pull or another admin was faster.
+fn went_on(domain: &str) -> EngineError {
+    EngineError::Conflict(format!(
+        "the takeover of '{domain}' went on meanwhile; look at it again"
+    ))
+}
+
 fn not_connected(domain: &str) -> EngineError {
     EngineError::Refused(format!(
         "'{domain}' is not connected to GitHub with its Reflection switched on, so there is nothing to take over"
@@ -612,7 +619,7 @@ impl Engine {
             return Err(not_connected(domain));
         }
         let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
-        let record = takeover::read(&dir)
+        let mut record = takeover::read(&dir)
             .map_err(as_refusal)?
             .filter(|r| waits_for_home(&r.step))
             .ok_or_else(|| {
@@ -632,7 +639,20 @@ impl Engine {
                     let branch = record.branch.as_deref().unwrap_or_default();
                     takeover::note_branch(provider, &spec, &dir, branch).await?;
                     match takeover::open_proposal(provider, &spec, branch).await? {
-                        Some(HomeChange::Proposed { number, .. }) => Some(number),
+                        Some(HomeChange::Proposed { number, url, .. }) => {
+                            // Before it is closed: a step that still says
+                            // "sent" would open another one when the cancel
+                            // stops half way.
+                            let next = Takeover {
+                                step: Step::WaitingMerge { number, url },
+                                ..record.clone()
+                            };
+                            if !self.move_takeover_step(&dir, &record.step, &next)? {
+                                return Err(went_on(domain));
+                            }
+                            record = next;
+                            Some(number)
+                        }
                         _ => None,
                     }
                 }
@@ -1155,24 +1175,33 @@ impl Engine {
         let provider = self.resolve_origin_provider()?;
         let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
         let state = answers_logged_quietly(provider.proposal_state(&spec, number)).await?;
-        match state {
+        let landed = match state {
             ProposalState::Open => return Ok(()),
-            ProposalState::Merged => {
-                let next = Takeover {
-                    step: Step::HomeLanded,
-                    ..record.clone()
-                };
-                if self.move_takeover_step(&dir, &record.step, &next)? {
-                    self.pull_new_home(domain).await?;
-                }
-            }
+            ProposalState::Merged => true,
+            // Somebody may have written the change by hand and closed the pull
+            // request, and the next pull makes this server the home then.
             ProposalState::Declined => {
-                self.end_takeover_unchanged(domain, &dir, record, Step::Declined)?;
-                tracing::info!(
-                    domain = %domain,
-                    "reflection takeover: pull request #{number} was closed without a merge, so the home of {domain} stays as it was"
-                );
+                let text =
+                    answers_logged_quietly(takeover::manifest_text(provider.as_ref(), &spec))
+                        .await
+                        .map_err(as_refusal)?;
+                homes(&text).0.as_deref() == Some(record.new_home.as_str())
             }
+        };
+        if landed {
+            let next = Takeover {
+                step: Step::HomeLanded,
+                ..record.clone()
+            };
+            if self.move_takeover_step(&dir, &record.step, &next)? {
+                self.pull_new_home(domain).await?;
+            }
+        } else {
+            self.end_takeover_unchanged(domain, &dir, record, Step::Declined)?;
+            tracing::info!(
+                domain = %domain,
+                "reflection takeover: pull request #{number} was closed without a merge, so the home of {domain} stays as it was"
+            );
         }
         self.tidy_takeover_branches(domain, &dir).await;
         Ok(())
@@ -1191,9 +1220,7 @@ impl Engine {
             ..record.clone()
         };
         if !self.move_takeover_step(dir, &record.step, &next)? {
-            return Err(EngineError::Conflict(format!(
-                "the takeover of '{domain}' went on meanwhile; look at it again"
-            )));
+            return Err(went_on(domain));
         }
         self.takeovers.forget(domain);
         self.restore_errors.lock().unwrap().remove(domain);
