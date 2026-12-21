@@ -1965,6 +1965,68 @@ async fn unregistering_in_the_middle_of_a_replace_gives_the_old_folder_back() {
     assert!(!marker(&b).exists());
 }
 
+/// The same with a rename, which takes the state folder along.
+#[tokio::test]
+async fn a_start_leaves_nothing_under_either_name_of_a_rename() {
+    for home in [OTHER, HOME] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, "sharing: direct\n");
+        let b = if home == OTHER {
+            new_server(tmp.path(), &mock).await
+        } else {
+            home_with_other_pages(tmp.path(), &mock).await
+        };
+        let downloads = mock.tarball_calls();
+        let gate = mock.block_tarball();
+        let eng = b.eng.clone();
+        let run = tokio::spawn(async move {
+            eng.start_reflection_takeover("eng", ShareActor::Owner, "owner")
+                .await
+        });
+        while mock.tarball_calls() == downloads {
+            tokio::task::yield_now().await;
+        }
+        let main = mock.branch_commit("main");
+        b.eng
+            .rename_domain("eng", "vault", true, &Scope::Unrestricted)
+            .await
+            .unwrap();
+        gate.send(true).unwrap();
+        let said = run.await.unwrap().unwrap_err().to_string();
+        assert!(said.contains("was renamed"), "{said}");
+        let renamed = b.state_dir().with_file_name("vault");
+        for dir in [b.state_dir(), renamed] {
+            assert!(!dir.join("reflections-takeover.json").exists());
+            assert!(!dir.join("reflections-restore.pending").exists());
+        }
+        assert_eq!(mock.branch_commit("main"), main);
+        assert_eq!(b.page("own.md"), OWN);
+    }
+}
+
+/// Nobody is told about the folder any more, so the log names the copy.
+#[tokio::test]
+async fn an_old_folder_that_cannot_go_back_is_named_in_the_log() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = stopped_in_the_swap(tmp.path(), &mock).await;
+    let copy = b.status().await["set_aside"].as_str().unwrap().to_string();
+    std::fs::write(Path::new(&copy).join("reflections/own.md"), "damaged").unwrap();
+    let (logs, _guard) = crate::support::capture_logs();
+    b.eng
+        .unregister_domain("eng", &Scope::Unrestricted, false, &[])
+        .await
+        .unwrap();
+    assert!(
+        logs.lines()
+            .iter()
+            .any(|l| l.starts_with("WARN") && l.contains(&format!("its copy is in {copy}"))),
+        "{:?}",
+        logs.lines()
+    );
+    assert!(Path::new(&copy).is_dir());
+}
+
 /// The watcher tells of a file once. When the swap fails, nothing else would
 /// look at it.
 #[tokio::test]
