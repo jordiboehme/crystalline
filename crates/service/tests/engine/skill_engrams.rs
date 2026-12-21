@@ -1540,7 +1540,10 @@ async fn a_cross_domain_move_of_a_skill_carries_its_whole_folder_at_the_same_pat
     );
     let stored = read_file(&ops, "agent-skills/n.md");
     assert!(stored.contains("(../assets/skills/n/run.sh)"), "{stored}");
-    assert!(!stored.contains("-2"), "{stored}");
+    // No link got a collision suffix. Only the body counts: a date in the
+    // frontmatter holds a "-2" of its own from the 20th to the 29th.
+    let (_, body) = stored.split_once("\n---\n").unwrap();
+    assert!(!body.contains("-2"), "{stored}");
 }
 
 #[tokio::test]
