@@ -100,19 +100,12 @@ impl Fetched {
     /// nothing says which one is current, and the other may hold pages that
     /// were deleted since.
     fn one_folder(&self, spec: &OriginSpec) -> Result<(), RemoteError> {
-        let folders: BTreeSet<String> = self
-            .branch
-            .keys()
-            .map(|repo| repo_folder(spec, repo))
-            .collect();
-        if folders.len() > 1 {
-            let names: Vec<String> = folders.into_iter().map(|f| format!("'{f}'")).collect();
-            return Err(RemoteError::Refused(format!(
-                "the backup branch {BACKUP_BRANCH} holds two folders whose names differ only in case, {}; remove the older one there, then try again",
-                names.join(" and ")
-            )));
-        }
-        Ok(())
+        one_folder(
+            self.branch
+                .keys()
+                .map(|repo| repo_folder(spec, repo))
+                .collect(),
+        )
     }
 
     /// The files by their path below the Reflection folder. A path that
@@ -132,6 +125,19 @@ impl Fetched {
         }
         Ok(files)
     }
+}
+
+/// Refuse the spellings of the Reflection folder on the branch when there is
+/// more than one.
+fn one_folder(folders: BTreeSet<String>) -> Result<(), RemoteError> {
+    if folders.len() > 1 {
+        let names: Vec<String> = folders.into_iter().map(|f| format!("'{f}'")).collect();
+        return Err(RemoteError::Refused(format!(
+            "the backup branch {BACKUP_BRANCH} holds two folders whose names differ only in case, {}; remove the older one there, then try again",
+            names.join(" and ")
+        )));
+    }
+    Ok(())
 }
 
 /// What a [`replace`] would change. Every path is one below the Reflection
@@ -243,9 +249,23 @@ pub async fn fetch(provider: &dyn Provider, spec: &OriginSpec) -> Result<Fetched
             branch.insert(repo_path(&rel), content);
         }
     }
-    let skipped_large: Vec<SkippedLarge> = large
+    let large: Vec<(String, u64)> = large
         .into_iter()
         .filter(|(rel, _)| reflections_backup::backs_up(rel))
+        .collect();
+    if !large.is_empty() {
+        // Their folder's name is known only here: [`Fetched`] keeps the path
+        // below it.
+        let paths = large.iter().map(|(rel, _)| repo_path(rel));
+        one_folder(
+            paths
+                .chain(branch.keys().cloned())
+                .map(|repo| repo_folder(spec, &repo))
+                .collect(),
+        )?;
+    }
+    let skipped_large: Vec<SkippedLarge> = large
+        .into_iter()
         .filter_map(|(rel, bytes)| {
             let inner = rel.split_once('/')?.1.to_string();
             Some(SkippedLarge { path: inner, bytes })
@@ -355,6 +375,12 @@ pub fn finish(
                 }
             }
             let restored = files.len();
+            // Before the state a backup works from, so no backup in between
+            // removes one.
+            reflections_backup::keep_on_branch(
+                state_dir,
+                fetched.skipped_large.iter().map(|l| l.path.as_str()),
+            )?;
             reflections_backup::save(
                 state_dir,
                 &BackupState {
@@ -1335,7 +1361,17 @@ fn write_temp(path: &Path, bytes: &[u8], sync: bool) -> std::io::Result<PathBuf>
         .and_then(|n| n.to_str())
         .unwrap_or("restore");
     let tmp = parent.join(format!(".{name}{TEMP_SUFFIX}"));
-    let mut file = std::fs::File::create(&tmp)?;
+    // Never into a file that is there: a leftover can be a hard link to the
+    // page it was placed as ([`place_new`]).
+    match std::fs::remove_file(&tmp) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)?;
     file.write_all(bytes)?;
     if sync && SYNC {
         file.sync_all()?;

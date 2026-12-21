@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use crystalline_core::reflection::{PROVENANCE_KEY, section_hash, seed_baseline, split_sections};
 use crystalline_remote::RemoteError;
 use crystalline_remote::provider::OriginSpec;
-use crystalline_remote::reflections_backup::{BACKUP_BRANCH, backup_collected, collect_backup};
+use crystalline_remote::reflections_backup::{
+    BACKUP_BRANCH, BackupOutcome, accept_head, backup_collected, collect_backup,
+};
 use crystalline_remote::reflections_restore::{
     Fetched, SkippedLarge, begin, difference, fetch, fetch_and_write, finish, put_back, replace,
     set_aside, set_aside_name, set_aside_path,
@@ -760,4 +762,106 @@ async fn a_page_spelled_in_another_case_leaves_no_empty_baseline() {
     assert_eq!(fx.live(), expected(&[("guides/plan.md", "# Plan\n")]));
     fx.put_back().unwrap();
     assert_eq!(fx.live(), expected(&live));
+}
+
+#[tokio::test]
+async fn a_second_folder_with_only_a_too_large_file_is_refused() {
+    let fx = Fx::new(&[("a.md", "old\n")], &[]);
+    fx.set_backup(BTreeMap::from([
+        ("reflections/a.md".to_string(), b"new\n".to_vec()),
+        (
+            "Reflections/assets/demo.pdf".to_string(),
+            vec![7; FIVE_MIB + 1],
+        ),
+    ]));
+    let refused = fetch(&fx.mock, &fx.spec).await.unwrap_err().to_string();
+    assert!(
+        refused.contains("'Reflections' and 'reflections'"),
+        "{refused}"
+    );
+    assert_eq!(fx.live(), expected(&[("a.md", "old\n")]));
+}
+
+/// A leftover temp file can be a hard link to the page it was placed as.
+#[cfg(unix)]
+#[test]
+fn a_leftover_temp_file_never_writes_through_to_a_page() {
+    let fx = Fx::new(&[("a.md", "the only copy\n")], &[]);
+    let page = fx.folder().join("a.md");
+    let leftover = fx
+        .state_dir()
+        .join(".reflections-restore.pending.restore.tmp");
+    std::fs::hard_link(&page, leftover).unwrap();
+    begin(&fx.state_dir()).unwrap();
+    assert_eq!(std::fs::read_to_string(&page).unwrap(), "the only copy\n");
+}
+
+/// The branch holds a page, a file too large to restore and nothing else.
+fn with_large(fx: &Fx) {
+    fx.set_backup(BTreeMap::from([
+        ("reflections/a.md".to_string(), b"new\n".to_vec()),
+        (
+            "reflections/assets/demo.pdf".to_string(),
+            vec![7; FIVE_MIB + 1],
+        ),
+    ]));
+}
+
+fn on_branch(fx: &Fx) -> Vec<String> {
+    let head = fx.mock.branch_commit(BACKUP_BRANCH).unwrap();
+    fx.mock.commit_tree(&head).unwrap().into_keys().collect()
+}
+
+async fn back_up(fx: &Fx, guard: bool) {
+    let files = collect_backup(&fx.spec, &fx.root()).unwrap();
+    let outcome = backup_collected(
+        &fx.mock,
+        &fx.spec,
+        &fx.state_dir(),
+        "Back up",
+        files,
+        &BTreeSet::new(),
+        guard,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(outcome, BackupOutcome::Committed { .. }),
+        "{outcome:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_file_too_large_to_restore_stays_on_the_branch_for_good() {
+    const BOTH: [&str; 2] = ["reflections/a.md", "reflections/assets/demo.pdf"];
+    let fx = Fx::new(&[("a.md", "old\n")], &[]);
+    with_large(&fx);
+    fx.set_aside().unwrap();
+    fx.replace(&[]).await.unwrap();
+    finish(&fx.spec, &fx.root(), &fx.state_dir(), fx.fetched().await).unwrap();
+    fx.write("a.md", "edited\n");
+    back_up(&fx, true).await;
+    assert_eq!(on_branch(&fx), BOTH);
+
+    // The state file is lost: the backup lists the branch to clean it.
+    std::fs::remove_file(fx.state_dir().join("reflections-backup.json")).unwrap();
+    fx.write("a.md", "edited again\n");
+    back_up(&fx, false).await;
+    assert_eq!(on_branch(&fx), BOTH);
+
+    // The whole state folder is lost.
+    std::fs::remove_dir_all(fx.state_dir()).unwrap();
+    fx.write("a.md", "edited once more\n");
+    back_up(&fx, false).await;
+    assert_eq!(on_branch(&fx), BOTH);
+
+    // An admin keeps this server's files over a foreign head.
+    let head = fx.mock.branch_commit(BACKUP_BRANCH).unwrap();
+    let mut files = fx.mock.commit_tree(&head).unwrap();
+    files.insert("reflections/theirs.md".to_string(), b"x\n".to_vec());
+    let foreign = fx.mock.add_commit(files, Some(&head));
+    fx.mock.set_branch(BACKUP_BRANCH, &foreign);
+    accept_head(&fx.state_dir(), &foreign).unwrap();
+    back_up(&fx, true).await;
+    assert_eq!(on_branch(&fx), BOTH);
 }

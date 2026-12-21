@@ -102,24 +102,38 @@ pub enum HomeChange {
 }
 
 /// The record of the domain whose origin state lives in `state_dir`, or
-/// `None` when there is none. One that cannot be read counts as none, as with
-/// the backup state beside it, and the log says so: the domain works on, and
-/// the file stays as it is until the next takeover writes over it. A newer
-/// build's record loads as long as its step is one this build knows.
-pub fn load(state_dir: &Path) -> Option<Takeover> {
+/// `None` when there is none. A file that cannot be read is an error and not
+/// a missing record: a takeover may have stopped half way. It stays as it is
+/// until the next takeover writes over it. A newer build's record loads as
+/// long as its step is one this build knows.
+pub fn read(state_dir: &Path) -> Result<Option<Takeover>, RemoteError> {
     let path = state_dir.join(STATE_FILE);
     let read = match std::fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => Err(e.to_string()),
     };
-    read.inspect_err(|e| {
-        tracing::warn!(
-            "the record of a Reflection takeover at {} cannot be read and counts as none: {e}",
+    read.map(Some).map_err(|e| {
+        RemoteError::Refused(format!(
+            "the record of the last Reflection takeover cannot be read ({}: {e}); start it again to write a new one",
             path.display()
-        );
+        ))
     })
-    .ok()
+}
+
+/// [`read`] for a caller that goes on without a record it cannot read; the
+/// log says so.
+pub fn load(state_dir: &Path) -> Option<Takeover> {
+    read(state_dir)
+        .inspect_err(|e| tracing::warn!("{e}"))
+        .ok()
+        .flatten()
+}
+
+/// Whether there is a record, readable or not: a takeover ran here once, so
+/// another server may still write to the backup branch.
+pub fn exists(state_dir: &Path) -> bool {
+    std::fs::symlink_metadata(state_dir.join(STATE_FILE)).is_ok()
 }
 
 /// Save the record, before the step it names begins.
@@ -151,6 +165,116 @@ pub fn takeover_branch(domain: &str) -> String {
     let slug = crate::ops::branch_slug(domain);
     let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
     format!("crystalline/takeover-{slug}-{suffix}")
+}
+
+/// The branches of our own that are still on GitHub.
+const BRANCHES_FILE: &str = "reflections-takeover-branches.json";
+
+/// One branch a takeover made.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct OwnBranch {
+    branch: String,
+    /// The commit it held then. A branch at another one has somebody else's
+    /// work on it.
+    commit: String,
+}
+
+fn own_branches(state_dir: &Path) -> Vec<OwnBranch> {
+    std::fs::read(state_dir.join(BRANCHES_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_own_branches(state_dir: &Path, branches: &[OwnBranch]) -> Result<(), RemoteError> {
+    let path = state_dir.join(BRANCHES_FILE);
+    if branches.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
+    std::fs::create_dir_all(state_dir)?;
+    let bytes =
+        serde_json::to_vec_pretty(branches).map_err(|e| RemoteError::State(e.to_string()))?;
+    let tmp = state_dir.join(format!("{BRANCHES_FILE}.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Remember `branch`, which [`change_home`] made, with the commit it holds,
+/// so [`retire_branches`] deletes it later. A branch that is not there is not
+/// remembered.
+pub async fn note_branch(
+    provider: &dyn Provider,
+    spec: &OriginSpec,
+    state_dir: &Path,
+    branch: &str,
+) -> Result<(), RemoteError> {
+    let mut branches = own_branches(state_dir);
+    if branches.iter().any(|own| own.branch == branch) {
+        return Ok(());
+    }
+    if let Some(commit) = provider.branch_ref(spec, branch).await? {
+        branches.push(OwnBranch {
+            branch: branch.to_string(),
+            commit,
+        });
+        save_own_branches(state_dir, &branches)?;
+    }
+    Ok(())
+}
+
+/// Whether [`retire_branches`] has something left to do. Asks no network.
+pub fn has_branches(state_dir: &Path) -> bool {
+    state_dir.join(BRANCHES_FILE).exists()
+}
+
+/// Delete the branches of our takeovers, and answer whether none is left. One
+/// an open pull request comes from or goes to waits. One that holds another
+/// commit than ours stays for good, and so does one GitHub does not let us
+/// delete. Another failure is an error, and the next call tries again.
+pub async fn retire_branches(
+    provider: &dyn Provider,
+    spec: &OriginSpec,
+    state_dir: &Path,
+) -> Result<bool, RemoteError> {
+    let mut branches = own_branches(state_dir);
+    if branches.is_empty() {
+        save_own_branches(state_dir, &[])?;
+        return Ok(true);
+    }
+    let open = provider.list_open_proposals(spec).await?;
+    let mut waiting = Vec::new();
+    while let Some(own) = branches.pop() {
+        if open
+            .iter()
+            .any(|pr| pr.branch == own.branch || pr.base == own.branch)
+        {
+            waiting.push(own);
+            continue;
+        }
+        if provider.branch_ref(spec, &own.branch).await?.as_ref() == Some(&own.commit) {
+            match provider.delete_branch(spec, &own.branch).await {
+                Ok(()) => {}
+                Err(
+                    e @ (RemoteError::BranchProtected { .. }
+                    | RemoteError::Refused(_)
+                    | RemoteError::Api {
+                        status: 400..=499, ..
+                    }),
+                ) => tracing::warn!(
+                    "the branch {} of a Reflection takeover stays on GitHub: {e}",
+                    own.branch
+                ),
+                Err(e) => return Err(e),
+            }
+        }
+        let left: Vec<OwnBranch> = waiting.iter().chain(&branches).cloned().collect();
+        save_own_branches(state_dir, &left)?;
+    }
+    Ok(waiting.is_empty())
 }
 
 /// Change the MANIFEST at the head of the connected branch with `edit`, in a
@@ -218,7 +342,7 @@ pub async fn change_home(
         if provider.branch_ref(spec, branch).await?.is_some() {
             return match open_proposal(provider, spec, branch).await? {
                 Some(open) => Ok(open),
-                None => propose(provider, spec, domain, branch, title).await,
+                None => propose(provider, spec, domain, branch, title, &changed).await,
             };
         }
         let write = TreeWrite {
@@ -245,7 +369,7 @@ pub async fn change_home(
             }
         }
         provider.create_branch(spec, branch, &commit).await?;
-        return propose(provider, spec, domain, branch, title).await;
+        return propose(provider, spec, domain, branch, title, &changed).await;
     }
 }
 
@@ -274,16 +398,26 @@ async fn open_proposal(
         }))
 }
 
-/// Open the pull request for the commit `branch` holds.
+/// Open the pull request for the commit `branch` holds, which makes the
+/// MANIFEST read `changed`.
 async fn propose(
     provider: &dyn Provider,
     spec: &OriginSpec,
     domain: &str,
     branch: &str,
     title: String,
+    changed: &str,
 ) -> Result<HomeChange, RemoteError> {
+    let home = match crystalline_core::parse_engram(changed).ok().and_then(|m| {
+        crystalline_core::Manifest::from_engram(&m, changed)
+            .reflection_home()
+            .map(str::to_string)
+    }) {
+        Some(home) => format!("the server {home}"),
+        None => "another server".to_string(),
+    };
     let body = format!(
-        "This changes only the MANIFEST of the domain {domain}: another server becomes the home of its Reflection. After the merge that server restores the Reflection from the branch `{BACKUP_BRANCH}`."
+        "This changes only the MANIFEST of the domain {domain}: {home} becomes the home of its Reflection. After the merge that server restores the Reflection from the branch `{BACKUP_BRANCH}`."
     );
     let handle = provider
         .create_proposal(
@@ -382,6 +516,8 @@ mod tests {
         for unreadable in [newer("a_later_step"), "{ half".to_string()] {
             std::fs::write(&path, &unreadable).unwrap();
             assert_eq!(load(tmp.path()), None);
+            assert!(read(tmp.path()).is_err(), "it is no missing record");
+            assert!(exists(tmp.path()));
             assert_eq!(
                 std::fs::read_to_string(&path).unwrap(),
                 unreadable,

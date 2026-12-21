@@ -19,6 +19,11 @@ pub const BACKUP_BRANCH: &str = "crystalline/reflections";
 
 const STATE_FILE: &str = "reflections-backup.json";
 
+/// The files on the branch that were too large to restore here, by their
+/// path below the Reflection folder. A file of its own, because the state is
+/// started anew when it is lost.
+const LARGE_FILE: &str = "reflections-too-large.json";
+
 /// What the last backup committed.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct BackupState {
@@ -168,6 +173,51 @@ pub(crate) fn save(state_dir: &Path, state: &BackupState) -> Result<(), RemoteEr
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, state_dir.join(STATE_FILE))?;
     Ok(())
+}
+
+/// Remember the files (paths below the Reflection folder) that stay on
+/// [`BACKUP_BRANCH`] although the folder lacks them: they were too large to
+/// restore, and a person was told that they stay. No backup removes them.
+pub(crate) fn keep_on_branch<'a>(
+    state_dir: &Path,
+    paths: impl Iterator<Item = &'a str>,
+) -> Result<(), RemoteError> {
+    let mut kept = kept_on_branch(state_dir)?;
+    let before = kept.len();
+    kept.extend(paths.map(str::to_string));
+    if kept.len() == before {
+        return Ok(());
+    }
+    std::fs::create_dir_all(state_dir)?;
+    let bytes = serde_json::to_vec_pretty(&kept).map_err(|e| RemoteError::State(e.to_string()))?;
+    let tmp = state_dir.join(format!("{LARGE_FILE}.tmp"));
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, state_dir.join(LARGE_FILE))?;
+    Ok(())
+}
+
+/// What [`keep_on_branch`] remembers. A list that cannot be read is an error:
+/// taking it for an empty one would remove the files.
+fn kept_on_branch(state_dir: &Path) -> Result<BTreeSet<String>, RemoteError> {
+    match std::fs::read(state_dir.join(LARGE_FILE)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| {
+            RemoteError::State(format!(
+                "the list of files that stay on {BACKUP_BRANCH} cannot be read: {e}"
+            ))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Take the commit `head` of [`BACKUP_BRANCH`] for one of this server's, once:
+/// the next guarded backup writes this server's files over it. For an admin
+/// who decided that.
+pub fn accept_head(state_dir: &Path, head: &str) -> Result<(), RemoteError> {
+    let mut state = load(state_dir);
+    state.v = 1;
+    state.pending_head = Some(head.to_string());
+    save(state_dir, &state)
 }
 
 /// The origin's subpath, trimmed, or `None` for the repository root.
@@ -387,10 +437,26 @@ pub async fn backup_collected(
             // back, or a baseline from before baselines stayed local, must
             // not stay on it. A delete goes out only for a path the head
             // holds, never a delete of nothing.
-            let gone: Vec<String> = if lost {
-                crate::archive::tarball_paths(&provider.tarball(spec, &head).await?)?
+            //
+            // A file too large to restore stays. With the list of them lost
+            // too, its size tells, unless the caller holds it back.
+            let sub = prefix(spec);
+            let mut stays = kept_on_branch(state_dir)?;
+            // One this server has by now is a file like any other.
+            for path in hashes.keys() {
+                stays.remove(inner_path(path, sub).unwrap_or(path));
+            }
+            let large = |path: &str, bytes: u64| {
+                bytes > crate::changes::MAX_SHARED_FILE_BYTES
+                    && !inner_path(path, sub).is_some_and(|inner| held.contains(inner))
+            };
+            let mut gone: Vec<String> = if lost {
+                crate::archive::tarball_sizes(&provider.tarball(spec, &head).await?)?
                     .into_iter()
-                    .filter(|path| is_ours(path, prefix(spec)) && !hashes.contains_key(path))
+                    .filter(|(path, bytes)| {
+                        is_ours(path, sub) && !hashes.contains_key(path) && !large(path, *bytes)
+                    })
+                    .map(|(path, _)| path)
                     .collect()
             } else {
                 state
@@ -400,6 +466,7 @@ pub async fn backup_collected(
                     .cloned()
                     .collect()
             };
+            gone.retain(|path| !inner_path(path, sub).is_some_and(|inner| stays.contains(inner)));
             for path in gone {
                 writes.push(TreeWrite {
                     path,

@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 
 use crystalline_remote::RemoteError;
-use crystalline_remote::provider::OriginSpec;
-use crystalline_remote::reflections_takeover::{HomeChange, change_home};
+use crystalline_remote::provider::{OriginSpec, ProposalState};
+use crystalline_remote::reflections_takeover::{
+    HomeChange, change_home, note_branch, retire_branches,
+};
 
 use crate::mock::MockProvider;
 
@@ -271,4 +273,83 @@ async fn a_direct_commit_whose_answer_was_lost_is_already_home() {
     assert_eq!(change(&mock, true).await.unwrap(), HomeChange::AlreadyHome);
     assert_eq!(mock.branch_commit("main"), Some(sha));
     assert_eq!(count(&mock, "create_commit"), 1);
+}
+
+#[tokio::test]
+async fn the_pull_request_names_the_new_home() {
+    let (mock, _) = forge();
+    change(&mock, false).await.unwrap();
+    let body = mock.proposal_request(1).unwrap().body;
+    assert!(body.contains("https://new.example.com"), "{body}");
+}
+
+/// A pull request is open from [`BRANCH`], and the state folder knows it.
+async fn proposed(dir: &std::path::Path) -> MockProvider {
+    let (mock, _) = forge();
+    change(&mock, false).await.unwrap();
+    note_branch(&mock, &spec(None), dir, BRANCH).await.unwrap();
+    mock
+}
+
+#[tokio::test]
+async fn our_branch_goes_once_its_pull_request_is_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = proposed(tmp.path()).await;
+    assert!(
+        !retire_branches(&mock, &spec(None), tmp.path())
+            .await
+            .unwrap(),
+        "the pull request is open still"
+    );
+    assert!(mock.branch_commit(BRANCH).is_some());
+    mock.set_proposal_state(1, ProposalState::Declined);
+    assert!(
+        retire_branches(&mock, &spec(None), tmp.path())
+            .await
+            .unwrap()
+    );
+    assert_eq!(mock.branch_commit(BRANCH), None);
+    let calls = mock.calls().len();
+    assert!(
+        retire_branches(&mock, &spec(None), tmp.path())
+            .await
+            .unwrap()
+    );
+    assert_eq!(mock.calls().len(), calls, "nothing left, nothing asked");
+}
+
+#[tokio::test]
+async fn a_branch_somebody_pushed_to_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = proposed(tmp.path()).await;
+    mock.set_proposal_state(1, ProposalState::Declined);
+    let ours = mock.branch_commit(BRANCH).unwrap();
+    let theirs = mock.add_commit(mock.commit_tree(&ours).unwrap(), Some(&ours));
+    mock.set_branch(BRANCH, &theirs);
+    assert!(
+        retire_branches(&mock, &spec(None), tmp.path())
+            .await
+            .unwrap()
+    );
+    assert_eq!(mock.branch_commit(BRANCH), Some(theirs));
+}
+
+#[tokio::test]
+async fn a_failed_delete_is_tried_again() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = proposed(tmp.path()).await;
+    mock.set_proposal_state(1, ProposalState::Declined);
+    mock.fail_delete_branch(BRANCH, 502, "bad gateway");
+    assert!(
+        retire_branches(&mock, &spec(None), tmp.path())
+            .await
+            .is_err()
+    );
+    mock.heal_delete_branch(BRANCH);
+    assert!(
+        retire_branches(&mock, &spec(None), tmp.path())
+            .await
+            .unwrap()
+    );
+    assert_eq!(mock.branch_commit(BRANCH), None);
 }

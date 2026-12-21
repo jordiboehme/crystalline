@@ -29,6 +29,12 @@ pub type ExtractedFiles = (BTreeMap<String, Vec<u8>>, Vec<(String, u64)>);
 /// has no record of (no tree listing exists on the provider). An entry that
 /// would escape the archive root is an error, as in [`extract_tarball`].
 pub fn tarball_paths(bytes: &[u8]) -> Result<Vec<String>, RemoteError> {
+    let listed = tarball_sizes(bytes)?;
+    Ok(listed.into_iter().map(|(path, _)| path).collect())
+}
+
+/// [`tarball_paths`] with the size of each file in bytes.
+pub fn tarball_sizes(bytes: &[u8]) -> Result<Vec<(String, u64)>, RemoteError> {
     let mut archive = Archive::new(GzDecoder::new(bytes));
     let entries = archive
         .entries()
@@ -55,7 +61,7 @@ pub fn tarball_paths(bytes: &[u8]) -> Result<Vec<String>, RemoteError> {
         if let Some((_top, rest)) = path.split_once('/')
             && !rest.is_empty()
         {
-            out.push(rest.to_string());
+            out.push((rest.to_string(), entry.size()));
         }
     }
     Ok(out)
