@@ -228,7 +228,7 @@ Each release also has CycloneDX 1.5 SBOMs in JSON: `crystalline-<version>-<platf
 gh attestation verify crystalline-v0.21.2-windows-amd64.msi --repo jordiboehme/crystalline --predicate-type https://cyclonedx.org/bom
 ```
 
-The container images `crystalline`, its `with-model` variant and `crystalline-fluid` are attested in the registry. Image tags carry no `v`:
+The container images `crystalline`, its `with-model` variant, `crystalline-fluid` and (after 0.40.2) `crystalline-reverie` are attested in the registry. Image tags carry no `v`:
 
 ```sh
 gh attestation verify oci://ghcr.io/jordiboehme/crystalline:0.21.2 --repo jordiboehme/crystalline

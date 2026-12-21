@@ -177,7 +177,7 @@ pub(super) fn remote_mcp_config(url: &str, token: &str, domain: &str, lp: Loop) 
                 "url": format!("{}/", url.trim_end_matches('/')),
                 "headers": {
                     "Authorization": format!("Bearer {token}"),
-                    crystalline_service::mcp::RUN_DOMAIN_HEADER: domain,
+                    crystalline_service::mcp::RUN_DOMAIN_HEADER: crystalline_service::mcp::run_domain_header_value(domain),
                     crystalline_service::mcp::RUN_LOOP_HEADER: lp.as_str(),
                 },
             }
@@ -222,6 +222,12 @@ mod tests {
                     "Authorization": "Bearer cmt_secret",
                     "X-Crystalline-Run-Domain": "eng",
                     "X-Crystalline-Run-Loop": "evolve" } } } })
+        );
+        // A name outside ASCII cannot be a header value as it is.
+        assert_eq!(
+            remote_mcp_config("https://t.example", "cmt_secret", "café", Loop::Reflect)["mcpServers"]
+                ["crystalline"]["headers"]["X-Crystalline-Run-Domain"],
+            "caf%C3%A9"
         );
     }
 

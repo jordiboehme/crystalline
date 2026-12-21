@@ -63,6 +63,11 @@ jobs:
   # include_str!'d into crystalline-core, and the fixture engrams under tests/ and
   # evals/ are what the suites and `verify-action` read.
   #
+  # reverie/ is the other exception: a Python service that no job here
+  # builds. A change to it sets the output `reverie` instead, and the job
+  # of that name calls reverie.yml. Two of its files are code as well, because the drift test in crates/cli compiles them in:
+  # src/reverie/contract.py and tests/fixtures/run-outcomes.json.
+  #
   # The classifier fails safe in every direction: an unknown event, a missing,
   # zeroed or unreachable base, a force push, a git error or an empty file list
   # all set code=true. The gate below reads `!cancelled() && ... != 'false'`, so
@@ -90,6 +95,7 @@ jobs:
       actions: read
     outputs:
       code: ${{ steps.classify.outputs.code }}
+      reverie: ${{ steps.classify.outputs.reverie }}
       tested: ${{ steps.tested.outputs.tested }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -117,6 +123,7 @@ jobs:
           run_everything() {
             echo "changes: $1, so every job runs."
             echo "code=true" >>"$GITHUB_OUTPUT"
+            echo "reverie=true" >>"$GITHUB_OUTPUT"
             exit 0
           }
 
@@ -139,6 +146,7 @@ jobs:
               # wait on this one. Skipping the gated jobs is the point.
               echo "changes: a dispatched run is the stress job alone, so the gated jobs skip."
               echo "code=false" >>"$GITHUB_OUTPUT"
+              echo "reverie=false" >>"$GITHUB_OUTPUT"
               exit 0
               ;;
             *)
@@ -167,8 +175,12 @@ jobs:
           fi
 
           code=false
+          reverie=false
           while IFS= read -r f; do
             [ -n "$f" ] || continue
+            case "$f" in
+              reverie/*|.github/workflows/reverie.yml) reverie=true ;;
+            esac
             case "$f" in
               # A workflow change exercises itself. This comes first, so a
               # README.md under .github/workflows/ still counts as code.
@@ -182,6 +194,12 @@ jobs:
               # no Rust test or build script reads them (the NLI parity fixture
               # lives under evals/nli, not here). Its fixtures stay code.
               evals/skill-training/pyproject.toml|evals/skill-training/uv.lock|evals/skill-training/*.py) verdict=docs ;;
+              # The two reverie files the Rust drift test compiles in
+              # (crates/cli/src/automation/run/reverie_drift.rs). They
+              # come before the rest of the folder, which only Reverie
+              # job checks.
+              reverie/src/reverie/contract.py|reverie/tests/fixtures/run-outcomes.json) verdict=code ;;
+              reverie/*)      verdict=reverie ;;
               # Anything else in a subdirectory, markdown included.
               */*)                 verdict=code ;;
               *.md)                verdict=docs ;;
@@ -194,11 +212,13 @@ jobs:
           done <<<"$files"
 
           echo "code=$code" >>"$GITHUB_OUTPUT"
+          echo "reverie=$reverie" >>"$GITHUB_OUTPUT"
           if [ "$code" = true ]; then
             echo "changes: this diff touches code, so every job runs."
           else
-            echo "changes: documentation only, so the heavy jobs are skipped. style still runs."
+            echo "changes: nothing the heavy jobs build or test, so they are skipped. style still runs."
           fi
+          echo "changes: reverie=$reverie"
 
       # Only artifacts of runs whose head is in this repository count: a fork's
       # pull request runs its own copy of this file and could upload any name.
@@ -1572,6 +1592,19 @@ jobs:
           team-repository: 'false'
           comment: 'false'
 
+  # The checks of reverie/ (reverie.yml), when that folder changed.
+  # It waits on nothing but the classifier, so it neither needs nor slows the
+  # Rust and Fluid jobs.
+  reverie:
+    name: reverie
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.reverie != 'false' && needs.changes.outputs.tested != 'true' }}
+    permissions:
+      contents: read
+    # A local reusable workflow resolves at the commit this run started on;
+    # see release.yml's build job for the zizmor ignore.
+    uses: ./.github/workflows/reverie.yml # zizmor: ignore[self-repository]
+
   # The aggregate: every gated job either passed or was skipped on purpose.
   # It is the one required status check of the `main` ruleset, and on a push
   # to main it is what the release waits for.
@@ -1593,7 +1626,9 @@ jobs:
   # left out on purpose: they run again on every push to main, and the two
   # audits can go red on a new advisory that has nothing to do with this
   # tree. workflow-lint is ungated too but waited for: a workflow that fails
-  # it should not count as tested. A matrix job such as `test`, `fluid-unit`
+  # it should not count as tested. A skipped `reverie` does not hold the
+  # proof back: it is skipped whenever its folder did not change, and then main
+  # has nothing to check there either. A matrix job such as `test`, `fluid-unit`
   # or `fluid-smoke` is a success here only when every one of its legs is, so
   # each shard of the unit tests and of the browser smoke is required.
   ci-passed:
@@ -1612,10 +1647,12 @@ jobs:
       - musl-spike
       - verify-action
       - workflow-lint
+      - reverie
     if: ${{ always() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     steps:
       - name: Every gated job passed or was skipped
+        id: gate
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
@@ -1627,17 +1664,18 @@ jobs:
             exit 1
           fi
           echo "ci-passed: every gated job passed or was skipped"
+          jq -r '[to_entries[] | select(.key != "reverie") | .value.result] | "complete=\(all(. == "success"))"' <<<"$RESULTS" >>"$GITHUB_OUTPUT"
 
       # The commit every job above checked out: refs/pull/N/merge at
       # github.sha.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ github.event_name == 'pull_request' && !contains(needs.*.result, 'skipped') }}
+        if: ${{ github.event_name == 'pull_request' && steps.gate.outputs.complete == 'true' }}
         with:
           persist-credentials: false
 
       - name: Name the tested tree
         id: tree
-        if: ${{ github.event_name == 'pull_request' && !contains(needs.*.result, 'skipped') }}
+        if: ${{ github.event_name == 'pull_request' && steps.gate.outputs.complete == 'true' }}
         run: |
           set -euo pipefail
           tree=$(git rev-parse 'HEAD^{tree}')
@@ -1649,7 +1687,7 @@ jobs:
 
       # A re-run of this job uploads the same name again, hence overwrite.
       - name: Upload the proof
-        if: ${{ github.event_name == 'pull_request' && !contains(needs.*.result, 'skipped') }}
+        if: ${{ github.event_name == 'pull_request' && steps.gate.outputs.complete == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tested-tree-${{ steps.tree.outputs.tree }}
@@ -1704,7 +1742,7 @@ jobs:
   # The release itself, release.yml called with the tag. A called workflow
   # gets no more than this job grants, so these are the scopes release.yml's
   # publishing jobs name (publish: contents write and the two attestation
-  # scopes; images and fluid-image: packages write). The secrets go by name,
+  # scopes; images, fluid-image and the Reverie image jobs: packages write). The secrets go by name,
   # as release.yml passes them to build.yml, never `inherit`; the Apple ones
   # resolve to the `release` environment's copies inside the signing legs.
   # The `release` environment admits main, so the called jobs may enter it.

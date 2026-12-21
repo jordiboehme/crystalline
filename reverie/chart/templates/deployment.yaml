@@ -1,0 +1,125 @@
+{{- include "reverie.validate" . -}}
+{{- $tokenFiles := include "reverie.tokenFiles" . | fromJsonArray -}}
+{{- $secretDir := include "reverie.secretDir" . -}}
+{{- $heartbeat := include "reverie.heartbeatPath" . -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "reverie.fullname" . }}
+  labels:
+    {{- include "reverie.labels" . | nindent 4 }}
+spec:
+  # One process serves both loops; its leases keep a second one off a domain, but a second
+  # pod would only double the polling. Recreate: the old pod stops (and records) first.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "reverie.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "reverie.selectorLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "reverie.serviceAccountName" . }}
+      # The process never calls the Kubernetes API. IRSA and Pod Identity mount their own token.
+      automountServiceAccountToken: false
+      # A stop records every run and releases its lease within 25 s.
+      terminationGracePeriodSeconds: 30
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # Makes the mounted token files readable by the process's group.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: reverie
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            {{- range $name, $value := .Values.env }}
+            {{- if not (kindIs "invalid" $value) }}
+            - name: {{ $name }}
+              value: {{ toString $value | quote }}
+            {{- end }}
+            {{- end }}
+            - name: REVERIE_HEARTBEAT_PATH
+              value: {{ $heartbeat | quote }}
+            {{- range $tokenFiles }}
+            - name: {{ .var }}
+              value: {{ printf "%s/%s/token" $secretDir .dir | quote }}
+            {{- end }}
+            {{- with (.Values.secrets | default dict).bedrockApiKey }}
+            {{- if .name }}
+            # When set, Bedrock is called with this key, not with the pod's AWS role.
+            - name: AWS_BEARER_TOKEN_BEDROCK
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .name | quote }}
+                  key: {{ .key | quote }}
+            {{- end }}
+            {{- end }}
+          # The heartbeat file is touched every 10 s on a timer of its own; older than 60 s is
+          # dead. A loop that dies makes the process exit 1 by itself.
+          livenessProbe:
+            exec:
+              command:
+                - {{ include "reverie.python" . }}
+                - -I
+                - -c
+                - {{ printf "import os, sys, time; sys.exit(0 if time.time() - os.stat(%s).st_mtime < 60 else 1)" ($heartbeat | squote) | quote }}
+            initialDelaySeconds: 30
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- range $tokenFiles }}
+            - name: {{ printf "token-%s" .dir }}
+              mountPath: {{ printf "%s/%s" $secretDir .dir }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        {{- range $tokenFiles }}
+        - name: {{ printf "token-%s" .dir }}
+          secret:
+            secretName: {{ .ref.name | quote }}
+            items:
+              - key: {{ .ref.key | quote }}
+                path: token
+            defaultMode: 0440
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

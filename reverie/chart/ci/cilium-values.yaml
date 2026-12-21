@@ -1,0 +1,26 @@
+# Example values for `helm lint` and `helm template` in CI: Cilium by host name, Pod Identity,
+# a Bedrock API key and one token per loop.
+env:
+  CRYSTALLINE_REMOTE_URL: "https://crystalline.example.internal"
+  AWS_REGION: "us-east-1"
+  REVERIE_REFLECT_MODEL_ID: "us.anthropic.claude-haiku-5-5"
+  REVERIE_EVOLVE_MODEL_ID: "us.anthropic.claude-sonnet-5-5"
+  REVERIE_REFLECT_SCHEDULE: "0 7,12,17 * * 1-5"
+  REVERIE_EVOLVE_SCHEDULE: "0 3 * * 0"
+secrets:
+  reflectToken:
+    name: reverie-tokens
+    key: reflect
+  evolveToken:
+    name: reverie-tokens
+    key: evolve
+  bedrockApiKey:
+    name: bedrock-api-key
+    key: key
+network:
+  crystalline:
+    cidrs: ["10.1.0.0/24"]
+    port: 443
+  podIdentity: true
+  cilium:
+    enabled: true

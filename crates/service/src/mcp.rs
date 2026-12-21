@@ -7704,7 +7704,29 @@ fn run_writes_limited() -> bool {
 /// The header a remote loop run sends with its bearer: the domain it started
 /// this session for. Believed only while the bearer's account holds a live
 /// loop lease on that domain, so it can only narrow what the session reads.
+/// Its value is [`run_domain_header_value`] of the domain.
 pub const RUN_DOMAIN_HEADER: &str = "X-Crystalline-Run-Domain";
+
+/// What [`run_domain_header_value`] escapes beside everything that is not
+/// ASCII, which is always escaped: control characters, and the escape sign.
+const RUN_DOMAIN_ESCAPED: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS.add(b'%');
+
+/// The value of [`RUN_DOMAIN_HEADER`] for `domain`: percent-encoded UTF-8,
+/// since a domain name may hold any letter (`café`) and a header value
+/// arrives only as visible ASCII. An ASCII name is sent as it is, so a server
+/// that does not decode the header yet (before 0.40.3) reads it as before.
+pub fn run_domain_header_value(domain: &str) -> String {
+    percent_encoding::utf8_percent_encode(domain, RUN_DOMAIN_ESCAPED).to_string()
+}
+
+/// The domain a [`RUN_DOMAIN_HEADER`] value names; the value itself when its
+/// escapes are no UTF-8, which then names no domain.
+fn run_domain_of_header(value: String) -> String {
+    match percent_encoding::percent_decode_str(&value).decode_utf8() {
+        Ok(domain) => domain.into_owned(),
+        Err(_) => value,
+    }
+}
 
 /// The header a remote loop run sends beside [`RUN_DOMAIN_HEADER`]: the loop
 /// it started this session for, `reflect` or `evolve`. Believed like the run
@@ -7902,7 +7924,7 @@ impl McpServer {
     ) -> (Option<crystalline_engine::read_limit::Limit>, bool) {
         let (header, loop_header) = match self.transport {
             Transport::Http => (
-                header_text(ctx, RUN_DOMAIN_HEADER),
+                header_text(ctx, RUN_DOMAIN_HEADER).map(run_domain_of_header),
                 header_text(ctx, RUN_LOOP_HEADER),
             ),
             Transport::Stdio => (None, None),

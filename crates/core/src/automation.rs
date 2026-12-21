@@ -787,6 +787,22 @@ mod tests {
         );
     }
 
+    /// Three rules learned from unattended reflect runs, where nobody is there
+    /// to stop a probing write.
+    #[test]
+    fn the_reflect_prompt_reads_before_it_writes_and_never_probes() {
+        let prompt = headless_prompt(Loop::Reflect, "work", 7, false);
+        for needle in [
+            "Never call a write tool to find out what it accepts",
+            "never send test or placeholder text",
+            "Read a page with `read_reflection` right before you change it",
+            "When a write is refused, read the answer",
+            "Do not try variants of the call",
+        ] {
+            assert!(prompt.contains(needle), "reflect prompt lacks {needle}");
+        }
+    }
+
     /// A thread entry is for a person to answer or decide, never a progress
     /// report: a backlog starts a run every few minutes and a report per run
     /// buries the thread.

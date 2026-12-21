@@ -866,6 +866,73 @@ async fn the_lists_an_agent_reaches_outside_a_run_hold_no_knowledge() {
     );
 }
 
+/// **The run-domain header names a domain outside ASCII percent-encoded.**
+/// The account holds evolve leases on `café` and `open`, and the header picks
+/// the one the session works on: encoded as the runners write it, the
+/// session writes into `café` and not into `open`.
+#[tokio::test]
+async fn an_encoded_run_domain_binds_the_session_to_a_domain_outside_ascii() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let root = server.file("open", "").parent().unwrap().join("cafe-root");
+    std::fs::create_dir_all(&root).unwrap();
+    server
+        .engine
+        .domain_add_local(Some("café"), Some(root.to_str().unwrap()))
+        .await
+        .unwrap();
+    let boss = Scope::User {
+        account: "boss".into(),
+        admin: true,
+    };
+    for domain in ["café", "open"] {
+        server
+            .engine
+            .automation_lease_take(
+                crystalline_core::automation::Loop::Evolve,
+                domain,
+                "k8s",
+                &boss,
+            )
+            .await
+            .unwrap();
+    }
+    let token = server.token_for("boss").await;
+    let header = crystalline_service::mcp::run_domain_header_value("café");
+    assert_eq!(header, "caf%C3%A9");
+    let write = |domain: &'static str| {
+        let (server, token, header) = (&server, token.clone(), header.clone());
+        async move {
+            let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": "write_engram",
+                "arguments": { "domain": domain, "title": "Bound", "content": "- [fact] here" },
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": ERA,
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/clientInfo": { "name": "agent-gates-test", "version": "0.0.0" },
+                },
+            } })
+            .to_string();
+            let headers = [
+                ("MCP-Protocol-Version", ERA),
+                ("Mcp-Method", "tools/call"),
+                ("Mcp-Name", "write_engram"),
+                ("X-Crystalline-Run-Domain", header.as_str()),
+                ("X-Crystalline-Run-Loop", "evolve"),
+            ];
+            payload(&raw_post(&server.addr, &body, &headers, Some(&token)).await)
+        }
+    };
+    let kept_out = write("open").await;
+    assert!(
+        kept_out["result"]["isError"] == true || !kept_out["error"].is_null(),
+        "{kept_out}"
+    );
+    assert!(!server.file("open", "bound.md").exists());
+    let landed = write("café").await;
+    assert_eq!(landed["result"]["isError"], false, "{landed}");
+    assert!(root.join("bound.md").exists(), "{landed}");
+}
+
 /// **For an account the run-loop header only ever narrows** (Important 2 of
 /// the review). An account holding only an evolve lease on `open` is limited
 /// to that run (writes into `open`, no private `lab`); with
