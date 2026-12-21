@@ -90,6 +90,11 @@ impl Fetched {
         self.commit.as_deref()
     }
 
+    /// How many files it restores.
+    pub fn files(&self) -> usize {
+        self.branch.len()
+    }
+
     /// Whether there is nothing of this domain to restore. [`replace`]
     /// refuses such a backup.
     pub fn is_empty(&self) -> bool {
@@ -184,6 +189,13 @@ pub fn is_finished(state_dir: &Path) -> bool {
     state_dir.join(DONE_FILE).exists() || reflections_backup::load(state_dir).head.is_some()
 }
 
+/// When the last restore finished here, RFC 3339 in UTC.
+pub fn finished_at(state_dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(state_dir.join(DONE_FILE)).ok()?;
+    let done: DoneRecord = serde_json::from_slice(&bytes).ok()?;
+    Some(done.finished_at)
+}
+
 /// Write the marker: from now on the Reflection waits for the restore. Done
 /// before any file of the restore is written.
 pub fn begin(state_dir: &Path) -> Result<(), RemoteError> {
@@ -225,14 +237,24 @@ pub fn holds_backed_up_file(
 /// Reflection. Nothing is written, so a caller has the whole backup in hand
 /// before it touches a file.
 pub async fn fetch(provider: &dyn Provider, spec: &OriginSpec) -> Result<Fetched, RemoteError> {
+    Ok(fetch_dated(provider, spec).await?.0)
+}
+
+/// [`fetch`] with the time of the backup, when the download tells it.
+pub async fn fetch_dated(
+    provider: &dyn Provider,
+    spec: &OriginSpec,
+) -> Result<(Fetched, Option<crystalline_core::time::Stamp>), RemoteError> {
     let Some(commit) = provider.branch_ref(spec, BACKUP_BRANCH).await? else {
-        return Ok(Fetched {
+        let none = Fetched {
             commit: None,
             branch: BTreeMap::new(),
             skipped_large: Vec::new(),
-        });
+        };
+        return Ok((none, None));
     };
     let bytes = provider.tarball(spec, &commit).await?;
+    let made_at = crate::archive::tarball_time(&bytes);
     let (extracted, large) = crate::archive::extract_tarball(&bytes, spec.subpath.as_deref())?;
     let prefix = spec
         .subpath
@@ -271,11 +293,12 @@ pub async fn fetch(provider: &dyn Provider, spec: &OriginSpec) -> Result<Fetched
             Some(SkippedLarge { path: inner, bytes })
         })
         .collect();
-    Ok(Fetched {
+    let fetched = Fetched {
         commit: Some(commit),
         branch,
         skipped_large,
-    })
+    };
+    Ok((fetched, made_at))
 }
 
 /// Download [`BACKUP_BRANCH`] and write every file of this domain's

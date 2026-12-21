@@ -277,6 +277,61 @@ pub async fn retire_branches(
     Ok(waiting.is_empty())
 }
 
+/// The MANIFEST of the domain on the connected branch.
+struct Manifest {
+    head: String,
+    path: String,
+    text: String,
+}
+
+/// The text of the domain's MANIFEST at the head of the connected branch.
+pub async fn manifest_text(
+    provider: &dyn Provider,
+    spec: &OriginSpec,
+) -> Result<String, RemoteError> {
+    Ok(manifest_at_head(provider, spec).await?.text)
+}
+
+async fn manifest_at_head(
+    provider: &dyn Provider,
+    spec: &OriginSpec,
+) -> Result<Manifest, RemoteError> {
+    let subpath = spec
+        .subpath
+        .as_deref()
+        .map(|s| s.trim_matches('/'))
+        .filter(|s| !s.is_empty());
+    let path = match subpath {
+        Some(sub) => format!("{sub}/MANIFEST.md"),
+        None => "MANIFEST.md".to_string(),
+    };
+    let head = match provider.branch_head(spec, None).await? {
+        HeadProbe::Changed { head, .. } => head,
+        HeadProbe::Unchanged => {
+            return Err(RemoteError::api(
+                0,
+                "the origin reported no branch head for an unconditional probe",
+            ));
+        }
+    };
+    let bytes = provider
+        .read_file(spec, &head, &path)
+        .await?
+        .ok_or_else(|| RemoteError::NotADomain {
+            repo: spec.repo.clone(),
+            path: subpath.map(str::to_string),
+            candidates: Vec::new(),
+            more_candidates: 0,
+        })?;
+    let text = String::from_utf8(bytes).map_err(|_| {
+        RemoteError::Refused(format!(
+            "{path} on the branch {} is not UTF-8 text; correct it there, then try again",
+            spec.branch
+        ))
+    })?;
+    Ok(Manifest { head, path, text })
+}
+
 /// Change the MANIFEST at the head of the connected branch with `edit`, in a
 /// commit that holds this one file. With `direct` the commit goes onto the
 /// connected branch, with one retry on the new head when the branch moved
@@ -296,42 +351,10 @@ pub async fn change_home(
     direct: bool,
     edit: &(dyn Fn(&str) -> Result<String, RemoteError> + Sync),
 ) -> Result<HomeChange, RemoteError> {
-    let subpath = spec
-        .subpath
-        .as_deref()
-        .map(|s| s.trim_matches('/'))
-        .filter(|s| !s.is_empty());
-    let path = match subpath {
-        Some(sub) => format!("{sub}/MANIFEST.md"),
-        None => "MANIFEST.md".to_string(),
-    };
     let title = format!("Move the Reflection of {domain} to this server");
     let mut retried = false;
     loop {
-        let head = match provider.branch_head(spec, None).await? {
-            HeadProbe::Changed { head, .. } => head,
-            HeadProbe::Unchanged => {
-                return Err(RemoteError::api(
-                    0,
-                    "the origin reported no branch head for an unconditional probe",
-                ));
-            }
-        };
-        let bytes = provider
-            .read_file(spec, &head, &path)
-            .await?
-            .ok_or_else(|| RemoteError::NotADomain {
-                repo: spec.repo.clone(),
-                path: subpath.map(str::to_string),
-                candidates: Vec::new(),
-                more_candidates: 0,
-            })?;
-        let text = String::from_utf8(bytes).map_err(|_| {
-            RemoteError::Refused(format!(
-                "{path} on the branch {} is not UTF-8 text; correct it there, then try again",
-                spec.branch
-            ))
-        })?;
+        let Manifest { head, path, text } = manifest_at_head(provider, spec).await?;
         let changed = edit(&text)?;
         if changed == text {
             return Ok(HomeChange::AlreadyHome);
@@ -375,7 +398,7 @@ pub async fn change_home(
 
 /// The open pull request from this repository's `branch` into the connected
 /// branch, if there is one. A fork's branch of the same name is not ours.
-async fn open_proposal(
+pub async fn open_proposal(
     provider: &dyn Provider,
     spec: &OriginSpec,
     branch: &str,

@@ -67,6 +67,20 @@ pub fn tarball_sizes(bytes: &[u8]) -> Result<Vec<(String, u64)>, RemoteError> {
     Ok(out)
 }
 
+/// When the commit a tarball holds was made: the time every entry carries,
+/// which is how git writes an archive. `None` when it carries none.
+pub fn tarball_time(bytes: &[u8]) -> Option<crystalline_core::time::Stamp> {
+    let mut archive = Archive::new(GzDecoder::new(bytes));
+    let secs = archive
+        .entries()
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.header().entry_type().is_file())
+        .find_map(|entry| entry.header().mtime().ok())?;
+    let secs = i64::try_from(secs).ok().filter(|secs| *secs > 0)?;
+    crystalline_core::time::Stamp::from_unix(secs, 0)
+}
+
 /// Extracts the files under `subpath` (`None` for the whole tree) from a
 /// gzipped tarball, stripping the tarball's single top-level directory.
 ///
@@ -285,6 +299,25 @@ mod tests {
             encoder.write_all(&tar_bytes).unwrap();
             encoder.finish().unwrap()
         }
+    }
+
+    #[test]
+    fn the_time_of_the_commit_is_the_time_of_its_files() {
+        let without = TarballBuilder::new("acme-kb-1").add_file("a.md", b"a");
+        assert_eq!(tarball_time(&without.finish_gz()), None);
+        let mut header = Header::new_gnu();
+        header.set_size(1);
+        header.set_mode(0o644);
+        header.set_mtime(1_798_034_520);
+        header.set_cksum();
+        let mut with = TarballBuilder::new("acme-kb-1");
+        with.builder
+            .append_data(&mut header, "acme-kb-1/a.md", &b"a"[..])
+            .unwrap();
+        assert_eq!(
+            tarball_time(&with.finish_gz()).map(|at| at.unix_seconds()),
+            Some(1_798_034_520)
+        );
     }
 
     #[test]
