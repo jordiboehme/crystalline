@@ -13,8 +13,8 @@ ARG PYTHON_VERSION=3.15.3
 # uv:0.14.0
 FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
-# debian:trixie-slim, index digest resolved 2026-12-18
-FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS builder
+# debian:trixie-slim, index digest resolved 2026-12-21
+FROM debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS builder
 ARG PYTHON_VERSION
 COPY --from=uv /uv /usr/local/bin/uv
 # A standalone CPython at a fixed path, which the final stage copies to the same path: the venv's
