@@ -1132,7 +1132,7 @@ pub(super) fn stop_signal() -> watch::Receiver<bool> {
 }
 
 #[cfg(test)]
-mod consolidator_drift;
+mod reverie_drift;
 
 #[cfg(test)]
 mod tests {

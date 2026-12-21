@@ -9,8 +9,8 @@ name: Release
 #   (refs/heads/main, push), so they say nothing about the release. The
 #   publish job creates the tag at the tested commit (github.sha) first.
 # - workflow_dispatch: a dry run, from any branch or tag. It builds and
-#   packages everything and publishes nothing (publish, images, fluid-image
-#   and homebrew skip). On main it also makes, signs and checks SHA256SUMS
+#   packages everything and publishes nothing (publish, images, fluid-image,
+#   the two Reverie jobs and homebrew skip). On main it also makes, signs and checks SHA256SUMS
 #   under a dry-run tag, which proves both signing keys before a release.
 #
 # A pushed `v*` tag starts nothing. The `release` environment, which holds
@@ -59,8 +59,8 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
-# Read only by default. The jobs that publish (publish, images, fluid-image)
-# name the scopes they need in their own `permissions:` block, so the build
+# Read only by default. The jobs that publish (publish, images, fluid-image
+# and the two Reverie jobs) name the scopes they need in their own `permissions:` block, so the build
 # legs, which run every crate's build script, never hold a token that writes.
 permissions:
   contents: read
@@ -1379,6 +1379,153 @@ jobs:
         with:
           subject-name: ghcr.io/jordiboehme/crystalline-fluid
           subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+          create-storage-record: false
+
+  # Reverie (reverie/), the runner of the loops on Amazon
+  # Bedrock, for amd64 and arm64. Its Dockerfile runs uv, so each platform is
+  # built on a runner of its own rather than under emulation: this job pushes
+  # one image per platform by digest, without a tag, and the next one joins
+  # them under the version. Same waits as the images job. The checks of the
+  # image itself ran in CI (reverie.yml).
+  reverie-image:
+    name: build the Reverie image (${{ matrix.arch }})
+    needs: [notes, build, sbom, publish]
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    # Same guard as publish and images: workflow_dispatch is a build-matrix
+    # dry run only, it never pushes an image.
+    if: needs.notes.outputs.publish == 'true'
+    # The protected `release` environment (main only).
+    environment:
+      name: release
+      deployment: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Generate image labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/jordiboehme/crystalline-reverie
+          tags: |
+            type=semver,pattern={{version}},value=${{ needs.notes.outputs.tag }}
+          labels: |
+            org.opencontainers.image.title=Crystalline Reverie
+            org.opencontainers.image.description=Runs Crystalline's reflect and evolve loops with Claude on Amazon Bedrock.
+            org.opencontainers.image.licenses=MPL-2.0
+
+      - name: Build and push by digest
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: reverie
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=ghcr.io/jordiboehme/crystalline-reverie,push-by-digest=true,name-canonical=true,push=true
+          # Same as the crystalline pushes: no unknown/unknown attestation
+          # entries in the image index.
+          provenance: false
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Keep the digest for the index
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          mkdir -p digests
+          touch "digests/${DIGEST#sha256:}"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reverie-digest-${{ matrix.arch }}
+          path: digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  reverie-index:
+    name: publish the Reverie image
+    needs: [notes, reverie-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: needs.notes.outputs.publish == 'true'
+    # The protected `release` environment (main only).
+    environment:
+      name: release
+      deployment: false
+    # id-token and attestations: keyless signing of the attestation below (Sigstore through GitHub's OIDC token), nothing else.
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: reverie-digest-*
+          path: digests
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # Tags without the `v`, as on the other images.
+      - name: Join both platforms under the version and latest
+        id: index
+        working-directory: digests
+        env:
+          IMAGE: ghcr.io/jordiboehme/crystalline-reverie
+          TAG: ${{ needs.notes.outputs.tag }}
+        run: |
+          set -euo pipefail
+          refs=()
+          for digest in *; do refs+=("$IMAGE@sha256:$digest"); done
+          if [ "${#refs[@]}" -ne 2 ]; then
+            echo "::error::expected one digest per platform, found ${#refs[@]}: ${refs[*]}" >&2
+            exit 1
+          fi
+          docker buildx imagetools create -t "$IMAGE:${TAG#v}" -t "$IMAGE:latest" "${refs[@]}"
+          docker buildx imagetools inspect "$IMAGE:${TAG#v}"
+          digest=$(docker buildx imagetools inspect "$IMAGE:${TAG#v}" --format '{{json .Manifest}}' | jq -er .digest)
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+
+      # As for the runtime image in the images job; verify with
+      # `gh attestation verify oci://ghcr.io/jordiboehme/crystalline-reverie:<version> --repo jordiboehme/crystalline`.
+      - name: Attest the Reverie image
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ghcr.io/jordiboehme/crystalline-reverie
+          subject-digest: ${{ steps.index.outputs.digest }}
           push-to-registry: true
           create-storage-record: false
 

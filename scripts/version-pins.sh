@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# The version moves five files together, and CI used to check only two of them.
+# The version moves six files together, and CI used to check only two of them.
 #
 # The workspace Cargo.toml is the authority. fluid/package.json is compared
 # against it by the `fluid` job (the UI warns a reader about a version skew when
@@ -12,17 +12,19 @@
 # bump releases it, so a bump that lands without its notes file fails here, in
 # the release PR, before the merge rather than on main after it.
 #
-# consolidator/src/consolidator/contract.py is the fifth. The consolidator ports
+# reverie/src/reverie/contract.py is the fifth. Reverie ports
 # rules of the CLI's loop runner, and CHECKED_AGAINST there says which version
-# somebody last read them against (consolidator/docs/crystalline-contract.md).
-# A new version waits for that read. The oldest server the consolidator accepts
-# is another constant, CRYSTALLINE_VERSION, and is not compared here.
+# somebody last read them against (reverie/docs/crystalline-contract.md).
+# A new version waits for that read. The oldest server Reverie accepts
+# is another constant, CRYSTALLINE_VERSION, and is not compared here. The chart's
+# appVersion beside it is the default tag of the image the release publishes, so
+# it moves too.
 #
-# A bump that updates some of the five files goes green and ships, and every
+# A bump that updates some of the six files goes green and ships, and every
 # reader who copies the docs/evolve.md snippet pins the previous release, or
 # the release page ends up untagged.
 #
-# So this checks all five, and fails when a pin is missing as loudly as when
+# So this checks all six, and fails when a pin is missing as loudly as when
 # one is wrong: a docs rewrite that drops a pin, or a release PR that forgets
 # the notes file, must not read as agreement.
 #
@@ -57,7 +59,7 @@ while read -r pin; do
   [ -n "$pin" ] || continue
   pinned="$(printf '%s' "$pin" | sed -E 's/.*@?v([0-9]+\.[0-9]+\.[0-9]+).*/\1/')"
   if [ "$pinned" != "$version" ]; then
-    echo "::error file=docs/evolve.md::docs/evolve.md pins $pin while the workspace Cargo.toml says $version. The version moves five files together: Cargo.toml, docs/evolve.md, fluid/package.json, consolidator/src/consolidator/contract.py and release-notes/v<version>.md." >&2
+    echo "::error file=docs/evolve.md::docs/evolve.md pins $pin while the workspace Cargo.toml says $version. The version moves six files together: Cargo.toml, docs/evolve.md, fluid/package.json, reverie/src/reverie/contract.py, reverie/chart/Chart.yaml and release-notes/v<version>.md." >&2
     bad=1
   fi
 done <<< "$pins"
@@ -68,10 +70,17 @@ if [ "$fluid" != "$version" ]; then
   bad=1
 fi
 
-contract="consolidator/src/consolidator/contract.py"
+contract="reverie/src/reverie/contract.py"
 checked="$(sed -n 's/^CHECKED_AGAINST = "\(.*\)"$/\1/p' "$root/$contract")"
 if [ "$checked" != "$version" ]; then
-  echo "::error file=$contract::CHECKED_AGAINST in $contract says '$checked' and the workspace Cargo.toml says $version. Read consolidator/docs/crystalline-contract.md against this version, port what changed, then set CHECKED_AGAINST to $version." >&2
+  echo "::error file=$contract::CHECKED_AGAINST in $contract says '$checked' and the workspace Cargo.toml says $version. Read reverie/docs/crystalline-contract.md against this version, port what changed, then set CHECKED_AGAINST to $version." >&2
+  bad=1
+fi
+
+chart="reverie/chart/Chart.yaml"
+app="$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' "$root/$chart")"
+if [ "$app" != "$version" ]; then
+  echo "::error file=$chart::appVersion in $chart says '$app' and the workspace Cargo.toml says $version. The chart pulls the Reverie image under this tag, and the release publishes it under its version." >&2
   bad=1
 fi
 
@@ -89,4 +98,4 @@ elif ! head -1 "$notesfile" | grep -qE '^# .+'; then
 fi
 
 [ "$bad" = "0" ] || exit 1
-echo "version pins: $version (Cargo.toml, 3 pins in docs/evolve.md, fluid/package.json, CHECKED_AGAINST in consolidator, release-notes/v$version.md)"
+echo "version pins: $version (Cargo.toml, 3 pins in docs/evolve.md, fluid/package.json, CHECKED_AGAINST and the chart appVersion in reverie, release-notes/v$version.md)"

@@ -1,0 +1,7 @@
+apiVersion: v2
+name: crystalline-reverie
+description: Runs Crystalline's reflect and evolve loops with Claude on Amazon Bedrock, as one pod that talks only to the Crystalline server and Bedrock.
+type: application
+version: 0.1.0
+# The Crystalline version whose release published the image; scripts/version-pins.sh checks it.
+appVersion: "0.40.2"

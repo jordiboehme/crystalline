@@ -1,0 +1,865 @@
+{
+  "note": "Read by crates/cli/src/automation/run/reverie_drift.rs and reverie/tests/test_judge.py. Rust is the rule: when parse_run_summary (crates/core/src/automation.rs) or judge (crates/cli/src/automation/run.rs) changes, change these cases and reverie/src/reverie/judge.py in the same change. {error} in an expected text stands for each side's own sentence about an agent that ended with an error. The detail of a broken end is 'no session'. An agent killed by a signal has no counterpart in Reverie, so only the tests in run.rs cover it.",
+  "summaries": [
+    {
+      "name": "a block after prose, with text under it",
+      "message": "I answered two threads.\n\nDone: 3\nLeft for a person: 1\nErrors: 0\nThe Setup thread waits.\nNo rename.",
+      "expected": {
+        "done": 3,
+        "left": 1,
+        "errors": 0,
+        "text": "The Setup thread waits.\nNo rename."
+      }
+    },
+    {
+      "name": "CRLF, blank lines, spaces and a fence",
+      "message": "Work done.\r\n```\r\n  Done:3  \r\n\r\nLeft for a person:   2\r\n\r\n   Errors: 1\r\n\r\n  One write failed.  \r\n```\r\n",
+      "expected": {
+        "done": 3,
+        "left": 2,
+        "errors": 1,
+        "text": "One write failed."
+      }
+    },
+    {
+      "name": "a fence line inside the text is dropped",
+      "message": "Done: 1\nLeft for a person: 0\nErrors: 0\nBefore.\n```text\nInside.\n```\nAfter.",
+      "expected": {
+        "done": 1,
+        "left": 0,
+        "errors": 0,
+        "text": "Before.\nInside.\nAfter."
+      }
+    },
+    {
+      "name": "blank lines inside the text stay, around it they go",
+      "message": "Done: 1\nLeft for a person: 0\nErrors: 0\n\n\nOne.\n\nTwo.\n\n",
+      "expected": {
+        "done": 1,
+        "left": 0,
+        "errors": 0,
+        "text": "One.\n\nTwo."
+      }
+    },
+    {
+      "name": "no text and no last line feed",
+      "message": "Done: 1\nLeft for a person: 0\nErrors: 0",
+      "expected": {
+        "done": 1,
+        "left": 0,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "the last block wins",
+      "message": "Done: 1\nLeft for a person: 1\nErrors: 1\nan example\n\nDone: 4\nLeft for a person: 0\nErrors: 0\n",
+      "expected": {
+        "done": 4,
+        "left": 0,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "a later Done line without its block is text of the block before",
+      "message": "Done: 2\nLeft for a person: 0\nErrors: 0\nDone: 9",
+      "expected": {
+        "done": 2,
+        "left": 0,
+        "errors": 0,
+        "text": "Done: 9"
+      }
+    },
+    {
+      "name": "bold, and a star as list marker",
+      "message": "**Done:** 2\n- **Left for a person:** 1\n* Errors: **0**\nThe Setup thread waits.",
+      "expected": {
+        "done": 2,
+        "left": 1,
+        "errors": 0,
+        "text": "The Setup thread waits."
+      }
+    },
+    {
+      "name": "italic underscores",
+      "message": "__Done:__ 2\n_Left for a person: 1_\nErrors: 0\n",
+      "expected": {
+        "done": 2,
+        "left": 1,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "a plus as list marker",
+      "message": "+ Done: 2\n+ Left for a person: 1\n+ Errors: 0\n",
+      "expected": {
+        "done": 2,
+        "left": 1,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "a dash as list marker",
+      "message": "- Done: 2\n- Left for a person: 1\n- Errors: 0\n",
+      "expected": {
+        "done": 2,
+        "left": 1,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "a dash without a space is no list marker",
+      "message": "-Done: 2\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "a numbered list marker is not taken",
+      "message": "1. Done: 2\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "words after the numbers",
+      "message": "Done: 3 (two threads, one page)\nLeft for a person: 1 thread\nErrors: 0.\n",
+      "expected": {
+        "done": 3,
+        "left": 1,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "ASCII case does not matter",
+      "message": "DONE: 1\nleft for a PERSON: 2\nerrors: 3\n",
+      "expected": {
+        "done": 1,
+        "left": 2,
+        "errors": 3,
+        "text": ""
+      }
+    },
+    {
+      "name": "only ASCII case is folded",
+      "message": "Done: 1\nLeft for a person: 0\nError\u017f: 0\n",
+      "expected": null
+    },
+    {
+      "name": "a space before the colon",
+      "message": "Done : 5\nLeft for a person: 0\nErrors: 0\n",
+      "expected": {
+        "done": 5,
+        "left": 0,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "leading zeros",
+      "message": "Done: 007\nLeft for a person: 0\nErrors: 0\n",
+      "expected": {
+        "done": 7,
+        "left": 0,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "an underscore in a number is a mark and goes",
+      "message": "Done: 1_000\nLeft for a person: 0\nErrors: 0\n",
+      "expected": {
+        "done": 1000,
+        "left": 0,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "the largest u64",
+      "message": "Done: 18446744073709551615\nLeft for a person: 0\nErrors: 0\n",
+      "expected": {
+        "done": 18446744073709551615,
+        "left": 0,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "one past the largest u64 is no number",
+      "message": "Done: 18446744073709551616\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "a non-ASCII digit is no digit",
+      "message": "Done: \u0663\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "a non-ASCII digit ends the number",
+      "message": "Done: 1\u0663\nLeft for a person: 0\nErrors: 0\n",
+      "expected": {
+        "done": 1,
+        "left": 0,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "a negative number is no count",
+      "message": "Done: -1\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "a signed number is no count",
+      "message": "Done: +1\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "a number in words is no count",
+      "message": "Done: three\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "a key without a number",
+      "message": "Done:\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "a line without a colon",
+      "message": "Done 3\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "Unicode white space around a line is trimmed",
+      "message": "\u00a0\u3000Done:\u2003 1\u0085\nLeft for a person: 0\nErrors: 0\n",
+      "expected": {
+        "done": 1,
+        "left": 0,
+        "errors": 0,
+        "text": ""
+      }
+    },
+    {
+      "name": "U+001C is not white space in Rust",
+      "message": "\u001cDone: 1\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "U+001C before the number is not white space either",
+      "message": "Done:\u001c1\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "U+001C at the end of the text stays",
+      "message": "Done: 1\nLeft for a person: 0\nErrors: 0\nText.\u001c",
+      "expected": {
+        "done": 1,
+        "left": 0,
+        "errors": 0,
+        "text": "Text.\u001c"
+      }
+    },
+    {
+      "name": "a zero width space is not white space",
+      "message": "\u200bDone: 1\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "a line separator or a form feed does not end a line",
+      "message": "Done: 1\u2028Left for a person: 0\fErrors: 0",
+      "expected": null
+    },
+    {
+      "name": "an empty message",
+      "message": "",
+      "expected": null
+    },
+    {
+      "name": "prose only",
+      "message": "All done, nothing left.",
+      "expected": null
+    },
+    {
+      "name": "no Left line",
+      "message": "Done: 3\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "no Errors line",
+      "message": "Done: 3\nLeft for a person: 0\n",
+      "expected": null
+    },
+    {
+      "name": "lines out of order",
+      "message": "Left for a person: 0\nDone: 3\nErrors: 0\n",
+      "expected": null
+    },
+    {
+      "name": "another line between the counts",
+      "message": "Done: 3\nA note.\nLeft for a person: 0\nErrors: 0\n",
+      "expected": null
+    }
+  ],
+  "outcomes": [
+    {
+      "name": "a summary below the cap",
+      "ended": "exited_ok",
+      "summary": {
+        "done": 19,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "done",
+        "text": "Done: 19. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": null
+      }
+    },
+    {
+      "name": "a summary at the cap",
+      "ended": "exited_ok",
+      "summary": {
+        "done": 20,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "stopped_at_cap",
+        "text": "Done: 20. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": null
+      }
+    },
+    {
+      "name": "a summary past the cap",
+      "ended": "exited_ok",
+      "summary": {
+        "done": 21,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "stopped_at_cap",
+        "text": "Done: 21. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": null
+      }
+    },
+    {
+      "name": "a cap of 0 is reached by nothing done",
+      "ended": "exited_ok",
+      "summary": {
+        "done": 0,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 0,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "stopped_at_cap",
+        "text": "Done: 0. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": null
+      }
+    },
+    {
+      "name": "a summary without text",
+      "ended": "exited_ok",
+      "summary": {
+        "done": 3,
+        "left": 1,
+        "errors": 0,
+        "text": ""
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "done",
+        "text": "Done: 3. Left for a person: 1. Errors: 0.",
+        "failure_kind": null
+      }
+    },
+    {
+      "name": "a summary counts more than a session that did not succeed",
+      "ended": "exited_ok",
+      "summary": {
+        "done": 3,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": false,
+        "read_queue": false,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "done",
+        "text": "Done: 3. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": null
+      }
+    },
+    {
+      "name": "a summary counts more than the turn limit",
+      "ended": "exited_ok",
+      "summary": {
+        "done": 3,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": true,
+        "read_queue": false,
+        "max_turns": true
+      },
+      "expected": {
+        "outcome": "done",
+        "text": "Done: 3. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": null
+      }
+    },
+    {
+      "name": "no summary, read its queue, wrote nothing",
+      "ended": "exited_ok",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": false,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "done",
+        "text": "The agent read its queue, wrote nothing and ended without a summary block, so it found nothing to do.",
+        "failure_kind": null
+      }
+    },
+    {
+      "name": "no summary, never read its queue",
+      "ended": "exited_ok",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": false,
+        "read_queue": false,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent ended without a summary block and never read its queue.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "no summary after writes",
+      "ended": "exited_ok",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent wrote and ended without a summary block.",
+        "failure_kind": "deterministic"
+      }
+    },
+    {
+      "name": "no summary after writes, never read its queue",
+      "ended": "exited_ok",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": false,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent wrote and ended without a summary block.",
+        "failure_kind": "deterministic"
+      }
+    },
+    {
+      "name": "no summary in a session that did not succeed",
+      "ended": "exited_ok",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": false,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent ended without a summary block, and its session did not end in success.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "no summary after writes in a session that did not succeed",
+      "ended": "exited_ok",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent ended without a summary block, and its session did not end in success.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "the turn limit after writes, exit without an error",
+      "ended": "exited_ok",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": true,
+        "read_queue": false,
+        "max_turns": true
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent wrote and reached its turn limit.",
+        "failure_kind": "deterministic"
+      }
+    },
+    {
+      "name": "the turn limit without writes, exit without an error",
+      "ended": "exited_ok",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": false,
+        "read_queue": true,
+        "max_turns": true
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent ended without a summary block, and its session did not end in success.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "the turn limit after writes, with an error",
+      "ended": "exited_error",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": true
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent wrote and reached its turn limit.\n\n{error}",
+        "failure_kind": "deterministic"
+      }
+    },
+    {
+      "name": "the turn limit after writes, with an error and a summary",
+      "ended": "exited_error",
+      "summary": {
+        "done": 2,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": true,
+        "read_queue": false,
+        "max_turns": true
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent wrote and reached its turn limit.\n\n{error}\n\nDone: 2. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": "deterministic"
+      }
+    },
+    {
+      "name": "the turn limit without writes, with an error",
+      "ended": "exited_error",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": false,
+        "read_queue": true,
+        "max_turns": true
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "{error}",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "an error",
+      "ended": "exited_error",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": false,
+        "read_queue": false,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "{error}",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "an error after writes",
+      "ended": "exited_error",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "{error}",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "an error with a summary at the cap",
+      "ended": "exited_error",
+      "summary": {
+        "done": 20,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "{error}\n\nDone: 20. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "a stop",
+      "ended": "stopped",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The run was stopped by a signal.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "a stop with a summary",
+      "ended": "stopped",
+      "summary": {
+        "done": 2,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The run was stopped by a signal.\n\nDone: 2. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "a stop at the turn limit",
+      "ended": "stopped",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": true,
+        "read_queue": false,
+        "max_turns": true
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The run was stopped by a signal.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "a lost lease",
+      "ended": "lease_lost",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "Another run took the lease.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "a lost lease with a summary",
+      "ended": "lease_lost",
+      "summary": {
+        "done": 2,
+        "left": 1,
+        "errors": 0,
+        "text": "One thread waits."
+      },
+      "max_items": 20,
+      "session": {
+        "succeeded": true,
+        "wrote": true,
+        "read_queue": true,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "Another run took the lease.\n\nDone: 2. Left for a person: 1. Errors: 0.\n\nOne thread waits.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "a lost lease at the turn limit",
+      "ended": "lease_lost",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": true,
+        "read_queue": false,
+        "max_turns": true
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "Another run took the lease.",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "an agent that could not run",
+      "ended": "broken",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": false,
+        "read_queue": false,
+        "max_turns": false
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent could not run: no session",
+        "failure_kind": "transient"
+      }
+    },
+    {
+      "name": "an agent that could not run at the turn limit",
+      "ended": "broken",
+      "summary": null,
+      "max_items": 20,
+      "session": {
+        "succeeded": false,
+        "wrote": true,
+        "read_queue": false,
+        "max_turns": true
+      },
+      "expected": {
+        "outcome": "failed",
+        "text": "The agent could not run: no session",
+        "failure_kind": "transient"
+      }
+    }
+  ],
+  "run_domain_headers": [
+    { "domain": "eng", "header": "eng" },
+    { "domain": "Team_notes-1.2", "header": "Team_notes-1.2" },
+    { "domain": "an older name/with ~", "header": "an older name/with ~" },
+    { "domain": "café", "header": "caf%C3%A9" },
+    { "domain": "日本", "header": "%E6%97%A5%E6%9C%AC" },
+    { "domain": "100%25", "header": "100%2525" },
+    { "domain": "tab\there", "header": "tab%09here" },
+    { "domain": "del\u007f", "header": "del%7F" }
+  ]
+}

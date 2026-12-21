@@ -287,9 +287,9 @@ An n8n node cannot renew the lease while the AI Agent node works, so the renewin
 
 The evolve loop can also run on an instance of its own instead of in remote mode. The pod starts its own daemon and joins the team domain from its GitHub origin with `CRYSTALLINE_DOMAIN_<NAME>`, `CRYSTALLINE_DOMAIN_<NAME>_ORIGIN` and `CRYSTALLINE_GITHUB_TOKEN` (see [Configure through environment variables](deployment.md#configure-through-environment-variables)), runs `crystalline evolve run`, shares as a pull request and ends. Give every such pod the same `CRYSTALLINE_SERVICE_PUBLIC_URL`, so its first run claims the domain's evolve home and every later pod is that home too. Crystalline never calls that address for the home, it only compares it. A pod without one runs only while the domain has no `evolve_home`. The reflect loop cannot run that way, since the Reflection lives on its home.
 
-## On Bedrock: the consolidator
+## On Bedrock: Reverie
 
-[`consolidator/`](../consolidator/README.md) is a second runner for a cluster. It does what `crystalline <loop> run` does in remote mode, with the same lease, share, outcome and run record, but its agent is a small Python service that calls Claude on Amazon Bedrock instead of starting Claude Code. A domain can tell the two apart only by the runner label (`consolidator`).
+[`reverie/`](../reverie/README.md) is a second runner for a cluster. It does what `crystalline <loop> run` does in remote mode, with the same lease, share, outcome and run record, but its agent is a small Python service that calls Claude on Amazon Bedrock instead of starting Claude Code. A domain can tell the two apart only by the runner label (`reverie`).
 
 Take it when your Claude runs on Bedrock, or when you want one pod for everything:
 
@@ -298,7 +298,7 @@ Take it when your Claude runs on Bedrock, or when you want one pod for everythin
 - The agent gets the Crystalline tools only, without the ones a headless run may not call. It has no shell, no files and no web.
 - The Helm chart lets the pod reach the Crystalline server, Bedrock, DNS and what the AWS credentials need, and nothing else.
 
-It needs Crystalline 0.40.2 or newer, `auth.mcp` on and an agent of the loops with a `cag_` token (see [An agent of the loops](#an-agent-of-the-loops)). Its [README](../consolidator/README.md) has the settings, the Bedrock permissions and the chart.
+It needs Crystalline 0.40.2 or newer, `auth.mcp` on and an agent of the loops with a `cag_` token (see [An agent of the loops](#an-agent-of-the-loops)). Its [README](../reverie/README.md) has the settings, the Bedrock permissions and the chart.
 
 **Not checked live yet.** It was built and tested against a fake Crystalline server. It has not run against a live server, against Bedrock or on a cluster, so try it on a test domain first. No image is published: build it from the folder.
 
