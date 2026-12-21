@@ -128,8 +128,8 @@ impl<S: Service<RoleServer>> Drop for ServedSession<S> {
 /// message of a stdio session: an `initialize`, or a request other than
 /// `server/discover` and `ping` whose `_meta` carries both required keys and a
 /// revision this server serves. Any other request is answered (or refused) from
-/// rmcp's start-up loop, which then keeps waiting; a notification there ends
-/// the session (see the module doc).
+/// rmcp's start-up loop, which then keeps waiting; a notification there is
+/// dropped (since rmcp 3.12.1, see the module doc).
 pub fn chooses_lifecycle(message: &Value) -> bool {
     if message.get("id").is_none() {
         return false;
