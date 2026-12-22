@@ -100,6 +100,8 @@ export function keysForDomain(change: DomainChange): QueryKey[] {
     ["graph", change.domain],
     ...domainRows(change.domain),
     DOMAINS_QUERY_KEY,
+    // Like the row of the listing, it says whether the pages have a history.
+    reflectionStatusKey(change.domain),
     SYNC_SUMMARY_KEY,
   ];
 }

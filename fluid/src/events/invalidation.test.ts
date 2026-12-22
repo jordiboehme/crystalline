@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { EngramChange } from "../api/events";
+import { reflectionStatusKey } from "../api/reflectionDomains";
 import {
   keysFor,
   keysForDomain,
@@ -115,6 +116,9 @@ describe("the invalidation table", () => {
       ["share-plan", "eng"],
       ["domains"],
       ["sync-summary"],
+      // It says whether the pages have a history, which follows the
+      // connection of the domain.
+      reflectionStatusKey("eng"),
     ]) {
       expect(has(keys, key), JSON.stringify(key)).toBe(true);
     }
