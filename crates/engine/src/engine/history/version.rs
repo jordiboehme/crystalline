@@ -203,10 +203,10 @@ impl Page {
 /// [`r::PROVENANCE_KEY`] of its frontmatter: who changed what, when and from
 /// which sources. The history shows it to nobody. The other keys stay.
 ///
-/// `None` when the frontmatter does not read, so that nothing of a record it
-/// may hold gets out. That is stricter than what the page itself does with
-/// such a text, because an old text can come from anybody who can push to
-/// the branch and nobody can repair it.
+/// `None` when the frontmatter does not read, or when something that is left
+/// can still be a record, so that nothing of it gets out. That is stricter
+/// than what the page itself does with such a text, because an old text can
+/// come from anybody who can push to the branch and nobody can repair it.
 pub(super) fn without_record(text: &str) -> Option<String> {
     use crystalline_core::frontmatter::{key_blocks, split_frontmatter};
     let Some(parts) = split_frontmatter(text) else {
@@ -214,25 +214,97 @@ pub(super) fn without_record(text: &str) -> Option<String> {
         // line before it: no frontmatter to the parser, and one to a reader.
         let start = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
         let opens = start.lines().next().is_some_and(|l| l.trim_end() == "---");
-        return (!opens).then(|| text.to_string());
+        return (!opens && !may_hold_record(text)).then(|| text.to_string());
     };
-    // Of each record there: whether it is a map.
-    let records = |yaml: &str| -> Option<Vec<bool>> {
-        let blocks = key_blocks(yaml)?.blocks;
-        let records = blocks.into_iter().filter(|b| b.key == r::PROVENANCE_KEY);
-        Some(records.map(|b| b.value.is_mapping()).collect())
-    };
+    let blocks = key_blocks(parts.yaml)?.blocks;
+    let mut records = blocks
+        .iter()
+        .filter(|block| block.key == r::PROVENANCE_KEY)
+        .peekable();
+    // Indented lines right below the closing line can be the rest of a
+    // record it was put into.
+    let below = parts.body.lines().next().unwrap_or_default();
+    let runs_on =
+        records.peek().is_some() && below.starts_with([' ', '\t']) && !below.trim().is_empty();
     // A record that is no map lost its indent, and its lines are among the
     // other keys.
-    let reads = records(parts.yaml)?.into_iter().all(|is_map| is_map);
-    // A second frontmatter below the first is part of the body.
-    let again = split_frontmatter(parts.body.trim_start())
-        .and_then(|below| records(below.yaml))
-        .is_some_and(|below| !below.is_empty());
-    if !reads || again {
+    if runs_on || !records.all(|block| block.value.is_mapping()) {
         return None;
     }
-    r::write_provenance(text, &r::Provenance::new()).ok()
+    let rest = r::write_provenance(text, &r::Provenance::new()).ok()?;
+    (!may_hold_record(&rest)).then_some(rest)
+}
+
+/// Whether `text` has a line outside fenced code that can be one of a
+/// record: a second frontmatter a bad merge left, or one the parser does not
+/// take for a frontmatter. It would rather refuse words that look like that
+/// than show a login.
+fn may_hold_record(text: &str) -> bool {
+    use crystalline_core::FenceTracker;
+    use crystalline_core::frontmatter::split_frontmatter;
+    // Fences are a matter of the body.
+    let (yaml, body) = match split_frontmatter(text) {
+        Some(parts) => (parts.yaml, parts.body),
+        None => ("", text),
+    };
+    // A lone CR ends a line too, for YAML and for a reader.
+    let ends = ['\n', '\r'];
+    if yaml.split(ends).any(is_record_line) {
+        return true;
+    }
+    let mut fences = FenceTracker::new();
+    // Found in a fence that is still open: without its end it is no fence.
+    let mut unsure = false;
+    for line in body.split(ends) {
+        let fenced = fences.in_fence(line);
+        if is_record_line(line) {
+            if !fenced {
+                return true;
+            }
+            unsure = true;
+        }
+        // An empty line never ends a fence, so it asks whether one is open.
+        if !fences.clone().in_fence("") {
+            unsure = false;
+        }
+    }
+    unsure
+}
+
+/// The keys of a record that no page has for itself. A name is below one of
+/// them, however the record was cut or moved.
+const RECORD_KEYS: [&str; 6] = [
+    r::PAGE_RECORD_KEY,
+    r::REFRESH_REQUESTED_KEY,
+    r::REFRESH_REQUESTED_BY_KEY,
+    "changed_at",
+    "changed_by",
+    "answered_by",
+];
+
+/// Whether `line` is [`r::PROVENANCE_KEY`] as a key at its start, or one of
+/// [`RECORD_KEYS`] at any depth, plain, quoted or in a flow map.
+fn is_record_line(line: &str) -> bool {
+    let is_key = |text: &str, key: &str| {
+        text.strip_prefix(key).is_some_and(|rest| {
+            rest.trim_start_matches(['"', '\'', ' ', '\t'])
+                .starts_with(':')
+        })
+    };
+    // Marks nobody sees, such as a zero-width space, are no start of a word.
+    let unseen = |c: char| !c.is_ascii() && !c.is_alphanumeric();
+    let line = line.trim_start_matches(unseen);
+    let flow = line.trim_start().starts_with('{');
+    if is_key(line.trim_start_matches(['"', '\'']), r::PROVENANCE_KEY) {
+        return true;
+    }
+    // In a sentence a comma starts no key.
+    let mut parts = line.split(|c| c == '{' || (c == ',' && line.contains('{')));
+    parts.any(|part| {
+        // `code` in a sentence stays a word.
+        let key = part.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '`');
+        (flow && is_key(key, r::PROVENANCE_KEY)) || RECORD_KEYS.iter().any(|name| is_key(key, name))
+    })
 }
 
 pub(super) fn why_not_shown(text: &Text) -> &'static str {

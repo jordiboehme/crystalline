@@ -289,6 +289,7 @@ impl Engine {
         let key = ListKey {
             domain: page.domain.clone(),
             repo: track.origin.repo.clone(),
+            subpath: subpath(&track.origin).map(str::to_string),
             path: track.path.clone(),
             reference: reference.clone(),
             page: n,

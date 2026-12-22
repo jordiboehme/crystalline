@@ -38,12 +38,13 @@ pub(super) struct Rows {
     pub full: bool,
 }
 
-/// Which list. The repository is part of it, because a domain can be
-/// connected to another one.
+/// Which list. The repository and the folder in it are part of it, because a
+/// domain can be connected anew, and the folder decides what a [`Row`] holds.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) struct ListKey {
     pub domain: String,
     pub repo: String,
+    pub subpath: Option<String>,
     pub path: String,
     pub reference: String,
     pub page: u32,
@@ -165,6 +166,7 @@ mod tests {
         let key = |n: usize| ListKey {
             domain: "eng".into(),
             repo: "acme/kb".into(),
+            subpath: None,
             path: "a.md".into(),
             reference: n.to_string(),
             page: 1,

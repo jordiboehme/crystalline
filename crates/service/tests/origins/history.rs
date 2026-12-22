@@ -8,7 +8,7 @@ use crystalline_core::threads::Author;
 use crystalline_remote::RemoteError;
 use crystalline_remote::provider::FileCommit;
 use crystalline_service::engine::EngineError;
-use crystalline_service::params::ReadParams;
+use crystalline_service::params::{ReadParams, WriteParams};
 use crystalline_service::rest::{AuthStore, MemberLevel, Role};
 use crystalline_service::scope::DomainAccess;
 use crystalline_service::{Engine, HistoryPage, ReflectionCaller, Scope};
@@ -371,6 +371,8 @@ async fn a_commit_of_another_page_or_branch_is_not_read() {
     let open = commit(&team.mock, ALPHA, engram("Alpha", "alpha", "a secret plan"));
     team.mock.set_branch("crystalline/share-1", &open);
     team.history(1).await;
+    let checksum = team.read("alpha", &person()).await["checksum"].clone();
+    let checksum = checksum.as_str().unwrap();
     let calls = team.calls();
     for foreign in [
         open.as_str(),
@@ -387,10 +389,10 @@ async fn a_commit_of_another_page_or_branch_is_not_read() {
         assert!(matches!(refused, EngineError::NotFound(_)), "{refused:?}");
         let refused = team
             .eng
-            .restore_page_version("team", PAGE, 1, foreign, "x", &person())
+            .restore_page_version("team", PAGE, 1, foreign, checksum, &person())
             .await
             .unwrap_err();
-        assert!(!matches!(refused, EngineError::Internal(_)), "{refused:?}");
+        assert!(matches!(refused, EngineError::NotFound(_)), "{refused:?}");
     }
     assert_eq!(team.calls(), calls, "refused without a question");
 }
@@ -542,6 +544,44 @@ async fn a_domain_in_a_subfolder_shows_no_messages_and_joins_its_path() {
     assert_eq!(answer["versions"][0]["message"], Value::Null);
     assert!(team.version(1, &sha).await["text"].is_string());
     assert_eq!(team.mock.read_file_calls().last().unwrap().1, path);
+}
+
+/// Whether messages are shown is asked for the connection there is now, also
+/// where the page, the repository and the commit are the same as before.
+#[tokio::test]
+async fn a_list_kept_for_the_whole_repository_is_not_the_one_of_a_subfolder() {
+    let mock = Arc::new(MockProvider::new());
+    let path = "teams/a/notes/alpha.md";
+    let sha = mock.add_commit(commit_files(&[
+        ("MANIFEST.md", manifest()),
+        ("teams/a/MANIFEST.md", manifest()),
+        (path, engram("Alpha", "alpha", "one")),
+    ]));
+    list(&mock, path, &[&sha]);
+    let team = connect(mock, &sha, None).await;
+    let message = json!(format!("Edit {sha}"));
+    assert_eq!(team.history(1).await["versions"][0]["message"], message);
+    for (folder, subpath, message) in [
+        ("again", Some("teams/a"), Value::Null),
+        ("whole", None, message),
+    ] {
+        team.eng.domain_remove("team").await.unwrap();
+        let folder = team.tmp.path().join(folder);
+        team.eng
+            .origin_add(
+                "acme/brand-knowledge",
+                Some("team"),
+                subpath,
+                None,
+                Some(folder.to_str().unwrap()),
+                None,
+            )
+            .await
+            .unwrap();
+        let answer = team.history(1).await;
+        assert_eq!(commits(&answer), [&sha]);
+        assert_eq!(answer["versions"][0]["message"], message);
+    }
 }
 
 /// The provider encodes a path once, so it must get it as it is.
@@ -797,6 +837,64 @@ async fn where_changes_are_reviewed_a_restore_is_a_draft() {
     };
     assert_eq!(hint(ada.clone()).await, true);
     assert_eq!(hint(bob).await, false);
+}
+
+/// A page that is only somebody's draft is nobody else's, whether its history
+/// was asked for before or not.
+#[tokio::test]
+async fn the_history_of_anothers_new_draft_says_there_is_no_page() {
+    let (team, shas) = three_versions().await;
+    team.eng
+        .set_review_mode(
+            "team",
+            Some(crystalline_core::config::ReviewMode::Overlay),
+            crystalline_service::ReviewModeConfirm::Confirmed { folds: Vec::new() },
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    team.accounts(&[("ada", "Ada", Role::Editor), ("bob", "Bob", Role::Editor)])
+        .await;
+    let (ada, bob) = (account("ada"), account("bob"));
+    let p: WriteParams = serde_json::from_value(json!({
+        "domain": "team",
+        "title": "Secret plan",
+        "content": "Nobody knows.\n",
+        "folder": "notes",
+    }))
+    .unwrap();
+    let receipt = team
+        .eng
+        .write_engram_as(&p, None, &ada.scope)
+        .await
+        .unwrap();
+    let id = receipt["permalink"].as_str().unwrap().to_string();
+    let hers = team.read(&id, &ada).await;
+    assert_eq!(hers["draft"], true, "{hers}");
+    let path = hers["path"].as_str().unwrap();
+    // A page of this path was on the branch once, so there is a list.
+    list(&team.mock, path, &[&shas[1], &shas[0]]);
+    let checksum = hers["checksum"].as_str().unwrap();
+    let page = HistoryPage::Engram(&id);
+    let unread = read(&team.eng, &id, &bob).await.unwrap_err();
+    assert!(matches!(unread, EngineError::NotFound(_)), "{unread:?}");
+    for warm in [false, true] {
+        if warm {
+            let answer = team.eng.page_history("team", page, 1, &ada).await;
+            assert_eq!(answer.unwrap()["newer_here"], true);
+        }
+        let calls = team.calls();
+        let list = team.eng.page_history("team", page, 1, &bob).await;
+        let version = team.eng.page_version("team", page, 1, &shas[0], &bob).await;
+        let restore = team
+            .eng
+            .restore_page_version("team", page, 1, &shas[0], checksum, &bob)
+            .await;
+        for refused in [list, version, restore] {
+            assert_eq!(refused.unwrap_err().to_string(), unread.to_string());
+        }
+        assert_eq!(team.calls(), calls, "warm: {warm}");
+    }
 }
 
 #[tokio::test]

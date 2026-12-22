@@ -62,6 +62,9 @@ impl Engine {
                 boxed(|| self.save_engram(&p, &caller.scope)).await
             }
             Kind::Reflection { inner, .. } => {
+                // The save writes a page that is not there as a new one, and
+                // this one can be gone since GitHub was asked.
+                self.stored_reflection(&page.domain, &inner, caller).await?;
                 let p = WriteReflectionParams {
                     domain: page.domain,
                     path: inner,

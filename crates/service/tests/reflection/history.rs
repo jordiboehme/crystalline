@@ -319,6 +319,7 @@ async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
     let record = format!(
         "reflection:\n  _top:\n    changed_at: 2026-12-22T08:22:22Z\n    changed_by:\n    - {ANNA}\n"
     );
+    let flow = |open: &str| format!("{open}reflection: {{_top: {{changed_by: [{ANNA}]}}}}}}\n");
     let words = "# Page\n\nold\n";
     let seed = |text: String| {
         mock.add_commit(BTreeMap::from([(
@@ -361,8 +362,30 @@ async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
         format!("---\n<<<<<<< ours\n{record}---\n\n{words}"),
         // The record lost its indent, so its lines are keys of their own.
         format!("---\nreflection:\nchanged_by:\n- {ANNA}\n---\n\n{words}"),
-        // A second one below the first.
+        // A second one below the first: whole, never closed, no YAML, flow.
         format!("---\n{record}---\n---\n{record}---\n\n{words}"),
+        format!("---\n{record}---\n---\n{record}\n{words}"),
+        format!("---\n{record}---\n---\ntitle: \"open\n{record}---\n\n{words}"),
+        format!("---\ntitle: T\n---\n{}---\n\n{words}", flow("{")),
+        format!("---\ntitle: T\n---\n{}---\n\n{words}", flow("{\n  ")),
+        format!("---\ntitle: T\n---\n{}---\n\n{words}", flow("{title: T, ")),
+        // The first one closes early, before the record and inside it.
+        format!("---\ntitle: T\n---\n{record}---\n\n{words}"),
+        format!("---\nreflection:\n  _top:\n---\n    changed_by:\n    - {ANNA}\n---\n{words}"),
+        format!("---\nreflection:\n  _top:\n    changed_by:\n---\n    - {ANNA}\n---\n{words}"),
+        // Something else than the opening line.
+        format!("<<<<<<< ours\n---\n{record}---\n\n{words}"),
+        format!("----\n{record}---\n\n{words}"),
+        format!("\u{200b}---\n{record}---\n\n{words}"),
+        format!("---\n{record}---\n\n{words}").replace('\n', "\r"),
+        format!("{words}\n\"reflection\" :\n  _top: {{changed_by: [{ANNA}]}}\n"),
+        // Lines of the record moved out of it, or commented out.
+        format!("---\ntitle: T\nchanged_by:\n- {ANNA}\n---\n\n{words}"),
+        format!("---\ntitle: T\nchanged_at: 2026-12-22T08:22:22Z\n---\n\n{words}"),
+        format!("---\ntitle: T\n_page:\n  owner: {ANNA}\n---\n\n{words}"),
+        format!("---\ntitle: T\n# changed_by: {ANNA}\n---\n\n{words}"),
+        // Code that never ends hides nothing.
+        format!("{words}\n```\n\n---\n{record}---\n"),
     ];
     let readable = readable.map(|(text, shown)| (seed(text.clone()), text, shown));
     let broken = broken.map(|text| (seed(text.clone()), text));
@@ -382,6 +405,8 @@ async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
         assert_eq!(answer["text"], Value::Null, "{text}");
         assert!(answer["note"].is_string(), "{answer}");
         assert_eq!(answer["added"], Value::Null);
+        assert_eq!(answer["removed"], Value::Null);
+        assert_eq!(answer["before"], Value::Null);
         assert_eq!(answer["restorable"], false, "{text}");
         assert_no_record(&answer);
         let sum = checksum(&fx, path).await;
@@ -396,6 +421,49 @@ async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
     assert_eq!(newest["added"], Value::Null);
     assert!(newest["note"].is_string(), "{newest}");
     assert_no_record(&newest);
+}
+
+/// The words of a page may speak of the record.
+#[tokio::test]
+async fn a_page_that_writes_about_the_record_is_shown() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    let words = "# Pages\n\nThe record is under `reflection:`, and reflection: is one key.\n\n- reflection: what a page keeps\n- others are title, changed_by: and more\n- `changed_by:` names who changed it\n\n```yaml\n---\nreflection:\n  _top:\n    changed_by:\n    - someone\n---\n```\n\n~~~\nchanged_at: today\n~~~\n\nThe end.\n";
+    edit(&fx, "a.md", "now", &owner()).await;
+    let now = commit(&fx, &mock).await;
+    let record = format!("---\nreflection:\n  _top:\n    changed_by:\n    - {ANNA}\n---\n\n");
+    let old = mock.add_commit(BTreeMap::from([(
+        "reflections/a.md".to_string(),
+        format!("{record}{words}").into_bytes(),
+    )]));
+    listed(&mock, "a.md", &[&now, &old]);
+    let answer = version(&fx, "a.md", &old, &owner()).await.unwrap();
+    assert_eq!(answer["text"], words, "{answer}");
+    assert_eq!(answer["restorable"], true);
+    let newest = version(&fx, "a.md", &now, &owner()).await.unwrap();
+    assert_eq!(newest["before"], words, "{newest}");
+}
+
+/// A page somebody deletes while GitHub is asked stays deleted.
+#[tokio::test]
+async fn a_page_deleted_during_a_restore_does_not_come_back() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "one", &owner()).await;
+    let first = commit(&fx, &mock).await;
+    edit(&fx, "a.md", "two", &owner()).await;
+    let second = commit(&fx, &mock).await;
+    listed(&mock, "a.md", &[&second, &first]);
+    let sum = checksum(&fx, "a.md").await;
+    let path = fx.root.join("reflections/a.md");
+    let gone = path.clone();
+    mock.before_next("read_file", move |_| std::fs::remove_file(&gone).unwrap());
+    let refused = restore(&fx, "a.md", &first, &sum, &owner()).await;
+    assert!(!path.exists(), "{refused:?}");
+    let missing = fx.engine.read_reflection("eng", "a.md", &owner()).await;
+    let refused = refused.unwrap_err();
+    assert!(matches!(refused, EngineError::NotFound(_)), "{refused:?}");
+    assert_eq!(refused.to_string(), missing.unwrap_err().to_string());
 }
 
 /// A page that is held back is off the branch: its newest commit is the

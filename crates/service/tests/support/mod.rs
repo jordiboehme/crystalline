@@ -1314,6 +1314,7 @@ impl Provider for MockProvider {
         reference: &str,
         path: &str,
     ) -> Result<Option<Vec<u8>>, RemoteError> {
+        self.answering("read_file");
         // Answered from the tree the reference names (a branch, else a commit
         // id), so the file a connect reads first is the very one its download
         // then lands on disk.
