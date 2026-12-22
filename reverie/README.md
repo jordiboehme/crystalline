@@ -214,6 +214,11 @@ the instructions and the messages). The runner sets no `max_tokens`, so for a Cl
 AI knows, Pydantic AI asks for that maximum and streams each request (`ConverseStream`), so that the read timeout limits
 only the wait between chunks, not the whole answer. For a model it does not know, it calls `Converse` without streaming.
 
+**Time limits.** Opening a connection may take 15 seconds, and the runner waits up to 300 seconds for the next piece of a
+streamed answer, or for the whole answer of a model that is not streamed. A request that was sent and gets no answer in
+that time fails the run and is not sent again. Throttling, a server error and a connection that does not open are tried
+again a few times within one request. After 60 seconds without the whole answer the runner logs `model_slow` once.
+
 ### Credentials
 
 Pick one:
@@ -421,7 +426,7 @@ chart's liveness probe is an exec probe that fails when the file is older than 6
 ### Stopping
 
 On SIGTERM the runner starts no new run, stops every agent, records each run as `failed` (transient) and releases its
-lease, all within 25 seconds. The chart's grace period is 30 seconds. A lease the runner could not release goes stale on
+lease, all within 25 seconds. A request to AWS that still waits for its answer does not hold the process. The chart's grace period is 30 seconds. A lease the runner could not release goes stale on
 the server within 5 minutes, as with Crystalline's own runner. The runner keeps no state on disk.
 
 ### Server version changes
@@ -469,6 +474,7 @@ The events:
 | `lease_note` | What the lease take said about the domain's evolve home. |
 | `run_start` | The agent starts. |
 | `tool_call` | The agent called a tool: its name and whether it succeeded. |
+| `model_slow` | A model request has no complete answer after 60 s (`seconds`). The runner waits on. Once per request. |
 | `transcript` | One model response's text and tool names. Only with `REVERIE_TRANSCRIPT=true`. |
 | `ctl_renew_failed` | One lease renew failed; it is tried again. |
 | `lease_renew_broken` | The renewer itself broke (a bug); the agent stops and a new renewer keeps the lease for the record. |

@@ -35,11 +35,15 @@ Names read in the installed source of pydantic-ai-slim 2.82.0 (site-packages pat
 """
 
 import asyncio
+import os
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any
+from typing import Any, Self, cast
 
+from botocore.exceptions import (  # pyright: ignore[reportMissingTypeStubs]
+    ReadTimeoutError,
+)
 from pydantic_ai import Agent, capture_run_messages
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.mcp import MCPToolset
@@ -72,6 +76,15 @@ TOOLSET_ID = "crystalline"
 # longer. FastMCP opens with `server/discover` and, after 10 s without an answer, sends
 # `initialize` beside it.
 MCP_INIT_LIMIT_S = 60
+
+
+# A Bedrock request. The read limit counts between two pieces of a streamed answer (every Claude
+# model whose maximum output Pydantic AI knows), but over the whole answer when it is not streamed,
+# so it stays at five minutes: a shorter one could cut a long answer. It is waited for once.
+BEDROCK_READ_LIMIT_S = 300.0
+BEDROCK_CONNECT_LIMIT_S = 15.0
+# A model request without its whole answer for this long is logged once.
+MODEL_SLOW_S = 60
 
 
 def _mcp_url(server_url: str) -> str:
@@ -174,14 +187,40 @@ def crystalline_toolset(
     return LoggedCalls(mcp.filtered(allowed), loop=loop, domain=domain)
 
 
+def _no_second_wait(
+    caught_exception: Exception | None = None, **_kw: Any
+) -> bool | None:
+    """botocore's `needs-retry` event: False ends the tries, None leaves it to botocore.
+
+    A request that was sent and never answered would wait the whole read limit again on each
+    try, and Bedrock would work out the answer again. Throttling, a 5xx and a connection that
+    did not open are still tried again.
+    """
+    return False if isinstance(caught_exception, ReadTimeoutError) else None
+
+
 def bedrock_model(
     model_id: str, region: str, api_key: Secret | None
 ) -> BedrockConverseModel:
-    """Claude on Bedrock: the key when one is given, else the credential chain; caching on."""
-    if api_key is None:
-        provider = BedrockProvider(region_name=region)
-    else:
-        provider = BedrockProvider(region_name=region, api_key=api_key.reveal())
+    """Claude on Bedrock: the key when one is given, else the credential chain; caching on.
+
+    Blocks while the credentials are looked up (the Pod Identity agent, the instance's metadata
+    service), so call it off the event loop.
+    """
+
+    def limit(name: str, ours: float) -> float | None:
+        # The provider reads these two variables itself; one that is set stays in force.
+        return None if os.environ.get(name) else ours
+
+    provider = BedrockProvider(
+        region_name=region,
+        # The overloads give a key and the limits no `None`; the provider takes it.
+        api_key=cast("Any", None if api_key is None else api_key.reveal()),
+        aws_connect_timeout=limit("AWS_CONNECT_TIMEOUT", BEDROCK_CONNECT_LIMIT_S),
+        aws_read_timeout=limit("AWS_READ_TIMEOUT", BEDROCK_READ_LIMIT_S),
+    )
+    events = cast("Any", provider.client).meta.events
+    events.register_first("needs-retry.bedrock-runtime", _no_second_wait)
     return BedrockConverseModel(
         model_id, provider=provider, settings=BedrockModelSettings(cache=True)
     )
@@ -296,8 +335,13 @@ async def run_agent(
                 return _broken(_session_error(e))
             with capture_run_messages() as messages:
                 try:
-                    async with agent.iter(usage_limits=usage_limits(s)) as run:
+                    async with (
+                        _SlowNote(loop, domain) as slow,
+                        agent.iter(usage_limits=usage_limits(s)) as run,
+                    ):
                         async for node in run:
+                            # A node is given before it runs: this one asks the model.
+                            slow.watch(Agent.is_model_request_node(node))
                             # After each model response, before its tools run.
                             if not Agent.is_call_tools_node(node):
                                 continue
@@ -334,6 +378,39 @@ async def run_agent(
             succeeded=succeeded, wrote=wrote, read_queue=read_queue, max_turns=max_turns
         ),
     )
+
+
+class _SlowNote:
+    """Logs `model_slow` once for each model request that takes longer than MODEL_SLOW_S."""
+
+    def __init__(self, loop: Loop, domain: str) -> None:
+        self._loop = loop
+        self._domain = domain
+        self._timer: asyncio.TimerHandle | None = None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        self.watch(False)
+
+    def watch(self, asking: bool) -> None:
+        """Stop the clock of the last step, and start one when a request begins."""
+        if self._timer is not None:
+            self._timer.cancel()
+        self._timer = (
+            asyncio.get_running_loop().call_later(MODEL_SLOW_S, self._tell)
+            if asking
+            else None
+        )
+
+    def _tell(self) -> None:
+        log.event(
+            "model_slow",
+            loop=self._loop.value,
+            domain=self._domain,
+            seconds=MODEL_SLOW_S,
+        )
 
 
 def _log_response(response: ModelResponse, loop: Loop, domain: str) -> None:

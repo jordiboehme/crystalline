@@ -12,6 +12,7 @@ import os
 import signal
 import sys
 from collections.abc import Mapping, Sequence
+from typing import NoReturn
 
 import httpx2
 
@@ -32,8 +33,9 @@ from reverie.config import (
 )
 from reverie.ctl import CtlClient
 from reverie.log import error_text, redact
+from reverie.threads import end_process
 
-__all__ = ["USAGE", "cli", "main"]
+__all__ = ["USAGE", "cli", "entry", "main"]
 
 _SIGNALS = (signal.SIGTERM, signal.SIGINT)
 # Every ctl verb is bounded by VERB_LIMIT_S and each renew and record by its own limit
@@ -167,5 +169,10 @@ async def _serve(settings: Settings, factory: ModelFactory) -> int:
             loop.remove_signal_handler(sig)
 
 
+def entry() -> NoReturn:
+    """The console script: `main`, then the end of the process, whatever AWS still owes."""
+    end_process(main())
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    entry()

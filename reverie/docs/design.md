@@ -218,6 +218,9 @@ The values that differ per loop live in one table in the code, with the version 
   `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK` (USD per million tokens; cache reads and
   writes at the model family's usual ratios, stated in the code). With a cap set and no price known, the runner refuses to
   start. Without a cap, no price is needed.
+- A Bedrock request waits up to 300 s for the next piece of a streamed answer, and is not sent again after that:
+  botocore's own three tries made it 15 minutes without a line. The limit itself stays, because it counts over the whole
+  answer of a model that is not streamed. `model_slow` is logged once after 60 s.
 - One agent run per lease. No memory carries from one run to the next.
 
 ### D6. The summary block and the outcome
@@ -333,6 +336,11 @@ long-lived process is what `@due` needs anyway.
 
 On SIGTERM the runner starts no new run, stops every agent, records each run as `failed`/`transient` and releases its
 lease, all within 25 seconds (the chart's grace period is 30). Then it exits 0.
+
+An AWS request that hangs holds up neither the stop nor the loops (since 0.40.4). The Bedrock model is built in a daemon
+thread, because the AWS client asks for its credentials while it is built. A request to the model runs in a thread of
+Pydantic AI's that Python would wait for at its end, so the process ends with `os._exit` when such a thread is left,
+after `stopped` is written and with the same exit code.
 
 ### D12. Logging
 

@@ -27,6 +27,7 @@ from reverie.contract import (
 from reverie.ctl import CtlClient, CtlRefused, CtlUnreachable, Lease, is_busy
 from reverie.judge import Ended, EndKind, Session, judge, parse_run_summary
 from reverie.log import redact
+from reverie.threads import in_thread
 
 __all__ = ["RunResult", "run_one"]
 
@@ -176,18 +177,23 @@ async def _with_lease(
             lease, loop, domain, started, share_refused, stopping
         )
 
-    try:
-        model = model_factory(s)
-        toolset = agent.crystalline_toolset(
-            settings.server_url, s.token, domain, loop, disallowed_tools
-        )
-    except Exception as e:  # noqa: BLE001 (run.rs: run_one, every setup failure is recorded)
-        return await _fail_and_record(
-            lease, loop, domain, started, log.error_text(e), stopping
-        )
-
     renewer = _Renewer(lease, loop, domain)
     try:
+        try:
+            # The AWS client asks for its credentials while it is built, which can take many
+            # seconds: beside the event loop, so renews, the heartbeat and a stop go on. When
+            # a stop comes first there is no model, and the run is recorded as stopped.
+            _, model = await _unless_stopped(
+                in_thread(lambda: model_factory(s)), stopping
+            )
+            toolset = agent.crystalline_toolset(
+                settings.server_url, s.token, domain, loop, disallowed_tools
+            )
+        except Exception as e:  # noqa: BLE001 (run.rs: run_one, every setup failure is recorded)
+            await renewer.stop()
+            return await _fail_and_record(
+                lease, loop, domain, started, log.error_text(e), stopping
+            )
         result = await _run_and_finish(
             loop,
             domain,
@@ -217,7 +223,7 @@ async def _run_and_finish(
     domain: str,
     s: LoopSettings,
     prompt: str,
-    model: Model,
+    model: Model | None,
     toolset: AbstractToolset[None],
     lease: Lease,
     renewer: _Renewer,
@@ -332,7 +338,7 @@ async def _run_agent(
     domain: str,
     s: LoopSettings,
     prompt: str,
-    model: Model,
+    model: Model | None,
     toolset: AbstractToolset[None],
     renewer: _Renewer,
     stopping: asyncio.Event,
@@ -345,7 +351,7 @@ async def _run_agent(
     session for a stopped run or a lost lease, so only a summary written before the stop is
     missed.
     """
-    if stopping.is_set():
+    if stopping.is_set() or model is None:
         return Ended(EndKind.STOPPED), None, _NO_SESSION
     working = asyncio.create_task(
         agent.run_agent(

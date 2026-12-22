@@ -535,6 +535,10 @@ def test_usage_limits():
 
 def test_bedrock_auth_modes(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+    # A key is only sent over TLS, so not the closed port of conftest.py; `hold` below stops
+    # the request before it leaves.
+    monkeypatch.delenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME")
+    monkeypatch.delenv("AWS_ENDPOINT_URL")
     chain = agent.bedrock_model(KNOWN_MODEL, "eu-central-1", None)
     assert isinstance(chain, BedrockConverseModel)
     assert chain.model_name == KNOWN_MODEL
