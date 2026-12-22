@@ -458,17 +458,105 @@ The home backs the `reflections/` folder up to the branch `crystalline/reflectio
 
 The branch starts empty and never carries an engram. It keeps each page as it is on disk, so it also holds the names of other domains a page cites as sources, and the team's repository shows them. The domain archive an admin downloads carries the pages the same way. "Share changes" never offers a file under `reflections/`. A change marked while the daemon restarts is committed with the next one. A failed backup is tried again later, with a growing wait up to one hour.
 
-To move the home to a new `service.public_url` or to another server, copy the `reflections/` folder there first (the restore steps below work for that too). Then switch Reflection off and on again at the new home, in one go. That fills in `reflection_home` again. Do not share changes between the two steps: while the switch is off, "share changes" offers the files in `reflections/` as engram changes. Share the MANIFEST change at once after the switch-on. Until the old home pulls it, both instances act as the home and back up to the same branch. The old home stops when it pulls the change.
+To move the home to another server or address, see [Move the home to another server](#move-the-home-to-another-server).
+
+## Move the home to another server
+
+A domain shared through GitHub can get a new home. An instance admin does this on the server that shall be the home. The pages come back from the `crystalline/reflections` branch.
+
+### Before you start
+
+On the new home:
+
+- The domain is connected to GitHub, and its Reflection is switched on in the MANIFEST.
+- GitHub collaboration is on and the server has a GitHub connection. You can share to the repository from there. Where people link their own GitHub account, link yours first.
+- `service.public_url` is set. It becomes the new `reflection_home`.
+- The `crystalline/reflections` branch holds a backup of this domain.
+- The domain can change: it is not read-only and has no open sync conflicts.
+
+When something is missing, the page says what it is and starts nothing.
+
+### Take over one domain
+
+1. Open the settings of the domain and go to the danger zone. Under "Home of the Reflection", press "Take over the Reflection".
+2. The server checks the backup. The page shows the old home, when the backup was made, how many files it holds, what happens to the evolve home, and which files here are set aside or are too large to restore. Nothing is changed yet.
+3. Type the name of the domain and press "Confirm takeover". When the home on GitHub changed meanwhile, nothing starts. Check again.
+
+Then the server does this, in this order:
+
+1. It writes its own address as `reflection_home` into the MANIFEST on GitHub. `evolve_home` moves with it only when it named the old home. On a domain that takes changes directly this is a commit of its own. On a domain that reviews changes, or when the branch refuses the commit, it is a pull request of its own.
+2. A pull request must be merged. The server looks for the merge about every five minutes.
+3. It closes the open editors, which save first. It copies the old `reflections/` folder aside and puts the backup in its place.
+
+While it restores, nobody can change the pages. A page that the restore changes gets a new baseline, so feedback on it that the agent had not taken in yet is gone. A file over 5 MB stays on GitHub.
+
+The old folder is in the server's state folder, under `origins/<domain>/reflections-set-aside/`. The page shows the full path as "Old folder on the server". Crystalline never deletes it by itself. Delete it by hand when you do not need it any more.
+
+### What the states mean
+
+| State on the page | What it means | What you can do |
+|---|---|---|
+| Changing the home | The new home is on its way to GitHub, or is there and not pulled yet. | Wait. "Cancel" shows while the change is not on GitHub. |
+| Waiting for the merge | The new home is in a pull request. The page links it. | Merge it. Or press "Cancel", which closes it. |
+| Restoring | The pages come back from the backup. | Wait. To stop it, see [Restore from the backup](#restore-from-the-backup). |
+| Done | The pages are here. | Nothing. |
+| Ended | The pull request was closed without a merge, you cancelled, or another server became the home. Nothing was replaced. | Start again if you still want to. |
+| Backup on hold | This server does not back up its Reflection now. Another server changed the backup on GitHub, or the restore was stopped. | Choose one of the two buttons below. |
+| Not known | The server cannot read how the last takeover ended. | Start again. |
+
+When a step fails, the page shows the reason and the time of the next try. The server tries again by itself.
+
+For "Backup on hold" you choose which copy to keep:
+
+- "Restore again" replaces the pages here with the backup on GitHub. The pages here are set aside, not deleted.
+- "Keep this server's copy" keeps the pages here. The next backup writes them over the backup on GitHub. The branch history keeps the old one.
+
+### Take over several domains
+
+Open "Take over Reflections" in Administration (`/admin/reflections`). It lists the domains whose home is another server.
+
+1. Select the domains and press "Check selected". The server downloads each backup and shows what would change. Nothing is changed yet.
+2. Under "Confirm the takeover", type the address of the old server and press the button for its domains. You confirm once for each old server.
+3. The page starts the domains one after another. Keep it open until every start is sent. When you leave it, the rest is not started.
+
+A domain that fails does not stop the others. Each row shows how its domain goes on.
+
+### Restore on the home itself
+
+On the home, the same place in the danger zone has the button "Restore the Reflection from GitHub". It changes no home. Press it, type the name of the domain and press "Confirm restore". The backup replaces the pages here, and pages that differ are set aside. Pages that this server holds back from the backup stay.
+
+### What does not come along
+
+- What the old server writes after its last backup does not arrive. Neither do pages it holds back from the backup. Stop the old server or let it pull the change. Its folder stays as it is.
+- An editor program on the new home that still has an old file open, and saves into it after the copy was made, loses that save. Write through Crystalline.
+
+When the old server still runs and writes to the backup branch after the takeover, the new home puts its backup on hold.
+
+### The JSON API
+
+All routes are for instance admins.
+
+- `GET /api/v1/domains/{domain}/reflection/takeover` says where a takeover stands. With `?preview=true` it also says what a start would do.
+- `POST` on the same route starts it. The body repeats the `mode` and `home` of the preview.
+- `DELETE` on the same route cancels it, while the change is not on GitHub.
+- `POST /api/v1/domains/{domain}/reflection/takeover/resolve` with `choice` (`restore_again` or `keep_here`) settles a backup on hold.
+- `GET /api/v1/reflection/takeovers` lists the domains this server could take over.
+
+### The second way: by hand
+
+You can also move the home yourself, for example to a new `service.public_url` of the same server. Copy the `reflections/` folder there first (the restore steps below work for that too). Then switch Reflection off and on again at the new home, in one go. That fills in `reflection_home` again. Do not share changes between the two steps: while the switch is off, "share changes" offers the files in `reflections/` as engram changes. Share the MANIFEST change at once after the switch-on. Until the old home pulls it, both instances act as the home and back up to the same branch. The old home stops when it pulls the change.
 
 ## Restore from the backup
 
-A home restores its Reflection by itself. This happens when the instance adds a domain from GitHub, or when it becomes the home of the domain's Reflection later (a pulled MANIFEST, or a switch-on in the domain policies). If the domain's `reflections/` folder holds no page, thread, pact or file, the instance takes them back from the `crystalline/reflections` branch. A `PACT.md` that is still the starter text counts as empty. The restored pages become the baseline, the Reflection is indexed again, and the next backup commits nothing. A folder that already holds files is never touched, and an instance that is not the home never restores.
+A home restores its Reflection by itself. This happens when the instance adds a domain from GitHub, or when it becomes the home of the domain's Reflection later (a pulled MANIFEST, or a switch-on in the domain policies). If the domain's `reflections/` folder holds no page, thread, pact or file, the instance takes them back from the `crystalline/reflections` branch. A `PACT.md` that is still the starter text counts as empty. The restored pages become the baseline, the Reflection is indexed again, and the next backup commits nothing. This never touches a folder that already holds files, and an instance that is not the home never restores. An instance admin can replace such a folder from the backup (see [Move the home to another server](#move-the-home-to-another-server)).
 
 Until the restore is done, no Reflection work runs on the domain on this instance. Its state is `restoring`, its tools and routes refuse with "this domain's Reflection is being restored from its backup", reflect runs leave it out and the backup waits. The instance decides this before any work can write into the empty folder, also when a MANIFEST edit or a changed public URL makes it the home. A restore that fails (no network, a rate limit) is tried again later, with a growing wait up to one hour, and a restart goes on with it. `crystalline status` shows the last error and the next try. A file over 5 MB stays on the branch and is named in the log. The answer of the connect says what happened, in `reflection_restore`: `restored`, `nothing_to_restore`, `skipped_not_empty` or `pending`.
 
 A restore starts only when GitHub collaboration is on and a GitHub connection is on file. While it is not, the question waits: the Reflection stays open as before, and no backup runs either, so the branch stays as it is. The instance decides once GitHub is turned on.
 
 When the backup can never be read (a repository this server may not read, a token that was taken back), end the wait by hand with `crystalline reflect restore --skip <domain>`, or with `POST /api/v1/domains/{domain}/reflection/restore/skip` as an instance admin or a manager of the domain. Nothing is restored. The Reflection opens with its folder as it is, and the next backup removes from the head of the branch every file the folder does not hold. The branch history keeps them.
+
+While a takeover, or a restore an admin started with the button, is restoring, the same command and route work another way. The old folder comes back, and the backup is on hold until an instance admin chooses what to keep (see [What the states mean](#what-the-states-mean)). Only an instance admin or the machine owner may do this then, not a manager of the domain.
 
 To restore by hand:
 

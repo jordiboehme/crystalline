@@ -120,7 +120,7 @@ The flag is shown everywhere. The routing block marks the domain "(read-only)", 
 
 ### Keep a team repository's Reflection safe
 
-A team domain's [Reflection](reflection.md) lives at one home, the team server. The home fills in `reflection_home` when Reflection is switched on there, and it backs the Reflection up to the `crystalline/reflections` branch. A share never carries a file under `reflections/` while Reflection is on. Pages and threads can hold comments from people who may not read the engrams, so they stay off the shared branch.
+A team domain's [Reflection](reflection.md) lives at one home, the team server. The home fills in `reflection_home` when Reflection is switched on there, and it backs the Reflection up to the `crystalline/reflections` branch. A share never carries a file under `reflections/` while Reflection is on. Pages and threads can hold comments from people who may not read the engrams, so they stay off the shared branch. To give the Reflection a new home, see [Move the home to another server](reflection.md#move-the-home-to-another-server).
 
 A plain clone of the repository, added as a local domain, skips these checks. Two guards cover it.
 
