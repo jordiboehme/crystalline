@@ -30,8 +30,9 @@ use crystalline_core::config::{
 };
 use crystalline_index::TursoStore;
 use crystalline_service::Engine;
+use crystalline_service::Scope;
 use crystalline_service::daemon::http_router;
-use crystalline_service::rest::{AuthStore, Role};
+use crystalline_service::rest::{AgentLoops, AuthStore, Role};
 use tokio::sync::Mutex;
 
 /// A real temp-directory domain synced into an in-memory store, with
@@ -3459,6 +3460,102 @@ async fn a_handshake_whose_leases_cannot_be_read_gets_the_pointer() {
             "no empty index and no name:\n{answer}"
         );
     }
+}
+
+/// The calls on the accounts store that `work` makes, and its answer.
+async fn counting<T>(store: &AuthStore, work: impl std::future::Future<Output = T>) -> (usize, T) {
+    let before = store.calls();
+    let answer = work.await;
+    (store.calls() - before, answer)
+}
+
+/// The result of an MCP answer as text, for a comparison byte for byte.
+fn result_text(raw: &str) -> String {
+    let line = raw
+        .lines()
+        .find(|l| l.starts_with("data: "))
+        .unwrap_or_else(|| panic!("no SSE data line in:\n{raw}"));
+    let payload: serde_json::Value =
+        serde_json::from_str(line.trim_start_matches("data: ")).unwrap();
+    assert!(payload["result"].is_object(), "{payload}");
+    payload["result"].to_string()
+}
+
+/// **An agent's handshake outside a run costs the same with any number of
+/// domains.** Its answer is the short pointer, which names no domain, so the
+/// read limit (who reads which domain, for every pair of them) is not worked
+/// out for it: on a remote database that alone took longer than a client
+/// waits. The answer is the pointer whatever the number of domains.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_handshake_outside_a_run_does_not_grow_with_the_domains() {
+    let mut seen = Vec::new();
+    for extra in [0, 9] {
+        let ctx = mcp_ctx_with_many(extra).await;
+        let (_, issued) = ctx
+            .store
+            .add_agent("nightly", None, AgentLoops::Both, "boss", "", 30 * 86_400)
+            .await
+            .unwrap();
+        // The first use of a token stamps it; the counted ones do not.
+        handshakes(&ctx, &issued.token).await;
+        let (initialize, first) = counting(
+            &ctx.store,
+            raw_post(&ctx.addr, &initialize_body(), &[], Some(&issued.token)),
+        )
+        .await;
+        let (discover, second) = counting(
+            &ctx.store,
+            era_post(
+                &ctx.addr,
+                1,
+                "server/discover",
+                serde_json::json!({}),
+                Some(&issued.token),
+            ),
+        )
+        .await;
+        for answer in [&first, &second] {
+            assert!(answer.contains(POINTER), "the pointer:\n{answer}");
+            assert!(!answer.contains("- open"), "no name:\n{answer}");
+        }
+        seen.push((
+            initialize,
+            discover,
+            result_text(&first),
+            result_text(&second),
+        ));
+    }
+    assert_eq!(seen[0], seen[1], "3 domains against 12");
+}
+
+/// **What an unattended session may read costs a few calls per domain, not
+/// per pair of domains.** A session marked unattended with no lease is held
+/// against every domain, the widest question there is; each domain's
+/// visibility, members and collaborators are read once for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_read_limit_of_an_unattended_session_grows_with_the_domains_only() {
+    let mut seen = Vec::new();
+    for extra in [0, 9] {
+        let ctx = mcp_ctx_with_many(extra).await;
+        for i in 0..extra / 3 {
+            ctx.store
+                .set_domain_visibility(&format!("shared-domain-{i:02}"), true, "keeper")
+                .await
+                .unwrap();
+        }
+        let scope = Scope::User {
+            account: "keeper".into(),
+            admin: false,
+        };
+        let (calls, limit) =
+            counting(&ctx.store, ctx.engine.read_limit_for(&scope, true, None)).await;
+        assert!(limit.unwrap().hidden.contains("lab"));
+        seen.push(calls);
+    }
+    assert!(
+        seen[0] <= 3 * 3 + 1 && seen[1] <= 12 * 3 + 1,
+        "at most three calls per domain and one for the accounts: {seen:?}"
+    );
 }
 
 /// **The count tier counts only what the caller may read.** With 60 more
