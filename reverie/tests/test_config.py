@@ -316,3 +316,24 @@ def test_max_items_above_what_the_server_reads_is_refused(name: str) -> None:
     assert load_settings({**env, name: "4294967295"})
     with pytest.raises(ConfigError, match=f"{name} must be at most 4294967295"):
         load_settings({**env, name: "4294967296"})
+
+
+SECRET_VARIABLES = (
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+    "CRYSTALLINE_REMOTE_TOKEN",
+)
+
+
+@pytest.mark.parametrize("name", SECRET_VARIABLES)
+def test_every_form_of_a_secret_is_registered(
+    name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    value = "FIRSTpart/1+x=\n  SECONDpart/2+y=\n"
+    load_settings(BASE | {name: value})
+    encoded = "FIRSTpart%2F1%2Bx%3D and SECONDpart%2F2%2By%3D"
+    log.event("x", value, raw=value, shown=repr(value.encode()), encoded=encoded)
+    out = capsys.readouterr().out
+    assert "FIRSTpart" not in out and "SECONDpart" not in out

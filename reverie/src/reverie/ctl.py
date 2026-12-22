@@ -6,6 +6,7 @@ is not the protocol); anything else is unreachable. No message here holds a toke
 """
 
 import asyncio
+import re
 import secrets
 from dataclasses import dataclass
 from typing import Any, cast
@@ -33,6 +34,7 @@ __all__ = [
     "Lease",
     "LeaseGrant",
     "PromptSetup",
+    "answered_id",
     "is_busy",
     "new_request_id",
     "renew_secs",
@@ -168,6 +170,16 @@ def new_request_id() -> str:
     return secrets.token_hex(8)
 
 
+# request_id.rs (accepted): what the server itself takes for an id.
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def answered_id(response: httpx2.Response, sent: str) -> str:
+    """The id of an answered request: a proxy may have put its own in the place of `sent`."""
+    answered = response.headers.get(REQUEST_ID_HEADER, "")
+    return answered if _REQUEST_ID.fullmatch(answered) else sent
+
+
 class CtlClient:
     def __init__(self, base_url: str, token: Secret, http: httpx2.AsyncClient) -> None:
         self._url = base_url.rstrip("/") + CTL_PATH
@@ -218,10 +230,7 @@ class CtlClient:
             ) from None
         result = _classify(response)
         if isinstance(result, CtlError):
-            # A proxy may have put its own id in the place of ours.
-            answered = response.headers.get(REQUEST_ID_HEADER)
-            if answered:
-                result.fields["request_id"] = answered
+            result.fields["request_id"] = answered_id(response, request_id)
             raise result
         return result
 

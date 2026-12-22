@@ -489,7 +489,7 @@ The events:
 | Event | Level | Meaning |
 |---|---|---|
 | `config_error` | ERROR | A setting is missing or bad; the process exits 2. |
-| `bedrock_ready` | INFO, WARN | Bedrock's region, the models and the kind of credentials. WARN when there are none or their file is missing. |
+| `bedrock_ready` | INFO, WARN | Bedrock's region, the models and the kind of credentials. WARN when the file that holds them is missing. |
 | `bedrock_check_passed` | INFO | A model answered the check at start, with the time it took. |
 | `bedrock_check_failed` | ERROR | A model did not answer the check at start, with the reason and a hint. The process goes on. |
 | `start_checks_passed` | INFO | The checks at start passed. |
@@ -499,7 +499,7 @@ The events:
 | `version_not_checked` | WARN | No enabled loop listed a domain this runner may work, so the version could not be read at start. |
 | `next_tick` | INFO | A cron loop's next tick, logged at start and after each tick. |
 | `beat` | INFO | A loop asks its status. |
-| `status_slow` | WARN | The status has not answered for 30 s (`seconds`). The runner waits on, up to 240 s. At most once per status call, at start and in a beat. |
+| `status_slow` | WARN | The status has not answered for 30 s (`seconds`). The runner waits on, up to 240 s in a beat and up to 300 s at start. At most once per status call. |
 | `status_answered` | INFO | A status that was logged as slow has answered, with the time it took. |
 | `beat_failed` | WARN, ERROR when it stays | A beat could not read the status, or the status did not answer within 240 s; the next beat tries again. |
 | `domain_runs_elsewhere` | INFO | The status says the loop runs on another instance for this domain (logged when it changes). |
@@ -558,7 +558,7 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
 | The pod restarts again and again. | `start_refused` with `status` 403 or 421 | Check `auth.mcp`, the agent's loops and `CRYSTALLINE_SERVICE_ALLOWED_HOSTS` on the server. |
 | The pod restarts again and again. | `start_refused` with `status` 502, 503 or 504 | A proxy in front of the server could not reach it. Check the server and the ingress. |
 | The pod runs and every run fails. | `bedrock_check_failed`, or `run_outcome` with `cause` `aws` | Read `aws_code` and `hint`: the model id, the region, the IAM policy or the quota. |
-| The pod runs and every run fails. | `bedrock_ready` with `credentials` `none`, or `cause` `credentials` | Check the service account's role, or set `AWS_BEARER_TOKEN_BEDROCK`. |
+| The pod runs and every run fails. | `bedrock_check_failed` or `run_outcome` with `cause` `credentials` | Check the service account's role, or set `AWS_BEARER_TOKEN_BEDROCK`. `bedrock_ready` says which kind was found. When the line names a character that is not allowed, look for a line break in the key or token. |
 | The pod runs and every run fails. | `run_outcome` with `aws_operation` `AssumeRoleWithWebIdentity` | AWS does not let the service account use the role. Check the role's trust policy. |
 | A run takes very long. | `model_slow`, `status_slow` | The runner waits. Look for the line that follows. |
 | No run starts. | `domain_waiting`, `domain_notes`, `domain_runs_elsewhere`, `lease_busy` | The server gives the reason. |
@@ -584,18 +584,18 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
   per loop gives each its own. A beat that waited for a free slot can spend takes on domains that are no longer due. When
   the budget is spent, each refused take logs `run_not_started` with that text, and the next beats try again.
 - **A large server can be slow, and the runner waits for it.** The status of the evolve loop looks at every engram of
-  every domain, which can take a minute or more. The runner waits up to 240 seconds for a status and logs `status_slow`
+  every domain, which can take a minute or more. A beat waits up to 240 seconds for a status, the start up to 300, and both log `status_slow`
   after 30. While one loop waits, the other goes on; only at start are the two asked one after the other, and a status
   that does not answer in time there refuses the start. The server finishes a status it has begun, also when the runner
   has stopped waiting.
 - **The MCP handshake has 60 seconds.** On a server before 0.40.4 with many domains and its database over the network, an
   agent's handshake can take more than 10 seconds. After 10 seconds the MCP client sends a second request beside the
   first, so the server does the work twice.
-- **The start waits for the status of both loops.** A status that takes longer than 240 seconds refuses the start.
+- **The start waits for the status of both loops.** A status that takes longer than 300 seconds refuses the start.
 - **An answer cut at the model's maximum length counts as done** when it has a complete summary block. The `run_outcome`
   line is then a WARN with `finish_reason` `length`.
 - **An instance role is not seen at start.** `bedrock_ready` reads variables and files only, so it says `none` for
-  credentials that come from the instance's metadata service. The check after it uses them.
+  credentials that come from the instance's metadata service. That is no error: the check after it uses them.
 - **A Bedrock request can wait 300 seconds.** Only `model_slow` tells of it before that.
 - **No webhook trigger.** The runner polls or follows its schedule; it accepts no incoming connection.
 - **Remote mode only.** It works against the server that is the domain's home; it does not run an instance of its own.
@@ -606,7 +606,9 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
 **One check ran against a real server.** On 2026-12-22 the check of the `skills` tool at start (the MCP handshake and the
 list of tools, with an agent token) ran against Crystalline 0.40.2, once with its embedded database and once with
 Postgres, each with 42 domains. With the old limit of 5 seconds it passed on the embedded database and failed on Postgres
-at a round trip of about 1.7 ms, where the handshake needs about 13 seconds. That is why the limit is 60 seconds now. The
+at a round trip of about 1.7 ms, where the handshake needs about 13 seconds. The embedded database failed too when the server had
+very little CPU (0.04 of a core): there the handshake took 26 to 32 seconds, and it passed with a longer limit. That is
+why the limit is 60 seconds now. The
 new limit itself ran only against the fake server.
 
 **Nothing else is live yet.** All the rest is tested against a fake Crystalline server (the control route and a Streamable HTTP

@@ -30,7 +30,7 @@ from reverie.contract import (
 from reverie.ctl import CtlClient, CtlError, CtlRefused, CtlUnreachable, Lease, is_busy
 from reverie.failure import Failure
 from reverie.judge import Ended, EndKind, Session, judge, parse_run_summary
-from reverie.log import redact
+from reverie.log import redact_prose
 from reverie.threads import in_thread
 
 __all__ = ["RunResult", "run_one"]
@@ -278,7 +278,7 @@ async def _run_and_finish(
     outcome, text, failure_kind = judge(ended, summary, s.max_items, session)
     # The agent's own text goes into the share and the record: D3 keeps every token out of
     # both, whatever the agent wrote.
-    text = redact(text)
+    text = redact_prose(text)
     done = summary.done if summary is not None else 0
     # run.rs: run_one (:263). Shared when the agent ended by itself, whatever the outcome.
     share_it = s.share and ended.kind in (EndKind.EXITED_OK, EndKind.EXITED_ERROR)

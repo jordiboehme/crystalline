@@ -67,7 +67,18 @@ def clear_secrets() -> None:
 
 # Secrets nobody registered, known by their shape: a library's error can carry what it sent. AWS
 # quotes the whole canonical request, session token included, when a signature is wrong.
-_SHAPES: tuple[tuple[re.Pattern[str], str], ...] = (
+type Shapes = tuple[tuple[re.Pattern[str], str], ...]
+
+# What can be nothing but a token: Crystalline's agent tokens, AWS key ids, Bedrock API keys and
+# JSON web tokens.
+_TOKENS: Shapes = (
+    (re.compile(r"\bcag_[0-9a-fA-F]{16,}"), REDACTED),
+    (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{12,}\b"), REDACTED),
+    (re.compile(r"\b(?:ABSK|bedrock-api-key-)[A-Za-z0-9+/=_-]{16,}"), REDACTED),
+    (re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*"), REDACTED),
+)
+# Known by the word before them. Only for log lines: they cut plain sentences too.
+_SHAPES: Shapes = (
     # An Authorization header's value, however it is quoted.
     (
         re.compile(
@@ -96,24 +107,24 @@ _SHAPES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bSignature=[0-9a-fA-F]{16,}"), f"Signature={REDACTED}"),
     # A login in a URL, such as a proxy's.
     (re.compile(r"(://)[^\s/'\"]+@"), rf"\1{REDACTED}@"),
-    # Crystalline's agent tokens, AWS key ids, Bedrock API keys and JSON web tokens.
-    (re.compile(r"\bcag_[0-9a-fA-F]{16,}"), REDACTED),
-    (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{12,}\b"), REDACTED),
-    (re.compile(r"\b(?:ABSK|bedrock-api-key-)[A-Za-z0-9+/=_-]{16,}"), REDACTED),
-    (re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*"), REDACTED),
+    *_TOKENS,
 )
+
+
+def _cut_out(text: str, shapes: Shapes) -> str:
+    # Longest first, so a secret that contains another is replaced whole.
+    for secret in sorted(_secrets, key=len, reverse=True):
+        text = text.replace(secret, REDACTED)
+    for shape, put in shapes:
+        text = shape.sub(put, text)
+    return text
 
 
 def _clean(value: Any) -> Any:
     if isinstance(value, Secret):
         return REDACTED
     if isinstance(value, str):
-        # Longest first, so a secret that contains another is replaced whole.
-        for secret in sorted(_secrets, key=len, reverse=True):
-            value = value.replace(secret, REDACTED)
-        for shape, put in _SHAPES:
-            value = shape.sub(put, value)
-        return value
+        return _cut_out(value, _SHAPES)
     if isinstance(value, dict):
         return {_clean(str(k)): _clean(v) for k, v in value.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
     if isinstance(value, list | tuple | set | frozenset):
@@ -124,6 +135,14 @@ def _clean(value: Any) -> Any:
 def redact(text: str) -> str:
     """`text` with every registered secret, and all that looks like one, replaced by `[secret]`."""
     return str(_clean(text))
+
+
+def redact_prose(text: str) -> str:
+    """The agent's own text without tokens, and every other word as it was written.
+
+    It goes into a pull request, where `Authorization: required` is a sentence.
+    """
+    return _cut_out(text, _TOKENS)
 
 
 # The most UTF-8 bytes of error text kept. It goes into recorded summaries, which Crystalline
@@ -145,9 +164,10 @@ def cut(text: str, limit: int = ERROR_TEXT_MAX_BYTES) -> str:
 def error_text(e: BaseException) -> str:
     """`Type: text`, or `Type` when the exception has no text; redacted, then cut.
 
-    Redacted first, so a cut never splits a secret and leaves part of it behind.
+    Redacted first, so a cut never splits a secret and leaves part of it behind. The text of
+    an error about a header is left out: it quotes the header, which is a credential.
     """
-    text = str(e)
+    text = failure.BAD_HEADER if failure.bad_header(e) else str(e)
     return cut(redact(f"{type(e).__name__}: {text}" if text else type(e).__name__))
 
 

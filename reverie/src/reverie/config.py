@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from reverie.contract import Loop
@@ -144,8 +144,29 @@ def _secret(name: str, value: str) -> str:
         raise ConfigError(
             f"{name} is shorter than {MIN_TOKEN_LENGTH} characters, which no real token is"
         )
-    register_secret(value)
+    _hide(value)
     return value
+
+
+def _hide(value: str, shortest: int = MIN_TOKEN_LENGTH) -> None:
+    """Register a secret in every form an error could show it.
+
+    As it is, without the spaces around it, each part of one that holds a space or a line break,
+    and each of these percent-encoded. A part under `shortest` would mangle plain words.
+    """
+    forms = {value, value.strip(), *value.split()}
+    for form in forms | {quote(f, safe="") for f in forms}:
+        if len(form.strip()) >= shortest:
+            register_secret(form)
+
+
+# Secrets that botocore reads from the environment by itself.
+_AWS_SECRETS = (
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+)
 
 
 def _read_token_file(name: str, path: str) -> str:
@@ -234,11 +255,12 @@ def _hide_login(url: str) -> None:
         password,
         unquote(password),
     ):
-        if len(part) >= MIN_LOGIN_LENGTH:
-            register_secret(part)
+        _hide(part, MIN_LOGIN_LENGTH)
 
 
 def load_settings(env: Mapping[str, str]) -> Settings:
+    for name in _AWS_SECRETS:
+        _hide(env.get(name, ""))
     url = _get(env, "CRYSTALLINE_REMOTE_URL")
     if url is None:
         raise ConfigError("CRYSTALLINE_REMOTE_URL is required")

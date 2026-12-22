@@ -149,7 +149,8 @@ REVERIE_EVOLVE_SCHEDULE="30 2 * * *"
 
 A beat for a loop, started by its schedule:
 
-1. `automation_status` for the loop (with counts; a status without counts cannot say what is due), bounded by 240 s,
+1. `automation_status` for the loop (with counts; a status without counts cannot say what is due), bounded by 240 s
+   (at start by the 300 s of every verb),
    below the 300 s of every ctl verb. It was 30 s until 0.40.4: the evolve status of a large server takes longer, so
    every beat failed, evolve never started, and each beat left one more sweep running on the server, which finishes it
    after the client has left. After 30 s without an answer the runner logs `status_slow` once, so the wait shows in the
@@ -343,7 +344,8 @@ lease, all within 25 seconds (the chart's grace period is 30). Then it exits 0.
 
 An AWS request that hangs holds up neither the stop nor the loops (since 0.40.4). The Bedrock model is built in a daemon
 thread, because the AWS client asks for its credentials while it is built. A request to the model runs in a thread of
-Pydantic AI's that Python would wait for at its end, so the process ends with `os._exit` when such a thread is left,
+Pydantic AI's that Python would wait for at its end, and a lookup of a host name in one of the event loop's. The loop is
+closed without a wait for its threads, and the process ends with `os._exit` when such a thread is left,
 after `stopped` is written and with the same exit code.
 
 ### D12. Logging
@@ -358,7 +360,8 @@ Since 0.40.4:
   The message holds the reason, because a log viewer may show nothing else.
 - A failed step names its cause. The libraries wrap it in several exceptions, so `failure.py` walks the chain and groups
   to the first one that says what happened. It gives type names and sentences of ours, never a transport error's text,
-  which can hold a URL, a proxy login or a header.
+  which can hold a URL, a proxy login or a header. The text of an error about a bad header is left out everywhere,
+  because it quotes the header.
 - An error of AWS is logged with its code, status, request id and text. The text can name the account and the role, which
   is no secret and is what an operator needs. For a wrong signature only the code is logged, because AWS quotes the whole
   signed request there.
@@ -366,7 +369,8 @@ Since 0.40.4:
 - Each request to Crystalline has an `x-request-id`. An `httpx2.Auth` on the MCP session sets it and keeps the HTTP
   status, which the MCP client drops. It needs no HTTP client of our own, so the handshake's limit stays where it was.
 - Secrets are cut out twice: every value we know (tokens, the Bedrock key, the login of the server's URL) and everything
-  with the shape of a secret, for errors that carry what a library sent.
+  with the shape of a secret, for errors that carry what a library sent. The agent's own summary goes into a pull
+  request, so there only the known values and forms that can be nothing but a token are cut out.
 - The libraries' own lines come out in the same shape from WARN on. Their DEBUG lines stay off: botocore prints
   credentials there.
 

@@ -72,7 +72,7 @@ from reverie.contract import (
     queue_tool,
     run_domain_header,
 )
-from reverie.ctl import REQUEST_ID_HEADER, new_request_id
+from reverie.ctl import REQUEST_ID_HEADER, answered_id, new_request_id
 from reverie.failure import Failure, chain, connection, leaf, status_reason
 from reverie.judge import Ended, EndKind, Session
 from reverie.log import Secret, redact
@@ -140,7 +140,7 @@ class SessionWatch(httpx2.Auth):
         response = yield request
         if response.status_code >= 400:
             self.status = response.status_code
-            self.request_id = response.headers.get(REQUEST_ID_HEADER) or request_id
+            self.request_id = answered_id(response, request_id)
 
 
 # Why a tool call failed: a code and a sentence of ours. The server's own text stays out, because
@@ -184,8 +184,18 @@ def session_failure(e: BaseException, watch: SessionWatch) -> Failure:
     return Failure(log.error_text(leaf(e)), {**fields, "cause": "other"})
 
 
-def _tool_failure(e: Exception, watch: SessionWatch) -> Failure:
-    """The code of a failed tool call as the reason, and what the transport showed."""
+# What the MCP client says of an HTTP status it does not tell (mcp/client/streamable_http.py:426
+# and before): the session broke, whatever the code of the error.
+_NO_ANSWER = frozenset(
+    {"Not Found", "Session terminated", "Server returned an error response"}
+)
+
+
+def _tool_failure(e: Exception, watch: SessionWatch | None) -> Failure:
+    """The code of a failed tool call as the reason, and what the transport showed.
+
+    Without a `watch` the MCP client's error alone decides.
+    """
     code, fields = "other", dict[str, Any]()
     errors = [at for at, _ in chain(e)]
     said = next((at for at in errors if isinstance(at, McpError)), None)
@@ -193,8 +203,10 @@ def _tool_failure(e: Exception, watch: SessionWatch) -> Failure:
     if why is not None:
         code = "timeout" if why.fields["cause"] == "timeout" else "session"
         fields = why.fields
-    elif watch.status is not None:
+    elif watch is not None and watch.status is not None:
         code, fields = "session", {"cause": "http", "status": watch.status}
+    elif said is not None and said.error.message in _NO_ANSWER:
+        code = "session"
     elif said is not None:
         code = {
             INVALID_PARAMS: "arguments",
@@ -203,7 +215,11 @@ def _tool_failure(e: Exception, watch: SessionWatch) -> Failure:
         }.get(said.error.code, "refused")
     elif isinstance(e, ToolFailed):
         code = "refused"
-    if code in ("session", "timeout") and watch.request_id is not None:
+    if (
+        code in ("session", "timeout")
+        and watch is not None
+        and watch.request_id is not None
+    ):
         fields = {**fields, "request_id": watch.request_id}
     return Failure(code, fields)
 
@@ -223,6 +239,9 @@ class LoggedCalls(WrapperToolset[None]):
     watch: SessionWatch = field(default_factory=SessionWatch)
     going: int = 0
     """The calls in flight: the model may call several tools at once."""
+    mixed: bool = False
+    """Whether calls ran beside each other since the last time none did. The watch then holds
+    the last answer of any of them, so it says nothing about one."""
 
     async def call_tool(
         self,
@@ -233,13 +252,11 @@ class LoggedCalls(WrapperToolset[None]):
     ) -> Any:
         began = time.monotonic()
         self.going += 1
+        self.mixed = self.mixed or self.going > 1
         try:
             result = await self.wrapped.call_tool(name, tool_args, ctx, tool)
         except Exception as e:
-            why = _tool_failure(e, self.watch)
-            if self.going > 1:
-                # The watch saw the last request, which can be another call's.
-                why.fields.pop("request_id", None)
+            why = _tool_failure(e, None if self.mixed else self.watch)
             log.event(
                 "tool_call",
                 f"{name} failed: {_TOOL_REASONS[why.reason]}",
@@ -256,6 +273,7 @@ class LoggedCalls(WrapperToolset[None]):
             raise
         finally:
             self.going -= 1
+            self.mixed = self.mixed and self.going > 0
         log.event(
             "tool_call",
             f"called {name}",

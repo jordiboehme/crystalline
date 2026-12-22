@@ -9,6 +9,7 @@ a header. Only the type names do, and sentences of ours.
 """
 
 import errno
+import re
 import socket
 import ssl
 from collections.abc import Iterator
@@ -20,7 +21,16 @@ import botocore.exceptions as aws  # pyright: ignore[reportMissingTypeStubs]
 import httpx2
 import urllib3.exceptions as u3
 
-__all__ = ["Failure", "chain", "connection", "leaf", "status_reason", "where"]
+__all__ = [
+    "BAD_HEADER",
+    "Failure",
+    "bad_header",
+    "chain",
+    "connection",
+    "leaf",
+    "status_reason",
+    "where",
+]
 
 # The most exceptions looked at: a chain can be a circle, and the MCP client builds deep ones.
 _MOST = 64
@@ -131,6 +141,19 @@ def connection(e: BaseException) -> Failure | None:
             reason = f"{reason}: {at.verify_message}"
         return Failure(reason, {"cause": kind, "cause_type": path})
     return None
+
+
+BAD_HEADER = "a credential holds a character that is not allowed in a header, such as a line break"
+_HEADER_TEXT = re.compile(r"(?:invalid|illegal) header|header value", re.IGNORECASE)
+
+
+def bad_header(e: BaseException) -> bool:
+    """Whether `e` stands for a header that could not be sent; its text quotes the header."""
+    return any(
+        isinstance(at, (ValueError, aws.HTTPClientError, httpx2.LocalProtocolError))
+        and _HEADER_TEXT.search(str(at)) is not None
+        for at, _ in chain(e)
+    )
 
 
 def status_reason(status: int) -> str:

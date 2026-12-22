@@ -28,6 +28,7 @@ from reverie.log import Secret
 from reverie.run import RunResult
 from reverie.schedule import parse
 from tests.fakes.crystalline import FakeCrystalline
+from tests.test_failure import listening, silent
 from tests.test_run import SUMMARY, loop_settings, settings_for
 
 TOKEN = "agent-token"
@@ -840,11 +841,28 @@ async def test_a_start_status_is_told_when_slow_and_refused_at_its_limit(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.setattr(beats, "STATUS_SLOW_S", 0.02)
-    monkeypatch.setattr(beats, "BEAT_STATUS_LIMIT_S", 0.1)
-    settings = both_loops("http://127.0.0.1:1", evolve="")
-    with pytest.raises(StartupError, match=r"reflect loop within 0\.1 s"):
-        await start_checks(settings, {Loop.REFLECT: SlowCtl(None)})  # pyright: ignore[reportArgumentType]
+    # Only the verb's own limit (300 s) ends the status at the start, not the beat's.
+    monkeypatch.setattr(beats, "BEAT_STATUS_LIMIT_S", 0.01)
+    monkeypatch.setattr(ctl_module, "VERB_LIMIT_S", 0.2)
+    async with listening(silent) as at, httpx2.AsyncClient(timeout=5) as http:
+        settings = both_loops(f"http://{at}", evolve="")
+        ctls = {Loop.REFLECT: CtlClient(f"http://{at}", Secret(TOKEN), http)}
+        with pytest.raises(StartupError, match=r"did not answer within 0\.2 s") as e:
+            await start_checks(settings, ctls)
+    assert e.value.fields["cause"] == "timeout"
     assert len(events(capsys.readouterr().out, "status_slow")) == 1
+
+
+async def test_a_start_status_over_the_beats_limit_is_waited_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(beats, "BEAT_STATUS_LIMIT_S", 0.01)
+    settings = both_loops("http://127.0.0.1:1", evolve="")
+    slow = SlowCtl(0.1, [])
+    with pytest.raises(
+        StartupError, match="MCP endpoint"
+    ):  # the check after the status
+        await start_checks(settings, {Loop.REFLECT: slow})  # pyright: ignore[reportArgumentType]
 
 
 def test_the_whole_stop_fits_in_d11() -> None:

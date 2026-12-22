@@ -34,7 +34,7 @@ from reverie.config import (
 )
 from reverie.ctl import CtlClient
 from reverie.log import error_text, redact
-from reverie.threads import end_process
+from reverie.threads import end_process, run_loop
 
 __all__ = ["USAGE", "cli", "entry", "main"]
 
@@ -137,7 +137,7 @@ def _run(env: Mapping[str, str], model_factory: ModelFactory | None) -> int:
         )
         return 2
     if model_factory is not None:
-        return asyncio.run(_serve(settings, model_factory))
+        return run_loop(_serve(settings, model_factory))
     bedrock.log_ready(settings, env)
 
     def for_check(model_id: str) -> agent.BedrockConverseModel:
@@ -149,7 +149,7 @@ def _run(env: Mapping[str, str], model_factory: ModelFactory | None) -> int:
             read_s=bedrock.READ_LIMIT_S,
         )
 
-    return asyncio.run(
+    return run_loop(
         _serve(
             settings,
             _bedrock(settings),
@@ -220,7 +220,7 @@ async def _serve(
 
 
 def entry() -> NoReturn:
-    """The console script: `main`, then the end of the process, whatever AWS still owes."""
+    """The console script: `main`, then the end of the process, whatever AWS or DNS still owes."""
     end_process(main())
 
 

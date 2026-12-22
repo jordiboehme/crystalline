@@ -1,6 +1,7 @@
 """Bedrock at start and in a run, with real botocore against a local server (fakes/aws.py)."""
 
 import asyncio
+import http.client
 import json
 import time
 from pathlib import Path
@@ -94,7 +95,14 @@ def test_the_line_at_start(capsys: pytest.CaptureFixture[str], tmp_path: Path) -
     assert key["credentials_source"] == "AWS_BEARER_TOKEN_BEDROCK"
     assert (key["region"], key["models"]) == (REGION, [UNKNOWN])
     assert REGION in key["message"] and UNKNOWN in key["message"]
-    assert (nothing["level"], nothing["credentials"]) == ("WARN", "none")
+    # An instance role, which only the network shows, may still work.
+    assert (nothing["level"], nothing["credentials"]) == ("INFO", "none")
+    assert "none were found in the environment" in nothing["message"]
+    assert "instance role" in nothing["message"]
+    gone = none | {"AWS_ROLE_ARN": "r", "AWS_WEB_IDENTITY_TOKEN_FILE": "/no/file"}
+    bedrock.log_ready(settings, gone)
+    (missing,) = events(capsys.readouterr().out, "bedrock_ready")
+    assert missing["level"] == "WARN" and missing["credentials_problem"]
 
 
 # --- the check ----------------------------------------------------------------
@@ -345,3 +353,56 @@ async def test_the_key_never_shows_when_bedrock_refuses_it(
 
     await bedrock.check_model(CLAUDE, REGION, keyed)
     assert key not in capsys.readouterr().out
+
+
+# --- a credential with a line break -------------------------------------------
+
+BAD_HEADER = "a credential holds a character that is not allowed in a header"
+
+
+async def test_a_credential_with_a_line_break_never_shows(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """botocore's own error quotes the header. Nothing is registered here on purpose."""
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "PLANTEDsession\n")
+    monkeypatch.setattr("time.sleep", lambda _s: None)  # pyright: ignore[reportUnknownLambdaType, reportUnknownArgumentType]
+    with FakeAWS() as aws:
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
+        line, out = await check(capsys)
+        assert BAD_HEADER in line["error"] and "PLANTED" not in out
+        assert "HTTPClientError" in line["cause_type"]
+
+        outcome, out, summary = await run_outcome(aws, monkeypatch, capsys)
+    assert BAD_HEADER in outcome["detail"] and BAD_HEADER in summary
+    assert "PLANTED" not in out and "PLANTED" not in summary
+
+
+def test_a_key_over_two_lines_never_shows() -> None:
+    """A Bedrock key goes over TLS only, so the real error is made without a server."""
+    import botocore.exceptions as aws  # pyright: ignore[reportMissingTypeStubs]
+
+    with pytest.raises(ValueError) as e:
+        connection = http.client.HTTPSConnection("x.invalid")
+        connection.putrequest("POST", "/")
+        connection.putheader("Authorization", "Bearer PLANTEDone\nPLANTEDtwo")
+    assert "PLANTEDtwo" in str(e.value)
+    wrapped = aws.HTTPClientError(error=e.value)
+    wrapped.__context__ = e.value
+    for each in (e.value, wrapped):
+        why = bedrock.model_failure(each)
+        assert why is not None and BAD_HEADER in why.reason
+        assert "PLANTED" not in repr(why)
+        assert "PLANTED" not in log.error_text(each)
+        assert "PLANTED" not in repr(log.bug_fields(each))
+
+
+def test_no_text_of_an_unknown_client_error() -> None:
+    import botocore.exceptions as aws  # pyright: ignore[reportMissingTypeStubs]
+
+    for e in (
+        aws.HTTPClientError(error=RuntimeError("PLANTED")),
+        ValueError("PLANTED"),
+    ):
+        why = bedrock.model_failure(e)
+        assert why is not None and type(e).__name__ in why.reason
+        assert "PLANTED" not in repr(why)

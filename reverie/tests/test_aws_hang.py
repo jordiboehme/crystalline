@@ -15,11 +15,14 @@ import httpx2
 import pytest
 
 from reverie import agent, log
+from reverie import run as run_module
 from reverie.config import LoopSettings
 from reverie.contract import Loop
 from reverie.ctl import CtlClient
 from reverie.log import Secret
+from reverie.main import cli
 from reverie.run import RunResult, run_one
+from reverie.threads import in_thread
 from tests.fakes.aws import FakeAWS
 from tests.fakes.crystalline import FakeCrystalline
 from tests.test_main import env_for, fake_in_thread
@@ -177,3 +180,119 @@ def test_the_limits_of_a_bedrock_request() -> None:
     # that is not streamed, so it stays long.
     assert agent.BEDROCK_READ_LIMIT_S == 300 and agent.BEDROCK_CONNECT_LIMIT_S == 15
     assert agent.MODEL_SLOW_S == 60
+
+
+def test_the_loops_do_not_wait_for_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with FakeAWS("hang") as aws, fake_in_thread() as fake:
+        fake.domain(Loop.REFLECT, "eng")
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
+
+        def statuses() -> int:
+            return sum(c["cmd"] == "automation_status" for c in fake.ctl_calls)
+
+        def stop() -> None:
+            deadline = time.monotonic() + 5
+            # The start's status and the first beat's, while the check hangs.
+            while time.monotonic() < deadline and not (
+                statuses() >= 2 and aws.asked.is_set()
+            ):
+                time.sleep(0.02)
+            time.sleep(0.1)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        threading.Thread(target=stop, daemon=True).start()
+        assert cli(env=env_for(fake.url, tmp_path, REVERIE_MODEL_ID=CLAUDE)) == 0
+        assert aws.asked.is_set()
+    names = [json.loads(x)["event"] for x in capsys.readouterr().out.splitlines()]
+    assert "start_checks_passed" in names and "beat" in names
+    assert "bedrock_check_failed" not in names
+
+
+HANGING_DNS = """
+import socket, time
+real = socket.getaddrinfo
+def slow(host, *a, **k):
+    if host in ("slow.invalid", b"slow.invalid"):
+        open(__import__("os").environ["ASKED"], "w").close()
+        time.sleep(20)
+    return real(host, *a, **k)
+socket.getaddrinfo = slow
+from reverie.main import entry
+entry()
+"""
+
+
+def test_a_stop_ends_the_process_while_the_name_lookup_hangs(tmp_path: Path) -> None:
+    asked = tmp_path / "asked"
+    env = os.environ | env_for("http://slow.invalid", tmp_path, ASKED=str(asked))
+    with subprocess.Popen(
+        [sys.executable, "-c", HANGING_DNS],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as process:
+        try:
+            deadline = time.monotonic() + 30
+            while not asked.exists():
+                assert time.monotonic() < deadline
+                time.sleep(0.02)
+            process.send_signal(signal.SIGTERM)
+            began = time.monotonic()
+            out, err = process.communicate(timeout=30)
+            took = time.monotonic() - began
+        finally:
+            process.kill()
+    assert process.returncode == 0 and err == ""
+    assert took < 5, took
+    assert json.loads(out.splitlines()[-1])["event"] == "stopped"
+
+
+@pytest.mark.parametrize("error", [StopIteration("x"), SystemExit(3), GeneratorExit()])
+async def test_a_thread_that_ends_oddly_still_settles(error: BaseException) -> None:
+    def work() -> None:
+        raise error
+
+    async with asyncio.timeout(2):
+        with pytest.raises(RuntimeError, match=type(error).__name__) as e:
+            await in_thread(work)
+    assert e.value.__cause__ is error
+
+
+async def test_the_clock_of_an_answered_request_is_stopped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(agent, "MODEL_SLOW_S", 0.05)
+    note = agent._SlowNote(Loop.REFLECT, "eng")  # pyright: ignore[reportPrivateUsage]
+    async with note:
+        note.watch(True)
+        note.watch(False)  # answered: a tool runs now
+        await asyncio.sleep(0.12)
+        assert events(capsys.readouterr().out, "model_slow") == []
+        note.watch(True)
+    await asyncio.sleep(0.12)  # the run ended
+    assert events(capsys.readouterr().out, "model_slow") == []
+
+
+async def test_a_failed_setup_stops_the_renewer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopped: list[int] = []
+    real = run_module._Renewer.stop  # pyright: ignore[reportPrivateUsage]
+
+    async def stop(self: Any) -> None:
+        # Before the record, which releases the lease: no renew may follow it.
+        stopped.append(len(fake.records))
+        await real(self)
+
+    monkeypatch.setattr(run_module._Renewer, "stop", stop)  # pyright: ignore[reportPrivateUsage]
+
+    def broken(_s: LoopSettings) -> Any:
+        raise RuntimeError("no model here")
+
+    async with FakeCrystalline(token=TOKEN) as fake:
+        fake.domain(Loop.REFLECT, "eng").due = True
+        assert await _run(fake, broken) is RunResult.RECORDED_FAILED
+    assert stopped == [0]

@@ -18,7 +18,7 @@ from pydantic_ai.models import Model
 
 from reverie import agent, log
 from reverie.config import LoopSettings, Settings, StartupError
-from reverie.contract import CRYSTALLINE_VERSION, Loop, version_parts
+from reverie.contract import CRYSTALLINE_VERSION, VERB_LIMIT_S, Loop, version_parts
 from reverie.ctl import CtlClient, CtlError, CtlRefused, CtlUnreachable
 from reverie.log import Secret, error_text, redact
 from reverie.run import STOPPED_RELEASE_S, RunResult, run_one
@@ -51,9 +51,10 @@ MIN_DUE_WAIT_S = 1
 # The MCP check at start is bounded; a ctl verb is bounded by VERB_LIMIT_S already.
 # Above agent.MCP_INIT_LIMIT_S, so the handshake ends by its own limit, which says more.
 START_TOOLS_LIMIT_S = 90
-# A status call, below VERB_LIMIT_S (300 s). The status of a large server can take minutes, and
-# the server works on after the client left: a beat that gives up early never learns what is
-# due and leaves one more sweep running each time. The next beat asks again.
+# The status call of a beat, below VERB_LIMIT_S (300 s), which alone bounds the one at start. The
+# status of a large server can take minutes, and the server works on after the client left: a
+# beat that gives up early never learns what is due and leaves one more sweep running each
+# time. The next beat asks again.
 BEAT_STATUS_LIMIT_S = 240
 # A status without an answer for this long is logged once, so the wait shows in the log.
 STATUS_SLOW_S = 30
@@ -116,8 +117,13 @@ def check_version(version: str) -> None:
         )
 
 
-async def _read_status(ctl: CtlClient, loop: Loop) -> list[Data]:
-    """The loop's status, waited for up to BEAT_STATUS_LIMIT_S (else `TimeoutError`)."""
+async def _read_status(
+    ctl: CtlClient, loop: Loop, limit: float | None = None
+) -> list[Data]:
+    """The loop's status, waited for up to `limit` (else `TimeoutError`).
+
+    Without one the verb's own VERB_LIMIT_S ends it (`CtlUnreachable`).
+    """
     began, slow = time.monotonic(), False
 
     def tell() -> None:
@@ -126,7 +132,7 @@ async def _read_status(ctl: CtlClient, loop: Loop) -> list[Data]:
         log.event(
             "status_slow",
             f"no status of the {loop.value} loop for {STATUS_SLOW_S} s, waiting up to "
-            f"{BEAT_STATUS_LIMIT_S} s",
+            f"{VERB_LIMIT_S if limit is None else limit} s",
             level="WARN",
             loop=loop.value,
             seconds=STATUS_SLOW_S,
@@ -134,7 +140,7 @@ async def _read_status(ctl: CtlClient, loop: Loop) -> list[Data]:
 
     timer = asyncio.get_running_loop().call_later(STATUS_SLOW_S, tell)
     try:
-        async with asyncio.timeout(BEAT_STATUS_LIMIT_S):
+        async with asyncio.timeout(limit):
             status = await ctl.status(loop)
     finally:
         timer.cancel()
@@ -161,12 +167,6 @@ async def start_checks(settings: Settings, ctls: dict[Loop, CtlClient]) -> str |
     for loop, s in settings.loops.items():
         try:
             status = await _read_status(ctls[loop], loop)
-        except TimeoutError:
-            raise StartupError(
-                f"the server at {url} did not answer the status of the {loop.value} "
-                f"loop within {BEAT_STATUS_LIMIT_S} s",
-                cause="timeout",
-            ) from None
         except CtlRefused as e:
             raise StartupError(
                 f"the server at {url} refused the status of the {loop.value} loop: {e}",
@@ -349,7 +349,7 @@ class Runner:
         )
         try:
             # run.rs: watch_loop. A failed status is logged; the next beat asks again.
-            status = await _read_status(self._ctl[loop], loop)
+            status = await _read_status(self._ctl[loop], loop, BEAT_STATUS_LIMIT_S)
         except (CtlError, TimeoutError) as e:
             error, fields = (
                 (str(e), e.fields)

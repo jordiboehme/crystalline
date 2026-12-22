@@ -21,7 +21,15 @@ from urllib3.exceptions import HTTPError
 
 from reverie import log
 from reverie.config import Settings
-from reverie.failure import Failure, chain, connection
+from reverie.failure import (
+    BAD_HEADER,
+    Failure,
+    bad_header,
+    chain,
+    connection,
+    leaf,
+    where,
+)
 from reverie.threads import in_thread
 
 __all__ = [
@@ -124,19 +132,21 @@ def log_ready(settings: Settings, env: Mapping[str, str]) -> None:
     found = credentials(env)
     models = _models(settings)
     if found.kind == "none":
-        how = "no AWS credentials in the environment, only an instance role could help"
+        how = (
+            "the AWS default chain, for example an instance role (none were found in the "
+            "environment)"
+        )
     else:
         how = _KIND_TEXT[found.kind].format(source=found.source)
     if found.problem is not None:
         how += f", but {found.problem}"
-    odd = found.kind == "none" or found.problem is not None
     fields: Data = {"credentials_problem": found.problem} if found.problem else {}
     if found.source is not None:
         fields["credentials_source"] = found.source
     log.event(
         "bedrock_ready",
         f"Bedrock in {settings.aws_region} with {how}, for {', '.join(models)}",
-        level="WARN" if odd else "INFO",
+        level="WARN" if found.problem is not None else "INFO",
         region=settings.aws_region,
         models=models,
         credentials=found.kind,
@@ -241,6 +251,12 @@ def _aws_failure(e: aws.ClientError) -> Failure:
     )
 
 
+def _types(e: BaseException) -> str:
+    """The type names from `e` to the innermost exception it stands for."""
+    inner = leaf(e)
+    return next(path for at, path in chain(e) if at is inner)
+
+
 def model_failure(e: BaseException) -> Failure | None:
     """Why a call to the model failed; None when `e` is not a failed call to the model."""
     of_model = False
@@ -259,10 +275,22 @@ def model_failure(e: BaseException) -> Failure | None:
         of_model = of_model or isinstance(
             at, (ModelAPIError, aws.BotoCoreError, HTTPError)
         )
-    if not of_model:
-        return None
-    why = connection(e)
+    if bad_header(e):
+        return Failure(BAD_HEADER, {"cause": "credentials", "cause_type": _types(e)})
+    of_client = any(isinstance(at, aws.HTTPClientError) for at, _ in chain(e))
+    why = connection(e) if of_model else None
     if why is None:
+        if of_client or isinstance(e, ValueError):
+            # Its text can quote what was sent, so only the names of the types.
+            types = _types(e)
+            fields: Data = {"cause": "other", "cause_type": types}
+            at_line = where(leaf(e))
+            return Failure(
+                f"an unexpected error ({types})",
+                fields | ({"at": at_line} if at_line is not None else {}),
+            )
+        if not of_model:
+            return None
         return Failure(log.error_text(e), {"cause": "other"})
     hint = (
         "the certificate was not accepted: if a proxy opens TLS, set AWS_CA_BUNDLE"

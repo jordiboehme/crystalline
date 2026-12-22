@@ -1,10 +1,13 @@
 """A step that failed at Crystalline says why: the control calls and the MCP session."""
 
+import asyncio
 from collections.abc import Callable
 from typing import Any
 
 import httpx2
 import pytest
+from pydantic_ai.exceptions import ToolFailed
+from pydantic_ai.toolsets import FunctionToolset, WrapperToolset
 
 from reverie import agent, log
 from reverie.config import StartupError
@@ -192,3 +195,61 @@ async def test_the_errors_text_of_a_tool_never_shows(
     line, out = await _tool_call(capsys, refuses)
     assert (line["ok"], line["reason"]) == (False, "refused")
     assert "PLANTED" not in out
+
+
+async def test_calls_beside_each_other_do_not_take_each_others_status(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The watch sees the last answer of the session, which may be another call's."""
+    watch = agent.SessionWatch()
+    first_in, go_on = asyncio.Event(), asyncio.Event()
+
+    class Tools(WrapperToolset[None]):
+        async def call_tool(self, name: str, *_a: Any, **_k: Any) -> Any:
+            if name == "slow":
+                first_in.set()
+                await go_on.wait()
+                raise ToolFailed("no")
+            # A 502 for this call, while the other one waits.
+            watch.status, watch.request_id = 502, "of-the-other"
+            raise RuntimeError("broken")
+
+    inner: Any = FunctionToolset[None]()
+    calls = agent.LoggedCalls(
+        Tools(inner), loop=Loop.REFLECT, domain="eng", watch=watch
+    )
+    ctx: Any = None
+
+    async def one(name: str) -> None:
+        with pytest.raises((ToolFailed, RuntimeError)):
+            await calls.call_tool(name, {}, ctx, ctx)
+
+    slow = asyncio.create_task(one("slow"))
+    await first_in.wait()
+    await one("quick")
+    go_on.set()
+    await slow  # alone by now, but the status is still the other call's
+    quick, late = events(capsys.readouterr().out, "tool_call")
+    assert (late["tool"], late["reason"]) == ("slow", "refused")
+    for line in (quick, late):
+        assert "status" not in line and "request_id" not in line
+
+    await one("quick")  # nothing beside it: the watch is its own again
+    (alone,) = events(capsys.readouterr().out, "tool_call")
+    assert (alone["status"], alone["request_id"]) == (502, "of-the-other")
+
+
+@pytest.mark.parametrize("bad", ["", "a b", "x" * 65, "<script>", "caf\u00e9"])
+async def test_an_odd_request_id_of_an_answer_is_not_taken(bad: str) -> None:
+    sent: list[str] = []
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request.headers["x-request-id"])
+        return httpx2.Response(502, headers=[(b"x-request-id", bad.encode())])
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handle)) as http:
+        e = await failed_verb("http://x", http)
+        assert e.fields["request_id"] == sent[-1]
+        watch = agent.SessionWatch()
+        await http.post("http://x", auth=watch)
+        assert watch.request_id == sent[-1]

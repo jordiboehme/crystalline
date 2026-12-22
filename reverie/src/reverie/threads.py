@@ -4,10 +4,10 @@ import asyncio
 import os
 import sys
 import threading
-from collections.abc import Callable
-from typing import NoReturn
+from collections.abc import Callable, Coroutine
+from typing import Any, NoReturn
 
-__all__ = ["end_process", "in_thread"]
+__all__ = ["end_process", "in_thread", "run_loop"]
 
 
 async def in_thread[T](work: Callable[[], T]) -> T:
@@ -34,6 +34,10 @@ async def in_thread[T](work: Callable[[], T]) -> T:
             result = work()
         except Exception as e:  # noqa: BLE001 (handed to the waiting task)
             error = e
+        except BaseException as e:  # noqa: BLE001 (SystemExit and the like)
+            # Not as it is: in the waiting task it would end the event loop.
+            error = RuntimeError(f"the thread ended by {type(e).__name__}")
+            error.__cause__ = e
         try:
             loop.call_soon_threadsafe(settle, result, error)
         except RuntimeError:
@@ -43,10 +47,33 @@ async def in_thread[T](work: Callable[[], T]) -> T:
     return await done
 
 
+def run_loop[T](main: Coroutine[Any, Any, T]) -> T:
+    """`asyncio.run` without its wait for the loop's own threads.
+
+    The lookup of a host name runs in one of them and can hang for longer than a pod may take to
+    stop. `end_process` then ends the process over it.
+    """
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    try:
+        return loop.run_until_complete(main)
+    finally:
+        try:
+            left = asyncio.all_tasks(loop)
+            for task in left:
+                task.cancel()
+            if left:
+                loop.run_until_complete(asyncio.gather(*left, return_exceptions=True))
+            loop.run_until_complete(loop.shutdown_asyncgens())
+        finally:
+            asyncio.set_event_loop(None)
+            loop.close()  # tells the executor to stop, and waits for none of its threads
+
+
 def end_process(code: int) -> NoReturn:
     """Exit with `code` now, also while a library's thread still waits for an answer.
 
-    Pydantic AI sends each Bedrock request from an AnyIO worker thread, which is no daemon: after
+    A lookup of a host name may hang in a thread of the event loop's, and Pydantic AI sends each Bedrock request from an AnyIO worker thread, which is no daemon: after
     a stop Python would wait for it until the request's own limit, minutes after `stopped`.
     """
     sys.stdout.flush()
