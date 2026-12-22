@@ -213,13 +213,16 @@ async def test_prompt_is_the_system_prompt_verbatim(routing: str | None):
         await run(fake, script, prompt=prompt)
     # The routing block goes beside it, as instructions.
     instructions = script.infos[0].instructions
-    assert (routing in instructions) if routing and instructions else not instructions
+    if routing is None:
+        assert not instructions
+    else:
+        assert instructions is not None and routing in instructions
     first = script.seen[0][0]
     assert isinstance(first, ModelRequest)
     assert first.parts[0] == SystemPromptPart(
         prompt, timestamp=first.parts[0].timestamp
     )
-    assert [type(p) for p in first.parts[1:]] == []
+    assert len(first.parts) == 1
 
 
 async def test_fresh_toolset_per_run(fake: FakeCrystalline):

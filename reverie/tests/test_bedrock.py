@@ -42,6 +42,7 @@ def _no_thread_left(monkeypatch: pytest.MonkeyPatch):  # pyright: ignore[reportU
     for thread in threading.enumerate():
         if thread.name == "reverie-aws":
             thread.join(10)
+            assert not thread.is_alive()
 
 
 def make(model: str) -> agent.BedrockConverseModel:

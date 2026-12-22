@@ -346,21 +346,20 @@ async def _run_and_finish(
         message += (
             f", but the last answer was cut off ({ended.fields['finish_reason']})"
         )
-    log.event(
-        "run_outcome",
+    _outcome_line(
+        loop,
+        domain,
+        s,
+        region,
         message,
         level=level,
-        loop=loop.value,
-        domain=domain,
         ended=ended.kind.value,
         detail=ended.detail,
         outcome=outcome,
         done=done,
         failure_kind=failure_kind,
-        region=region,
-        model=s.model_id,
         # The run's own `elapsed`, not the one of the step that failed.
-        **{**ended.fields, **used},
+        fields={**ended.fields, **used},
     )
     tally.told = True
 
@@ -428,6 +427,39 @@ async def _run_and_finish(
     return RunResult.RECORDED_FAILED if outcome == "failed" else RunResult.RECORDED_OK
 
 
+def _outcome_line(
+    loop: Loop,
+    domain: str,
+    s: LoopSettings,
+    region: str,
+    message: str,
+    *,
+    level: log.Level,
+    ended: str,
+    detail: str | None,
+    outcome: str,
+    done: int,
+    failure_kind: str | None,
+    fields: Data,
+) -> None:
+    """Write the `run_outcome` line of a run."""
+    log.event(
+        "run_outcome",
+        message,
+        level=level,
+        loop=loop.value,
+        domain=domain,
+        ended=ended,
+        detail=detail,
+        outcome=outcome,
+        done=done,
+        failure_kind=failure_kind,
+        region=region,
+        model=s.model_id,
+        **fields,
+    )
+
+
 def _tell_cut_short(
     loop: Loop,
     domain: str,
@@ -442,29 +474,32 @@ def _tell_cut_short(
     """
     if tally.told:
         return
-    level: log.Level = "ERROR"
-    # Not an EndKind: `judge` never sees such a run, and nothing is recorded.
-    ended = "crashed"
-    why = f"the run crashed, which is a bug: {type(e).__name__}"
+    level: log.Level = "WARN"
+    ended = EndKind.STOPPED.value
     if isinstance(e, asyncio.CancelledError):
-        level, ended = "WARN", EndKind.STOPPED.value
         why = "the run was cancelled before it was over"
+    elif isinstance(e, Exception):
+        # Not an EndKind: `judge` never sees such a run, and nothing is recorded.
+        level, ended = "ERROR", "crashed"
+        why = f"the run crashed, which is a bug: {type(e).__name__}"
+    else:
+        # KeyboardInterrupt or SystemExit.
+        why = "the process was told to end before the run was over"
     with suppress(Exception):
         took, used = tally.used()
-        log.event(
-            "run_outcome",
+        _outcome_line(
+            loop,
+            domain,
+            s,
+            region,
             f"the {loop.value} run on {domain} ended: failed, {took} - {why}",
             level=level,
-            loop=loop.value,
-            domain=domain,
             ended=ended,
             detail=why,
             outcome="failed",
             done=0,
             failure_kind=None,
-            region=region,
-            model=s.model_id,
-            **used,
+            fields=used,
         )
 
 

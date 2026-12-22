@@ -494,7 +494,7 @@ follows it. So does a run that was still going when the stop budget ran out (`st
 
 | Field | Meaning |
 |---|---|
-| `duration_s` | The seconds from the lease to the end of the agent, without the share and the record. `elapsed` is the same time as text. |
+| `duration_s` | The seconds from the lease to the end of the agent, without the share and the record. For a crashed or stopped run it goes to that moment, and for `run_not_started` to the failed start. `elapsed` is the same time as text. |
 | `cost_usd` | The cost in US dollars, or null when it is unknown. |
 | `cost_error` | Why the cost is unknown, else null: `no price known for the model`, `no token counts in the answer`, or `pricing failed` with the names of the Python exceptions. |
 | `requests` | How many answers the model gave. |

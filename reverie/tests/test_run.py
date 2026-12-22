@@ -7,7 +7,7 @@ import asyncio
 import json
 import re
 from collections.abc import AsyncIterator, Callable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -31,7 +31,12 @@ from reverie.contract import (
 )
 from reverie.ctl import CtlClient, CtlRefused, Lease
 from reverie.log import Secret
-from reverie.run import RunResult, run_one
+from reverie.run import (
+    RunResult,
+    _Tally,  # pyright: ignore[reportPrivateUsage]
+    _tell_cut_short,  # pyright: ignore[reportPrivateUsage]
+    run_one,
+)
 from reverie.schedule import parse
 from tests.fakes.crystalline import FakeCrystalline
 
@@ -1249,6 +1254,25 @@ async def test_a_run_stopped_in_the_middle_tells_what_it_used(
     says(line, rf".* ended: failed, {AFTER}, about \$0\.23 - The run was stopped.*")
 
 
+async def test_a_run_stopped_while_the_session_opens_knows_no_routing_block(
+    fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
+):
+    due(fake)
+    fake.mcp_delays["server/discover"] = None
+    stopping = asyncio.Event()
+    script = Script([[TextPart(SUMMARY)]])
+    going = asyncio.create_task(go(fake, http, script, stopping=stopping))
+    async with asyncio.timeout(20):
+        while not any(m == "server/discover" for _, m, _ in fake.mcp_requests):
+            await asyncio.sleep(0.01)
+        stopping.set()
+        await going
+    line = the_line(capsys.readouterr().out)
+    assert (line["event"], line["ended"]) == ("run_outcome", "stopped")
+    assert "routing_chars" in line and line["routing_chars"] is None
+    assert script.calls == 0
+
+
 async def test_a_run_that_lost_its_lease_tells_what_it_used(
     fake: FakeCrystalline, http: httpx2.AsyncClient, capsys: pytest.CaptureFixture[str]
 ):
@@ -1554,6 +1578,29 @@ async def test_a_crash_after_the_line_writes_no_second_one(
     line = the_line(capsys.readouterr().out)
     assert line["event"] == event and line.get("ended") != "crashed"
     assert fake.leases == {}
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt(), SystemExit(1)])
+def test_a_process_told_to_end_is_no_bug(
+    capsys: pytest.CaptureFixture[str], error: BaseException
+):
+    # Called directly: raised inside a task, asyncio would end the test's own loop.
+    _tell_cut_short(
+        Loop.REFLECT,
+        "eng",
+        loop_settings(Loop.REFLECT),
+        "eu-central-1",
+        _Tally(started=datetime.now(UTC)),
+        error,
+    )
+    line = the_line(capsys.readouterr().out)
+    assert (line["level"], line["ended"], line["outcome"]) == (
+        "WARN",
+        "stopped",
+        "failed",
+    )
+    assert line["detail"] == "the process was told to end before the run was over"
+    assert "bug" not in line["message"]
 
 
 async def test_a_line_that_cannot_be_written_hides_no_crash(
