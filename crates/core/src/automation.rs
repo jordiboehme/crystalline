@@ -332,15 +332,27 @@ fn skills_sentence(lp: Loop, skills_loaded: bool) -> String {
 }
 
 /// The reflect prompt's rule to read the capture skill before the first
-/// engram change, as a line of its own. Empty for evolve, and with
-/// `skills_loaded`, where the server hides the `skills` tool. The skill is not
-/// one of [`loop_skills`]: it is long and most runs change no engram.
-fn capture_rule(lp: Loop, skills_loaded: bool) -> &'static str {
-    match (lp, skills_loaded) {
-        (Loop::Reflect, false) => {
-            "- Before the first `write_engram` or `edit_engram` of this run, read the skill `crystalline-capture` with the `skills` tool: it teaches how to write an engram so that it holds no duplicate and links to the right ones. A run that changes no engram does not need it. The skill is no reason to store insights of your own: this run writes into engrams only what an item asks for.\n"
+/// engram change, as a line of its own. Empty for evolve, with
+/// `skills_loaded`, where the server hides the `skills` tool, and for a run
+/// that may not change engrams. The skill is not one of [`loop_skills`]: it
+/// is long and most runs change no engram.
+fn capture_rule(lp: Loop, skills_loaded: bool, changes_engrams: bool) -> &'static str {
+    match (lp, skills_loaded, changes_engrams) {
+        (Loop::Reflect, false, true) => {
+            "- Before the first `write_engram`, `edit_engram` or `split_engram` of this run, read the skill `crystalline-capture` with the `skills` tool: it teaches how to write an engram so that it holds no duplicate and links to the right ones. A run that changes no engram does not need it. The skill is no reason to store insights of your own: this run writes into engrams only what an item asks for.\n"
         }
         _ => "",
+    }
+}
+
+/// What a reflect run may do with a person's feedback, as the prompt's
+/// feedback step says it: a run that may not change engrams is not told to
+/// take it into them.
+fn feedback_ways(changes_engrams: bool) -> &'static str {
+    if changes_engrams {
+        "Take it into the engrams and change the section with `write_reflection` operation `replace_section` (or the matching section operation) and its `sources`, keep it as their text with `write_reflection` action `settle` outcome `kept`, or answer it in a thread with `discuss` and `answers_feedback`."
+    } else {
+        "This agent may not change engrams: answer the feedback in a thread with `discuss` and `answers_feedback`, or settle it as kept with `write_reflection` action `settle` outcome `kept`, and say so in your summary."
     }
 }
 
@@ -357,15 +369,31 @@ pub fn skills_loaded(serve: crate::config::SkillsServe, requested: Option<bool>)
 /// `domain` and at most `max_items` items. With `skills_loaded` its start
 /// says the skills are already loaded instead of calling the `skills` tool
 /// (see [`skills_loaded`]). It ends with the block [`parse_run_summary`]
-/// reads.
+/// reads. For a run that may change engrams, as every run but a reflect run
+/// of an agent with only the reflect loop may ([`runner_setup_for`]).
 pub fn headless_prompt(lp: Loop, domain: &str, max_items: u32, skills_loaded: bool) -> String {
+    headless_prompt_for(lp, domain, max_items, skills_loaded, true)
+}
+
+/// [`headless_prompt`] for a run that may change engrams or not.
+fn headless_prompt_for(
+    lp: Loop,
+    domain: &str,
+    max_items: u32,
+    skills_loaded: bool,
+    changes_engrams: bool,
+) -> String {
     let template = match lp {
         Loop::Reflect => REFLECT_PROMPT,
         Loop::Evolve => EVOLVE_PROMPT,
     };
     template
         .replace("{skills}", &skills_sentence(lp, skills_loaded))
-        .replace("{capture_rule}\n", capture_rule(lp, skills_loaded))
+        .replace(
+            "{capture_rule}\n",
+            capture_rule(lp, skills_loaded, changes_engrams),
+        )
+        .replace("{feedback_ways}", feedback_ways(changes_engrams))
         .replace("{max_items}", &max_items.to_string())
         .replace("{domain}", domain)
 }
@@ -387,9 +415,23 @@ pub struct RunnerSetup {
 }
 
 /// The [`RunnerSetup`] of a headless run of `lp` on `domain` with at most
-/// `max_items` items.
+/// `max_items` items, for a run that may change engrams.
 pub fn runner_setup(lp: Loop, domain: &str, max_items: u32, skills_loaded: bool) -> RunnerSetup {
-    let prompt = headless_prompt(lp, domain, max_items, skills_loaded);
+    runner_setup_for(lp, domain, max_items, skills_loaded, true)
+}
+
+/// [`runner_setup`] for the run of a caller that may change engrams in it or
+/// not. Only the reflect prompt differs: without that right it does not name
+/// the capture skill, and its feedback step does not say to take a change into
+/// the engrams.
+pub fn runner_setup_for(
+    lp: Loop,
+    domain: &str,
+    max_items: u32,
+    skills_loaded: bool,
+    changes_engrams: bool,
+) -> RunnerSetup {
+    let prompt = headless_prompt_for(lp, domain, max_items, skills_loaded, changes_engrams);
     let checksum = setup_checksum(&prompt, HEADLESS_DISALLOWED_TOOLS);
     RunnerSetup {
         prompt,
@@ -1140,7 +1182,7 @@ mod tests {
     /// rule is left out whole.
     #[test]
     fn a_reflect_run_reads_the_capture_skill_before_it_changes_an_engram() {
-        let rule = "- Before the first `write_engram` or `edit_engram` of this run, read the skill `crystalline-capture` with the `skills` tool: it teaches how to write an engram so that it holds no duplicate and links to the right ones. A run that changes no engram does not need it. The skill is no reason to store insights of your own: this run writes into engrams only what an item asks for.";
+        let rule = "- Before the first `write_engram`, `edit_engram` or `split_engram` of this run, read the skill `crystalline-capture` with the `skills` tool: it teaches how to write an engram so that it holds no duplicate and links to the right ones. A run that changes no engram does not need it. The skill is no reason to store insights of your own: this run writes into engrams only what an item asks for.";
         let served = headless_prompt(Loop::Reflect, "work", 7, false);
         let lines: Vec<&str> = served.lines().collect();
         let writes = lines
@@ -1166,6 +1208,35 @@ mod tests {
             "Start: call the `skills` tool with name `crystalline-intelligence` and read it, then with name `crystalline-presentation`.",
             "Your skills are already loaded: `crystalline-intelligence` and `crystalline-presentation`.",
         ));
+
+        // A caller that may not change engrams gets the prompt without the
+        // rule and with other words for feedback, and nothing else changed;
+        // for evolve nothing changes.
+        let reads = runner_setup_for(Loop::Reflect, "work", 7, false, false);
+        let takes = "Take it into the engrams and change the section with `write_reflection` operation `replace_section` (or the matching section operation) and its `sources`, keep it as their text with `write_reflection` action `settle` outcome `kept`, or answer it in a thread with `discuss` and `answers_feedback`.";
+        let answers = "This agent may not change engrams: answer the feedback in a thread with `discuss` and `answers_feedback`, or settle it as kept with `write_reflection` action `settle` outcome `kept`, and say so in your summary.";
+        let step = |prompt: &str| {
+            prompt
+                .lines()
+                .find(|line| line.starts_with("2. Feedback"))
+                .expect("the feedback step")
+                .to_string()
+        };
+        assert!(step(&served).contains(takes) && !step(&served).contains(answers));
+        assert!(step(&reads.prompt).contains(answers) && !step(&reads.prompt).contains(takes));
+        assert_eq!(
+            reads.prompt,
+            served
+                .replace(&format!("{rule}\n"), "")
+                .replace(takes, answers)
+        );
+        let writes = runner_setup(Loop::Reflect, "work", 7, false);
+        assert_eq!(writes.prompt, served);
+        assert_ne!(reads.checksum, writes.checksum);
+        assert_eq!(
+            runner_setup_for(Loop::Evolve, "work", 7, false, false),
+            runner_setup(Loop::Evolve, "work", 7, false)
+        );
     }
 
     #[test]

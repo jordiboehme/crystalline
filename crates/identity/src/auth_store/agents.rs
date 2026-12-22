@@ -684,6 +684,23 @@ impl AuthStore {
         Ok(AgentLoops::parse(&cell_text(&row, 0).unwrap_or_default()))
     }
 
+    /// Change the loops `name` runs, its tokens kept. No surface does this
+    /// yet; a test holds with it that every call reads the loops again.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn set_agent_loops(&self, name: &str, loops: AgentLoops) -> Result<()> {
+        let _guard = self.lock().await;
+        self.db
+            .execute(
+                "UPDATE agents SET loops = ?1 WHERE name = ?2",
+                vec![
+                    Value::Text(loops.as_str().to_string()),
+                    Value::Text(name.to_string()),
+                ],
+            )
+            .await?;
+        Ok(())
+    }
+
     /// The name `name` is shown under, or `None` when there is no such agent.
     pub async fn agent_display(&self, name: &str) -> Result<Option<String>> {
         let Ok(name) = normalize_account_name(name) else {

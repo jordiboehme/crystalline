@@ -13,6 +13,11 @@
 //! only, by that loop. A write is noted only in the lease of the loop the call
 //! belongs to ([`loop_of_write`]), so one agent with both loops never mixes
 //! two pull requests.
+//!
+//! An engram change is evolve's work, with one exception: an agent set up for
+//! both loops may write, edit and split engrams in its reflect run too
+//! ([`loops_that_may`]), so what a person corrects on a page reaches the
+//! engrams.
 
 use crystalline_core::automation::{HEADLESS_DISALLOWED_TOOLS, Loop};
 use serde_json::{Map, Value};
@@ -126,16 +131,70 @@ pub(crate) fn loop_work(
     Some((lp, domains))
 }
 
+/// The engram tools an agent set up for both loops may call in its reflect
+/// run as well as in its evolve run.
+const REFLECT_CHANGES_ENGRAMS: [&str; 3] = ["write_engram", "edit_engram", "split_engram"];
+
+/// The loops whose live lease on a domain lets an agent that runs `loops`
+/// call `tool`, the work of `lp` ([`loop_work`]), there, in a session bound
+/// to `bound`: `lp` first, and for an agent with both loops reflect too when
+/// the tool changes an engram. Never empty; `Err` is the refusal when the
+/// session's binding or the agent's loops rule the call out.
+///
+/// `loops` is what the agent's token resolved to for this very request, so a
+/// loop taken away from the agent takes the right with it at once.
+pub(crate) fn loops_that_may(
+    tool: &str,
+    lp: Loop,
+    loops: AgentLoops,
+    bound: Option<Loop>,
+) -> Result<Vec<Loop>, String> {
+    let changes_engram = REFLECT_CHANGES_ENGRAMS.contains(&tool);
+    if changes_engram && !loops.evolve() {
+        return Err(not_set_up_for_evolve(tool));
+    }
+    let mut may = vec![lp];
+    if changes_engram && loops == AgentLoops::Both {
+        may.push(Loop::Reflect);
+    }
+    if let Some(bound) = bound {
+        may.retain(|l| *l == bound);
+        if may.is_empty() {
+            return Err(other_loop(tool, lp, bound));
+        }
+    }
+    Ok(may)
+}
+
+/// `evolve`, or `evolve or reflect`.
+fn either(loops: &[Loop]) -> String {
+    loops
+        .iter()
+        .map(|lp| lp.as_str())
+        .collect::<Vec<_>>()
+        .join(" or ")
+}
+
+/// What an agent with only the reflect loop is told when it changes an engram.
+fn not_set_up_for_evolve(tool: &str) -> String {
+    format!(
+        "This agent is not set up for the evolve loop, so it may not change engrams and {tool} is refused in every run of it. Do not try it again: answer the feedback in a thread or settle it as kept, and say so in the run's summary. An admin who wants reflect runs to change engrams gives the runner an agent with both loops."
+    )
+}
+
 /// What an agent is told when a call of one loop's work names no domain.
-pub(crate) fn names_no_domain(tool: &str, lp: Loop) -> String {
+/// `may` is what [`loops_that_may`] answered.
+pub(crate) fn names_no_domain(tool: &str, may: &[Loop]) -> String {
+    let lp = either(may);
     format!(
         "An agent names the domain of its run: {tool} is {lp} work, and it may do it only on a domain where it holds the {lp} lease. Pass that domain."
     )
 }
 
-/// What an agent is told when it does one loop's work on a domain where it
-/// holds no live lease of that loop.
-pub(crate) fn no_lease_there(tool: &str, lp: Loop, domain: &str) -> String {
+/// What an agent is told when it does a loop's work on a domain where it
+/// holds no live lease of a loop that may do it ([`loops_that_may`]).
+pub(crate) fn no_lease_there(tool: &str, may: &[Loop], domain: &str) -> String {
+    let lp = either(may);
     format!(
         "An agent does a loop's work only during that loop's run on that domain: {tool} is {lp} work, and this agent holds no live {lp} lease on '{domain}'. Its runner takes that lease first, when the {lp} loop is due there."
     )
@@ -185,23 +244,26 @@ pub(crate) fn agent_loop(loops: AgentLoops, named: Option<&str>) -> Result<Optio
 }
 
 /// `scope` with an agent's loops narrowed to `bound`: a session bound to one
-/// loop has that loop's rights only. Any other scope, or no binding, is
-/// handed back as it is.
+/// loop has that loop's rights only. An agent with both loops keeps both when
+/// it is bound to reflect, because its reflect run changes engrams too; which
+/// tools it may call there is [`loops_that_may`]'s to say, per call. Any
+/// other scope, or no binding, is handed back as it is.
 pub(crate) fn narrowed(scope: Scope, bound: Option<Loop>) -> Scope {
     match (scope, bound) {
         (
             Scope::Agent {
                 name,
+                loops,
                 token_id,
                 token_expires_at,
-                ..
             },
             Some(lp),
         ) => Scope::Agent {
             name,
-            loops: match lp {
-                Loop::Reflect => AgentLoops::Reflect,
-                Loop::Evolve => AgentLoops::Evolve,
+            loops: match (loops, lp) {
+                (AgentLoops::Both, Loop::Reflect) => AgentLoops::Both,
+                (_, Loop::Reflect) => AgentLoops::Reflect,
+                (_, Loop::Evolve) => AgentLoops::Evolve,
             },
             token_id,
             token_expires_at,
@@ -211,11 +273,10 @@ pub(crate) fn narrowed(scope: Scope, bound: Option<Loop>) -> Scope {
 }
 
 /// The loop whose lease a write of `path` is noted in, for an agent whose
-/// session is bound to `bound` (or unbound, `None`, for an agent with both
-/// loops and no header): the bound loop, else the loop the path belongs to.
-/// A file of the Reflection (`reflections/...`) is reflect's work, everything
-/// else is an engram write and evolve's, which is also the only way each
-/// right falls (reflect curates, evolve writes).
+/// call is the work of `bound`'s run (or of no known run, `None`, for a
+/// Reflection file an agent with both loops and no header writes): that
+/// loop, else the loop the path belongs to. A file of the Reflection
+/// (`reflections/...`) is reflect's work, everything else evolve's.
 pub(crate) fn loop_of_write(bound: Option<Loop>, path: &str) -> Loop {
     bound.unwrap_or_else(|| {
         if path.starts_with("reflections/") {
@@ -336,12 +397,55 @@ mod tests {
             );
         }
         for sentence in [
-            names_no_domain("write_engram", Loop::Evolve),
-            no_lease_there("write_engram", Loop::Evolve, "eng"),
+            names_no_domain("write_engram", &[Loop::Evolve]),
+            no_lease_there("write_engram", &[Loop::Evolve], "eng"),
             other_loop("write_engram", Loop::Evolve, Loop::Reflect),
+            not_set_up_for_evolve("write_engram"),
         ] {
             assert!(!sentence.contains('\u{2014}') && !sentence.contains('\u{2013}'));
         }
+    }
+
+    #[test]
+    fn an_agent_with_both_loops_may_change_engrams_in_its_reflect_run() {
+        use AgentLoops as A;
+        use Loop::{Evolve, Reflect};
+        for tool in ["write_engram", "edit_engram", "split_engram"] {
+            for (loops, bound, may) in [
+                (A::Both, None, vec![Evolve, Reflect]),
+                (A::Both, Some(Reflect), vec![Reflect]),
+                (A::Both, Some(Evolve), vec![Evolve]),
+                (A::Evolve, Some(Evolve), vec![Evolve]),
+            ] {
+                assert_eq!(
+                    loops_that_may(tool, Evolve, loops, bound),
+                    Ok(may),
+                    "{tool} {loops:?} {bound:?}"
+                );
+            }
+            let refused = loops_that_may(tool, Evolve, A::Reflect, Some(Reflect)).unwrap_err();
+            assert!(
+                refused.contains("not set up for the evolve loop") && refused.contains(tool),
+                "{refused}"
+            );
+        }
+        // Every other work stays with its own loop.
+        for tool in ["move_engram", "delete_engram", crate::EVOLVE_TOOL_NAME] {
+            assert_eq!(
+                loops_that_may(tool, Evolve, A::Both, None),
+                Ok(vec![Evolve]),
+                "{tool}"
+            );
+            for loops in [A::Both, A::Reflect] {
+                let refused = loops_that_may(tool, Evolve, loops, Some(Reflect)).unwrap_err();
+                assert!(refused.contains("bound to the reflect loop"), "{refused}");
+            }
+        }
+        assert_eq!(
+            loops_that_may("write_reflection", Reflect, A::Both, None),
+            Ok(vec![Reflect])
+        );
+        assert!(loops_that_may("write_reflection", Reflect, A::Both, Some(Evolve)).is_err());
     }
 
     #[test]
@@ -393,6 +497,8 @@ mod tests {
             token_expires_at: "2027-01-01T00:00:00Z".into(),
         };
         assert_eq!(narrowed(agent.clone(), None), agent);
+        // Its reflect run changes engrams, so it keeps the right to.
+        assert_eq!(narrowed(agent.clone(), Some(Loop::Reflect)), agent);
         assert_eq!(
             narrowed(agent, Some(Loop::Evolve)),
             Scope::Agent {

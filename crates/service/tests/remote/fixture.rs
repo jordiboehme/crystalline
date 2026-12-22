@@ -102,6 +102,9 @@ pub struct Options {
     /// `service.public_url` at the server's own address, so `configure`
     /// with `connect: github` answers a single-use link.
     pub github_app: bool,
+    /// `service.public_url` at the server's own address, so this instance can
+    /// be the Reflection home of `common`.
+    pub public_url: bool,
 }
 
 impl Options {
@@ -114,6 +117,7 @@ impl Options {
         open_skill: false,
         forge: false,
         github_app: false,
+        public_url: false,
     };
     /// Agents authenticate, and OAuth is served.
     pub const OAUTH: Options = Options {
@@ -124,6 +128,7 @@ impl Options {
         open_skill: false,
         forge: false,
         github_app: false,
+        public_url: false,
     };
     /// The legacy open tier.
     pub const OPEN: Options = Options {
@@ -134,6 +139,7 @@ impl Options {
         open_skill: false,
         forge: false,
         github_app: false,
+        public_url: false,
     };
 
     /// The same doors, under `prefix`, behind a front that forwards `proxy`.
@@ -168,6 +174,14 @@ impl Options {
     pub const fn with_github_app(self) -> Options {
         Options {
             github_app: true,
+            ..self
+        }
+    }
+
+    /// The same doors, with `service.public_url` at the server's address.
+    pub const fn with_public_url(self) -> Options {
+        Options {
+            public_url: true,
             ..self
         }
     }
@@ -638,7 +652,7 @@ impl RemoteServer {
         }
         cfg.service = Some(ServiceConfig {
             response_format: Some(ResponseFormat::Json),
-            public_url: match (options.prefix, options.github_app) {
+            public_url: match (options.prefix, options.github_app || options.public_url) {
                 (Some(prefix), _) => Some(format!("http://{addr}{prefix}")),
                 (None, true) => Some(format!("http://{addr}")),
                 (None, false) => None,

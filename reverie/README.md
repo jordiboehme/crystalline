@@ -77,6 +77,9 @@ server, with a stand-in for the model (see [What was checked live](#what-was-che
 
    It prints the agent's token once: `cag_` and 64 hex characters. One token can carry both loops, or you make one agent
    per loop (`--loops reflect`, `--loops evolve`) and give each loop its own token (see [Settings](#settings)).
+   From Crystalline 0.41.0 on, an agent with both loops may also change engrams in its reflect runs, so what a person
+   corrects on a page reaches the engrams. The change goes out as a pull request at the end of the run. With one agent
+   per loop, reflect runs change no engram.
    The token expires after 90 days unless `--expires DAYS` (1 to 365) says otherwise. Issue a new one with
    `crystalline agents token` before then, put it in the runner's Secret and restart the pod.
 4. **The `skills` tool served** on the MCP endpoint. The runner checks this at start and refuses to run without it. It

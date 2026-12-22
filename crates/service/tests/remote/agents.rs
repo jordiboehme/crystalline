@@ -39,26 +39,33 @@ async fn work_for_both_loops(server: &RemoteServer) {
     reflect_work(server, "open").await;
 }
 
+/// Two engrams that make a mechanical evolve finding (V103).
+fn summary_pair() -> [(&'static str, String); 2] {
+    [
+        (
+            "summary-doc.md",
+            engram(
+                "Summary doc",
+                "summary-doc",
+                "The distilled version of the migration write-up.\n\n- summarizes [[Full text doc]]\n- [context] written after the migration closed",
+            ),
+        ),
+        (
+            "full-text-doc.md",
+            engram(
+                "Full text doc",
+                "full-text-doc",
+                "The full migration write-up with the shard tables.\n\n- [context] the source the summary was cut from\n- [lesson] keep the tables out of the summary",
+            ),
+        ),
+    ]
+}
+
 /// Give `domain` a mechanical evolve finding (V103), so evolve is due there.
 async fn evolve_work(server: &RemoteServer, domain: &str) {
-    std::fs::write(
-        server.file(domain, "summary-doc.md"),
-        engram(
-            "Summary doc",
-            "summary-doc",
-            "The distilled version of the migration write-up.\n\n- summarizes [[Full text doc]]\n- [context] written after the migration closed",
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        server.file(domain, "full-text-doc.md"),
-        engram(
-            "Full text doc",
-            "full-text-doc",
-            "The full migration write-up with the shard tables.\n\n- [context] the source the summary was cut from\n- [lesson] keep the tables out of the summary",
-        ),
-    )
-    .unwrap();
+    for (rel, text) in summary_pair() {
+        std::fs::write(server.file(domain, rel), text).unwrap();
+    }
     server.engine.sync(None).await.unwrap();
 }
 
@@ -73,6 +80,12 @@ async fn reflect_work(server: &RemoteServer, domain: &str) {
     )
     .unwrap();
     server.engine.sync(None).await.unwrap();
+    page_and_thread(server, domain).await;
+}
+
+/// The page `d.md` on `domain`, whose Reflection is on, and a person's thread
+/// on it that waits for the agent.
+async fn page_and_thread(server: &RemoteServer, domain: &str) {
     server
         .engine
         .write_reflection(
@@ -388,8 +401,8 @@ async fn inside_a_run_the_server_refuses_what_a_runs_prompt_forbids() {
 /// loop's lease.** An agent with both loops holds both leases on one domain:
 /// without the header each write lands in the lease of the loop it belongs
 /// to (an engram in evolve's, a Reflection file in reflect's), with the
-/// header the session has that loop's rights only and notes into that lease
-/// only. A header naming no loop, or a loop the agent does not run, is
+/// header every write is noted in the lease of the named loop only, an
+/// engram a reflect run changes included. A header naming no loop, or a loop the agent does not run, is
 /// refused.
 #[tokio::test]
 async fn a_write_is_noted_only_in_the_lease_of_its_loop() {
@@ -425,16 +438,22 @@ async fn a_write_is_noted_only_in_the_lease_of_its_loop() {
         ["reflections/assets/flow.svg"]
     );
 
-    // Bound to reflect: the reflect rights only, so no engram write.
-    let refused = call(
+    // Bound to reflect: the write is the reflect run's, though the agent
+    // holds the evolve lease there too.
+    call(
         &server,
         &nightly,
         "write_engram",
-        json!({ "domain": "open", "title": "Reflect Fix", "content": "- [fact] no" }),
+        json!({ "domain": "open", "title": "Reflect Fix", "content": "- [fact] fixed" }),
         Some("reflect"),
     )
-    .await;
-    assert!(refused.is_err(), "{refused:?}");
+    .await
+    .unwrap();
+    assert_eq!(noted(&server, "evolve").await, ["unbound-fix.md"]);
+    assert_eq!(
+        noted(&server, "reflect").await,
+        ["reflect-fix.md", "reflections/assets/flow.svg"]
+    );
     // Bound to evolve: noted in evolve's lease only.
     call(
         &server,
@@ -451,7 +470,7 @@ async fn a_write_is_noted_only_in_the_lease_of_its_loop() {
     );
     assert_eq!(
         noted(&server, "reflect").await,
-        ["reflections/assets/flow.svg"]
+        ["reflect-fix.md", "reflections/assets/flow.svg"]
     );
 
     let refused = call(&server, &nightly, "skills", json!({}), Some("both"))
@@ -657,12 +676,13 @@ async fn every_agent_call_is_logged_with_the_agent_the_tool_and_the_domain() {
 /// the review, the controller's ruling). An agent with both loops and no
 /// header is refused, with a sentence that says why:
 /// (a) a Reflection write while it holds only the evolve lease;
-/// (b) an engram write while it holds only the reflect lease;
-/// (c) an engram write on B while it holds evolve on A and reflect on B.
+/// (b) an `evolve_engrams` sweep while it holds only the reflect lease;
+/// (c) an engram write on a domain it holds no lease on, while it holds
+/// evolve on one and reflect on another.
 /// Nothing is written, and the lease it holds notes nothing.
 #[tokio::test]
 async fn a_loops_work_needs_that_loops_lease_on_that_domain() {
-    let server = RemoteServer::start_with(Options::TOKENS, &["beta"]).await;
+    let server = RemoteServer::start_with(Options::TOKENS, &["beta", "gamma"]).await;
     let nightly = agent(&server, "nightly", AgentLoops::Both).await;
     evolve_work(&server, "open").await;
     reflect_work(&server, "open").await;
@@ -707,23 +727,8 @@ async fn a_loops_work_needs_that_loops_lease_on_that_domain() {
         .await;
     assert_eq!(released["ok"], true, "{released}");
 
-    // (b) only the reflect lease on open: evolve's work skips no rule.
+    // (b) only the reflect lease on open: the sweep stays evolve's work.
     take_on(&server, &nightly, "reflect", "open").await;
-    let refused = call(
-        &server,
-        &nightly,
-        "write_engram",
-        json!({ "domain": "open", "title": "Reflect Fix", "content": "- [fact] no" }),
-        None,
-    )
-    .await
-    .unwrap_err();
-    assert!(
-        refused.contains("write_engram is evolve work")
-            && refused.contains("no live evolve lease on 'open'"),
-        "{refused}"
-    );
-    assert!(!server.file("open", "reflect-fix.md").exists());
     let refused = call(
         &server,
         &nightly,
@@ -739,8 +744,7 @@ async fn a_loops_work_needs_that_loops_lease_on_that_domain() {
     );
     assert!(noted(&server, "reflect").await.is_empty());
 
-    // (c) evolve on beta's neighbour and reflect on beta: no engram write on
-    // beta. Beta has no evolve work, so evolve is taken on open.
+    // (c) evolve on open and reflect on beta: no engram write on gamma.
     evolve_work(&server, "open").await;
     take_on(&server, &nightly, "evolve", "open").await;
     take_on(&server, &nightly, "reflect", "beta").await;
@@ -748,16 +752,16 @@ async fn a_loops_work_needs_that_loops_lease_on_that_domain() {
         &server,
         &nightly,
         "write_engram",
-        json!({ "domain": "beta", "title": "Beta Fix", "content": "- [fact] no" }),
+        json!({ "domain": "gamma", "title": "Gamma Fix", "content": "- [fact] no" }),
         None,
     )
     .await
     .unwrap_err();
     assert!(
-        refused.contains("no live evolve lease on 'beta'"),
+        refused.contains("no live evolve or reflect lease on 'gamma'"),
         "{refused}"
     );
-    assert!(!server.file("beta", "beta-fix.md").exists());
+    assert!(!server.file("gamma", "gamma-fix.md").exists());
     // On the domain it holds evolve on, the same write goes through.
     call(
         &server,
@@ -1444,4 +1448,627 @@ async fn an_agent_that_may_not_read_gets_a_handshake_that_names_no_domain() {
         assert!(answer.contains(POINTER), "refused binding:\n{answer}");
         assert!(!answer.contains("- open"), "refused binding:\n{answer}");
     }
+}
+
+// --- engrams in a reflect run (0.41.0) ----------------------------------------
+
+/// A source engram long enough to split.
+const SPLITTABLE: &str = "---\ntype: engram\ntitle: Long Note\npermalink: long-note\nstatus: stable\nrecorded_at: 2026-01-01\n---\n\n# Long Note\n\n- [fact] one stays here\n- [fact] two stays here\n- [fact] three stays here\n- [fact] four stays here\n\n## Moves\n\n- [fact] five moves out\n- [fact] six moves out\n";
+
+/// Whether the domain's file `rel` holds `text`.
+fn holds(server: &RemoteServer, domain: &str, rel: &str, text: &str) -> bool {
+    std::fs::read_to_string(server.file(domain, rel)).is_ok_and(|t| t.contains(text))
+}
+
+/// **An agent with both loops changes engrams in its reflect run**, in a
+/// session bound to reflect by the header as every runner sends it, and in
+/// one without the header: `write_engram`, `edit_engram` and `split_engram`
+/// go through and are noted in the reflect lease. A read there does not call
+/// the domain read-only. The sweep, a move, a delete and an overwrite stay
+/// refused.
+#[tokio::test]
+async fn an_agent_with_both_loops_changes_engrams_in_its_reflect_run() {
+    for run_loop in [Some("reflect"), None] {
+        let server = RemoteServer::start(Options::TOKENS).await;
+        let nightly = agent(&server, "nightly", AgentLoops::Both).await;
+        reflect_work(&server, "open").await;
+        std::fs::write(server.file("open", "long-note.md"), SPLITTABLE).unwrap();
+        server.engine.sync(None).await.unwrap();
+        take(&server, &nightly, "reflect").await;
+
+        let read = call(
+            &server,
+            &nightly,
+            "read_engram",
+            json!({ "domain": "open", "identifier": "open-note" }),
+            run_loop,
+        )
+        .await
+        .unwrap();
+        assert!(!read.contains("read_only"), "{read}");
+        for (tool, args) in [
+            (
+                "write_engram",
+                json!({ "domain": "open", "title": "From A Person", "content": "- [fact] corrected" }),
+            ),
+            (
+                "edit_engram",
+                json!({ "domain": "open", "identifier": "open-note", "operation": "append", "content": "- [fact] and once more" }),
+            ),
+            (
+                "split_engram",
+                json!({ "domain": "open", "identifier": "long-note", "title": "Moved Part", "sections": ["## Moves"] }),
+            ),
+        ] {
+            let done = call(&server, &nightly, tool, args, run_loop).await;
+            assert!(done.is_ok(), "{run_loop:?} {tool}: {done:?}");
+        }
+        assert_eq!(
+            noted(&server, "reflect").await,
+            [
+                "from-a-person.md",
+                "long-note.md",
+                "moved-part.md",
+                "open-note.md"
+            ],
+            "{run_loop:?}"
+        );
+
+        for (tool, args, why) in [
+            (
+                "evolve_engrams",
+                json!({ "domains": ["open"] }),
+                "evolve_engrams is evolve work",
+            ),
+            (
+                "move_engram",
+                json!({ "domain": "open", "identifier": "open-note", "destination": "notes/open-note.md" }),
+                "A run may not call move_engram",
+            ),
+            (
+                "delete_engram",
+                json!({ "domain": "open", "identifier": "open-note" }),
+                "A run may not call delete_engram",
+            ),
+            (
+                "write_engram",
+                json!({ "domain": "open", "title": "From A Person", "content": "- [fact] no", "overwrite": true }),
+                "overwrite: true",
+            ),
+        ] {
+            let refused = call(&server, &nightly, tool, args, run_loop)
+                .await
+                .unwrap_err();
+            assert!(refused.contains(why), "{run_loop:?} {tool}: {refused}");
+        }
+        assert!(holds(&server, "open", "from-a-person.md", "corrected"));
+        assert!(server.file("open", "open-note.md").exists());
+    }
+}
+
+/// **An agent set up for reflect only changes no engram**, and the refusal
+/// says that it is not set up for evolve. The loops are read again on every
+/// call: an agent changed from both loops to reflect loses the right with
+/// its next call, inside the same run, and one changed to evolve is out of
+/// its reflect run.
+#[tokio::test]
+async fn an_agent_with_only_the_reflect_loop_changes_no_engram() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let nightly = agent(&server, "nightly", AgentLoops::Both).await;
+    reflect_work(&server, "open").await;
+    take(&server, &nightly, "reflect").await;
+    let write = |title: &str| json!({ "domain": "open", "title": title, "content": "- [fact] x" });
+    call(
+        &server,
+        &nightly,
+        "write_engram",
+        write("While Both"),
+        Some("reflect"),
+    )
+    .await
+    .unwrap();
+
+    server
+        .auth
+        .set_agent_loops("nightly", AgentLoops::Reflect)
+        .await
+        .unwrap();
+    for run_loop in [Some("reflect"), None] {
+        for (tool, args) in [
+            ("write_engram", write("No More")),
+            (
+                "edit_engram",
+                json!({ "domain": "open", "identifier": "open-note", "operation": "append", "content": "- [fact] no" }),
+            ),
+            (
+                "split_engram",
+                json!({ "domain": "open", "identifier": "open-note", "title": "Part", "observations": [1] }),
+            ),
+        ] {
+            let refused = call(&server, &nightly, tool, args, run_loop)
+                .await
+                .unwrap_err();
+            assert!(
+                refused.contains("This agent is not set up for the evolve loop")
+                    && refused.contains(tool),
+                "{tool}: {refused}"
+            );
+        }
+    }
+    assert!(!server.file("open", "no-more.md").exists());
+    assert_eq!(noted(&server, "reflect").await, ["while-both.md"]);
+
+    server
+        .auth
+        .set_agent_loops("nightly", AgentLoops::Evolve)
+        .await
+        .unwrap();
+    for run_loop in [Some("reflect"), None] {
+        let refused = call(
+            &server,
+            &nightly,
+            "write_engram",
+            write("No More"),
+            run_loop,
+        )
+        .await;
+        assert!(refused.is_err(), "{refused:?}");
+    }
+    assert!(!server.file("open", "no-more.md").exists());
+}
+
+/// **A session bound to evolve gets nothing from a reflect lease**: an
+/// engram write is refused, and the reflect lease notes nothing.
+#[tokio::test]
+async fn a_session_bound_to_evolve_changes_no_engram_with_a_reflect_lease() {
+    let server = RemoteServer::start_with(Options::TOKENS, &["beta"]).await;
+    let nightly = agent(&server, "nightly", AgentLoops::Both).await;
+    evolve_work(&server, "beta").await;
+    reflect_work(&server, "open").await;
+    take(&server, &nightly, "reflect").await;
+    let args = json!({ "domain": "open", "title": "Evolve Fix", "content": "- [fact] no" });
+    let refused = call(
+        &server,
+        &nightly,
+        "write_engram",
+        args.clone(),
+        Some("evolve"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.contains("An agent works only during a run"),
+        "{refused}"
+    );
+    // With an evolve lease elsewhere the session is inside a run, and open is
+    // still not its domain.
+    take_on(&server, &nightly, "evolve", "beta").await;
+    let refused = call(&server, &nightly, "write_engram", args, Some("evolve"))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("no live evolve lease on 'open'"),
+        "{refused}"
+    );
+    assert!(!server.file("open", "evolve-fix.md").exists());
+    assert!(noted(&server, "reflect").await.is_empty());
+}
+
+/// **A reflect run changes engrams on the domain of its lease only.** On
+/// another domain the write is refused, without a lease there and with the
+/// agent's evolve lease there. The read limit is the reflect run's as before:
+/// it reads the other shared domain, and not the private one.
+#[tokio::test]
+async fn a_reflect_run_changes_engrams_on_its_own_domain_only() {
+    let server = RemoteServer::start_with(Options::TOKENS, &["beta"]).await;
+    let nightly = agent(&server, "nightly", AgentLoops::Both).await;
+    reflect_work(&server, "open").await;
+    evolve_work(&server, "beta").await;
+    take(&server, &nightly, "reflect").await;
+    let write = json!({ "domain": "beta", "title": "Beta Fix", "content": "- [fact] no" });
+    let refused = call(
+        &server,
+        &nightly,
+        "write_engram",
+        write.clone(),
+        Some("reflect"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.contains("no live reflect lease on 'beta'"),
+        "{refused}"
+    );
+    take_on(&server, &nightly, "evolve", "beta").await;
+    let refused = call(&server, &nightly, "write_engram", write, Some("reflect"))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.contains("no live reflect lease on 'beta'"),
+        "{refused}"
+    );
+    assert!(!server.file("beta", "beta-fix.md").exists());
+    let refused = call(
+        &server,
+        &nightly,
+        "write_engram",
+        json!({ "title": "Nowhere", "content": "- [fact] no" }),
+        Some("reflect"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.contains("An agent names the domain of its run"),
+        "{refused}"
+    );
+    for (domain, readable) in [("beta", true), ("lab", false)] {
+        let read = call(
+            &server,
+            &nightly,
+            "read_engram",
+            json!({ "domain": domain, "identifier": format!("{domain}-note") }),
+            Some("reflect"),
+        )
+        .await;
+        assert_eq!(read.is_ok(), readable, "{domain}: {read:?}");
+    }
+}
+
+/// **The prompt names the capture skill only to an agent that may change
+/// engrams**: with both loops, and to an account as before. An agent with the
+/// reflect loop only gets the prompt without that rule.
+#[tokio::test]
+async fn only_an_agent_with_both_loops_is_told_to_read_the_capture_skill() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let nightly = agent(&server, "nightly", AgentLoops::Both).await;
+    let curator = agent(&server, "curator", AgentLoops::Reflect).await;
+    let boss = server.token_for("boss").await;
+    reflect_work(&server, "open").await;
+    for (token, told) in [(&nightly, true), (&curator, false), (&boss, true)] {
+        let (_, reply) = server
+            .ctl(
+                Some(token),
+                json!({ "v": 1, "cmd": "automation_prompt", "loop": "reflect", "domain": "open" }),
+            )
+            .await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let prompt = reply["data"]["prompt"].as_str().unwrap();
+        assert_eq!(prompt.contains("`crystalline-capture`"), told, "{prompt}");
+        assert_eq!(prompt.contains("Take it into the engrams"), told);
+        assert_eq!(prompt.contains("This agent may not change engrams"), !told);
+        assert!(!prompt.contains("{capture_rule}"), "{prompt}");
+    }
+}
+
+/// The reflect queue as the agent's run reads it: `(kind, what)` of every item.
+async fn queue(server: &RemoteServer, token: &str, domain: &str) -> Vec<(String, String)> {
+    let answer = call(
+        server,
+        token,
+        "reflect",
+        json!({ "domains": [domain], "stale": true }),
+        Some("reflect"),
+    )
+    .await
+    .unwrap();
+    let answer: Value = serde_json::from_str(&answer).unwrap_or_else(|e| panic!("{e}: {answer}"));
+    answer["queue"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["kind"].as_str().unwrap().to_string(),
+                i["what"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect()
+}
+
+/// A person changes the section of `d.md` on `domain`.
+async fn person_corrects(server: &RemoteServer, domain: &str) {
+    let rel = "reflections/d.md";
+    let text = std::fs::read_to_string(server.file(domain, rel)).unwrap();
+    server
+        .engine
+        .write_reflection(
+            &WriteReflectionParams {
+                domain: domain.into(),
+                path: "d.md".into(),
+                markdown: Some(format!("{text}\n\nThey run at noon now.\n")),
+                ..Default::default()
+            },
+            &ReflectionCaller::person(Scope::Unrestricted, "keeper"),
+        )
+        .await
+        .unwrap();
+}
+
+/// **What a reflect run writes into engrams does not come back to it.** The
+/// agent takes a person's correction into an engram it changes and into a new
+/// one, and writes the section with both as its sources: the next queue holds
+/// no feedback and no update for them. Written the other way round (the
+/// section first, then the engram) the section comes back once, as changed,
+/// and is gone when the section is written again.
+#[tokio::test]
+async fn a_reflect_runs_engram_writes_never_come_back_to_the_next_run() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let nightly = agent(&server, "nightly", AgentLoops::Both).await;
+    reflect_work(&server, "open").await;
+    person_corrects(&server, "open").await;
+    take(&server, &nightly, "reflect").await;
+    let before = queue(&server, &nightly, "open").await;
+    assert!(
+        before.contains(&("feedback".to_string(), "changed".to_string())),
+        "{before:?}"
+    );
+    let reflect = Some("reflect");
+    let edit = |text: &str| json!({ "domain": "open", "identifier": "open-note", "operation": "append", "content": text });
+    let section = json!({
+        "domain": "open", "path": "d.md", "operation": "replace_section",
+        "section": "## Night deploys", "content": "Deploys run at noon.",
+        "sources": { "aaaa1111": ["open-note", "deploy-time"] },
+    });
+    call(
+        &server,
+        &nightly,
+        "write_engram",
+        json!({ "domain": "open", "title": "Deploy Time", "content": "- [fact] deploys run at noon" }),
+        reflect,
+    )
+    .await
+    .unwrap();
+    call(
+        &server,
+        &nightly,
+        "edit_engram",
+        edit("- [fact] at noon"),
+        reflect,
+    )
+    .await
+    .unwrap();
+    call(
+        &server,
+        &nightly,
+        "write_reflection",
+        section.clone(),
+        reflect,
+    )
+    .await
+    .unwrap();
+    let ours = |q: Vec<(String, String)>| -> Vec<(String, String)> {
+        q.into_iter().filter(|(kind, _)| kind != "review").collect()
+    };
+    assert_eq!(ours(queue(&server, &nightly, "open").await), []);
+
+    // The engram changed after its section: one update, and none after the
+    // section is written again.
+    call(
+        &server,
+        &nightly,
+        "edit_engram",
+        edit("- [fact] every day"),
+        reflect,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        ours(queue(&server, &nightly, "open").await),
+        [("update".to_string(), "source_changed".to_string())]
+    );
+    call(&server, &nightly, "write_reflection", section, reflect)
+        .await
+        .unwrap();
+    assert_eq!(ours(queue(&server, &nightly, "open").await), []);
+}
+
+// --- what a reflect run shares ------------------------------------------------
+
+/// A server whose team domain `common` shares directly and keeps its
+/// Reflection here, with work for both loops, and the agent `nightly` with both
+/// loops and its token.
+async fn direct_common() -> (RemoteServer, String) {
+    let server = RemoteServer::start(Options::TOKENS.with_forge().with_public_url()).await;
+    let forge = server.forge.clone().unwrap();
+    let manifest = crate::fixture::COMMON_MANIFEST.replace(
+        "status: current\n",
+        &format!(
+            "status: current\nsharing: direct\nreflection: on\nreflection_home: http://{}\n",
+            server.addr
+        ),
+    );
+    let head = forge.branch_commit("main").unwrap();
+    let mut tree = std::collections::BTreeMap::from([
+        ("MANIFEST.md".to_string(), manifest.into_bytes()),
+        (
+            "team-note.md".to_string(),
+            engram("Team Note", "team-note", "the team vent is grey").into_bytes(),
+        ),
+    ]);
+    for (rel, text) in summary_pair() {
+        tree.insert(rel.to_string(), text.into_bytes());
+    }
+    let commit = forge.add_commit_on(tree, Some(&head));
+    forge.set_branch("main", &commit);
+    server
+        .engine
+        .origin_update(Some("common"), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    page_and_thread(&server, "common").await;
+    let token = agent(&server, "nightly", AgentLoops::Both).await;
+    (server, token)
+}
+
+/// One verb of a held lease on `common`, as the runner sends it: its data.
+async fn held(server: &RemoteServer, token: &str, cmd: &str, lp: &str, rest: Value) -> Value {
+    let mut body = json!({ "v": 1, "cmd": cmd, "loop": lp, "domain": "common" });
+    for (key, value) in rest.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    let (_, reply) = server.ctl(Some(token), body).await;
+    assert_eq!(reply["ok"], true, "{cmd}: {reply}");
+    reply["data"].clone()
+}
+
+async fn share(server: &RemoteServer, token: &str, lp: &str, lease: &str) -> Value {
+    held(
+        server,
+        token,
+        "automation_share",
+        lp,
+        json!({ "token": lease, "summary": "The run." }),
+    )
+    .await
+}
+
+/// An engram write on `common` in a session of `lp`.
+async fn writes(server: &RemoteServer, token: &str, lp: &str, title: &str) {
+    call(
+        server,
+        token,
+        "write_engram",
+        json!({ "domain": "common", "title": title, "content": format!("- [fact] {title}") }),
+        Some(lp),
+    )
+    .await
+    .unwrap();
+}
+
+/// An append to `team-note` on `common` in a session of `lp`.
+async fn edits_team_note(server: &RemoteServer, token: &str, lp: &str, text: &str) {
+    call(
+        server,
+        token,
+        "edit_engram",
+        json!({ "domain": "common", "identifier": "team-note", "operation": "append", "content": format!("- [fact] {text}") }),
+        Some(lp),
+    )
+    .await
+    .unwrap();
+}
+
+/// **A domain without an origin shares nothing, and the run still ends
+/// done.** The engram stays changed on the domain.
+#[tokio::test]
+async fn a_reflect_run_without_an_origin_shares_nothing_and_ends_done() {
+    let server = RemoteServer::start(Options::TOKENS).await;
+    let nightly = agent(&server, "nightly", AgentLoops::Both).await;
+    reflect_work(&server, "open").await;
+    let lease = take(&server, &nightly, "reflect").await;
+    call(
+        &server,
+        &nightly,
+        "write_engram",
+        json!({ "domain": "open", "title": "From A Person", "content": "- [fact] corrected" }),
+        Some("reflect"),
+    )
+    .await
+    .unwrap();
+    for (cmd, rest, key, value) in [
+        (
+            "automation_share",
+            json!({ "summary": "The run." }),
+            "/outcome",
+            "no_origin",
+        ),
+        (
+            "automation_run_record",
+            json!({ "report": { "started_at": "", "outcome": "done", "done": 1, "summary": "ok" } }),
+            "/run/outcome",
+            "done",
+        ),
+    ] {
+        let mut body =
+            json!({ "v": 1, "cmd": cmd, "loop": "reflect", "domain": "open", "token": lease });
+        for (k, v) in rest.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        let (_, reply) = server.ctl(Some(&nightly), body).await;
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(reply["data"].pointer(key).unwrap(), value, "{reply}");
+    }
+    assert!(holds(&server, "open", "from-a-person.md", "corrected"));
+}
+
+/// **A reflect run's draft engrams give no endless update either** on a
+/// domain in review mode, where a page is held against the team's copy: a
+/// section keeps its source while the changed engram waits for its merge, a
+/// new engram can be no source before that, and after the merge the changed
+/// one comes back once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_a_reviewing_domain_a_draft_engram_makes_no_endless_update() {
+    let (server, nightly) = direct_common().await;
+    server
+        .engine
+        .set_review_mode(
+            "common",
+            Some(crystalline_core::config::ReviewMode::Overlay),
+            crystalline_service::ReviewModeConfirm::Confirmed { folds: Vec::new() },
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    let lease = take_on(&server, &nightly, "reflect", "common").await;
+    writes(&server, &nightly, "reflect", "Reflect Fix").await;
+    edits_team_note(&server, &nightly, "reflect", "from reflect").await;
+    let section = |source: &str| json!({ "domain": "common", "path": "d.md", "operation": "replace_section", "section": "## Night deploys", "content": "New words.", "sources": { "aaaa1111": [source] } });
+    let refused = call(
+        &server,
+        &nightly,
+        "write_reflection",
+        section("reflect-fix"),
+        Some("reflect"),
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.contains("no engram 'reflect-fix'"), "{refused}");
+    call(
+        &server,
+        &nightly,
+        "write_reflection",
+        section("team-note"),
+        Some("reflect"),
+    )
+    .await
+    .unwrap();
+    let of_sources = |queue: Vec<(String, String)>| -> Vec<String> {
+        queue
+            .into_iter()
+            .filter(|(kind, what)| kind == "feedback" || what.starts_with("source_"))
+            .map(|(_, what)| what)
+            .collect()
+    };
+    assert!(of_sources(queue(&server, &nightly, "common").await).is_empty());
+
+    // Merged and pulled.
+    let shared = share(&server, &nightly, "reflect", &lease).await;
+    let branch = shared["url"]
+        .as_str()
+        .and_then(|url| url.strip_prefix("https://github.test/"))
+        .and_then(|rest| rest.strip_suffix("/pull/1"))
+        .unwrap_or_else(|| panic!("{shared}"));
+    let forge = server.forge.clone().unwrap();
+    forge.set_branch("main", &forge.branch_commit(branch).unwrap());
+    forge.set_proposal_state(1, crystalline_remote::provider::ProposalState::Merged);
+    server
+        .engine
+        .origin_update(Some("common"), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert!(holds(&server, "common", "team-note.md", "from reflect"));
+    assert_eq!(
+        of_sources(queue(&server, &nightly, "common").await),
+        ["source_changed"]
+    );
+    call(
+        &server,
+        &nightly,
+        "write_reflection",
+        section("team-note"),
+        Some("reflect"),
+    )
+    .await
+    .unwrap();
+    assert!(of_sources(queue(&server, &nightly, "common").await).is_empty());
 }

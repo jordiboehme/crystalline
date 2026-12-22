@@ -267,7 +267,7 @@ A retired page gets none of the update items above except `source_too_wide`: no 
 
 The agent settles a feedback item in one of three ways:
 
-- It takes the change into the engrams: it changes the engrams, then writes the section with its source engrams.
+- It takes the change into the engrams: it changes the engrams, then writes the section with its source engrams. In a run, an agent of the loops can do this only when it is set up for both loops (`--loops reflect,evolve`); one with only the reflect loop answers in a thread or keeps the change as the person's text.
 - It keeps the change as the person's text (`write_reflection` with `action: settle` and `outcome: kept`). A settle without `sections` settles the whole page, its top included. A heading with no id line yet is left out. It gets one on the next write through Crystalline, and a settle after that settles it. When the pages follow a changed pact again, the agent settles `PACT.md` or the changed page pact this way.
 - It answers in a thread (`discuss` with `answers_feedback`), when it disagrees or has a question.
 
@@ -579,7 +579,7 @@ A domain export (the archive download in Fluid or `crystalline domain export`) a
 
 `crystalline reflect run` works the queue with a headless agent: it checks whether anything is due, takes the lease, runs Claude Code with the shipped prompt, shares what changed in the engrams as a pull request, records the run and releases the lease. With nothing due it ends at once and starts no agent. `claude` must be on the `PATH` of the run.
 
-On a team server, run it in remote mode against the home (`CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN`) with the `cag_` token of an agent of the loops that runs reflect (`crystalline agents add nightly --loops reflect`, see [Who may run a loop](automation.md#who-may-run-a-loop)). It needs no GitHub link. A runner that still uses an account with a `cmt_` token keeps working; with a GitHub App that account needs its own GitHub link, or the run stops when it takes the lease. A run in local mode acts as the machine owner, so it cannot tell its own writes from the edits people make in Fluid during the run, and the daemon's socket under the service user is out of reach of other accounts anyway. With systemd, use two files. `/etc/systemd/system/crystalline-reflect.service`:
+On a team server, run it in remote mode against the home (`CRYSTALLINE_REMOTE_URL` and `CRYSTALLINE_REMOTE_TOKEN`) with the `cag_` token of an agent of the loops that runs reflect (`crystalline agents add nightly --loops reflect`, see [Who may run a loop](automation.md#who-may-run-a-loop)). With `--loops reflect,evolve` the agent may also take a person's correction into the engrams during its reflect run. It needs no GitHub link. A runner that still uses an account with a `cmt_` token keeps working; with a GitHub App that account needs its own GitHub link, or the run stops when it takes the lease. A run in local mode acts as the machine owner, so it cannot tell its own writes from the edits people make in Fluid during the run, and the daemon's socket under the service user is out of reach of other accounts anyway. With systemd, use two files. `/etc/systemd/system/crystalline-reflect.service`:
 
 ```ini
 [Unit]

@@ -1637,6 +1637,13 @@ fn header_text(ctx: &RequestContext<RoleServer>, name: &str) -> Option<String> {
 /// ([`McpServer::leases_of`]); `None` when they could not be read.
 type Leases = Option<Vec<(crystalline_core::automation::Loop, String)>>;
 
+/// The loop whose live lease let an agent's loop work through
+/// ([`McpServer::agent_work`]), put into the request's extensions by
+/// `call_tool`: the lease its write is noted in, from the same lease snapshot
+/// the gate decided on. Never read from the client.
+#[derive(Debug, Clone, Copy)]
+struct AdmittedLoop(crystalline_core::automation::Loop);
+
 /// Where an agent's call stands with its run, decided per call
 /// ([`McpServer::agent_call`]).
 enum AgentCall {
@@ -2017,8 +2024,10 @@ pub(crate) struct Caller {
     pub(crate) holder: Option<crate::join::Holder>,
     /// Where this caller opens a page.
     pub(crate) base: crate::web_url::WebBase,
-    /// The loop the session is bound to (the run-loop header), `None` when
-    /// it names none: a run's write is noted only in that loop's lease.
+    /// The loop whose run this call belongs to: for an agent's loop work the
+    /// one the gate admitted it for ([`AdmittedLoop`]), else the loop the
+    /// session is bound to (the run-loop header), `None` when it names none.
+    /// A run's write is noted only in that loop's lease.
     pub(crate) run_loop: Option<crystalline_core::automation::Loop>,
 }
 
@@ -2329,7 +2338,10 @@ impl McpServer {
     /// reads about who asked.
     fn caller(&self, ctx: &RequestContext<RoleServer>) -> Caller {
         Caller {
-            run_loop: self.bound_loop(ctx).ok().flatten(),
+            run_loop: match ctx.extensions.get::<AdmittedLoop>() {
+                Some(AdmittedLoop(lp)) => Some(*lp),
+                None => self.bound_loop(ctx).ok().flatten(),
+            },
             scope: self.scope_of(ctx),
             account: mcp_account(ctx),
             client: client_actor(ctx),
@@ -3915,23 +3927,13 @@ impl McpServer {
     /// A failed note is logged and never fails the write.
     async fn note_run_writes(&self, caller: &Caller, receipt: &Value) {
         // The holder a lease names: an account by its name, an agent by its
-        // key. The loop is the one this session is bound to; an agent with
-        // both loops and no binding notes each write in the loop it belongs
-        // to, never in both.
-        let (holder, bound, agent) = match &caller.scope {
-            Scope::User { account, .. } => (account.clone(), caller.run_loop, false),
-            Scope::Agent { name, loops, .. } => {
-                let bound = match loops {
-                    crate::rest::AgentLoops::Reflect => {
-                        Some(crystalline_core::automation::Loop::Reflect)
-                    }
-                    crate::rest::AgentLoops::Evolve => {
-                        Some(crystalline_core::automation::Loop::Evolve)
-                    }
-                    crate::rest::AgentLoops::Both => None,
-                };
-                (crate::scope::agent_key(name), bound, true)
-            }
+        // key. The loop is the one this call belongs to
+        // ([`Caller::run_loop`]); an agent's write is noted in one loop's
+        // lease, never in both.
+        let bound = caller.run_loop;
+        let (holder, agent) = match &caller.scope {
+            Scope::User { account, .. } => (account.clone(), false),
+            Scope::Agent { name, .. } => (crate::scope::agent_key(name), true),
             _ => return,
         };
         // An upload of the bytes the path already held is noted too: it may
@@ -7779,36 +7781,40 @@ impl McpServer {
         }
     }
 
-    /// The refusal of a tool call by an agent of the loops, or `None` when it
-    /// may go ahead (or the caller is no agent). Outside a run only the
+    /// The refusal of a tool call by an agent of the loops (`Err`), or
+    /// `Ok` when it may go ahead (or the caller is no agent), with the loop
+    /// whose lease admitted it when it is a loop's work. Outside a run only the
     /// `skills` tool. Inside one, never what a run's prompt forbids
     /// ([`crate::agent_gate::refused_in_run`]), and a loop's work (a write,
     /// or `evolve_engrams` / `reflect`) only on a domain where the agent holds
     /// a live lease of that loop ([`crate::agent_gate::loop_work`]). Every
     /// agent tool call is logged at INFO with the agent, the tool, the domain
     /// it names and whether it was refused.
-    async fn agent_tool_refusal(
+    async fn agent_tool_call(
         &self,
         request: &rmcp::model::CallToolRequestParams,
         ctx: &RequestContext<RoleServer>,
         leases: &Leases,
-    ) -> Option<String> {
+    ) -> Result<Option<AdmittedLoop>, String> {
         let tool = request.name.as_ref();
         let args = request.arguments.as_ref();
-        let (name, refusal) = match self.agent_call(ctx, leases) {
-            AgentCall::NotAnAgent => return None,
-            AgentCall::Refused(refusal) => (None, Some(refusal)),
+        let (name, answer) = match self.agent_call(ctx, leases) {
+            AgentCall::NotAnAgent => return Ok(None),
+            AgentCall::Refused(refusal) => (None, Err(refusal)),
             AgentCall::Outside(name) => {
-                let refusal = (tool != crate::agent_gate::OPEN_OUTSIDE_A_RUN)
-                    .then(|| crate::agent_gate::AGENT_OUTSIDE_A_RUN.to_string());
-                (Some(name), refusal)
+                let answer = if tool == crate::agent_gate::OPEN_OUTSIDE_A_RUN {
+                    Ok(None)
+                } else {
+                    Err(crate::agent_gate::AGENT_OUTSIDE_A_RUN.to_string())
+                };
+                (Some(name), answer)
             }
             AgentCall::Inside(name) => {
-                let refusal = match crate::agent_gate::refused_in_run(tool, args) {
-                    Some(refusal) => Some(refusal),
-                    None => self.agent_work_refusal(tool, args, ctx, leases).await,
+                let answer = match crate::agent_gate::refused_in_run(tool, args) {
+                    Some(refusal) => Err(refusal),
+                    None => self.agent_work(tool, args, ctx, leases).await,
                 };
-                (Some(name), refusal)
+                (Some(name), answer)
             }
         };
         let agent = match (name, mcp_agent(ctx)) {
@@ -7822,45 +7828,55 @@ impl McpServer {
             agent = ?agent,
             tool = ?tool,
             domain = ?domain,
-            refused = refusal.is_some(),
+            refused = answer.is_err(),
             "agent tool call"
         );
-        refusal
+        answer
     }
 
-    /// The refusal of a loop's work by an agent inside a run, when the call
-    /// is that work ([`crate::agent_gate::loop_work`]) and the agent does not
-    /// hold a live lease of that loop on every domain it names, or its
-    /// session is bound to the other loop.
-    async fn agent_work_refusal(
+    /// Whether an agent inside a run may do the loop's work the call is
+    /// ([`crate::agent_gate::loop_work`]): `Ok(None)` when it is no loop's
+    /// work, `Ok` with the loop whose lease admits it, or the refusal when
+    /// the agent holds no live lease of a loop that may do it
+    /// ([`crate::agent_gate::loops_that_may`]) on every domain it names, is
+    /// not set up for it, or its session is bound to the other loop.
+    async fn agent_work(
         &self,
         tool: &str,
         args: Option<&serde_json::Map<String, Value>>,
         ctx: &RequestContext<RoleServer>,
         leases: &Leases,
-    ) -> Option<String> {
-        let (lp, domains) = crate::agent_gate::loop_work(tool, args)?;
-        if let Ok(Some(bound)) = self.bound_loop(ctx)
-            && bound != lp
-        {
-            return Some(crate::agent_gate::other_loop(tool, lp, bound));
-        }
+    ) -> Result<Option<AdmittedLoop>, String> {
+        let Some((lp, domains)) = crate::agent_gate::loop_work(tool, args) else {
+            return Ok(None);
+        };
+        let Some(Scope::Agent { loops, .. }) = mcp_agent(ctx) else {
+            return Ok(None);
+        };
+        let bound = self.bound_loop(ctx)?;
+        let may = crate::agent_gate::loops_that_may(tool, lp, loops, bound)?;
         if domains.is_empty() {
-            return Some(crate::agent_gate::names_no_domain(tool, lp));
+            return Err(crate::agent_gate::names_no_domain(tool, &may));
         }
         let held = leases.as_deref().unwrap_or_default();
         let scope = self.scope_of(ctx);
         let hidden = match self.engine.hidden_for(&scope).await {
             Ok(hidden) => hidden,
-            Err(e) => return Some(to_error(e).message.to_string()),
+            Err(e) => return Err(to_error(e).message.to_string()),
         };
+        // An engram change, the one work two loops may do, names one domain.
+        let mut admitted = None;
         for typed in domains {
             let local = self.engine.localize_visible(&typed, &hidden).await;
-            if !held.iter().any(|(l, d)| *l == lp && *d == local) {
-                return Some(crate::agent_gate::no_lease_there(tool, lp, &typed));
-            }
+            let by = may
+                .iter()
+                .find(|may| held.iter().any(|(l, d)| l == *may && *d == local));
+            let Some(by) = by else {
+                return Err(crate::agent_gate::no_lease_there(tool, &may, &typed));
+            };
+            admitted = Some(AdmittedLoop(*by));
         }
-        None
+        Ok(admitted)
     }
 
     /// The refusal of a read that is no tool call (a resource other than a
@@ -7885,7 +7901,7 @@ impl McpServer {
     /// bound to (either loop when it is unbound). Read again on every call,
     /// never kept for the session, so a lease released or gone stale ends
     /// what the agent may call at once. Which domain a loop's work may touch
-    /// is decided per call by [`McpServer::agent_work_refusal`].
+    /// is decided per call by [`McpServer::agent_work`].
     fn agent_call(&self, ctx: &RequestContext<RoleServer>, leases: &Leases) -> AgentCall {
         let Some(Scope::Agent { name, .. }) = mcp_agent(ctx) else {
             return AgentCall::NotAnAgent;
@@ -8204,14 +8220,18 @@ impl ServerHandler for McpServer {
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        mut context: RequestContext<RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         // An agent of the loops works only during a run of its loop, and
         // inside one never calls what a run's prompt forbids. Decided first,
         // before any argument is read.
         let leases = self.leases_of(&context).await;
-        if let Some(refusal) = self.agent_tool_refusal(&request, &context, &leases).await {
-            return refuse(refusal).map(rmcp::model::CallToolResponse::from);
+        match self.agent_tool_call(&request, &context, &leases).await {
+            Err(refusal) => return refuse(refusal).map(rmcp::model::CallToolResponse::from),
+            Ok(Some(admitted)) => {
+                context.extensions.insert(admitted);
+            }
+            Ok(None) => {}
         }
         // An unattended session reads only what every reader of its run's
         // domain may read (`crystalline_engine::read_limit`), for the whole

@@ -422,6 +422,9 @@ impl Engine {
     /// says the skills are loaded already, or, when it says nothing, this
     /// instance hides the `skills` tool (`skills.serve: false`, read from
     /// the setting frozen at start like the MCP surface it describes).
+    ///
+    /// An agent of the loops that does not run evolve changes no engram in
+    /// its reflect run, so its prompt does not tell it to.
     pub async fn automation_prompt(
         &self,
         lp: Loop,
@@ -433,7 +436,17 @@ impl Engine {
         self.require_loop_right(lp, domain, scope).await?;
         let loaded =
             crystalline_core::automation::skills_loaded(self.skills_serve(), skills_loaded);
-        let setup = crystalline_core::automation::runner_setup(lp, domain, max_items, loaded);
+        let changes_engrams = match scope {
+            Scope::Agent { loops, .. } => loops.evolve(),
+            _ => true,
+        };
+        let setup = crystalline_core::automation::runner_setup_for(
+            lp,
+            domain,
+            max_items,
+            loaded,
+            changes_engrams,
+        );
         Ok(serde_json::to_value(setup).expect("a runner setup is plain JSON"))
     }
 
