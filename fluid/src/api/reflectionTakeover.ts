@@ -99,6 +99,11 @@ export interface ReflectionTakeoverPreview {
   direct: boolean;
 }
 
+/** How many files here a start would set aside. */
+export function setAsideCount(preview: ReflectionTakeoverPreview): number {
+  return preview.onlyHere.length + preview.differs.length;
+}
+
 function readMode(value: unknown): TakeoverMode | null {
   return value === "take_over" || value === "restore" ? value : null;
 }

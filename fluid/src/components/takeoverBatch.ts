@@ -10,12 +10,13 @@
  *
  * A check counts for the home the server's list named when it began. The list
  * is held against that one and not against the home the check read, because
- * the list can be behind GitHub. A home that moved on GitHub only is refused
- * by the server, which gets the confirmed home with every start.
+ * the list can be behind GitHub. A list that catches up with the check keeps
+ * it. A home that moved on GitHub only is refused by the server, which gets
+ * the confirmed home with every start.
  */
 
 import type { ReflectionTakeoverPreview } from "../api/reflectionTakeover";
-import { homeKey } from "../api/reflectionTakeover";
+import { homeKey, setAsideCount } from "../api/reflectionTakeover";
 
 export type CheckResult =
   | { state: "passed"; preview: ReflectionTakeoverPreview }
@@ -125,7 +126,9 @@ function apply(batch: Batch, action: BatchAction): Batch {
     }
     case "checked": {
       const { domain, result } = action;
-      const stands = sameHome(batch.checking?.home, batch.homes.get(domain));
+      const now = batch.homes.get(domain);
+      const stands =
+        sameHome(batch.checking?.home, now) || readsHome(result, now);
       return {
         ...batch,
         checking: null,
@@ -198,13 +201,21 @@ function apply(batch: Batch, action: BatchAction): Batch {
           [...rest.results].map(([domain, result]) => [
             domain,
             result.state === "passed" &&
-            !sameHome(batch.homes.get(domain), homes.get(domain))
+            !sameHome(batch.homes.get(domain), homes.get(domain)) &&
+            !readsHome(result, homes.get(domain))
               ? { state: "moved" }
               : result,
           ]),
         ),
         followed: new Map([
-          ...batch.followed,
+          // An ended takeover whose domain is offered from another home now.
+          ...[...batch.followed].map(([domain, home]) => {
+            const now = homes.get(domain);
+            return [
+              domain,
+              now === undefined || now === batch.homes.get(domain) ? home : now,
+            ] as const;
+          }),
           ...running.map(({ domain, home }) => [domain, home] as const),
         ]),
       };
@@ -237,6 +248,15 @@ function sameHome(one: string | undefined, other: string | undefined): boolean {
   return one === undefined || other === undefined
     ? one === other
     : homeKey(one) === homeKey(other);
+}
+
+/** Whether a check read `home` on GitHub. */
+function readsHome(result: CheckResult, home: string | undefined): boolean {
+  return (
+    result.state === "passed" &&
+    result.preview.home !== null &&
+    sameHome(result.preview.home, home)
+  );
 }
 
 /** The home a takeover of this domain was checked for; null without one. */
@@ -278,6 +298,12 @@ export function checkOf(
   return batch.toCheck.includes(domain) ? "waiting" : batch.results.get(domain);
 }
 
+/** The home a good check of a selected domain read; null without one. */
+export function homeRead(batch: Batch, domain: string): string | null {
+  const check = batch.results.get(domain);
+  return check?.state === "passed" ? check.preview.home : null;
+}
+
 /** How many selected domains have no finished check. */
 export function uncheckedCount(batch: Batch): number {
   return batch.selected.filter((domain) => {
@@ -297,29 +323,56 @@ export function canCheck(batch: Batch): boolean {
   });
 }
 
+/** How the selection stands, for one line. */
+export function sumOf(batch: Batch): {
+  selected: number;
+  ready: number;
+  leftOut: number;
+  unchecked: number;
+} {
+  const selected = batch.selected.length;
+  const unchecked = uncheckedCount(batch);
+  const ready = batch.selected.filter(
+    (domain) => homeToTake(batch, domain) !== null,
+  ).length;
+  return { selected, ready, leftOut: selected - ready - unchecked, unchecked };
+}
+
+/** The domains of one old server, and what their takeover leaves aside. */
+export interface ServerGroup {
+  home: string;
+  domains: string[];
+  /** Files that are only here or differ, over all domains. */
+  setAside: number;
+  tooLarge: number;
+}
+
 /**
  * The selected domains that can be taken over, by old server; none before
  * every selected domain has its answer. The home is the one the check read on
  * GitHub, which is newer than the one in the list.
  */
-export function groupsToConfirm(
-  batch: Batch,
-): { home: string; domains: string[] }[] {
+export function groupsToConfirm(batch: Batch): ServerGroup[] {
   if (uncheckedCount(batch) > 0) {
     return [];
   }
-  const groups = new Map<string, { home: string; domains: string[] }>();
+  const groups = new Map<string, ServerGroup>();
   for (const domain of batch.selected.toSorted()) {
+    const check = batch.results.get(domain);
     const home = homeToTake(batch, domain);
-    if (home === null) {
+    if (home === null || check?.state !== "passed") {
       continue;
     }
-    const group = groups.get(homeKey(home));
-    if (group === undefined) {
-      groups.set(homeKey(home), { home, domains: [domain] });
-    } else {
-      group.domains.push(domain);
-    }
+    const group = groups.get(homeKey(home)) ?? {
+      home,
+      domains: [],
+      setAside: 0,
+      tooLarge: 0,
+    };
+    group.domains.push(domain);
+    group.setAside += setAsideCount(check.preview);
+    group.tooLarge += check.preview.tooLarge.length;
+    groups.set(homeKey(home), group);
   }
   return [...groups.values()];
 }

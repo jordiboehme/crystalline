@@ -147,7 +147,8 @@ export function ReflectionTakeover({
       ref={area}
       onBlur={onBlur}
       aria-labelledby={headingId}
-      className="flex flex-col gap-3"
+      // A new part of the zone: more space above its heading than below.
+      className="mt-4 flex flex-col gap-3"
     >
       <h3 id={headingId} className="text-sm font-semibold">
         Home of the Reflection
@@ -234,7 +235,10 @@ export function ReflectionTakeover({
           >
             {busy === "start"
               ? "The server checks the backup before it starts. This can take a while."
-              : (reason ?? WORDS[mode].does)}
+              : // The open question says it in full, right above.
+                confirming
+                ? ""
+                : (reason ?? WORDS[mode].does)}
           </p>
           {startFailed !== null && (
             <TakeoverFailure id={problemId} problem={startFailed} />

@@ -324,6 +324,22 @@ test("an admin takes over the Reflections of two old servers with the keyboard, 
   await expect(old).toBeVisible();
   await expect(older).toBeVisible();
   await expect(check).toBeFocused();
+  const row = (name: string) =>
+    list.getByRole("listitem", { name, exact: true });
+  await expect(row("jordi")).toContainText(
+    "48 files, 2 set aside, 1 too large",
+  );
+  // What a finger hits is the name, over the height of a closed row's line.
+  expect(
+    (await row("jordi").locator("label").boundingBox())?.height,
+  ).toBeGreaterThanOrEqual(40);
+  const details = (name: string) =>
+    page.getByRole("button", { name: `Details of ${name}` });
+  await details("jordi").focus();
+  await page.keyboard.press("Enter");
+  await expect(row("jordi")).toContainText("roadmap.md");
+  await page.keyboard.press("Enter");
+  await expect(row("jordi")).not.toContainText("roadmap.md");
   expect(sent.filter((what) => what.startsWith("PREVIEW"))).toEqual([
     "PREVIEW familie",
     "PREVIEW jordi",
@@ -331,13 +347,17 @@ test("an admin takes over the Reflections of two old servers with the keyboard, 
   ]);
   expect(await fits()).toBe(true);
 
+  // The bar above the list leads to the question.
+  await page.getByRole("link", { name: "Confirm the takeover" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Confirm the takeover" }),
+  ).toBeFocused();
   await old.getByRole("textbox").focus();
   await page.keyboard.type(`${OLD}/`);
   await page.keyboard.press("Enter");
   const progress = page.getByTestId("takeover-progress");
   await expect(progress).toBeFocused();
-  const row = (name: string) =>
-    list.getByRole("listitem", { name, exact: true });
   await expect(row("jordi")).toContainText("Waiting for the merge");
   await expect(old).toHaveCount(0);
   expect(sent.filter((what) => what.startsWith("POST"))).toEqual([
@@ -348,6 +368,8 @@ test("an admin takes over the Reflections of two old servers with the keyboard, 
   expect(await fits()).toBe(true);
 
   // Cancel in one row leaves the others alone, and offers it again.
+  await details("jordi").focus();
+  await page.keyboard.press("Enter");
   const cancel = row("jordi").getByRole("button", { name: "Cancel" });
   await cancel.focus();
   await page.keyboard.press("Enter");

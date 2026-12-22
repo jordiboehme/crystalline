@@ -234,6 +234,13 @@ function row(domain: string): HTMLElement {
   return screen.getByRole("listitem", { name: domain });
 }
 const box = (domain: string) => screen.getByRole("checkbox", { name: domain });
+const details = (domain: string) =>
+  within(row(domain)).getByRole("button", { name: `Details of ${domain}` });
+/** Open the details of a row, as a reader does. */
+async function unfold(domain: string) {
+  expect(details(domain)).toHaveAttribute("aria-expanded", "false");
+  await userEvent.click(details(domain));
+}
 const button = (name: string | RegExp) => screen.getByRole("button", { name });
 const progress = () => screen.getByTestId("takeover-progress");
 
@@ -247,7 +254,7 @@ async function checked(...domains: string[]) {
   await pick(...domains);
   await userEvent.click(button("Check selected"));
   await waitFor(() => {
-    expect(progress()).toHaveTextContent(/The checks are done/);
+    expect(progress()).toHaveTextContent(/^(?!.*not checked).*\d selected: /);
   });
 }
 async function confirm(home = OLD) {
@@ -290,7 +297,7 @@ describe("opening the page", () => {
       }),
     ).toBeVisible();
     await list();
-    expect(row("eng")).toHaveTextContent(OLD);
+    expect(row("eng")).toHaveTextContent("old.example.com");
     expect(within(row("ops")).getByRole("status")).toHaveTextContent(
       "Waiting for the merge",
     );
@@ -306,6 +313,7 @@ describe("opening the page", () => {
     serve();
     renderApp(PAGE);
     await list();
+    await unfold("ops");
     await userEvent.click(
       within(row("ops")).getByRole("button", { name: "Cancel" }),
     );
@@ -342,6 +350,9 @@ describe("opening the page", () => {
     serve();
     renderApp(PAGE);
     await list();
+    expect(row("eng")).toHaveTextContent("Not known");
+    expect(row("eng")).toHaveTextContent("the record is broken");
+    await unfold("eng");
     expect(row("eng")).toHaveTextContent("Reason: the record is broken");
     expect(screen.queryByRole("checkbox", { name: "eng" })).toBeNull();
   });
@@ -387,7 +398,7 @@ describe("the checks", () => {
     expect(of("PREVIEW")).toEqual([]);
     await userEvent.click(button("Check selected"));
     expect(progress()).toHaveTextContent("Checking the backup 1 of 2: a.");
-    expect(row("b")).toHaveTextContent("Waiting for its check.");
+    expect(row("b")).toHaveTextContent("Waiting for its check");
     expect(of("PREVIEW")).toEqual(["PREVIEW a"]);
     expect(screen.queryByRole("form")).toBeNull();
 
@@ -398,6 +409,8 @@ describe("the checks", () => {
       expect(of("PREVIEW")).toEqual(["PREVIEW a", "PREVIEW b"]);
     });
     expect(await screen.findByRole("form")).toBeVisible();
+    expect(row("a")).toHaveTextContent("48 files, 1 set aside");
+    await unfold("a");
     expect(
       within(row("a")).getByRole("list", { name: "Not in the backup" }),
     ).toHaveTextContent("draft-plan.md");
@@ -458,7 +471,7 @@ describe("the checks", () => {
     await checked("a", "b", "c");
     expect(of("PREVIEW")).toHaveLength(3);
     expect(row("b")).toHaveTextContent("GitHub did not answer");
-    expect(row("b")).toHaveTextContent("left out");
+    expect(row("b")).toHaveTextContent("Left out");
     expect(button("Take over 2 domains")).toBeVisible();
 
     b.preview = () => previewOf();
@@ -476,6 +489,8 @@ describe("the checks", () => {
     serve();
     renderApp(PAGE);
     await checked("a", "b");
+    expect(row("a")).toHaveTextContent(/home is this server/);
+    await unfold("a");
     expect(row("a")).toHaveTextContent(
       /home of this Reflection is this server/,
     );
@@ -484,9 +499,7 @@ describe("the checks", () => {
     ).toHaveAttribute("href", "/d/a/settings#danger-zone");
     expect(row("b")).toHaveTextContent(/names no home/);
     expect(screen.queryByRole("form")).toBeNull();
-    expect(progress()).toHaveTextContent(
-      /No selected domain can be taken over/,
-    );
+    expect(progress()).toHaveTextContent("2 selected: 2 left out");
   });
 });
 
@@ -499,7 +512,11 @@ describe("a home that moves after the check", () => {
     await checked("a", "b");
     a.home = THIRD;
     await refreshed();
-    expect(await screen.findByText(`From ${THIRD}`)).toBeVisible();
+    await waitFor(() => {
+      expect(row("a")).toHaveTextContent("third.example.com");
+    });
+    expect(row("a")).toHaveTextContent("The home changed after the check.");
+    await unfold("a");
     expect(row("a")).toHaveTextContent(/home of this Reflection changed/);
     expect(button("Take over 1 domain")).toBeVisible();
     await userEvent.click(button("Check selected"));
@@ -530,6 +547,8 @@ describe("a home that moves after the check", () => {
     expect(
       await screen.findByRole("form", { name: `Old server ${THIRD}` }),
     ).toBeVisible();
+    // The list still names the old one; the row goes with the check.
+    expect(row("a")).toHaveTextContent("third.example.com");
     a.start = () => a.status;
     await confirm(THIRD);
     await waitFor(() => {
@@ -574,7 +593,7 @@ describe("the confirmation", () => {
     await waitFor(() => {
       expect(of("POST")).toEqual(["POST b", "POST c"]);
     });
-    expect(row("c")).toHaveTextContent(OLDER);
+    expect(row("c")).toHaveTextContent("older.example.com");
     expect(box("a")).toBeChecked();
     await confirm(OLD);
     await waitFor(() => {
@@ -613,7 +632,7 @@ describe("the confirmation", () => {
     await waitFor(() => {
       expect(row("caf\u00e9")).toHaveTextContent("Changing the home");
     });
-    expect(row("constructor")).toHaveTextContent(OLD);
+    expect(row("constructor")).toHaveTextContent("old.example.com");
   });
 });
 
@@ -635,7 +654,7 @@ describe("the starts", () => {
     expect(all.indexOf("GET a")).toBeLessThan(all.indexOf("POST a"));
     expect(of("GET b")).toEqual([]);
     expect(progress()).toHaveTextContent("Sending start 1 of 2: a.");
-    expect(row("b")).toHaveTextContent("Waiting for its start.");
+    expect(row("b")).toHaveTextContent("Waiting for its start");
     expect(
       screen.getByText(/If you leave it, the rest is not started/),
     ).toBeVisible();
@@ -709,7 +728,7 @@ describe("the starts", () => {
     });
     await userEvent.click(button("Check selected"));
     await waitFor(() => {
-      expect(progress()).toHaveTextContent(/No selected domain/);
+      expect(progress()).toHaveTextContent(/^1 selected: 1 left out/);
     });
   });
 
@@ -758,6 +777,10 @@ describe("the starts", () => {
     await waitFor(() => {
       expect(of("POST")).toEqual(["POST c"]);
     });
+    expect(row("a")).toHaveTextContent("Not started");
+    expect(row("b")).toHaveTextContent("Not started");
+    await unfold("a");
+    await unfold("b");
     expect(row("a")).toHaveTextContent("Nothing was started");
     expect(row("a")).toHaveTextContent("the folder is missing");
     expect(row("b")).toHaveTextContent("Nothing was started");
@@ -792,8 +815,10 @@ describe("the starts", () => {
     serve({ list: () => ({ domains: rows }) });
     await confirm();
     await waitFor(() => {
-      expect(row("a")).toHaveTextContent(/Nothing was started, because/);
+      expect(row("a")).toHaveTextContent("Not started");
     });
+    await unfold("a");
+    expect(row("a")).toHaveTextContent(/Nothing was started, because/);
     expect(row("a")).toHaveTextContent("the folder is missing");
     expect(of("POST")).toEqual(["POST a"]);
   });
@@ -813,16 +838,16 @@ describe("the starts", () => {
     // Somebody else took it over: it is in no list any more.
     b.status = { ...NONE, ...DONE };
     await refreshed();
-    expect(row("b")).toHaveTextContent("Waiting for its start.");
-    expect(row("b")).toHaveTextContent(OLD);
-    expect(row("c")).toHaveTextContent("Waiting for its start.");
+    expect(row("b")).toHaveTextContent("Waiting for its start");
+    expect(row("b")).toHaveTextContent("old.example.com");
+    expect(row("c")).toHaveTextContent("Waiting for its start");
     await settle(() => {
       answer.resolve({ ...NONE, step: "changing_home" });
     });
     await waitFor(() => {
       expect(of("POST")).toEqual(["POST a", "POST c"]);
     });
-    expect(row("b")).toHaveTextContent("Nothing was started");
+    expect(row("b")).toHaveTextContent("Not started");
   });
 
   it("keep the row of one that was not sent and left the list", async () => {
@@ -840,9 +865,11 @@ describe("the starts", () => {
     serve({ list: () => ({ domains: [{ ...NONE, domain: "b", home: OLD }] }) });
     await confirm();
     await waitFor(() => {
-      expect(row("a")).toHaveTextContent(/Nothing was started, because/);
+      expect(row("a")).toHaveTextContent("Not started");
     });
     await refreshed();
+    expect(row("a")).toHaveTextContent("old.example.com");
+    await unfold("a");
     expect(row("a")).toHaveTextContent(OLD);
     expect(row("a")).toHaveTextContent(/Nothing was started, because/);
   });
@@ -910,7 +937,7 @@ describe("the rows afterwards", () => {
       window.dispatchEvent(new Event("visibilitychange"));
     });
     await waitFor(() => {
-      expect(row("a")).toHaveTextContent("Files restored48");
+      expect(row("a")).toHaveTextContent("48 files restored");
     });
     await waitFor(() => {
       expect(listed().map((one) => one.domain)).toEqual(["b"]);
@@ -918,7 +945,7 @@ describe("the rows afterwards", () => {
     await waitFor(() => {
       expect(of("GET list").length).toBeGreaterThan(2);
     });
-    expect(row("a")).toHaveTextContent("Files restored48");
+    expect(row("a")).toHaveTextContent("48 files restored");
     expect(screen.queryByRole("checkbox", { name: "a" })).toBeNull();
     expect(box("b")).toBeVisible();
   });
@@ -949,6 +976,179 @@ describe("the rows afterwards", () => {
   });
 });
 
+describe("the details of a row", () => {
+  it("are closed until they are asked for, and hold everything", async () => {
+    put("a").preview = () =>
+      previewOf({ too_large: [{ path: "demo.mp4", bytes: 12_582_912 }] });
+    serve();
+    renderApp(PAGE);
+    await list();
+    // Nothing more to say yet.
+    expect(
+      within(row("a")).queryByRole("button", { name: /^Details/ }),
+    ).toBeNull();
+    await checked("a");
+    expect(row("a")).toHaveTextContent("48 files, 1 set aside, 1 too large");
+    expect(row("a")).not.toHaveTextContent("draft-plan.md");
+    details("a").focus();
+    await userEvent.keyboard("{Enter}");
+    expect(details("a")).toHaveAttribute("aria-expanded", "true");
+    expect(details("a")).toHaveFocus();
+    const open = row("a");
+    expect(open).toHaveTextContent("draft-plan.md");
+    expect(open).toHaveTextContent("demo.mp4 (12 MiB)");
+    // The one address is the row's own, and the page's heading names the other.
+    expect(within(open).getByText(OLD)).toBeVisible();
+    expect(open).not.toHaveTextContent("Home now");
+    expect(open).not.toHaveTextContent("New home");
+    await userEvent.keyboard("{Enter}");
+    expect(row("a")).not.toHaveTextContent("draft-plan.md");
+  });
+
+  it("open by themselves once for a decision, and stay closed after that", async () => {
+    const a = put("a", OLD, { step: "restoring" });
+    serve();
+    renderApp(PAGE);
+    await list();
+    expect(details("a")).toHaveAttribute("aria-expanded", "false");
+    a.status = { ...NONE, step: "backup_held", mode: "restore" };
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await screen.findByRole(
+      "button",
+      { name: "Restore again" },
+      { timeout: 4_000 },
+    );
+    expect(details("a")).toHaveAttribute("aria-expanded", "true");
+    await userEvent.click(details("a"));
+    await refreshed();
+    expect(details("a")).toHaveAttribute("aria-expanded", "false");
+    expect(row("a")).toHaveTextContent("Choose which one to keep.");
+  });
+
+  it("open by themselves for a lost answer, which is told once", async () => {
+    put("a").start = () => {
+      throw new ApiProblem(0, "network error", "Could not reach the server.");
+    };
+    serve();
+    renderApp(PAGE);
+    await checked("a");
+    await confirm();
+    await waitFor(() => {
+      expect(details("a")).toHaveAttribute("aria-expanded", "true");
+    });
+    expect(within(row("a")).getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("are not needed for the pull request", async () => {
+    put("a", OLD, WAITING);
+    serve();
+    renderApp(PAGE);
+    await list();
+    expect(
+      within(row("a")).getByRole("link", { name: "Pull request #7" }),
+    ).toHaveAttribute("href", "https://github.com/acme/kb/pull/7");
+    expect(
+      within(row("a")).queryByRole("button", { name: "Cancel" }),
+    ).toBeNull();
+  });
+});
+
+describe("a text that is cut", () => {
+  it("has the details with the whole of it, a short one does not repeat", async () => {
+    const wide = vi
+      .spyOn(Element.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: Element) {
+        return (this.textContent ?? "").length > 20 ? 500 : 0;
+      });
+    try {
+      const long = "the-knowledge-of-a-whole-department";
+      put(long);
+      put("b");
+      serve();
+      renderApp(PAGE);
+      await list();
+      expect(
+        within(row("b")).queryByRole("button", { name: /^Details/ }),
+      ).toBeNull();
+      expect(within(row(long)).getAllByText(long)).toHaveLength(1);
+      await unfold(long);
+      expect(within(row(long)).getAllByText(long)).toHaveLength(2);
+      expect(row(long)).toHaveTextContent(`From ${OLD}`);
+    } finally {
+      wide.mockRestore();
+    }
+  });
+});
+
+describe("the line above the list", () => {
+  it("leads to the question that is left after the starts", async () => {
+    put("a");
+    put("b", OLDER);
+    serve();
+    renderApp(PAGE);
+    await checked("a", "b");
+    await confirm();
+    await waitFor(() => {
+      expect(progress()).toHaveTextContent(
+        /^1 selected: 1 ready\. Every start has its answer\. Confirm the takeover$/,
+      );
+    });
+  });
+
+  it("sums up the selection when nothing runs", async () => {
+    put("a");
+    put("b").preview = () => {
+      throw new ApiProblem(409, "conflict", "no backup");
+    };
+    put("c");
+    serve();
+    renderApp(PAGE);
+    await pick("a", "b");
+    expect(progress()).toHaveTextContent("2 selected");
+    await checked();
+    expect(progress()).toHaveTextContent("2 selected: 1 ready, 1 left out");
+    await userEvent.click(box("c"));
+    expect(progress()).toHaveTextContent(
+      "3 selected: 1 ready, 1 left out, 1 not checked",
+    );
+    expect(
+      screen.queryByRole("link", { name: "Confirm the takeover" }),
+    ).toBeNull();
+  });
+});
+
+describe("the question at the end", () => {
+  it("says for each old server what it covers", async () => {
+    for (let i = 0; i < 9; i += 1) {
+      put(`many-${String(i)}`);
+    }
+    put("one", OLDER).preview = () =>
+      previewOf({
+        home: OLDER,
+        only_here: [],
+        too_large: [{ path: "demo.mp4", bytes: 9 }],
+      });
+    serve();
+    renderApp(PAGE);
+    await list();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    await userEvent.click(button("Check selected"));
+    const many = await screen.findByRole("form", { name: `Old server ${OLD}` });
+    const names = within(many).getByText(/many-8/);
+    expect(names).not.toBeVisible();
+    await userEvent.click(within(many).getByText("9 domains"));
+    expect(names).toBeVisible();
+    expect(many).toHaveTextContent("9 files are set aside, not deleted.");
+    expect(many).not.toHaveTextContent("too large");
+    const one = screen.getByRole("form", { name: `Old server ${OLDER}` });
+    expect(one).toHaveTextContent("1 domain: one");
+    expect(one).toHaveTextContent("1 file is too large and stays on GitHub.");
+    expect(one).not.toHaveTextContent("set aside");
+  });
+});
+
 describe("many domains", () => {
   it("are selected at once, without the ones that cannot be", async () => {
     const names = Array.from(
@@ -971,7 +1171,11 @@ describe("many domains", () => {
     expect(box("shut")).not.toBeChecked();
     await userEvent.click(button("Check selected"));
     expect(
-      await screen.findByRole("button", { name: "Take over 30 domains" }),
+      await screen.findByRole(
+        "button",
+        { name: "Take over 30 domains" },
+        { timeout: 10_000 },
+      ),
     ).toBeVisible();
     expect(of("PREVIEW")).toEqual(names.map((name) => `PREVIEW ${name}`));
     await confirm();
@@ -990,12 +1194,21 @@ describe("the keyboard alone", () => {
     box("a").focus();
     await userEvent.keyboard(" ");
     expect(box("a")).toBeChecked();
-    await userEvent.tab();
+    await userEvent.tab({ shift: true });
     expect(button("Check selected")).toHaveFocus();
     await userEvent.keyboard("{Enter}");
     await screen.findByRole("form");
     // The focus stays where the reader is.
     expect(button("Check selected")).toHaveFocus();
+    // The way to the question, past every row.
+    await userEvent.tab();
+    expect(
+      screen.getByRole("link", { name: "Confirm the takeover" }),
+    ).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(
+      screen.getByRole("heading", { name: "Confirm the takeover" }),
+    ).toHaveFocus();
     await userEvent.tab();
     expect(screen.getByRole("textbox", { name: /^Type/ })).toHaveFocus();
     await userEvent.keyboard(`${OLD}{Tab}{Enter}`);

@@ -1,0 +1,179 @@
+/** What the closed row of one domain says in one chip and one short fact. */
+
+import { describe, expect, it } from "vitest";
+
+import type {
+  ReflectionTakeover,
+  ReflectionTakeoverPreview,
+} from "../api/reflectionTakeover";
+import { countsOf, lineOf } from "./takeoverRowWords";
+import type { LineState } from "./takeoverRowWords";
+
+const OLD = "https://old.example.com";
+
+const TAKEOVER: ReflectionTakeover = {
+  step: "none",
+  mode: "take_over",
+  refusal: null,
+  number: null,
+  url: null,
+  oldHome: OLD,
+  files: 0,
+  setAside: null,
+  finishedAt: null,
+  lastError: null,
+  nextTry: null,
+  canCancel: false,
+};
+const PREVIEW: ReflectionTakeoverPreview = {
+  mode: "take_over",
+  home: OLD,
+  newHome: "https://new.example.com",
+  evolveMoves: false,
+  evolveHome: null,
+  backupAt: null,
+  files: 48,
+  onlyHere: [],
+  differs: [],
+  tooLarge: [],
+  direct: false,
+};
+const IDLE: LineState = {
+  place: undefined,
+  sending: false,
+  failed: null,
+  unsent: undefined,
+  takeover: undefined,
+  readError: null,
+  refusal: undefined,
+  check: undefined,
+};
+const line = (state: Partial<LineState>) => lineOf({ ...IDLE, ...state });
+
+describe("the counts of a check", () => {
+  it("name what is set aside and too large only when there is any", () => {
+    expect(countsOf(PREVIEW)).toBe("48 files");
+    expect(
+      countsOf({
+        ...PREVIEW,
+        files: 1,
+        onlyHere: ["a.md"],
+        differs: ["b.md"],
+        tooLarge: [{ path: "c.mp4", bytes: 1 }],
+      }),
+    ).toBe("1 file, 2 set aside, 1 too large");
+  });
+});
+
+describe("the line of a row", () => {
+  it("is empty for a domain nobody touched", () => {
+    expect(line({})).toEqual({ chip: null, fact: null });
+  });
+
+  it.each([
+    ["waiting", "Waiting for its check"],
+    ["running", "Checking"],
+  ] as const)("says that a check is %s", (check, says) => {
+    expect(line({ check }).chip?.text).toBe(says);
+    expect(line({ check }).fact).toBeNull();
+  });
+
+  it("gives the counts of a passed check, which are never cut", () => {
+    expect(line({ check: { state: "passed", preview: PREVIEW } })).toEqual({
+      chip: { text: "Ready", variant: "positive" },
+      fact: { text: "48 files", cut: false },
+    });
+  });
+
+  it.each([
+    [
+      { state: "failed", error: new Error("no backup here") },
+      "no backup here",
+    ] as const,
+    [{ state: "moved" }, "The home changed after the check."] as const,
+    [
+      { state: "passed", preview: { ...PREVIEW, mode: "restore" } },
+      "The home is this server by now.",
+    ] as const,
+    [
+      { state: "passed", preview: { ...PREVIEW, home: null } },
+      "The domain names no home any more.",
+    ] as const,
+  ])("leaves a domain out with the reason: %j", (check, says) => {
+    const { chip, fact } = line({ check });
+    expect(chip?.text).toBe("Left out");
+    expect(fact).toEqual({ text: says, cut: true });
+  });
+
+  it("puts a refusal in place of the chip, before an old result", () => {
+    expect(
+      line({
+        refusal: "open conflicts",
+        takeover: { ...TAKEOVER, step: "declined" },
+      }),
+    ).toEqual({ chip: null, fact: { text: "open conflicts", cut: true } });
+  });
+
+  it("follows the start", () => {
+    expect(line({ place: "waiting" }).chip?.text).toBe("Waiting for its start");
+    expect(line({ place: "turn" }).chip?.text).toBe("Starting");
+    const refused = line({
+      failed: { says: "the branch is archived", refused: true },
+      takeover: TAKEOVER,
+    });
+    expect(refused.chip).toEqual({ text: "Refused", variant: "danger" });
+    expect(refused.fact).toEqual({
+      text: "the branch is archived",
+      cut: true,
+      alert: true,
+    });
+    expect(
+      line({ failed: { says: "did not arrive", refused: false } }).chip?.text,
+    ).toBe("No answer");
+    expect(line({ unsent: "unread" }).chip?.text).toBe("Not started");
+    expect(line({ unsent: "home_here" }).fact?.text).toBe(
+      "The home is this server by now.",
+    );
+  });
+
+  it("names the step, and what a reader needs of it", () => {
+    const step = (takeover: Partial<ReflectionTakeover>) =>
+      line({ takeover: { ...TAKEOVER, ...takeover } });
+    const waiting = step({ step: "waiting_merge", number: 7, url: "u" });
+    expect(waiting.chip?.text).toBe("Waiting for the merge");
+    expect(waiting.pullRequest).toEqual({ number: 7, url: "u" });
+    expect(step({ step: "restoring" }).fact).toBeNull();
+    expect(step({ step: "restoring", lastError: "disk full" }).fact?.text).toBe(
+      "disk full",
+    );
+    expect(step({ step: "done", files: 48 }).fact).toEqual({
+      text: "48 files restored",
+      cut: false,
+    });
+    expect(step({ step: "backup_held", mode: "restore" }).fact?.text).toBe(
+      "Choose which one to keep.",
+    );
+    expect(step({ step: null, lastError: "broken" })).toMatchObject({
+      chip: { text: "Not known" },
+      fact: { text: "broken" },
+    });
+  });
+
+  it("says why a status could not be read, also with an older one", () => {
+    expect(
+      line({
+        takeover: { ...TAKEOVER, step: "restoring" },
+        readError: "the server restarts",
+      }).fact?.text,
+    ).toBe("the server restarts");
+  });
+
+  it("shows a new check of a domain whose last takeover ended", () => {
+    expect(
+      line({
+        takeover: { ...TAKEOVER, step: "declined" },
+        check: { state: "passed", preview: PREVIEW },
+      }).chip?.text,
+    ).toBe("Ready");
+  });
+});

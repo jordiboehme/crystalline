@@ -20,8 +20,9 @@ import type {
 } from "../api/reflectionTakeover";
 import { formatInstant, isWebAddress } from "../format";
 import { TakeoverFailure } from "./TakeoverFailure";
+import { PathText } from "./PathText";
 import { BUTTON, Chip, FOCUS_RING } from "./primitives";
-import type { ChipVariant } from "./primitives";
+import { stepWords } from "./takeoverWords";
 import type { TakeoverAct, TakeoverProblem } from "./useReflectionTakeover";
 
 const SHUT =
@@ -52,57 +53,6 @@ export function workingLabel(label: string, working: boolean): string {
   return working ? `${label} (working...)` : label;
 }
 
-function face(takeover: ReflectionTakeover): {
-  chip: string;
-  variant: ChipVariant;
-  says: string;
-} {
-  switch (takeover.step) {
-    case "changing_home":
-      return {
-        chip: "Changing the home",
-        variant: "accent",
-        says: "This server becomes the home. The change must be on GitHub and on this server before the restore starts.",
-      };
-    case "waiting_merge":
-      return {
-        chip: "Waiting for the merge",
-        variant: "caution",
-        says: "The new home is in a pull request. The restore starts after the merge.",
-      };
-    case "restoring":
-      return {
-        chip: "Restoring",
-        variant: "accent",
-        says: "The Reflection comes back from GitHub. Nobody can change its pages until this is done.",
-      };
-    case "done":
-      return {
-        chip: "Done",
-        variant: "positive",
-        says: "The last takeover or restore is finished.",
-      };
-    case "declined":
-      return {
-        chip: "Ended",
-        variant: "neutral",
-        says: "The last takeover ended. Nothing was replaced.",
-      };
-    case "backup_held":
-      return {
-        chip: "Backup on hold",
-        variant: "caution",
-        says: "This server does not back up its Reflection now. The backup on GitHub is a different one: another server changed it, or the restore was stopped.",
-      };
-    default:
-      return {
-        chip: "Not known",
-        variant: "danger",
-        says: "The server cannot read how the last takeover ended.",
-      };
-  }
-}
-
 export function TakeoverStep({
   domain,
   takeover,
@@ -111,6 +61,7 @@ export function TakeoverStep({
   disabledReason,
   onCancel,
   onResolve,
+  announce = true,
   ref,
 }: {
   domain: string;
@@ -125,13 +76,15 @@ export function TakeoverStep({
   onCancel?: (() => void) | undefined;
   /** Left out, the choices are not offered. */
   onResolve?: ((choice: TakeoverChoice) => void) | undefined;
+  /** False where the closed row announces the step. */
+  announce?: boolean;
   ref?: Ref<HTMLDivElement>;
 }): ReactElement | null {
   const id = useId();
   if (takeover.step === "none") {
     return null;
   }
-  const { chip, variant, says } = face(takeover);
+  const { chip, variant, says } = stepWords(takeover.step);
   const runs = takeoverRuns(takeover.step);
   const failed = problem !== null && problem.act !== "start" ? problem : null;
   const failedId = (act: TakeoverAct) =>
@@ -145,11 +98,14 @@ export function TakeoverStep({
       tabIndex={-1}
       className={`flex flex-col gap-3 rounded bg-slate-50 px-3 py-2 text-sm text-slate-700 dark:bg-slate-900 dark:text-slate-300 ${FOCUS_RING}`}
     >
-      <div role="status" className="flex flex-col items-start gap-1">
+      <div
+        role={announce ? "status" : undefined}
+        className="flex flex-col items-start gap-1"
+      >
         <Chip variant={variant}>{chip}</Chip>
         <p>{says}</p>
         {takeover.lastError !== null && (
-          <p className="rounded bg-amber-100 px-3 py-2 wrap-anywhere text-amber-800 dark:bg-amber-950 dark:text-amber-300">
+          <p className="wrap-anywhere text-amber-800 dark:text-amber-300">
             {`${runs ? "Not done yet. " : ""}Reason: ${takeover.lastError}`}
           </p>
         )}
@@ -255,7 +211,9 @@ function Facts({
       {rows.map(([label, value]) => (
         <div key={label} className="contents">
           <dt className="text-slate-500 dark:text-slate-400">{label}</dt>
-          <dd className="wrap-anywhere tabular-nums">{value}</dd>
+          <dd className="wrap-anywhere tabular-nums">
+            <PathText path={value} />
+          </dd>
         </div>
       ))}
     </dl>

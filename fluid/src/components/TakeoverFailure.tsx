@@ -8,8 +8,8 @@
 
 import type { ReactElement } from "react";
 
-import { problemDetail } from "../api/client";
 import { PROBLEM_BOX, ProblemNotice } from "./ProblemNotice";
+import { failureText } from "./takeoverWords";
 import type { TakeoverProblem } from "./useReflectionTakeover";
 
 const OPEN_BOX =
@@ -18,17 +18,21 @@ const OPEN_BOX =
 export function TakeoverFailure({
   id,
   problem,
+  alert = true,
 }: {
   /** What the pressed control names in its `aria-describedby`. */
   id: string;
   problem: TakeoverProblem;
+  /** False where the page has said it already. */
+  alert?: boolean;
 }): ReactElement {
-  const says = sentence(problem);
+  const says = failureText(problem);
   return (
     <div>
       <ProblemNotice
         error={problem.error}
         message={says}
+        alert={alert}
         className={problem.outcome === "refused" ? PROBLEM_BOX : OPEN_BOX}
       />
       <span id={id} hidden>
@@ -36,17 +40,4 @@ export function TakeoverFailure({
       </span>
     </div>
   );
-}
-
-function sentence(problem: TakeoverProblem): string {
-  switch (problem.outcome) {
-    case "refused":
-      return problemDetail(problem.error);
-    case "looking":
-      return "The answer of the server did not arrive, so it is not known yet whether this worked. This page keeps looking.";
-    case "lost":
-      return "The answer of the server did not arrive, and nothing has changed since then. You can try again.";
-    case "unread":
-      return "The answer of the server did not arrive, and the server could not be asked whether this worked. Look again when it answers.";
-  }
 }

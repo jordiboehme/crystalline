@@ -10,6 +10,7 @@ import type { ReactElement, ReactNode } from "react";
 
 import type { ReflectionTakeoverPreview } from "../api/reflectionTakeover";
 import { formatBytes, formatInstant, plural } from "../format";
+import { PathText } from "./PathText";
 import { FOCUS_RING } from "./primitives";
 
 /** A longer list is folded behind its count. */
@@ -17,18 +18,21 @@ const FILES_SHOWN = 5;
 
 export function TakeoverPreview({
   preview,
-  oldServerNote = true,
+  inRow = false,
 }: {
   preview: ReflectionTakeoverPreview;
-  /** False where the page says it once for several domains. */
-  oldServerNote?: boolean;
+  /** In the list of several domains, whose page names this server and the
+   *  note about the old one once for all. */
+  inRow?: boolean;
 }): ReactElement {
   const takeOver = preview.mode === "take_over";
   const setAside = preview.onlyHere.length + preview.differs.length > 0;
   return (
     <div className="flex flex-col gap-3 text-sm">
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1">
-        {takeOver ? (
+        {inRow ? (
+          <Row label="Old server">{preview.home ?? "none"}</Row>
+        ) : takeOver ? (
           <>
             <Row label="Home now">{preview.home ?? "none"}</Row>
             <Row label="New home">{`${preview.newHome} (this server)`}</Row>
@@ -52,20 +56,23 @@ export function TakeoverPreview({
       {setAside ? (
         <div className="flex flex-col gap-2">
           <p className="font-medium">Set aside, not deleted:</p>
-          <Files label="Not in the backup" files={preview.onlyHere} />
-          <Files label="Different in the backup" files={preview.differs} />
+          <div className="flex flex-col gap-2 pl-4">
+            <Files label="Not in the backup" files={preview.onlyHere} />
+            <Files label="Different in the backup" files={preview.differs} />
+          </div>
         </div>
       ) : (
         <p>No file here differs from the backup.</p>
       )}
       <Files
+        heading
         label="Too large to restore, stays on GitHub"
         files={preview.tooLarge.map(
           (file) => `${file.path} (${formatBytes(file.bytes)})`,
         )}
       />
 
-      {oldServerNote && takeOver && preview.home !== null && <OldServerNote />}
+      {!inRow && takeOver && preview.home !== null && <OldServerNote />}
     </div>
   );
 }
@@ -111,9 +118,12 @@ function Row({
 function Files({
   label,
   files,
+  heading = false,
 }: {
   label: string;
   files: string[];
+  /** Whether it is a group of its own rather than a part of one. */
+  heading?: boolean;
 }): ReactElement | null {
   if (files.length === 0) {
     return null;
@@ -122,7 +132,7 @@ function Files({
     <ul aria-label={label} className="flex flex-col gap-0.5 pl-4">
       {files.map((file) => (
         <li key={file} className="font-mono wrap-anywhere">
-          {file}
+          <PathText path={file} />
         </li>
       ))}
     </ul>
@@ -130,14 +140,16 @@ function Files({
   if (files.length <= FILES_SHOWN) {
     return (
       <div className="flex flex-col gap-1">
-        <p>{`${label}:`}</p>
+        <p className={heading ? "font-medium" : undefined}>{`${label}:`}</p>
         {list}
       </div>
     );
   }
   return (
     <details>
-      <summary className={`cursor-pointer rounded ${FOCUS_RING}`}>
+      <summary
+        className={`cursor-pointer rounded ${heading ? "font-medium" : ""} ${FOCUS_RING}`}
+      >
         {`${label}: ${plural(files.length, "file", "files")}`}
       </summary>
       <div className="pt-1">{list}</div>

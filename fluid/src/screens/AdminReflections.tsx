@@ -7,26 +7,30 @@
  * order of checks and starts is in `useTakeoverBatch`, one domain is a
  * `TakeoverRow`, and a single domain can also be taken over in its settings.
  *
- * The page has one line that says how far it is. It is announced, so the rows
- * themselves stay quiet about their checks.
+ * Every domain is one line, and the bar above the list stays in view: it has
+ * the controls for the selection and the one line that says how far the page
+ * is. That line is announced, so the rows stay quiet about their checks.
  */
 
 import type { ReactElement } from "react";
 import { useEffect, useRef } from "react";
+import { Link } from "react-router";
 
 import { problemDetail } from "../api/client";
 import { useAuth } from "../auth/AuthContext";
 import { READ_ONLY_REASON } from "../components/DestructiveAction";
 import { TakeoverConfirm } from "../components/TakeoverConfirm";
 import { OldServerNote } from "../components/TakeoverPreview";
-import { BOX, TakeoverRow } from "../components/TakeoverRow";
+import { BOX, TAKEOVER_COLUMNS } from "../components/TakeoverLine";
+import { TakeoverRow } from "../components/TakeoverRow";
 import { BUTTON, CONTROL_HEIGHT, FOCUS_RING } from "../components/primitives";
 import {
   canCheck,
   checkOf,
   groupsToConfirm,
+  homeRead,
   progressOf,
-  uncheckedCount,
+  sumOf,
 } from "../components/takeoverBatch";
 import type { Batch } from "../components/takeoverBatch";
 import { isChoosable, useTakeoverBatch } from "../components/useTakeoverBatch";
@@ -42,6 +46,7 @@ export default function AdminReflections() {
     capabilities.readOnly,
   );
   const progressLine = useRef<HTMLParagraphElement>(null);
+  const question = useRef<HTMLHeadingElement>(null);
 
   // A row that was confirmed or followed stays when its domain leaves the
   // list, and in its place: the server sorts by name in the same way.
@@ -69,7 +74,7 @@ export default function AdminReflections() {
         .map(({ domain }) => domain);
 
   return (
-    <div className="flex max-w-4xl flex-col gap-6">
+    <div className="@container flex max-w-4xl flex-col gap-6">
       <PageHeader title={TITLE}>
         Make this server the home of Reflections that have their home on another
         server. Their pages come back from the backup on GitHub.
@@ -100,18 +105,76 @@ export default function AdminReflections() {
           <h2 id="takeover-domains" className="text-section">
             Domains with their home on another server
           </h2>
-          {open.length > 1 && (
-            <SelectAll
-              domains={open}
-              selected={batch.selected}
-              onSelect={(on) => {
-                dispatch({ type: "select", domains: open, on });
-              }}
-            />
+          {!capabilities.readOnly && (
+            <p id="takeover-check-does" className="text-sm text-muted">
+              Check selected downloads the backups and shows what a takeover
+              would change. Nothing is changed yet.
+            </p>
+          )}
+          {!capabilities.readOnly && (
+            // In view while the list scrolls, below the app's header.
+            <div className="sticky top-14 z-10 -mb-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-hair bg-canvas/95 py-2 backdrop-blur">
+              {open.length > 1 && (
+                <SelectAll
+                  domains={open}
+                  selected={batch.selected}
+                  onSelect={(on) => {
+                    dispatch({ type: "select", domains: open, on });
+                  }}
+                />
+              )}
+              <button
+                type="button"
+                aria-disabled={!mayCheck}
+                aria-describedby="takeover-check-does"
+                onClick={() => {
+                  if (mayCheck) {
+                    dispatch({ type: "check", order: domains });
+                  }
+                }}
+                className={`${CONTROL_HEIGHT} ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`}
+              >
+                Check selected
+              </button>
+              <div className="min-w-0 basis-full text-sm @2xl:flex-1 @2xl:basis-0">
+                <p
+                  ref={progressLine}
+                  role="status"
+                  tabIndex={-1}
+                  data-testid="takeover-progress"
+                  className={`rounded wrap-anywhere tabular-nums ${FOCUS_RING}`}
+                >
+                  {progressText(batch)}
+                  {progressOf(batch) === null && groups.length > 0 && (
+                    <>
+                      {batch.started ? " " : ". "}
+                      <Link
+                        to="#takeover-confirm"
+                        onClick={(event) => {
+                          event.preventDefault();
+                          question.current?.focus({ preventScroll: true });
+                          question.current?.scrollIntoView();
+                        }}
+                        className={`rounded text-link underline underline-offset-2 hover:no-underline ${FOCUS_RING}`}
+                      >
+                        Confirm the takeover
+                      </Link>
+                    </>
+                  )}
+                </p>
+                {batch.starts.length > 0 && (
+                  <p>
+                    Keep this page open until every start is sent. If you leave
+                    it, the rest is not started.
+                  </p>
+                )}
+              </div>
+            </div>
           )}
           <ul
             aria-labelledby="takeover-domains"
-            className="flex flex-col divide-y divide-hair border-y border-hair"
+            // Whoever tabs through the rows sees them below the sticky bar.
+            className={`flex flex-col divide-y divide-hair border-b border-hair [&_a]:scroll-mt-44 [&_button]:scroll-mt-44 [&_input]:scroll-mt-44 ${TAKEOVER_COLUMNS}`}
           >
             {domains.map((domain) => {
               const row = byDomain.get(domain);
@@ -122,9 +185,10 @@ export default function AdminReflections() {
                   domain={domain}
                   home={
                     batch.starts[at]?.home ??
+                    homeRead(batch, domain) ??
                     batch.followed.get(domain) ??
-                    batch.unsent.get(domain)?.home ??
                     row?.home ??
+                    batch.unsent.get(domain)?.home ??
                     ""
                   }
                   row={row}
@@ -148,43 +212,6 @@ export default function AdminReflections() {
               );
             })}
           </ul>
-
-          {!capabilities.readOnly && (
-            <div className="flex flex-col items-start gap-2">
-              <button
-                type="button"
-                aria-disabled={!mayCheck}
-                aria-describedby="takeover-check-does"
-                onClick={() => {
-                  if (mayCheck) {
-                    dispatch({ type: "check", order: domains });
-                  }
-                }}
-                className={`${CONTROL_HEIGHT} ${BUTTON.primary} aria-disabled:cursor-default aria-disabled:opacity-50`}
-              >
-                Check selected
-              </button>
-              <p id="takeover-check-does" className="text-caption text-muted">
-                Downloads the backup of each selected domain and shows what a
-                takeover would change. Nothing is changed yet.
-              </p>
-            </div>
-          )}
-          <p
-            ref={progressLine}
-            role="status"
-            tabIndex={-1}
-            data-testid="takeover-progress"
-            className={`rounded text-sm ${FOCUS_RING}`}
-          >
-            {progressText(batch, groups.length > 0)}
-          </p>
-          {batch.starts.length > 0 && (
-            <p className="text-sm">
-              Keep this page open until every start is sent. If you leave it,
-              the rest is not started.
-            </p>
-          )}
         </section>
       )}
 
@@ -193,31 +220,38 @@ export default function AdminReflections() {
           aria-labelledby="takeover-confirm"
           className="flex flex-col gap-4 rounded border border-slate-200 p-4 dark:border-slate-800"
         >
-          <h2 id="takeover-confirm" className="text-section">
+          <h2
+            ref={question}
+            id="takeover-confirm"
+            tabIndex={-1}
+            className={`scroll-mt-44 rounded text-section ${FOCUS_RING}`}
+          >
             Confirm the takeover
           </h2>
           <div className="max-w-prose text-sm">
             <OldServerNote />
           </div>
-          {groups.map(({ home, domains: covered }) => (
-            <TakeoverConfirm
-              key={home}
-              home={home}
-              domains={covered}
-              onConfirm={() => {
-                // The form goes with the press.
-                progressLine.current?.focus();
-                dispatch({ type: "start", domains: covered });
-              }}
-            />
-          ))}
+          <div className="flex flex-col divide-y divide-hair">
+            {groups.map((group) => (
+              <TakeoverConfirm
+                key={group.home}
+                group={group}
+                onConfirm={() => {
+                  // The form goes with the press.
+                  progressLine.current?.focus();
+                  dispatch({ type: "start", domains: group.domains });
+                }}
+              />
+            ))}
+          </div>
         </section>
       )}
     </div>
   );
 }
 
-function progressText(batch: Batch, confirmable: boolean): string {
+/** What runs now, or how the selection stands. */
+function progressText(batch: Batch): string {
   const now = progressOf(batch);
   if (now !== null) {
     const at = `${String(now.at)} of ${String(now.of)}: ${now.domain}.`;
@@ -225,15 +259,25 @@ function progressText(batch: Batch, confirmable: boolean): string {
       ? `Checking the backup ${at} This can take a while.`
       : `Sending start ${at}`;
   }
-  if (confirmable) {
-    return "The checks are done. Confirm the takeover below.";
+  const { selected, ready, leftOut, unchecked } = sumOf(batch);
+  const parts = [
+    ...(ready > 0 ? [`${String(ready)} ready`] : []),
+    ...(leftOut > 0 ? [`${String(leftOut)} left out`] : []),
+    // Before the first check it goes without saying.
+    ...(unchecked > 0 && unchecked < selected
+      ? [`${String(unchecked)} not checked`]
+      : []),
+  ];
+  const sum =
+    selected === 0
+      ? ""
+      : `${String(selected)} selected${parts.length > 0 ? `: ${parts.join(", ")}` : ""}`;
+  if (!batch.started) {
+    return sum;
   }
-  if (batch.started) {
-    return "Every start has its answer. Each row shows how its domain goes on.";
-  }
-  return batch.selected.length > 0 && uncheckedCount(batch) === 0
-    ? "The checks are done. No selected domain can be taken over. Each row says why."
-    : "";
+  return sum === ""
+    ? "Every start has its answer. Each row shows how its domain goes on."
+    : `${sum}. Every start has its answer.`;
 }
 
 function SelectAll({
@@ -255,7 +299,7 @@ function SelectAll({
     }
   }, [some]);
   return (
-    <label className="flex items-center gap-3 self-start text-sm">
+    <label className="flex items-center gap-3 text-sm">
       <input
         ref={box}
         type="checkbox"

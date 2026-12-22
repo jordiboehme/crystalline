@@ -11,6 +11,7 @@ import {
   checkOf,
   groupsToConfirm,
   progressOf,
+  sumOf,
   uncheckedCount,
 } from "./takeoverBatch";
 import type { Batch, BatchAction } from "./takeoverBatch";
@@ -97,7 +98,7 @@ describe("the checks", () => {
     expect(progressOf(batch)).toBeNull();
     // The failed one is out and holds nothing up.
     expect(uncheckedCount(batch)).toBe(0);
-    expect(groupsToConfirm(batch)).toEqual([
+    expect(groupsToConfirm(batch)).toMatchObject([
       { home: OLD, domains: ["b", "c"] },
     ]);
   });
@@ -146,7 +147,9 @@ describe("the checks", () => {
       result: { state: "passed", preview: preview({ mode: "restore" }) },
     });
     const done = [passed("b", null), passed("c")].reduce(batchReducer, batch);
-    expect(groupsToConfirm(done)).toEqual([{ home: OLD, domains: ["c"] }]);
+    expect(groupsToConfirm(done)).toMatchObject([
+      { home: OLD, domains: ["c"] },
+    ]);
   });
 
   it("do not start while a start is on its way", () => {
@@ -160,6 +163,27 @@ describe("the checks", () => {
 });
 
 describe("the old servers", () => {
+  it("say how many files are set aside or too large for all their domains", () => {
+    const checked = (
+      domain: string,
+      of: Partial<ReflectionTakeoverPreview>,
+    ): BatchAction => ({
+      type: "checked",
+      domain,
+      result: { state: "passed", preview: preview(of) },
+    });
+    const big = { path: "demo.mp4", bytes: 9 };
+    const batch = after(
+      pick("a", "b"),
+      check("a", "b"),
+      checked("a", { onlyHere: ["x"], differs: ["y", "z"], tooLarge: [big] }),
+      checked("b", { differs: ["y"] }),
+    );
+    expect(groupsToConfirm(batch)).toEqual([
+      { home: OLD, domains: ["a", "b"], setAside: 4, tooLarge: 1 },
+    ]);
+  });
+
   it("are confirmed one by one, by the home the check found", () => {
     const batch = after(
       pick("a", "b", "c"),
@@ -168,7 +192,7 @@ describe("the old servers", () => {
       passed("b", `${OLD}/`),
       passed("c"),
     );
-    expect(groupsToConfirm(batch)).toEqual([
+    expect(groupsToConfirm(batch)).toMatchObject([
       { home: OLDER, domains: ["a"] },
       { home: `${OLD}/`, domains: ["b", "c"] },
     ]);
@@ -184,6 +208,24 @@ describe("the old servers", () => {
     ["", false],
   ])("compare %j as a person expects", (typed, same) => {
     expect(homeKey(typed) === homeKey(OLD)).toBe(same);
+  });
+});
+
+describe("the sum of the selection", () => {
+  it("counts what is ready, left out and not checked", () => {
+    const batch = after(
+      pick("a", "b", "c", "d"),
+      check("a", "b", "c"),
+      passed("a"),
+      failed("b"),
+      passed("c", null),
+    );
+    expect(sumOf(batch)).toEqual({
+      selected: 4,
+      ready: 1,
+      leftOut: 2,
+      unchecked: 1,
+    });
   });
 });
 
@@ -207,7 +249,9 @@ describe("the starts", () => {
       at: 1,
       of: 2,
     });
-    expect(groupsToConfirm(batch)).toEqual([{ home: OLDER, domains: ["c"] }]);
+    expect(groupsToConfirm(batch)).toMatchObject([
+      { home: OLDER, domains: ["c"] },
+    ]);
     batch = batchReducer(batch, answered("a"));
     expect([...batch.followed.keys()]).toEqual(["a", "b"]);
     batch = batchReducer(batch, answered("b"));
@@ -312,9 +356,11 @@ describe("what the list says", () => {
       lists({ a: THIRD, b: OLD }),
     );
     expect(checkOf(batch, "a")).toEqual({ state: "moved" });
-    expect(groupsToConfirm(batch)).toEqual([{ home: OLD, domains: ["b"] }]);
+    expect(groupsToConfirm(batch)).toMatchObject([
+      { home: OLD, domains: ["b"] },
+    ]);
     batch = [check("a", "b"), passed("a", THIRD)].reduce(batchReducer, batch);
-    expect(groupsToConfirm(batch)).toEqual([
+    expect(groupsToConfirm(batch)).toMatchObject([
       { home: THIRD, domains: ["a"] },
       { home: OLD, domains: ["b"] },
     ]);
@@ -341,7 +387,37 @@ describe("what the list says", () => {
       lists({ a: OLD }),
       lists({ a: `${OLD}/` }),
     );
-    expect(groupsToConfirm(batch)).toEqual([{ home: THIRD, domains: ["a"] }]);
+    expect(groupsToConfirm(batch)).toMatchObject([
+      { home: THIRD, domains: ["a"] },
+    ]);
+  });
+
+  it("keeps a check when it catches up with the home the check read", () => {
+    const seen = [lists({ a: OLD }), pick("a"), check("a")];
+    // Before and after the answer of the check.
+    const early = after(...seen, lists({ a: THIRD }), passed("a", THIRD));
+    const late = after(...seen, passed("a", THIRD), lists({ a: `${THIRD}/` }));
+    for (const batch of [early, late]) {
+      expect(checkOf(batch, "a")).toMatchObject({ state: "passed" });
+      expect(checkOf(batchReducer(batch, lists({ a: OLD })), "a")).toEqual({
+        state: "moved",
+      });
+    }
+  });
+
+  it("brings a followed domain its new home with the next list", () => {
+    const batch = after(
+      lists({ a: OLD }),
+      pick("a"),
+      check("a"),
+      passed("a"),
+      start("a"),
+      answered("a"),
+    );
+    expect(batch.followed.get("a")).toBe(OLD);
+    expect(batchReducer(batch, lists({ a: THIRD })).followed.get("a")).toBe(
+      THIRD,
+    );
   });
 
   it("may name a domain like something every object has", () => {
