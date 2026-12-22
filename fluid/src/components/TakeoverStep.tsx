@@ -122,7 +122,7 @@ export function TakeoverStep({
   /** Why the two choices cannot be pressed now. */
   disabledReason?: string | undefined;
   /** Left out, no Cancel is offered. */
-  onCancel?: () => void;
+  onCancel?: (() => void) | undefined;
   /** Left out, the choices are not offered. */
   onResolve?: ((choice: TakeoverChoice) => void) | undefined;
   ref?: Ref<HTMLDivElement>;

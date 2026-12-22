@@ -59,6 +59,22 @@ export interface TooLargeFile {
   bytes: number;
 }
 
+/** One domain whose home is another server, or whose takeover from it runs. */
+export interface ReflectionTakeoverRow {
+  domain: string;
+  /** The other server, also while the takeover from it runs. */
+  home: string;
+  /** Null when the server cannot read its record; `lastError` says why. */
+  step: TakeoverStep | null;
+  /** Why it cannot be taken over now, in the server's sentence. */
+  refusal: string | null;
+  number: number | null;
+  url: string | null;
+  lastError: string | null;
+  nextTry: string | null;
+  canCancel: boolean;
+}
+
 /** What a start would do. The paths are below the Reflection folder. */
 export interface ReflectionTakeoverPreview {
   mode: TakeoverMode;
@@ -123,6 +139,68 @@ export function readTakeoverPreview(
   };
 }
 
+export function readTakeovers(payload: unknown): ReflectionTakeoverRow[] {
+  return asArray(asObject(payload)?.domains).flatMap((value) => {
+    const row = asObject(value);
+    const domain = asString(row?.domain);
+    if (domain === null) {
+      return [];
+    }
+    // The two share their names, so one reader knows them.
+    const { step, refusal, number, url, lastError, nextTry, canCancel } =
+      readTakeover(value);
+    return [
+      {
+        domain,
+        home: asString(row?.home) ?? "",
+        step,
+        refusal,
+        number,
+        url,
+        lastError,
+        nextTry,
+        canCancel,
+      },
+    ];
+  });
+}
+
+/** A row as a status, for a domain whose own status was not asked yet. */
+export function takeoverOfRow(row: ReflectionTakeoverRow): ReflectionTakeover {
+  return {
+    step: row.step,
+    mode: "take_over",
+    refusal: row.refusal,
+    number: row.number,
+    url: row.url,
+    oldHome: row.home,
+    files: 0,
+    setAside: null,
+    finishedAt: null,
+    lastError: row.lastError,
+    nextTry: row.nextTry,
+    canCancel: row.canCancel,
+  };
+}
+
+/**
+ * One server for every way a person writes its address: spaces around it, a
+ * slash at its end and the case of its name do not matter.
+ */
+export function homeKey(address: string): string {
+  const typed = address.trim();
+  let plain = typed;
+  try {
+    plain = new URL(typed).href;
+  } catch {
+    // No address at all: it is compared as it is.
+  }
+  return plain.replace(/\/+$/, "");
+}
+
+/** The list of every domain another server is the home of. */
+export const TAKEOVERS_KEY = ["reflection-takeovers"] as const;
+
 /**
  * Below the status of the Reflection on purpose: whatever makes that stale (a
  * switch in the MANIFEST, a restore that finished) makes this stale too, and
@@ -172,6 +250,11 @@ export function takeoverRuns(step: TakeoverStep | null | undefined): boolean {
 
 function path(domain: string): string {
   return `/domains/${encodeSegment(domain)}/reflection/takeover`;
+}
+
+/** Asks GitHub nothing. */
+export async function fetchTakeovers(): Promise<ReflectionTakeoverRow[]> {
+  return readTakeovers(await api<unknown>("/reflection/takeovers"));
 }
 
 export async function fetchTakeover(

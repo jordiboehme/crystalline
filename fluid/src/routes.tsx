@@ -104,9 +104,9 @@ const EngramPage = lazyChunk(() => import("./screens/EngramPage"));
  * And the Administration area, lazy for a different reason: its pages weigh
  * little each, but only an admin ever opens them, and the app shell is paid
  * for by everybody who opens the app at all. The frame and its small pages
- * (General) share one chunk; the accounts table, the agents, the invites and
- * the GitHub connection keep a chunk each, the accounts table being the
- * largest and taking the most off the eager path.
+ * (General) share one chunk; the accounts table, the agents, the invites, the
+ * GitHub connection and the takeover of Reflections keep a chunk each, the
+ * accounts table being the largest and taking the most off the eager path.
  */
 const AdminArea = lazyChunk(() => import("./screens/AdminArea"));
 const AdminGeneral = lazyChunk(() =>
@@ -114,6 +114,7 @@ const AdminGeneral = lazyChunk(() =>
 );
 const AdminAgents = lazyChunk(() => import("./screens/AdminAgents"));
 const AdminInvites = lazyChunk(() => import("./screens/AdminInvites"));
+const AdminReflections = lazyChunk(() => import("./screens/AdminReflections"));
 const GithubSettings = lazyChunk(() => import("./screens/GithubSettings"));
 const UsersAdmin = lazyChunk(() => import("./screens/UsersAdmin"));
 
@@ -660,6 +661,14 @@ export function AppRoutes() {
               element={
                 <LazyBoundary fallback={ADMIN_FALLBACK}>
                   <AdminInvites />
+                </LazyBoundary>
+              }
+            />
+            <Route
+              path="reflections"
+              element={
+                <LazyBoundary fallback={ADMIN_FALLBACK}>
+                  <AdminReflections />
                 </LazyBoundary>
               }
             />

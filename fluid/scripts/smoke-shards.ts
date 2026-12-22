@@ -43,9 +43,9 @@ interface Cost {
  * longer than the others; a stale number only costs balance, never coverage.
  */
 const COSTS: Readonly<Record<string, Cost>> = {
-  // Measured locally on 2026-11-23 (chromium, 4.1 s), rounded up;
-  // replace with a CI number.
-  "admin.spec.ts": { root: 5, path: 5 },
+  // Measured locally on 2026-12-22 (chromium, 8.9 s on a busy machine),
+  // rounded up; replace with a CI number.
+  "admin.spec.ts": { root: 9, path: 9 },
   // Measured locally on 2026-11-23 (chromium, 2.2 s and 1.0 s), rounded up;
   // replace with a CI number.
   "agents.spec.ts": { root: 3, path: 3 },

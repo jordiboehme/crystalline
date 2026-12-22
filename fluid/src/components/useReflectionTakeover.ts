@@ -17,6 +17,7 @@ import { manifestKey } from "../api/domain";
 import { invalidateReflection } from "../api/reflectionDomains";
 import {
   LOOKING_POLL_MS,
+  TAKEOVERS_KEY,
   cancelTakeover,
   fetchTakeover,
   resolveTakeover,
@@ -52,11 +53,15 @@ export interface ReflectionTakeoverState {
   takeover: ReflectionTakeover | undefined;
   /** Why the status could not be read; the last answer stays beside it. */
   error: Error | null;
+  /** Whether the status is being read right now. */
+  fetching: boolean;
   /** What was pressed and has not answered yet. */
   busy: TakeoverAct | null;
   /** Gone as soon as the takeover moves on from where it was pressed. */
   problem: TakeoverProblem | null;
-  run: (act: TakeoverAct) => void;
+  /** `answered` is called once the press has ended, whichever way, and never
+   *  after the caller is gone. */
+  run: (act: TakeoverAct, answered?: () => void) => void;
   /** Forget a failure that is over; the look for a lost answer goes on. */
   clearProblem: () => void;
 }
@@ -116,10 +121,15 @@ interface Failure extends TakeoverProblem {
   mark: string | undefined;
 }
 
-/** `enabled` is whether the caller is an instance admin: nobody else may ask. */
+/**
+ * `enabled` is whether to ask at all; only an instance admin may. A caller
+ * that put a status into the cache itself says with `freshMs` how long that
+ * one needs no second read.
+ */
 export function useReflectionTakeover(
   domain: string,
   enabled: boolean,
+  freshMs = 0,
 ): ReflectionTakeoverState {
   const queryClient = useQueryClient();
   const [failure, setFailure] = useState<Failure | null>(null);
@@ -128,6 +138,7 @@ export function useReflectionTakeover(
     queryKey: takeoverKey(domain),
     queryFn: () => fetchTakeover(domain),
     enabled,
+    staleTime: freshMs,
     refetchInterval: (query) => {
       if (isFinal(query.state.error)) {
         return false;
@@ -169,6 +180,7 @@ export function useReflectionTakeover(
             : was,
         );
       });
+      void refreshAfterWrite(queryClient, { queryKey: TAKEOVERS_KEY });
     },
   });
 
@@ -197,11 +209,12 @@ export function useReflectionTakeover(
   useEffect(() => {
     const before = seen.current;
     seen.current = mark;
-    if (
-      before !== undefined &&
-      before !== mark &&
-      (step === "restoring" || step === "done" || step === "backup_held")
-    ) {
+    if (before === undefined || before === mark) {
+      return;
+    }
+    // The list of all domains names the step too.
+    void refreshAfterWrite(queryClient, { queryKey: TAKEOVERS_KEY });
+    if (step === "restoring" || step === "done" || step === "backup_held") {
       invalidateReflection(queryClient, domain);
       void refreshAfterWrite(queryClient, { queryKey: manifestKey(domain) });
       void refreshAfterWrite(queryClient, { queryKey: syncStatusKey(domain) });
@@ -211,14 +224,22 @@ export function useReflectionTakeover(
   return {
     takeover: status.data,
     error: status.error,
+    fetching: status.isFetching,
     busy: press.isPending ? press.variables.act : null,
     problem:
       failure?.outcome === "lost" && status.error !== null
         ? { ...failure, outcome: "unread" }
         : failure,
-    run: (act) => {
+    run: (act, answered) => {
       setFailure(null);
-      press.mutate({ act, mark });
+      press.mutate(
+        { act, mark },
+        {
+          onSettled: () => {
+            answered?.();
+          },
+        },
+      );
     },
     clearProblem: () => {
       setFailure((was) => (was?.outcome === "looking" ? was : null));

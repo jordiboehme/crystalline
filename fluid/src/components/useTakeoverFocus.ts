@@ -14,9 +14,9 @@ import { useEffect, useRef } from "react";
 import type { ReflectionTakeover } from "../api/reflectionTakeover";
 import type { TakeoverProblem } from "./useReflectionTakeover";
 
-export interface TakeoverFocus {
+export interface TakeoverFocus<Area extends HTMLElement> {
   /** The block that holds every control of the takeover. */
-  area: RefObject<HTMLElement | null>;
+  area: RefObject<Area | null>;
   /** The step, which gets the focus. */
   step: RefObject<HTMLDivElement | null>;
   /** For the block's `onBlur`. */
@@ -25,11 +25,11 @@ export interface TakeoverFocus {
   pressed: () => void;
 }
 
-export function useTakeoverFocus(
+export function useTakeoverFocus<Area extends HTMLElement = HTMLElement>(
   takeover: ReflectionTakeover | undefined,
   problem: TakeoverProblem | null,
-): TakeoverFocus {
-  const area = useRef<HTMLElement>(null);
+): TakeoverFocus<Area> {
+  const area = useRef<Area>(null);
   const step = useRef<HTMLDivElement>(null);
   const follows = useRef(false);
   const failed = problem !== null;

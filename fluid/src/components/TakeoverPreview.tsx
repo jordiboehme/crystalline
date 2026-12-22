@@ -17,8 +17,11 @@ const FILES_SHOWN = 5;
 
 export function TakeoverPreview({
   preview,
+  oldServerNote = true,
 }: {
   preview: ReflectionTakeoverPreview;
+  /** False where the page says it once for several domains. */
+  oldServerNote?: boolean;
 }): ReactElement {
   const takeOver = preview.mode === "take_over";
   const setAside = preview.onlyHere.length + preview.differs.length > 0;
@@ -62,14 +65,19 @@ export function TakeoverPreview({
         )}
       />
 
-      {takeOver && preview.home !== null && (
-        <p>
-          If the old server still runs, stop it or let it pull this change. What
-          is written there after its last backup does not arrive here, and
-          neither do pages it holds back from the backup.
-        </p>
-      )}
+      {oldServerNote && takeOver && preview.home !== null && <OldServerNote />}
     </div>
+  );
+}
+
+/** What a takeover asks of the old server, and what it cannot bring here. */
+export function OldServerNote(): ReactElement {
+  return (
+    <p>
+      If the old server still runs, stop it or let it pull this change. What is
+      written there after its last backup does not arrive here, and neither do
+      pages it holds back from the backup.
+    </p>
   );
 }
 

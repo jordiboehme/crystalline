@@ -5,6 +5,10 @@
  * under the base path. The server's own landing after a GitHub App install
  * sends the browser there too.
  *
+ * Taking over the Reflections of several domains is at the end. The daemon of
+ * the smoke reaches no GitHub, so only the empty page is real; the journey
+ * runs in the real browser against answers this file gives.
+ *
  * Shares the admin account and daemon `run-smoke.sh` sets up; run it the same
  * way (`bash fluid/e2e/run-smoke.sh e2e/admin.spec.ts`), and once more with
  * `FLUID_E2E_BASE_PATH=/crystalline` for the base path.
@@ -61,6 +65,17 @@ test.describe("the Administration area", () => {
       "aria-current",
       "page",
     );
+
+    const listed = page.waitForResponse((response) =>
+      response.url().endsWith("/api/v1/reflection/takeovers"),
+    );
+    await nav.getByRole("link", { name: "Take over Reflections" }).click();
+    await expect(
+      page.getByRole("heading", { name: "Take over Reflections", level: 1 }),
+    ).toBeVisible();
+    expect((await listed).status()).toBe(200);
+    expect(await (await listed).json()).toEqual({ domains: [] });
+    await expect(page.getByText("There is nothing to take over")).toBeVisible();
 
     await nav.getByRole("link", { name: "Maintenance" }).click();
     await expect(page).toHaveURL(
@@ -162,4 +177,182 @@ test.describe("the Administration area at drawer width", () => {
     );
     expect(sideways).toBe(false);
   });
+});
+
+const OLD = "https://old.example.com";
+const OLDER = "https://older.example.com";
+
+/**
+ * Answers for the takeovers of five domains: two of one old server, one of
+ * another, one that is refused and one that runs already. `sent` names every
+ * request in order.
+ */
+async function serveTakeovers(page: Page): Promise<string[]> {
+  const none = {
+    step: "none",
+    mode: "take_over",
+    refusal: null as string | null,
+    number: null as number | null,
+    url: null as string | null,
+    old_home: null,
+    files: 0,
+    set_aside: null,
+    finished_at: null,
+    last_error: null,
+    next_try: null,
+    can_cancel: false,
+  };
+  const waiting = {
+    ...none,
+    step: "waiting_merge",
+    number: 7,
+    url: "https://github.com/acme/kb/pull/7",
+    can_cancel: true,
+  };
+  const now: Record<string, { home: string; status: typeof none }> = {
+    familie: { home: OLD, status: none },
+    jordi: { home: OLD, status: none },
+    kirsten: {
+      home: OLD,
+      status: {
+        ...none,
+        refusal:
+          "'kirsten' has open sync conflicts; resolve them first: MANIFEST.md",
+      },
+    },
+    team: { home: OLD, status: waiting },
+    work: { home: OLDER, status: none },
+  };
+  const sent: string[] = [];
+  await page.route("**/api/v1/reflection/takeovers", (route) => {
+    sent.push("LIST");
+    return route.fulfill({
+      json: {
+        domains: Object.entries(now).map(([domain, { home, status }]) => ({
+          domain,
+          home,
+          ...status,
+        })),
+      },
+    });
+  });
+  await page.route(
+    (url) => /\/domains\/[^/]+\/reflection\/takeover$/.test(url.pathname),
+    async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const domain = url.pathname.split("/").at(-3) ?? "";
+      const one = now[domain];
+      if (one === undefined) {
+        await route.fallback();
+        return;
+      }
+      if (url.searchParams.has("preview")) {
+        sent.push(`PREVIEW ${domain}`);
+        await route.fulfill({
+          json: {
+            ...none,
+            files: 48,
+            home: one.home,
+            new_home: "https://new.example.com",
+            evolve_moves: true,
+            evolve_home: one.home,
+            backup_at: "2026-12-21T14:02:00Z",
+            only_here: ["a-folder/with-a-long-name/draft-plan.md"],
+            differs: ["roadmap.md"],
+            too_large: [{ path: "assets/demo.mp4", bytes: 12_582_912 }],
+            direct: false,
+          },
+        });
+        return;
+      }
+      sent.push(`${request.method()} ${domain}`);
+      if (request.method() === "POST") {
+        one.status = waiting;
+      }
+      if (request.method() === "DELETE") {
+        one.status = { ...none, step: "declined" };
+      }
+      await route.fulfill({ json: one.status });
+    },
+  );
+  return sent;
+}
+
+test("an admin takes over the Reflections of two old servers with the keyboard, at phone width", async ({
+  page,
+}) => {
+  const sent = await serveTakeovers(page);
+  await signIn(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("admin/reflections");
+  const list = page.getByRole("list", {
+    name: "Domains with their home on another server",
+  });
+  await expect(list.getByRole("listitem")).toHaveCount(5);
+  expect(sent).toEqual(["LIST"]);
+  const box = (name: string) => page.getByRole("checkbox", { name });
+  await expect(box("team")).toHaveCount(0);
+  await expect(box("kirsten")).toHaveAttribute("aria-disabled", "true");
+  await expect(box("kirsten")).toHaveAccessibleDescription(
+    /open sync conflicts/,
+  );
+  // A press on a shut box changes nothing, in this browser too.
+  await box("kirsten").focus();
+  await page.keyboard.press("Space");
+  await expect(box("kirsten")).not.toBeChecked();
+
+  const fits = () =>
+    page.evaluate(
+      () =>
+        document.documentElement.scrollWidth <=
+        document.documentElement.clientWidth,
+    );
+  await box("Select all").focus();
+  await page.keyboard.press("Space");
+  await expect(box("work")).toBeChecked();
+  const check = page.getByRole("button", { name: "Check selected" });
+  await check.focus();
+  await page.keyboard.press("Enter");
+  const old = page.getByRole("form", { name: `Old server ${OLD}` });
+  const older = page.getByRole("form", { name: `Old server ${OLDER}` });
+  await expect(old).toBeVisible();
+  await expect(older).toBeVisible();
+  await expect(check).toBeFocused();
+  expect(sent.filter((what) => what.startsWith("PREVIEW"))).toEqual([
+    "PREVIEW familie",
+    "PREVIEW jordi",
+    "PREVIEW work",
+  ]);
+  expect(await fits()).toBe(true);
+
+  await old.getByRole("textbox").focus();
+  await page.keyboard.type(`${OLD}/`);
+  await page.keyboard.press("Enter");
+  const progress = page.getByTestId("takeover-progress");
+  await expect(progress).toBeFocused();
+  const row = (name: string) =>
+    list.getByRole("listitem", { name, exact: true });
+  await expect(row("jordi")).toContainText("Waiting for the merge");
+  await expect(old).toHaveCount(0);
+  expect(sent.filter((what) => what.startsWith("POST"))).toEqual([
+    "POST familie",
+    "POST jordi",
+  ]);
+  await expect(older).toBeVisible();
+  expect(await fits()).toBe(true);
+
+  // Cancel in one row leaves the others alone, and offers it again.
+  const cancel = row("jordi").getByRole("button", { name: "Cancel" });
+  await cancel.focus();
+  await page.keyboard.press("Enter");
+  await expect(row("jordi")).toContainText("Nothing was replaced");
+  await expect(
+    page.getByRole("group", { name: "Reflection takeover of jordi" }),
+  ).toBeFocused();
+  await expect(box("jordi")).toBeVisible();
+  await expect(row("familie")).toContainText("Waiting for the merge");
+  expect(sent.filter((what) => what.startsWith("DELETE"))).toEqual([
+    "DELETE jordi",
+  ]);
 });
