@@ -47,11 +47,14 @@ STOP_BUDGET_S = 25.0 - STOPPED_RELEASE_S
 # does not make the loop ask the server again at once.
 MIN_DUE_WAIT_S = 1
 # The MCP check at start is bounded; a ctl verb is bounded by VERB_LIMIT_S already.
-START_TOOLS_LIMIT_S = 60
-# A beat's status call, far below VERB_LIMIT_S (300 s): a server that takes the connection and
-# never answers would otherwise hold the loop's beat for 5 minutes with no line in the log.
-# The next beat asks again.
-BEAT_STATUS_LIMIT_S = 30
+# Above agent.MCP_INIT_LIMIT_S, so the handshake ends by its own limit, which says more.
+START_TOOLS_LIMIT_S = 90
+# A status call, below VERB_LIMIT_S (300 s). The status of a large server can take minutes, and
+# the server works on after the client left: a beat that gives up early never learns what is
+# due and leaves one more sweep running each time. The next beat asks again.
+BEAT_STATUS_LIMIT_S = 240
+# A status without an answer for this long is logged once, so the wait shows in the log.
+STATUS_SLOW_S = 30
 
 type Data = dict[str, Any]
 type ModelFactory = Callable[[LoopSettings], Model]
@@ -111,6 +114,19 @@ def check_version(version: str) -> None:
         )
 
 
+async def _read_status(ctl: CtlClient, loop: Loop) -> list[Data]:
+    """The loop's status, waited for up to BEAT_STATUS_LIMIT_S (else `TimeoutError`)."""
+    slow = asyncio.get_running_loop().call_later(
+        STATUS_SLOW_S,
+        lambda: log.event("status_slow", loop=loop.value, seconds=STATUS_SLOW_S),
+    )
+    try:
+        async with asyncio.timeout(BEAT_STATUS_LIMIT_S):
+            return await ctl.status(loop)
+    finally:
+        slow.cancel()
+
+
 async def start_checks(settings: Settings, ctls: dict[Loop, CtlClient]) -> str | None:
     """The checks at start, before any lease (D8); the version checked, or None when no
     domain could be asked. Raises `StartupError`.
@@ -122,7 +138,12 @@ async def start_checks(settings: Settings, ctls: dict[Loop, CtlClient]) -> str |
     first: tuple[Loop, str] | None = None
     for loop, s in settings.loops.items():
         try:
-            status = await ctls[loop].status(loop)
+            status = await _read_status(ctls[loop], loop)
+        except TimeoutError:
+            raise StartupError(
+                f"the server at {url} did not answer the status of the {loop.value} "
+                f"loop within {BEAT_STATUS_LIMIT_S} s"
+            ) from None
         except CtlRefused as e:
             raise StartupError(
                 f"the server at {url} refused the status of the {loop.value} loop: {e}"
@@ -265,11 +286,10 @@ class Runner:
         log.event("beat", loop=loop.value)
         try:
             # run.rs: watch_loop. A failed status is logged; the next beat asks again.
-            async with asyncio.timeout(BEAT_STATUS_LIMIT_S):
-                status = await self._ctl[loop].status(loop)
+            status = await _read_status(self._ctl[loop], loop)
         except (CtlRefused, CtlUnreachable, TimeoutError) as e:
             error = (
-                "the status took too long"
+                f"the status did not answer within {BEAT_STATUS_LIMIT_S} s"
                 if isinstance(e, TimeoutError)
                 else redact(str(e))
             )

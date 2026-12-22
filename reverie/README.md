@@ -57,8 +57,8 @@ The contract (the request and answer shapes, the headers, the read-only tool lis
 source. At start the runner reads the server's version from one prompt and refuses a server older than v0.40.2. It can
 read the version only when an enabled loop lists a domain it may work; otherwise it logs `version_not_checked` and starts
 anyway, and the first run's prompt checks the version then, before that run takes its lease: an older server stops the
-process with exit code 2 and no lease is taken. Nothing has run against a real Crystalline server yet (see
-[What was checked live](#what-was-checked-live-and-what-was-not)).
+process with exit code 2 and no lease is taken. Only the check of the `skills` tool has run against a real Crystalline
+server yet (see [What was checked live](#what-was-checked-live-and-what-was-not)).
 
 ## What the Crystalline server needs
 
@@ -75,7 +75,8 @@ process with exit code 2 and no lease is taken. Nothing has run against a real C
    per loop (`--loops reflect`, `--loops evolve`) and give each loop its own token (see [Settings](#settings)).
    The token expires after 90 days unless `--expires DAYS` (1 to 365) says otherwise. Issue a new one with
    `crystalline agents token` before then, put it in the runner's Secret and restart the pod.
-4. **The `skills` tool served** on the MCP endpoint. The runner checks this at start and refuses to run without it.
+4. **The `skills` tool served** on the MCP endpoint. The runner checks this at start and refuses to run without it. It
+   waits up to 60 seconds for the MCP handshake, at start and in every run.
 5. **The host name in `CRYSTALLINE_SERVICE_ALLOWED_HOSTS`.** The server checks the `Host` header of every request. When
    the runner reaches the server by a name people do not use, such as a cluster service name
    (`crystalline.knowledge.svc`), add that name to the server's `CRYSTALLINE_SERVICE_ALLOWED_HOSTS`.
@@ -454,7 +455,8 @@ The events:
 | `version_not_checked` | No enabled loop listed a domain this runner may work, so the version could not be read at start. |
 | `next_tick` | A cron loop's next tick, logged at start and after each tick. |
 | `beat` | A loop asks its status. |
-| `beat_failed` | A beat could not read the status, or the status did not answer within 30 s (`the status took too long`); the next beat tries again. |
+| `status_slow` | The status has not answered for 30 s (`seconds`). The runner waits on, up to 240 s. At most once per status call, at start and in a beat. |
+| `beat_failed` | A beat could not read the status, or the status did not answer within 240 s; the next beat tries again. |
 | `domain_runs_elsewhere` | The status says the loop runs on another instance for this domain (logged when it changes). |
 | `domain_waiting` | The status gives a reason the domain is not due, such as a backoff or a hold (logged when it changes). |
 | `domain_notes` | The status carries notes for the domain, such as a connected server that did not answer, so nothing is due from it (logged when they change). |
@@ -513,17 +515,32 @@ replaced by `[secret]`.
   leases in the last 10 minutes … Try again in N seconds." Both loops share that budget when they share a token; a token
   per loop gives each its own. A beat that waited for a free slot can spend takes on domains that are no longer due. When
   the budget is spent, each refused take logs `run_not_started` with that text, and the next beats try again.
+- **A large server can be slow, and the runner waits for it.** The status of the evolve loop looks at every engram of
+  every domain, which can take a minute or more. The runner waits up to 240 seconds for a status and logs `status_slow`
+  after 30. While one loop waits, the other goes on; only at start are the two asked one after the other, and a status
+  that does not answer in time there refuses the start. The server finishes a status it has begun, also when the runner
+  has stopped waiting.
+- **The MCP handshake has 60 seconds.** On a server before 0.40.4 with many domains and its database over the network, an
+  agent's handshake can take more than 10 seconds. After 10 seconds the MCP client sends a second request beside the
+  first, so the server does the work twice.
 - **No webhook trigger.** The runner polls or follows its schedule; it accepts no incoming connection.
 - **Remote mode only.** It works against the server that is the domain's home; it does not run an instance of its own.
 - **Bedrock only.** No other model provider is built.
 
 ## What was checked live and what was not
 
-**Not yet live.** Everything so far is tested against a fake Crystalline server (the control route and a Streamable HTTP
+**One check ran against a real server.** On 2026-12-22 the check of the `skills` tool at start (the MCP handshake and the
+list of tools, with an agent token) ran against Crystalline 0.40.2, once with its embedded database and once with
+Postgres, each with 42 domains. With the old limit of 5 seconds it passed on the embedded database and failed on Postgres
+at a round trip of about 1.7 ms, where the handshake needs about 13 seconds. That is why the limit is 60 seconds now. The
+new limit itself ran only against the fake server.
+
+**Nothing else is live yet.** All the rest is tested against a fake Crystalline server (the control route and a Streamable HTTP
 MCP server, in `tests/fakes/`) and a scripted model. A fake proves the runner against our idea of Crystalline, not
 against Crystalline. The chart is checked with `helm lint` and `helm template`; it has not been installed on a cluster.
 
-Nothing has run against a live Crystalline server, against real Bedrock, or on a cluster. Not checked live:
+No run, no lease and no status went to a live Crystalline server, and nothing ran against real Bedrock or on a cluster.
+Not checked live:
 
 - the Bedrock call itself (`ConverseStream` for a Claude model, prompt caching, both auth modes);
 - whether Bedrock's `input_tokens` include the cache tokens, which the cost cap with configured prices relies on;

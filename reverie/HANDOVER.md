@@ -7,8 +7,8 @@ says what state the runner is in, what is not checked live and what is still ope
 It does what `crystalline <loop> run` does, with one difference: the agent is Pydantic AI calling Claude on AWS Bedrock,
 not Claude Code. It runs as one Kubernetes pod that reaches only the Crystalline server and Bedrock. Its rules for leases,
 sharing, outcomes and the run record are ported from `crates/cli/src/automation/run.rs` at **v0.40.2**. It was built and
-tested against a fake Crystalline server. **It has never run against a live Crystalline, against Bedrock, or on a
-cluster.**
+tested against a fake Crystalline server. **It has never done a run against a live Crystalline, called Bedrock, or run on
+a cluster.** Only its check of the `skills` tool at start ran against a live server, on 2026-12-22.
 
 ## What arrives
 
@@ -59,10 +59,11 @@ with the reason.
 - The image was built and checked locally for linux/amd64 and linux/arm64. The CI workflow first ran on GitHub with the pull request
   that brought the folder in.
 
-### Nothing has run live
+### Almost nothing has run live
 
-There is no `docs/live-check.md`: the live check was not run. Nothing has run against a live Crystalline server, against
-real Bedrock, or on a cluster. Not checked live:
+There is no `docs/live-check.md`: the live check was not run. Only the check of the `skills` tool at start ran against a
+live Crystalline server (0.40.2, on 2026-12-22, see the README). Nothing ran against real Bedrock or on a cluster. Not
+checked live:
 
 - the Bedrock call itself (`ConverseStream` for a Claude model, prompt caching, the AWS credential chain and an API key);
 - whether Bedrock's `input_tokens` include the cache tokens, which the cost cap with configured prices relies on;

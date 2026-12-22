@@ -1,6 +1,7 @@
 # Crystalline Reverie: design
 
-**Status:** built 2026-12-18 and tested against fakes; the live check (D14) has not been run.
+**Status:** built 2026-12-18 and tested against fakes; the live check (D14) has not been run. Since 2026-12-22 (0.40.4)
+the runner waits longer for a slow server (D2, D8).
 
 ## Intent
 
@@ -148,9 +149,11 @@ REVERIE_EVOLVE_SCHEDULE="30 2 * * *"
 
 A beat for a loop, started by its schedule:
 
-1. `automation_status` for the loop (with counts; a status without counts cannot say what is due), bounded by 30 s, far
-   below the 300 s of every ctl verb: a server that takes the connection and never answers ends the beat as failed rather
-   than holding it for 5 minutes, and the next beat asks again. Keep only the domains that are due, not running, not
+1. `automation_status` for the loop (with counts; a status without counts cannot say what is due), bounded by 240 s,
+   below the 300 s of every ctl verb. It was 30 s until 0.40.4: the evolve status of a large server takes longer, so
+   every beat failed, evolve never started, and each beat left one more sweep running on the server, which finishes it
+   after the client has left. After 30 s without an answer the runner logs `status_slow` once, so the wait shows in the
+   log. A status over the limit ends the beat as failed, and the next beat asks again. Keep only the domains that are due, not running, not
    backing off, not held, not `runs on` another instance, and in `domains` when that list is set.
 2. For each such domain, while fewer than `max_parallel` runs are active in the whole process and none is active for that
    loop and domain: start a run task (D3).
@@ -246,7 +249,9 @@ At start, and again when a beat finds the server's version changed, the runner:
   server older than v0.40.2, with a message that names both versions (only the numeric `major.minor.patch` prefix is
   compared, so a build with a suffix such as `0.40.2-custom` is accepted);
 - opens one MCP session per token with no run headers (an agent outside a lease still reaches `tools/list` and the
-  `skills` tool) and refuses to run when no `skills` tool is served. Checking this per run, after the lease, would fail
+  `skills` tool) and refuses to run when no `skills` tool is served. The handshake gets 60 s, as in a run (the library's
+  own 5 s are too short for an agent on a large server before 0.40.4), and the whole check 90 s per token, so the
+  handshake always ends by its own limit and the refusal names it. Checking this per run, after the lease, would fail
   every run and back the domain off up to 6 hours for a setting only an admin can change.
 
 When a run's prompt names a version other than the one checked (or the first one, when no enabled loop listed a domain
@@ -394,4 +399,4 @@ may run side by side.
 - Versions: the newest stable of each, pinned, with their changelogs read for breaking changes and bugs that touch this
   runner (`HANDOVER.md`'s "Pinned versions" holds the result of 2026-12-18: Python 3.15, Pydantic AI 2.82, MCP SDK 2.3,
   httpx2, Helm 4).
-- A beat's status call's own bound: decided, 30 s (D2).
+- A status call's own bound: decided, 240 s since 0.40.4 (D2).

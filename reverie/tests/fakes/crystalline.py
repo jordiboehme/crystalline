@@ -123,6 +123,8 @@ class FakeCrystalline:
         self.shares: list[Json] = []
         # (status, body) the ctl route answers instead of the protocol, e.g. a refused Host.
         self.ctl_answer: tuple[int, str] | None = None
+        # Seconds an MCP method waits before its answer, by method; None: it never answers.
+        self.mcp_delays: dict[str, float | None] = {}
         self._counter = 0
         self._mcp = self._build_mcp()
         # Building the MCP server sets the root logger to INFO with a rich handler; the
@@ -457,7 +459,13 @@ class _Gate:
             await JSONResponse(self._fake.ctl(body))(scope, receive, send)
             return
         raw = await request.body()
-        self._record(request, raw)
+        method = self._record(request, raw)
+        if method in self._fake.mcp_delays:
+            wait = self._fake.mcp_delays[method]
+            if wait is None:
+                await receive()  # the body is read, so this is the client leaving
+                return
+            await asyncio.sleep(wait)
         replayed = False
 
         async def replay() -> Message:
@@ -469,7 +477,7 @@ class _Gate:
 
         await self._mcp(scope, replay, send)
 
-    def _record(self, request: Request, raw: bytes) -> None:
+    def _record(self, request: Request, raw: bytes) -> str:
         method, tool = request.method, None
         try:
             message = json.loads(raw)
@@ -482,3 +490,4 @@ class _Gate:
             if method == "tools/call" and isinstance(params, dict):
                 tool = str(cast("Json", params).get("name"))
         self._fake.mcp_requests.append((dict(request.headers), method, tool))
+        return method

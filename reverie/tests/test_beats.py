@@ -17,7 +17,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from reverie import beats, contract, log
+from reverie import agent, beats, contract, log
 from reverie import ctl as ctl_module
 from reverie import run as run_module
 from reverie.beats import Runner, check_version, due_domains, start_checks
@@ -736,11 +736,115 @@ async def test_a_status_that_never_answers_ends_the_beat_in_its_limit(
     assert await asyncio.wait_for(runner.beat(Loop.REFLECT), 5) == []
     (line,) = events(capsys.readouterr().out, "beat_failed")
     assert line["loop"] == "reflect"
-    assert line["error"] == "the status took too long"
+    assert line["error"] == "the status did not answer within 0.1 s"
 
 
-def test_the_beat_status_limit_is_shorter_than_the_verb_limit() -> None:
-    assert beats.BEAT_STATUS_LIMIT_S < contract.VERB_LIMIT_S
+def test_the_limits_fit_into_each_other() -> None:
+    assert beats.STATUS_SLOW_S < beats.BEAT_STATUS_LIMIT_S < contract.VERB_LIMIT_S
+    assert (beats.STATUS_SLOW_S, beats.BEAT_STATUS_LIMIT_S) == (30, 240)
+    # The check of the tools never cuts the handshake off before its own limit.
+    assert agent.MCP_INIT_LIMIT_S < beats.START_TOOLS_LIMIT_S == 90
+
+
+class SlowCtl:
+    """A status that answers after `wait` seconds, or never."""
+
+    def __init__(self, wait: float | None, status: list[Json] | None = None) -> None:
+        self.wait = wait
+        self.answer = status or []
+        self.asked = asyncio.Event()
+
+    async def status(self, _loop: Loop) -> list[Json]:
+        self.asked.set()
+        if self.wait is None:
+            await asyncio.Event().wait()
+        else:
+            await asyncio.sleep(self.wait)
+        return self.answer
+
+
+def slow_runner(ctl: SlowCtl) -> Runner:
+    return Runner(
+        both_loops("http://127.0.0.1:1", evolve=""),
+        {Loop.REFLECT: ctl},  # pyright: ignore[reportArgumentType]
+        factory(summary_model()),
+    )
+
+
+async def test_a_slow_status_is_told_once_and_waited_for(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(beats, "STATUS_SLOW_S", 0.02)
+    # `runs_on` is logged from the answer: the late answer was read.
+    ctl = SlowCtl(0.15, [{"domain": "eng", "due": False, "runs_on": "pi"}])
+    runner = slow_runner(ctl)
+    await runner.beat(Loop.REFLECT)
+    out = capsys.readouterr().out
+    (line,) = events(out, "status_slow")
+    assert line["loop"] == "reflect" and line["seconds"] == 0.02
+    assert len(events(out, "domain_runs_elsewhere")) == 1
+    assert events(out, "beat_failed") == []
+    await runner.beat(Loop.REFLECT)
+    assert len(events(capsys.readouterr().out, "status_slow")) == 1
+
+
+async def test_a_quick_status_is_not_called_slow(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(beats, "STATUS_SLOW_S", 0.05)
+    await slow_runner(SlowCtl(0)).beat(Loop.REFLECT)
+    await asyncio.sleep(0.1)
+    assert events(capsys.readouterr().out, "status_slow") == []
+
+
+async def test_a_stop_ends_a_slow_status_at_once(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(beats, "STATUS_SLOW_S", 0.02)
+    ctl = SlowCtl(None)
+    stopping = asyncio.Event()
+    going = asyncio.create_task(slow_runner(ctl).run_forever(stopping))
+    await ctl.asked.wait()
+    await asyncio.sleep(0.05)
+    stopping.set()
+    await asyncio.wait_for(going, 1)
+    out = capsys.readouterr().out
+    assert len(events(out, "status_slow")) == 1
+    assert events(out, "loop_died") == [] and events(out, "beat_failed") == []
+
+
+async def test_a_slow_status_of_one_loop_does_not_hold_the_other(
+    fake: FakeCrystalline, http: httpx2.AsyncClient
+) -> None:
+    fake.domain(Loop.REFLECT, "eng").due = True
+    slow = SlowCtl(None)
+    runner = Runner(
+        both_loops(fake.url),
+        {
+            Loop.EVOLVE: slow,  # pyright: ignore[reportArgumentType]
+            Loop.REFLECT: CtlClient(fake.url, Secret(TOKEN), http),
+        },
+        factory(summary_model()),
+        FakeClock(datetime(2026, 12, 18, tzinfo=UTC)),
+        version=CHECKED,
+    )
+    stopping = asyncio.Event()
+    going = asyncio.create_task(runner.run_forever(stopping))
+    await asyncio.wait_for(slow.asked.wait(), 5)
+    await until(lambda: len(fake.records) == 1)
+    stopping.set()
+    await asyncio.wait_for(going, 5)
+
+
+async def test_a_start_status_is_told_when_slow_and_refused_at_its_limit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(beats, "STATUS_SLOW_S", 0.02)
+    monkeypatch.setattr(beats, "BEAT_STATUS_LIMIT_S", 0.1)
+    settings = both_loops("http://127.0.0.1:1", evolve="")
+    with pytest.raises(StartupError, match=r"reflect loop within 0\.1 s"):
+        await start_checks(settings, {Loop.REFLECT: SlowCtl(None)})  # pyright: ignore[reportArgumentType]
+    assert len(events(capsys.readouterr().out, "status_slow")) == 1
 
 
 def test_the_whole_stop_fits_in_d11() -> None:

@@ -67,6 +67,12 @@ from reverie.log import Secret, redact
 
 TOOLSET_ID = "crystalline"
 
+# How long a server may take for the MCP handshake; the library's own default is 5 s
+# (pydantic_ai/mcp.py:1154). A server with many domains on a database over the network can need
+# longer. FastMCP opens with `server/discover` and, after 10 s without an answer, sends
+# `initialize` beside it.
+MCP_INIT_LIMIT_S = 60
+
 
 def _mcp_url(server_url: str) -> str:
     # client.rs: remote_mcp_config (the MCP endpoint is the root of the server URL)
@@ -123,6 +129,30 @@ class LoggedCalls(WrapperToolset[None]):
         return result
 
 
+def _session_error(e: BaseException) -> str:
+    """Why an MCP session could not open or be read, in words; redacted.
+
+    FastMCP gives a handshake over its limit as a RuntimeError caused by a bare TimeoutError
+    (fastmcp/client/client.py:938), with a text that names neither the limit nor the time.
+    """
+    at: BaseException | None = e
+    while at is not None:
+        if isinstance(at, RuntimeError) and type(at.__cause__) is TimeoutError:
+            return f"the server did not answer the MCP handshake within {MCP_INIT_LIMIT_S} s"
+        at = at.__cause__
+    return log.error_text(e)
+
+
+def server_toolset(server_url: str, token: Secret) -> MCPToolset[None]:
+    """The toolset of the start check: the bearer only, no run headers."""
+    return MCPToolset[None](
+        _mcp_url(server_url),
+        id=TOOLSET_ID,
+        headers={"Authorization": f"Bearer {token.reveal()}"},
+        init_timeout=MCP_INIT_LIMIT_S,
+    )
+
+
 def crystalline_toolset(
     server_url: str, token: Secret, domain: str, loop: Loop, disallowed: list[str]
 ) -> LoggedCalls:
@@ -132,6 +162,7 @@ def crystalline_toolset(
         _mcp_url(server_url),
         id=TOOLSET_ID,
         headers=mcp_headers(token, domain, loop),
+        init_timeout=MCP_INIT_LIMIT_S,
         # A tool's error is shown to the model and uses no retry (ToolFailed), as Claude Code
         # shows it and carries on (pydantic_ai/exceptions.py:137, mcp.py:1715).
         tool_error_behavior="failed",
@@ -262,7 +293,7 @@ async def run_agent(
                 # Open the MCP session before the run, so a session that cannot open is BROKEN.
                 await stack.enter_async_context(toolset)
             except Exception as e:  # noqa: BLE001
-                return _broken(log.error_text(e))
+                return _broken(_session_error(e))
             with capture_run_messages() as messages:
                 try:
                     async with agent.iter(usage_limits=usage_limits(s)) as run:
@@ -340,15 +371,13 @@ async def check_server_tools(server_url: str, token: Secret) -> None:
     The session carries the bearer only, no run headers: it holds no lease.
     """
     url = _mcp_url(server_url)
-    mcp = MCPToolset[None](
-        url, id=TOOLSET_ID, headers={"Authorization": f"Bearer {token.reveal()}"}
-    )
+    mcp = server_toolset(server_url, token)
     try:
         async with mcp:
             tools = await mcp.list_tools()
     except Exception as e:  # noqa: BLE001 (any failure to read the tools refuses the start)
         raise StartupError(
-            f"the MCP endpoint {url} could not be read: {log.error_text(e)}"
+            f"the MCP endpoint {url} could not be read: {_session_error(e)}"
         ) from None
     if not any(t.name == "skills" for t in tools):
         raise StartupError(
