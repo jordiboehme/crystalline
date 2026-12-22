@@ -44,6 +44,36 @@ def test_known_model_has_a_price_from_genai_prices():
     assert cost == Decimal("13.2")
 
 
+@pytest.mark.parametrize("where", ["us", "eu", "global"])
+@pytest.mark.parametrize("family", ["sonnet", "opus"])
+def test_the_newest_models_have_a_price(where: str, family: str):
+    model = f"{where}.anthropic.claude-{family}-5-6"
+    price = pricing.price_for(model, settings(model_id=model))
+    assert price is not None
+    usage = RequestUsage(input_tokens=1000, output_tokens=100, cache_read_tokens=600)
+    assert price.cost(usage) > 0
+
+
+@pytest.mark.parametrize("where", ["us", "global"])
+@pytest.mark.parametrize(
+    "usage",
+    [
+        RequestUsage(input_tokens=1_000_000),
+        RequestUsage(output_tokens=1_000_000),
+        RequestUsage(input_tokens=1_000_000, cache_read_tokens=1_000_000),
+        RequestUsage(input_tokens=1_000_000, cache_write_tokens=1_000_000),
+    ],
+)
+def test_sonnet_5_6_costs_the_same_as_sonnet_5_5(where: str, usage: RequestUsage):
+    costs: list[Decimal] = []
+    for version in ("5-5", "5-6"):
+        model = f"{where}.anthropic.claude-sonnet-{version}"
+        price = pricing.price_for(model, settings(model_id=model))
+        assert price is not None
+        costs.append(price.cost(usage))
+    assert costs[0] == costs[1] > 0
+
+
 def test_known_model_ignores_own_prices():
     s = settings(price_in_per_mtok=1.0, price_out_per_mtok=1.0)
     price = pricing.price_for(KNOWN, s)

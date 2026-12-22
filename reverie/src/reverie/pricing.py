@@ -1,6 +1,6 @@
 """Prices for the cost cap (design D5), and the meter of what a run used.
 
-genai-prices' bundled data (0.4.0) is asked first, with the provider `bedrock` (it matches the
+genai-prices' bundled data (0.4.1) is asked first, with the provider `bedrock` (it matches the
 provider `aws`); prices are never fetched (`update_in_background` is never called). For a model
 it does not know, `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK`
 are used.
@@ -19,8 +19,9 @@ from reverie.config import ConfigError, LoopSettings
 PROVIDER = "bedrock"
 _MTOK = Decimal(1_000_000)
 # Claude's cache prices relative to its input price, for the configured prices only: a cache
-# read costs 10 % of the input price and a (5-minute) cache write 125 %. With genai-prices'
-# data the model's own cache prices are used.
+# read costs 10 % of the input price and a (5-minute) cache write 125 %. The newest models take
+# 5 % for a read, so there the cost comes out too high, never too low. With genai-prices' data
+# the model's own cache prices are used.
 CACHE_READ_RATIO = Decimal("0.1")
 CACHE_WRITE_RATIO = Decimal("1.25")
 

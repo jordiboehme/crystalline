@@ -110,7 +110,7 @@ needs the newer server.
 | uv_build (build backend) | `>=0.14.0,<0.15`, a range that `uv.lock` does not lock | `pyproject.toml` (`[build-system]`) |
 | pydantic (through pydantic-ai) | 2.14.4 | `uv.lock` |
 | fastmcp-slim (through pydantic-ai) | 4.2.5 | `uv.lock` |
-| genai-prices (through pydantic-ai) | 0.4.0 | `uv.lock` |
+| genai-prices (through pydantic-ai) | 0.4.1 | `uv.lock` |
 | pytest / pytest-asyncio | 9.2.0 / 1.5.0 | `pyproject.toml` (dev) |
 | uvicorn / starlette (fake server) | 0.58.0 / 1.10.0 | `pyproject.toml` (dev) |
 | ruff / pyright / pyyaml | 0.17.8 / 1.1.414 / 6.0.5 | `pyproject.toml` (dev) |

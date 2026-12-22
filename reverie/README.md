@@ -298,7 +298,8 @@ The runner uses a price for the cost in the log and for the cost cap. Only the c
 model up in the price data bundled with Pydantic AI (never fetched from the network). For a model that data does not
 know, give `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK`. Configured prices are used only then: for
 a model the bundled data knows, they are ignored. With those configured prices, a cache read costs 10 % of the input
-price and a cache write 125 %, Claude's usual ratios. A model the bundled data knows uses its own cache prices.
+price and a cache write 125 %. The newest Claude models take only 5 % for a cache read, so for them the cost in the log
+is higher than the real one, and a cost cap is reached earlier. A model the bundled data knows uses its own cache prices.
 
 ### The cost cap
 
