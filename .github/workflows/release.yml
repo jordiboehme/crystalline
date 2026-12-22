@@ -1458,12 +1458,14 @@ jobs:
           mkdir -p digests
           touch "digests/${DIGEST#sha256:}"
 
+      # A re-run of this leg uploads the same name again, hence overwrite.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reverie-digest-${{ matrix.arch }}
           path: digests/*
           if-no-files-found: error
           retention-days: 1
+          overwrite: true
 
   reverie-index:
     name: publish the Reverie image
@@ -1617,6 +1619,12 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/crystalline.rb
+          # A second run of this job after a push that landed: there is
+          # nothing to commit, and `git commit` would fail on that.
+          if git diff --cached --quiet; then
+            echo "the tap already has the formula of ${VERSION}"
+            exit 0
+          fi
           git commit -m "Update crystalline to ${VERSION}"
           # Another push to the tap can land first. A rejected push rebases
           # onto the tap's newer commit and tries again; what is written does
