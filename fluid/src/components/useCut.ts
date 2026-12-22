@@ -7,7 +7,7 @@ import type { RefObject } from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 export function useCut<E extends HTMLElement>(
-  /** Changes with the texts, so new ones are measured. */
+  /** Changes with the texts and their elements, so new ones are measured. */
   texts: string,
 ): [RefObject<E | null>, string[]] {
   const line = useRef<E>(null);

@@ -8,6 +8,7 @@
 
 import type { ReactElement, ReactNode } from "react";
 
+import { setAsideCount } from "../api/reflectionTakeover";
 import type { ReflectionTakeoverPreview } from "../api/reflectionTakeover";
 import { formatBytes, formatInstant, plural } from "../format";
 import { PathText } from "./PathText";
@@ -26,7 +27,7 @@ export function TakeoverPreview({
   inRow?: boolean;
 }): ReactElement {
   const takeOver = preview.mode === "take_over";
-  const setAside = preview.onlyHere.length + preview.differs.length > 0;
+  const setAside = setAsideCount(preview) > 0;
   return (
     <div className="flex flex-col gap-3 text-sm">
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-4 gap-y-1">

@@ -168,6 +168,23 @@ describe("the line of a row", () => {
     ).toBe("the server restarts");
   });
 
+  it("shows a new check and a refusal before an old backup on hold", () => {
+    // Another server is the home by now, so the choice is no longer here.
+    const takeover = { ...TAKEOVER, step: "backup_held" as const };
+    expect(line({ takeover }).chip?.text).toBe("Backup on hold");
+    expect(line({ takeover, check: "running" }).chip?.text).toBe("Checking");
+    expect(
+      line({ takeover, check: { state: "passed", preview: PREVIEW } }),
+    ).toEqual({
+      chip: { text: "Ready", variant: "positive" },
+      fact: { text: "48 files", cut: false },
+    });
+    expect(line({ takeover, refusal: "open conflicts" })).toEqual({
+      chip: null,
+      fact: { text: "open conflicts", cut: true },
+    });
+  });
+
   it("shows a new check of a domain whose last takeover ended", () => {
     expect(
       line({

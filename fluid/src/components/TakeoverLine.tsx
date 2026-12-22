@@ -17,12 +17,13 @@ import type { Line } from "./takeoverRowWords";
 
 /**
  * The columns of the list, which its rows share. The chip has a fixed width,
- * so nothing moves sideways while the checks go on, and the fact always has
- * room for its counts.
+ * so nothing moves sideways while the checks go on. The fact's column is never
+ * narrower than its counts (the widths are at the fact below), so a long name
+ * and a long address give way first.
  */
 // eslint-disable-next-line react-refresh/only-export-components
 export const TAKEOVER_COLUMNS =
-  "@2xl:grid @2xl:grid-cols-[auto_fit-content(14rem)_fit-content(14rem)_8.5rem_minmax(13.5rem,1fr)_auto] @2xl:gap-x-3";
+  "@2xl:grid @2xl:grid-cols-[auto_fit-content(14rem)_fit-content(14rem)_8.5rem_1fr_auto] @2xl:gap-x-3";
 
 // eslint-disable-next-line react-refresh/only-export-components
 export const BOX =
@@ -37,7 +38,7 @@ export function shortAddress(home: string): string {
 export interface LineBox {
   on: boolean;
   shut: boolean;
-  /** Why it is shut, when the fact does not say it. */
+  /** Why it is shut, when the closed row does not say it. */
   because: string | undefined;
   onChange: (on: boolean) => void;
 }
@@ -138,7 +139,7 @@ export function TakeoverLine({
           {address}
         </span>
         <div
-          className={`flex min-w-0 gap-x-2 @2xl:row-start-1 ${fact?.cut === false ? "shrink-0" : "flex-1"} ${chip === null ? "@2xl:col-span-2 @2xl:col-start-4" : "@2xl:col-start-5"}`}
+          className={`flex min-w-0 gap-x-2 @2xl:row-start-1 ${fact?.cut === false ? "shrink-0 @2xl:min-w-auto" : chip === null ? "flex-1 @2xl:min-w-91" : "flex-1 @2xl:min-w-54"} ${chip === null ? "@2xl:col-span-2 @2xl:col-start-4" : "@2xl:col-start-5"}`}
         >
           {number !== null &&
             (pullRequest?.url != null && isWebAddress(pullRequest.url) ? (
@@ -160,7 +161,9 @@ export function TakeoverLine({
               aria-hidden={live ? true : undefined}
               data-cut={fact.cut ? "fact" : undefined}
               className={
-                fact.cut ? "min-w-0 truncate" : "whitespace-nowrap tabular-nums"
+                fact.cut
+                  ? "min-w-0 truncate"
+                  : "whitespace-nowrap tabular-nums @2xl:min-w-54"
               }
             >
               {fact.text}

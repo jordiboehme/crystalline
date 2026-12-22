@@ -6,8 +6,9 @@
  * it asks the status of its domain, sends the start when its turn comes, and
  * stays, also when the domain has left the list.
  *
- * The details open by themselves once when the reader has to decide something
- * or when an answer was lost.
+ * The details open by themselves once when the reader has to decide something,
+ * when an answer was lost, and when a Cancel or a choice failed, because only
+ * the details show it.
  */
 
 import type { ReactElement } from "react";
@@ -156,16 +157,32 @@ export function TakeoverRow({
   });
 
   const [open, setOpen] = useState(false);
-  const calls = held || problem?.outcome === "looking";
-  const [called, setCalled] = useState(false);
-  if (calls !== called) {
-    setCalled(calls);
-    if (calls) {
+  const failure =
+    problem === null
+      ? null
+      : problem.outcome === "looking"
+        ? "looking"
+        : problem.act === "start"
+          ? null // The closed row says it.
+          : problem.outcome === "refused"
+            ? "refused"
+            : "lost";
+  const [called, setCalled] = useState<{
+    held: boolean;
+    failure: typeof failure;
+  }>({ held: false, failure: null });
+  if (called.held !== held || called.failure !== failure) {
+    setCalled({ held, failure });
+    if (
+      (held && !called.held) ||
+      (failure !== null && failure !== called.failure)
+    ) {
       setOpen(true);
     }
   }
   const [closedLine, cut] = useCut<HTMLDivElement>(
-    [domain, shortAddress(home), line.fact?.text].join("\n"),
+    // With a checkbox the name stands in another element.
+    [String(offered), domain, shortAddress(home), line.fact?.text].join("\n"),
   );
   const more =
     cut.length > 0 ||
@@ -197,7 +214,8 @@ export function TakeoverRow({
             ? {
                 on: selected && shut === undefined && refusal === undefined,
                 shut: shut !== undefined || refusal !== undefined,
-                because: shut,
+                because:
+                  shut ?? (line.fact?.text === refusal ? undefined : refusal),
                 onChange: (on) => {
                   clearProblem();
                   onSelect(on);

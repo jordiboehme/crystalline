@@ -70,6 +70,9 @@ interface Held {
   status: Json;
   preview: () => unknown;
   start: () => unknown;
+  /** In place of the usual answers to Cancel and to a choice. */
+  cancel?: () => unknown;
+  resolve?: () => unknown;
 }
 
 /** What the server holds, by domain. */
@@ -124,6 +127,9 @@ const takeover: Answer = (path, init) => {
     return one.preview();
   }
   if (path.endsWith("/resolve")) {
+    if (one.resolve !== undefined) {
+      return one.resolve();
+    }
     one.status = { ...one.status, step: "done" };
     return one.status;
   }
@@ -131,6 +137,9 @@ const takeover: Answer = (path, init) => {
     case "POST":
       return one.start();
     case "DELETE":
+      if (one.cancel !== undefined) {
+        return one.cancel();
+      }
       one.status = { ...NONE, step: "declined" };
       return one.status;
     default:
@@ -1041,6 +1050,57 @@ describe("the details of a row", () => {
     expect(within(row("a")).getAllByRole("alert")).toHaveLength(1);
   });
 
+  it("open again for a refused Cancel the reader closed them over", async () => {
+    const answer = later();
+    put("a", OLD, WAITING).cancel = () => answer.promise;
+    serve();
+    renderApp(PAGE);
+    await list();
+    await unfold("a");
+    await userEvent.click(
+      within(row("a")).getByRole("button", { name: "Cancel" }),
+    );
+    await userEvent.click(details("a"));
+    expect(details("a")).toHaveAttribute("aria-expanded", "false");
+    await settle(() => {
+      answer.reject(new ApiProblem(409, "conflict", "it is merged already"));
+    });
+    expect(await within(row("a")).findByRole("alert")).toHaveTextContent(
+      "it is merged already",
+    );
+    // Once: the reader can close it again.
+    await userEvent.click(details("a"));
+    await refreshed();
+    expect(details("a")).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("open again for a refused choice the reader closed them over", async () => {
+    const answer = later();
+    const a = put("a", OLD, { step: "restoring" });
+    a.resolve = () => answer.promise;
+    serve();
+    renderApp(PAGE);
+    await list();
+    a.status = { ...NONE, step: "backup_held", mode: "restore" };
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await userEvent.click(
+      await screen.findByRole(
+        "button",
+        { name: "Restore again" },
+        { timeout: 4_000 },
+      ),
+    );
+    await userEvent.click(details("a"));
+    await settle(() => {
+      answer.reject(new ApiProblem(409, "conflict", "the branch is gone"));
+    });
+    expect(await within(row("a")).findByRole("alert")).toHaveTextContent(
+      "the branch is gone",
+    );
+  }, 15_000);
+
   it("are not needed for the pull request", async () => {
     put("a", OLD, WAITING);
     serve();
@@ -1079,6 +1139,82 @@ describe("a text that is cut", () => {
     } finally {
       wide.mockRestore();
     }
+  });
+});
+
+describe("a name that is cut", () => {
+  it("is still measured after the checkbox is gone", async () => {
+    const watching = new Set<() => void>();
+    const usual = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      measure: () => void;
+      constructor(measure: ResizeObserverCallback) {
+        this.measure = () => {
+          measure([], this);
+        };
+      }
+      observe() {
+        watching.add(this.measure);
+      }
+      unobserve() {}
+      disconnect() {
+        watching.delete(this.measure);
+      }
+    };
+    // As in a browser: what is not on the page has no width.
+    const wide = vi
+      .spyOn(Element.prototype, "scrollWidth", "get")
+      .mockImplementation(function (this: Element) {
+        return this.isConnected && (this.textContent ?? "").length > 20
+          ? 500
+          : 0;
+      });
+    try {
+      const long = "the-knowledge-of-a-whole-department";
+      const one = put(long);
+      serve();
+      renderApp(PAGE);
+      await list();
+      await unfold(long);
+      expect(within(row(long)).getAllByText(long)).toHaveLength(2);
+      one.status = { ...NONE, step: "changing_home" };
+      await refreshed();
+      await waitFor(() => {
+        expect(screen.queryByRole("checkbox", { name: long })).toBeNull();
+      });
+      act(() => {
+        for (const measure of watching) {
+          measure();
+        }
+      });
+      expect(within(row(long)).getAllByText(long)).toHaveLength(2);
+    } finally {
+      wide.mockRestore();
+      globalThis.ResizeObserver = usual;
+    }
+  });
+});
+
+describe("a refusal behind a start that failed", () => {
+  it("is still the reason of the shut checkbox", async () => {
+    const a = put("a");
+    a.start = () => {
+      a.status = { ...NONE, refusal: "'a' has open sync conflicts" };
+      throw new ApiProblem(409, "conflict", "the branch is archived");
+    };
+    serve();
+    renderApp(PAGE);
+    await checked("a");
+    await confirm();
+    await waitFor(() => {
+      expect(row("a")).toHaveTextContent("the branch is archived");
+    });
+    await refreshed();
+    await waitFor(() => {
+      expect(box("a")).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(box("a")).toHaveAccessibleDescription(/the branch is archived/);
+    expect(box("a")).toHaveAccessibleDescription(/'a' has open sync conflicts/);
   });
 });
 

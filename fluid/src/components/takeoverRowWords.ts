@@ -9,7 +9,7 @@ import type {
   ReflectionTakeover,
   ReflectionTakeoverPreview,
 } from "../api/reflectionTakeover";
-import { setAsideCount, takeoverRuns } from "../api/reflectionTakeover";
+import { setAsideCount } from "../api/reflectionTakeover";
 import { plural } from "../format";
 import type { ChipVariant } from "./primitives";
 import type { CheckResult, Unsent } from "./takeoverBatch";
@@ -28,7 +28,8 @@ export interface LineState {
   takeover: ReflectionTakeover | undefined;
   /** Why the status could not be read the last time. */
   readError: string | null;
-  /** Why the domain cannot be selected. */
+  /** Why the domain cannot be selected. Like `check`, only for one that is
+   *  offered: no takeover of it runs. */
   refusal: string | undefined;
   check: CheckResult | "waiting" | "running" | undefined;
 }
@@ -97,9 +98,8 @@ export function lineOf(state: LineState): Line {
       ),
     };
   }
-  if (takeover !== undefined && isOpen(takeover)) {
-    return stepLine(takeover, state.readError);
-  }
+  // Both are there only while a new takeover can be asked for, so the last one
+  // is over, also when it ended with a backup on hold.
   if (refusal !== undefined) {
     return { chip: null, fact: sentence(refusal) };
   }
@@ -110,16 +110,6 @@ export function lineOf(state: LineState): Line {
     return stepLine(takeover, state.readError);
   }
   return { chip: null, fact: sentence(state.readError) };
-}
-
-/** Whether the last takeover still asks for something. */
-function isOpen({ step, mode }: ReflectionTakeover): boolean {
-  return (
-    takeoverRuns(step) ||
-    step === null ||
-    step === "backup_held" ||
-    (step === "done" && mode === "restore")
-  );
 }
 
 function stepLine(

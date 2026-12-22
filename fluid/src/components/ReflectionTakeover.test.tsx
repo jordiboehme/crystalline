@@ -469,20 +469,6 @@ describe("the caption below the button", () => {
     await userEvent.click(button("Keep"));
     expect(screen.getByText(caption)).toBeVisible();
   });
-
-  it("does not split a path for who copies it", async () => {
-    now = DONE;
-    serve();
-    renderApp("/d/eng/settings");
-    await part();
-    const path = screen.getByText(
-      (_, element) =>
-        element?.tagName === "DD" &&
-        element.textContent ===
-          "/data/origins/eng/reflections-set-aside/2026-12-21",
-    );
-    expect(path.querySelectorAll("wbr").length).toBeGreaterThan(3);
-  });
 });
 
 describe("an open question whose answer changes", () => {
@@ -867,6 +853,20 @@ describe("the steps", () => {
       "/data/origins/eng/reflections-set-aside/2026-12-21",
     );
     expect(button(RESTORE)).toBeVisible();
+  });
+
+  it("does not split a path for who copies it", async () => {
+    now = DONE;
+    serve();
+    renderApp("/d/eng/settings");
+    await part();
+    const path = screen.getByText(
+      (_, element) =>
+        element?.tagName === "DD" &&
+        element.textContent ===
+          "/data/origins/eng/reflections-set-aside/2026-12-21",
+    );
+    expect(path.querySelectorAll("wbr").length).toBeGreaterThan(3);
   });
 
   it("keeps showing one that runs while the Reflection is switched off", async () => {
