@@ -93,11 +93,11 @@ async fn home_with(mock: Arc<MockProvider>, home: Home) -> Fx {
     Fx { engine, ..fx }
 }
 
-async fn home(mock: Arc<MockProvider>) -> Fx {
+pub(crate) async fn home(mock: Arc<MockProvider>) -> Fx {
     home_with(mock, CONNECTED).await
 }
 
-fn main_commit(mock: &MockProvider) {
+pub(crate) fn main_commit(mock: &MockProvider) {
     let files = BTreeMap::from([("runbooks/deploy.md".to_string(), b"engram".to_vec())]);
     let head = mock.add_commit(files);
     mock.set_branch("main", &head);
@@ -867,7 +867,7 @@ async fn the_backup_branch_carries_the_reflection_files_byte_for_byte() {
 /// [`home`] beside a shared `harbor` with one engram, keeper as an
 /// account, and the resolver installed. With `harbor_on_github`, `harbor`
 /// is connected to its own repository too.
-async fn home_beside_harbor(
+pub(crate) async fn home_beside_harbor(
     mock: Arc<MockProvider>,
     harbor_on_github: bool,
 ) -> (Fx, Arc<crystalline_service::rest::AuthStore>) {
@@ -1040,7 +1040,7 @@ async fn a_page_with_a_too_wide_source_is_held_back_until_it_is_settled() {
 
 /// The page of `eng` (connected to GitHub) whose `Team` section cites
 /// harbor's engram.
-fn citing_harbor(path: &str) -> crystalline_service::params::WriteReflectionParams {
+pub(crate) fn citing_harbor(path: &str) -> crystalline_service::params::WriteReflectionParams {
     let mut p = write(path, "# Wide\n\nFor people.\n\n## Team\n\nFive people.\n");
     p.sources = BTreeMap::from([(
         "Team".to_string(),
@@ -1982,8 +1982,8 @@ async fn a_lost_state_removes_held_pages_and_baselines_from_the_head() {
 /// Display names by login, as the accounts would answer. With `during`, a
 /// write that lands while the backup waits for the names.
 #[derive(Default)]
-struct Names {
-    known: BTreeMap<String, String>,
+pub(crate) struct Names {
+    pub(crate) known: BTreeMap<String, String>,
     during: std::sync::Mutex<Option<During>>,
 }
 
@@ -2008,12 +2008,12 @@ impl DisplayNames for Names {
 }
 
 /// Logins that differ from the names in every way.
-const ANNA: &str = "u4711@corp.example";
-const JORDI: &str = "jb-login";
+pub(crate) const ANNA: &str = "u4711@corp.example";
+pub(crate) const JORDI: &str = "jb-login";
 /// An account with no display name.
-const NAMELESS: &str = "nameless-login";
+pub(crate) const NAMELESS: &str = "nameless-login";
 
-fn names() -> Names {
+pub(crate) fn names() -> Names {
     Names {
         known: BTreeMap::from([
             (ANNA.to_string(), "Anna A".to_string()),
@@ -2035,19 +2035,19 @@ fn signed_in(login: &str) -> ReflectionCaller {
 }
 
 /// The same person where the engine has no accounts to ask for rights.
-fn signed_in_owner(login: &str) -> ReflectionCaller {
+pub(crate) fn signed_in_owner(login: &str) -> ReflectionCaller {
     ReflectionCaller::person(Scope::Unrestricted, login)
 }
 
 /// A connected home whose accounts answer [`names`].
-async fn home_with_names(mock: &Arc<MockProvider>) -> Fx {
+pub(crate) async fn home_with_names(mock: &Arc<MockProvider>) -> Fx {
     main_commit(mock);
     let fx = home(mock.clone()).await;
     fx.engine.set_display_names(Arc::new(names()));
     fx
 }
 
-async fn edit(fx: &Fx, path: &str, text: &str, caller: &ReflectionCaller) {
+pub(crate) async fn edit(fx: &Fx, path: &str, text: &str, caller: &ReflectionCaller) {
     fx.engine
         .write_reflection(&write(path, &format!("# Page\n\n{text}\n")), caller)
         .await
@@ -2061,7 +2061,7 @@ fn message(mock: &MockProvider) -> String {
 }
 
 /// Back `fx` up now, which must commit, and answer the message.
-async fn backed_up(fx: &Fx, mock: &MockProvider) -> String {
+pub(crate) async fn backed_up(fx: &Fx, mock: &MockProvider) -> String {
     fx.engine.mark_reflection_dirty("eng", BackupCause::Settled);
     let done = fx.engine.reflection_backup_tick(Instant::now()).await;
     assert!(

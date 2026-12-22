@@ -88,7 +88,7 @@ pub use client::{
 };
 pub use crystalline_core::reflection::{ReflectionHome, ReflectionState};
 pub use crystalline_engine::engine::{
-    BackupChoice, ConfirmedTakeover, ConvergenceReport, Engine, EngineError,
+    BackupChoice, ConfirmedTakeover, ConvergenceReport, Engine, EngineError, HistoryPage,
     OVERLAY_NEEDS_IDENTITY, REMOTE_APPLY_REFUSAL, REVIEW_NO_STACKING, RenameStep, SectionAuthors,
     ShareActor, TakeoverMode, WriteBlock, WrittenAttachment, WrittenReflectionAsset,
 };

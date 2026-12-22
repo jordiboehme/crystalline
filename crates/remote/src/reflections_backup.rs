@@ -157,7 +157,9 @@ fn is_baseline(rel: &str) -> bool {
     })
 }
 
-pub(crate) fn load(state_dir: &Path) -> BackupState {
+/// What the last backup from here committed; empty before the first one, and
+/// when the record cannot be read.
+pub fn load(state_dir: &Path) -> BackupState {
     std::fs::read(state_dir.join(STATE_FILE))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())

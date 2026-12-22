@@ -256,7 +256,7 @@ fn save(dir: &Path, editors: &mut Editors) -> std::io::Result<()> {
 /// proves nothing. The price: the chosen name "Anna" of the login `anna` is
 /// "Someone" too. Every comparison of a name with its login is here, so that
 /// this can change in one place.
-fn shows_login(name: &str, login: &str) -> bool {
+pub(super) fn shows_login(name: &str, login: &str) -> bool {
     let plain = |text: &str| {
         backup_message::clean_name(text)
             .trim_start_matches('@')
@@ -265,8 +265,8 @@ fn shows_login(name: &str, login: &str) -> bool {
     plain(name) == plain(login)
 }
 
-/// `name` for the commit message: [`SOMEONE`] for one that shows an address.
-fn public_name(name: &str) -> String {
+/// `name` for a text many people read: [`SOMEONE`] for one that shows an address.
+pub(super) fn public_name(name: &str) -> String {
     let name = backup_message::clean_name(name);
     let address = name
         .split_whitespace()

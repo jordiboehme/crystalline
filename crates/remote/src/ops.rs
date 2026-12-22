@@ -6951,10 +6951,10 @@ fn to_domain_relative(repo_rel: &str, subpath: Option<&str>) -> Option<String> {
 }
 
 /// Maps a domain-relative path to its repo-relative form under `subpath`,
-/// prefixing `subpath` back on. The inverse of [`to_domain_relative`], built
+/// prefixing `subpath` back on. The inverse of `to_domain_relative`, built
 /// from the exact same prefix so the two stay in agreement; a change to
 /// either's stripping or prefixing rule must be made to both.
-fn to_repo_relative(domain_rel: &str, subpath: Option<&str>) -> String {
+pub fn to_repo_relative(domain_rel: &str, subpath: Option<&str>) -> String {
     match subpath {
         None => domain_rel.to_string(),
         Some(sub) => format!("{}/{domain_rel}", sub.trim_matches('/')),

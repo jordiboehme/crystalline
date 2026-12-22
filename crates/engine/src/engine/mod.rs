@@ -1617,6 +1617,8 @@ pub struct Engine {
     // Held for a read-change-write of the file that says who edited which
     // page since its last backup, never across an await.
     backup_editors: std::sync::Mutex<()>,
+    // The lists and texts of old versions read from GitHub, for every reader.
+    history: history::HistoryCache,
     // The sessions currently working inside somebody else's draft. Always
     // present rather than a `OnceLock` like the resolver above: it is a plain
     // in-memory registry with no store behind it, so an engine that nobody
@@ -2959,6 +2961,7 @@ impl Engine {
             web_origin: std::sync::OnceLock::new(),
             display_names: std::sync::OnceLock::new(),
             backup_editors: std::sync::Mutex::new(()),
+            history: Default::default(),
             joins: Arc::new(crate::join::Joins::default()),
             rename_pause: crate::rename::RenamePause::default(),
             rename_slot: std::sync::Mutex::new(None),
@@ -10222,6 +10225,8 @@ pub use github_app::{
 };
 #[cfg(any(test, feature = "testing"))]
 pub use github_app::{AppKeychainSeam, AppLookupFn};
+mod history;
+pub use history::HistoryPage;
 mod kept;
 mod mark_stale;
 mod move_;

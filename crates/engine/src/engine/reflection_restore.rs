@@ -95,7 +95,7 @@ fn is_starter_pact(domain: &str, inner: &str, bytes: &[u8]) -> bool {
 }
 
 /// `text` without its section id lines.
-fn without_ids(text: &str) -> String {
+pub(super) fn without_ids(text: &str) -> String {
     text.lines()
         .filter(|line| crystalline_core::reflection::parse_id_line(line).is_none())
         .collect::<Vec<_>>()

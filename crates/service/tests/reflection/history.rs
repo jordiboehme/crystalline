@@ -1,0 +1,562 @@
+//! The history of a Reflection page, read from its backups: who is named, who
+//! sees which source, and what a restore keeps.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use crystalline_core::reflection::read_provenance;
+use crystalline_remote::provider::FileCommit;
+use crystalline_remote::reflections_backup::BACKUP_BRANCH;
+use crystalline_service::engine::EngineError;
+use crystalline_service::rest::{AuthStore, MemberLevel, ReflectionLevel, Role};
+use crystalline_service::{HistoryPage, ReflectionCaller, Scope};
+use serde_json::{Value, json};
+
+use crate::backup::{
+    ANNA, JORDI, NAMELESS, backed_up, citing_harbor, edit, home, home_beside_harbor,
+    home_with_names, main_commit, names, signed_in_owner,
+};
+use crate::docs::{agent, reflecting, write};
+use crate::fixture::Fx;
+use crate::support::MockProvider;
+
+/// Back `fx` up and answer the commit.
+async fn commit(fx: &Fx, mock: &MockProvider) -> String {
+    backed_up(fx, mock).await;
+    mock.branch_commit(BACKUP_BRANCH).unwrap()
+}
+
+/// The list GitHub has of the page `inner`: `shas`, newest first, each with
+/// the message its backup has.
+fn listed(mock: &MockProvider, inner: &str, shas: &[&String]) {
+    let rows = shas
+        .iter()
+        .map(|sha| FileCommit {
+            sha: sha.to_string(),
+            at: "2026-12-01T10:00:00Z".into(),
+            author_name: Some("the token's owner".into()),
+            author_login: Some("octocat".into()),
+            message: mock.commit_message(sha).unwrap(),
+        })
+        .collect();
+    mock.set_file_commits(&format!("reflections/{inner}"), rows);
+}
+
+fn account(name: &str) -> ReflectionCaller {
+    let scope = Scope::User {
+        account: name.into(),
+        admin: false,
+    };
+    ReflectionCaller::person(scope, name)
+}
+
+fn owner() -> ReflectionCaller {
+    signed_in_owner(ANNA)
+}
+
+async fn list(fx: &Fx, path: &str, who: &ReflectionCaller) -> Result<Value, EngineError> {
+    let page = HistoryPage::Reflection(path);
+    fx.engine.page_history("eng", page, 1, who).await
+}
+
+async fn version(
+    fx: &Fx,
+    path: &str,
+    sha: &str,
+    who: &ReflectionCaller,
+) -> Result<Value, EngineError> {
+    let page = HistoryPage::Reflection(path);
+    fx.engine.page_version("eng", page, 1, sha, who).await
+}
+
+async fn restore(
+    fx: &Fx,
+    path: &str,
+    sha: &str,
+    checksum: &str,
+    who: &ReflectionCaller,
+) -> Result<Value, EngineError> {
+    let page = HistoryPage::Reflection(path);
+    fx.engine
+        .restore_page_version("eng", page, 1, sha, checksum, who)
+        .await
+}
+
+async fn checksum(fx: &Fx, path: &str) -> String {
+    let page = fx.engine.read_reflection("eng", path, &owner()).await;
+    page.unwrap()["checksum"].as_str().unwrap().to_string()
+}
+
+fn file(fx: &Fx, path: &str) -> String {
+    std::fs::read_to_string(fx.root.join("reflections").join(path)).unwrap()
+}
+
+fn calls(mock: &MockProvider) -> (usize, usize) {
+    (
+        mock.file_commits_calls().len(),
+        mock.read_file_calls().len(),
+    )
+}
+
+async fn add(auth: &AuthStore, name: &str, role: Role) {
+    auth.add_user(name, name, None, role, "pw12345678")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_backup_names_the_editors_of_this_page_and_never_shows_its_message() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "one", &agent()).await;
+    fx.engine
+        .write_reflection(&write("wide open.md", "# Other\n"), &signed_in_owner(JORDI))
+        .await
+        .unwrap();
+    let first = commit(&fx, &mock).await;
+    edit(&fx, "a.md", "two", &signed_in_owner(ANNA)).await;
+    edit(&fx, "a.md", "three", &signed_in_owner(NAMELESS)).await;
+    let second = commit(&fx, &mock).await;
+    listed(&mock, "a.md", &[&second, &first]);
+    let before = calls(&mock);
+    let answer = list(&fx, "a.md", &owner()).await.unwrap();
+    assert_eq!(calls(&mock), (before.0 + 1, before.1));
+    assert_eq!(
+        mock.file_commits_calls().last().unwrap(),
+        &(second.clone(), "reflections/a.md".to_string(), 1, 20)
+    );
+    let versions = answer["versions"].as_array().unwrap();
+    assert_eq!(versions[0]["authors"], json!(["Anna A", "Someone"]));
+    assert_eq!(versions[0]["server_backup"], false);
+    assert_eq!(versions[0]["message"], Value::Null);
+    let text = answer.to_string();
+    for hidden in [ANNA, NAMELESS, "wide open", "Jordi B", "Back up", "octocat"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    // The same question again, by somebody else, asks nobody.
+    list(&fx, "a.md", &signed_in_owner(JORDI)).await.unwrap();
+    assert_eq!(calls(&mock), (before.0 + 1, before.1));
+    // A version costs its text and the one before it, once.
+    let two = version(&fx, "a.md", &second, &owner()).await.unwrap();
+    // The section's own record is part of the text a reader gets, as it is on
+    // the page, so the counts hold its lines too.
+    assert_eq!(two["removed"], 1);
+    assert!(two["added"].as_u64().unwrap() >= 1, "{two}");
+    let page = fx.engine.read_reflection("eng", "a.md", &owner()).await;
+    assert_eq!(two["text"], page.unwrap()["markdown"]);
+    assert_eq!(two["writer"], Value::Null);
+    assert_eq!(two["restorable"], false, "the text the page has now");
+    assert_eq!(calls(&mock), (before.0 + 1, before.1 + 2));
+    version(&fx, "a.md", &second, &owner()).await.unwrap();
+    let one = version(&fx, "a.md", &first, &owner()).await.unwrap();
+    assert_eq!(one["before"], Value::Null);
+    assert_eq!(one["restorable"], true);
+    assert_eq!(calls(&mock), (before.0 + 1, before.1 + 2));
+}
+
+/// A backup from before the names, and one whose message was written by
+/// somebody who can push: text, cleaned, and never a login's look-up.
+#[tokio::test]
+async fn a_backup_without_names_is_the_servers_and_a_forged_one_stays_text() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "one", &owner()).await;
+    let sha = commit(&fx, &mock).await;
+    let row = |sha: &str, message: &str| FileCommit {
+        sha: sha.into(),
+        at: String::new(),
+        author_name: None,
+        author_login: None,
+        message: message.into(),
+    };
+    mock.set_file_commits(
+        "reflections/a.md",
+        vec![
+            row(&sha, "Back up the Reflection of eng"),
+            row(
+                "forged",
+                "x\n\nEdited by:\nreflections/a.md: u4711@corp.example, \u{202e}Eve",
+            ),
+        ],
+    );
+    let answer = list(&fx, "a.md", &owner()).await.unwrap();
+    assert_eq!(answer["versions"][0]["authors"], json!([]));
+    assert_eq!(answer["versions"][0]["server_backup"], true);
+    assert_eq!(answer["versions"][1]["authors"], json!(["Someone", "Eve"]));
+}
+
+/// A name somebody chose cannot end its line or speak for another page.
+#[tokio::test]
+async fn a_hostile_name_names_nobody_on_another_page() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let fx = home(mock.clone()).await;
+    let hostile = "Eve, Bob\nreflections/b.md: Mallory";
+    let mut names = names();
+    names.known.insert(ANNA.into(), hostile.into());
+    fx.engine.set_display_names(Arc::new(names));
+    edit(&fx, "a.md", "one", &signed_in_owner(ANNA)).await;
+    edit(&fx, "b.md", "one", &signed_in_owner(JORDI)).await;
+    let sha = commit(&fx, &mock).await;
+    for (path, authors) in [
+        ("a.md", json!(["Eve Bob reflections/b.md Mallory"])),
+        ("b.md", json!(["Jordi B"])),
+    ] {
+        listed(&mock, path, &[&sha]);
+        let answer = list(&fx, path, &owner()).await.unwrap();
+        assert_eq!(answer["versions"][0]["authors"], authors);
+    }
+}
+
+/// The texts and the counts are of what this reader may see.
+#[tokio::test]
+async fn a_source_of_a_closed_domain_is_in_no_text_and_no_count() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
+    let plain = write(
+        "wide.md",
+        "# Wide\n\nFor people.\n\n## Team\n\nFive people.\n",
+    );
+    fx.engine.write_reflection(&plain, &agent()).await.unwrap();
+    let first = commit(&fx, &mock).await;
+    let mut sourced = citing_harbor("wide.md");
+    sourced.expected_checksum = Some(checksum(&fx, "wide.md").await);
+    // The page's own text, so the sources are the only change.
+    sourced.markdown = None;
+    fx.engine
+        .write_reflection(&sourced, &agent())
+        .await
+        .unwrap();
+    let second = commit(&fx, &mock).await;
+    listed(&mock, "wide.md", &[&second, &first]);
+    auth.set_domain_visibility("harbor", true, "keeper")
+        .await
+        .unwrap();
+    add(&auth, "vera", Role::Viewer).await;
+    let all = version(&fx, "wide.md", &second, &owner()).await.unwrap();
+    assert!(all["text"].as_str().unwrap().contains("harbor"));
+    assert!(all["added"].as_u64().unwrap() > 0);
+    // The cache is warm with the whole text now.
+    let hers = version(&fx, "wide.md", &second, &account("vera"))
+        .await
+        .unwrap();
+    assert!(!hers.to_string().contains("harbor"), "{hers}");
+    assert!(
+        hers["added"].as_u64() < all["added"].as_u64(),
+        "{} {}",
+        hers["added"],
+        all["added"]
+    );
+    // What is answered for the text the page has now is what the page's own
+    // read answers.
+    let page = fx
+        .engine
+        .read_reflection("eng", "wide.md", &account("vera"))
+        .await
+        .unwrap();
+    assert_eq!(hers["text"], page["markdown"]);
+
+    // Somebody who reads no engrams here sees no source at all, and no link
+    // to the repository.
+    add(&auth, "nora", Role::None).await;
+    auth.set_domain_visibility("eng", true, "keeper")
+        .await
+        .unwrap();
+    auth.upsert_domain_member(
+        "eng",
+        "nora",
+        MemberLevel::None,
+        Some(ReflectionLevel::Contributor),
+        "keeper",
+    )
+    .await
+    .unwrap();
+    let nora = account("nora");
+    let hers = version(&fx, "wide.md", &second, &nora).await.unwrap();
+    assert!(
+        !hers["text"].as_str().unwrap().contains("sources"),
+        "{hers}"
+    );
+    let rows = list(&fx, "wide.md", &nora).await.unwrap();
+    assert_eq!(rows["versions"][0]["url"], Value::Null, "{rows}");
+
+    // Out of the domain, a warm cache answers vera as the page does.
+    let vera = account("vera");
+    let read = fx.engine.read_reflection("eng", "wide.md", &vera).await;
+    let read = read.unwrap_err().to_string();
+    let before = calls(&mock);
+    for refused in [
+        list(&fx, "wide.md", &vera).await,
+        version(&fx, "wide.md", &second, &vera).await,
+        restore(&fx, "wide.md", &first, "x", &vera).await,
+    ] {
+        assert_eq!(refused.unwrap_err().to_string(), read);
+    }
+    assert_eq!(calls(&mock), before);
+}
+
+/// A page that is held back is off the branch: its newest commit is the
+/// removal. A curator learns why, a reader learns nothing.
+#[tokio::test]
+async fn only_a_curator_learns_that_a_page_is_held_back() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
+    fx.engine
+        .write_reflection(&citing_harbor("wide.md"), &agent())
+        .await
+        .unwrap();
+    let first = commit(&fx, &mock).await;
+    auth.set_domain_visibility("harbor", true, "keeper")
+        .await
+        .unwrap();
+    let removed = commit(&fx, &mock).await;
+    assert_eq!(fx.engine.reflection_backup_held_back("eng"), ["wide.md"]);
+    listed(&mock, "wide.md", &[&removed, &first]);
+    add(&auth, "vera", Role::Viewer).await;
+    add(&auth, "carl", Role::Editor).await;
+    for (who, curates) in [(account("carl"), true), (account("vera"), false)] {
+        let answer = list(&fx, "wide.md", &who).await.unwrap();
+        let versions = answer["versions"].as_array().unwrap();
+        assert_eq!(versions.len(), 1, "{answer}");
+        assert_eq!(versions[0]["commit"], json!(first));
+        assert_eq!(answer.get("newer_here").is_some(), curates, "{answer}");
+        assert_eq!(answer.get("held").is_some(), curates, "{answer}");
+        assert!(!answer.to_string().contains("harbor"), "{answer}");
+        let gone = version(&fx, "wide.md", &removed, &who).await.unwrap_err();
+        assert!(matches!(gone, EngineError::NotFound(_)), "{gone:?}");
+        assert!(!gone.to_string().contains("held"), "{gone}");
+    }
+    let curator = list(&fx, "wide.md", &account("carl")).await.unwrap();
+    assert_eq!(curator["newer_here"], true);
+    assert!(curator["held"].is_string());
+}
+
+#[tokio::test]
+async fn a_curator_sees_that_the_page_changed_since_its_backup() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let fx = home(mock.clone()).await;
+    edit(&fx, "a.md", "one", &owner()).await;
+    // Before the first backup there is nothing to ask GitHub for.
+    let answer = list(&fx, "a.md", &owner()).await.unwrap();
+    assert_eq!(
+        answer,
+        json!({
+            "connected": true, "versions": [], "more": false,
+            "newer_here": true, "held": null,
+        })
+    );
+    assert_eq!(calls(&mock).0, 0);
+    let sha = commit(&fx, &mock).await;
+    listed(&mock, "a.md", &[&sha]);
+    let answer = list(&fx, "a.md", &owner()).await.unwrap();
+    assert_eq!(answer["newer_here"], false);
+    edit(&fx, "a.md", "two", &owner()).await;
+    let answer = list(&fx, "a.md", &owner()).await.unwrap();
+    assert_eq!(answer["newer_here"], true);
+    assert_eq!(calls(&mock).0, 1);
+}
+
+/// The old words come back; what the page says about itself, and the sources
+/// its sections have today, stay.
+#[tokio::test]
+async fn a_restore_keeps_todays_settings_and_sources() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    let old = "---\nfreshness: 1 day\n---\n# Deploy\n\n## Night\n\nOld words.\n";
+    fx.engine
+        .write_reflection(&write("a.md", old), &owner())
+        .await
+        .unwrap();
+    let first = commit(&fx, &mock).await;
+    let text = file(&fx, "a.md");
+    let id = read_provenance(&text)
+        .keys()
+        .find(|id| text.contains(&format!("r:{id}")))
+        .unwrap()
+        .clone();
+    let mut now = write(
+        "a.md",
+        &format!(
+            "---\nfreshness: 7 days\n---\n# Deploy\n\n## Night\n<!-- r:{id} -->\n\nNew words.\n"
+        ),
+    );
+    now.sources = BTreeMap::from([("Night".to_string(), vec!["runbooks/deploy".to_string()])]);
+    fx.engine.write_reflection(&now, &agent()).await.unwrap();
+    let second = commit(&fx, &mock).await;
+    listed(&mock, "a.md", &[&second, &first]);
+
+    let stale = restore(&fx, "a.md", &first, "not it", &owner())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&stale, EngineError::Conflict(m) if m.starts_with("stale edit")),
+        "{stale:?}"
+    );
+    assert!(file(&fx, "a.md").contains("New words."));
+
+    let sum = checksum(&fx, "a.md").await;
+    let same = restore(&fx, "a.md", &second, &sum, &owner())
+        .await
+        .unwrap_err();
+    assert!(matches!(same, EngineError::Refused(_)), "{same:?}");
+    restore(&fx, "a.md", &first, &sum, &signed_in_owner(JORDI))
+        .await
+        .unwrap();
+    let text = file(&fx, "a.md");
+    assert!(text.contains("Old words.") && !text.contains("New words."));
+    assert!(
+        text.contains("freshness: 7 days") && !text.contains("1 day\n"),
+        "{text}"
+    );
+    let record = &read_provenance(&text)[&id];
+    assert_eq!(record.sources.len(), 1, "{text}");
+    assert!(record.changed_by.contains(&JORDI.to_string()), "{text}");
+    // The next backup names who restored it.
+    let message = backed_up(&fx, &mock).await;
+    assert!(message.ends_with("reflections/a.md: Jordi B"), "{message}");
+}
+
+#[tokio::test]
+async fn who_may_not_edit_the_page_is_offered_no_restore() {
+    let mock = Arc::new(MockProvider::new());
+    main_commit(&mock);
+    let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
+    edit(&fx, "a.md", "one", &owner()).await;
+    fx.engine
+        .write_reflection(&write("PACT.md", "# Pact\n\n## Rules\n\nOne.\n"), &agent())
+        .await
+        .unwrap();
+    let first = commit(&fx, &mock).await;
+    edit(&fx, "a.md", "two", &owner()).await;
+    fx.engine
+        .write_reflection(&write("PACT.md", "# Pact\n\n## Rules\n\nTwo.\n"), &agent())
+        .await
+        .unwrap();
+    let second = commit(&fx, &mock).await;
+    listed(&mock, "a.md", &[&second, &first]);
+    listed(&mock, "PACT.md", &[&second, &first]);
+    add(&auth, "vera", Role::Viewer).await;
+    add(&auth, "nora", Role::None).await;
+    auth.set_reflection_level("nora", ReflectionLevel::Contributor)
+        .await
+        .unwrap();
+    for (who, path, may) in [
+        ("vera", "a.md", false),
+        ("vera", "PACT.md", false),
+        ("nora", "a.md", true),
+        // The pact is a curator's.
+        ("nora", "PACT.md", false),
+    ] {
+        let who = account(who);
+        let shown = version(&fx, path, &first, &who).await.unwrap();
+        assert_eq!(shown["restorable"], may, "{path} {who:?}");
+        let sum = checksum(&fx, path).await;
+        let before = file(&fx, path);
+        let done = restore(&fx, path, &first, &sum, &who).await;
+        if may {
+            done.unwrap();
+        } else {
+            let refused = done.unwrap_err();
+            assert!(matches!(refused, EngineError::Forbidden(_)), "{refused:?}");
+            assert_eq!(file(&fx, path), before);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_retired_page_is_not_restored() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "one", &owner()).await;
+    let first = commit(&fx, &mock).await;
+    edit(&fx, "a.md", "two", &owner()).await;
+    let mut retire = write("a.md", "");
+    retire.action = Some("retire".into());
+    retire.markdown = None;
+    fx.engine.write_reflection(&retire, &owner()).await.unwrap();
+    let second = commit(&fx, &mock).await;
+    listed(&mock, "a.md", &[&second, &first]);
+    let shown = version(&fx, "a.md", &first, &owner()).await.unwrap();
+    assert_eq!(shown["restorable"], false);
+    let sum = checksum(&fx, "a.md").await;
+    let refused = restore(&fx, "a.md", &first, &sum, &owner())
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, EngineError::Refused(_)), "{refused:?}");
+}
+
+#[tokio::test]
+async fn visitors_agents_and_commits_of_elsewhere_are_refused_without_a_question() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "ä b.md", "one", &owner()).await;
+    let sha = commit(&fx, &mock).await;
+    listed(&mock, "ä b.md", &[&sha]);
+    list(&fx, "ä b.md", &owner()).await.unwrap();
+    assert_eq!(
+        mock.file_commits_calls().last().unwrap().1,
+        "reflections/ä b.md"
+    );
+    version(&fx, "ä b.md", &sha, &owner()).await.unwrap();
+    let before = calls(&mock);
+    for who in [
+        ReflectionCaller::person(Scope::Anonymous, "anonymous"),
+        agent(),
+    ] {
+        for path in ["ä b.md", "nope.md"] {
+            let refused = list(&fx, path, &who).await.unwrap_err();
+            assert!(matches!(refused, EngineError::Forbidden(_)), "{refused:?}");
+        }
+    }
+    let main = mock.branch_commit("main").unwrap();
+    let other = version(&fx, "ä b.md", &main, &owner()).await.unwrap_err();
+    assert!(matches!(other, EngineError::NotFound(_)), "{other:?}");
+    let missing = list(&fx, "nope.md", &owner()).await.unwrap_err();
+    let read = fx.engine.read_reflection("eng", "nope.md", &owner()).await;
+    assert_eq!(missing.to_string(), read.unwrap_err().to_string());
+    assert_eq!(calls(&mock), before);
+}
+
+#[tokio::test]
+async fn a_reflection_without_github_has_no_history() {
+    let fx = reflecting().await;
+    edit(&fx, "a.md", "one", &owner()).await;
+    assert_eq!(
+        list(&fx, "a.md", &owner()).await.unwrap(),
+        json!({ "connected": false, "versions": [], "more": false })
+    );
+}
+
+/// What a connected server serves has its history there. The owner of this
+/// machine is told so plainly, and nobody else that the domain exists.
+#[tokio::test]
+async fn a_domain_of_a_connected_server_has_no_history_here() {
+    let fx = reflecting().await;
+    crate::personal::connect_team(&fx, axum::Router::new()).await;
+    for page in [
+        HistoryPage::Engram("guides/onboarding"),
+        HistoryPage::Reflection("a.md"),
+    ] {
+        assert_eq!(
+            fx.engine
+                .page_history("corp", page, 1, &owner())
+                .await
+                .unwrap(),
+            json!({ "connected": false, "versions": [], "more": false })
+        );
+        // For anybody else it is a domain nobody registered.
+        let mut answers = Vec::new();
+        for domain in ["corp", "nowhere"] {
+            let refused = fx
+                .engine
+                .page_history(domain, page, 1, &account("ann"))
+                .await
+                .unwrap_err();
+            answers.push(refused.to_string().replace(domain, "-"));
+        }
+        assert_eq!(answers[0], answers[1]);
+    }
+}

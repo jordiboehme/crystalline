@@ -434,6 +434,9 @@ struct Inner {
     /// Every `file_commits` call as `(reference, path, page, per_page)`, in
     /// order. Kept apart from `calls`, which holds the write calls.
     file_commits_calls: Vec<(String, String, u32, u32)>,
+    /// What `file_commits` fails with instead of answering. Set through
+    /// `MockProvider::fail_file_commits`.
+    file_commits_error: Option<fn() -> RemoteError>,
     /// Branches whose `branch_head` probe should fail with
     /// `RemoteError::Offline`, simulating a live network outage. Set through
     /// `MockProvider::fail_branch_head_offline`.
@@ -750,6 +753,12 @@ impl MockProvider {
             .unwrap()
             .file_commits
             .insert(path.to_string(), commits);
+    }
+
+    /// Makes every `file_commits` call fail with what `error` makes, or
+    /// answer again with `None`.
+    pub fn fail_file_commits(&self, error: Option<fn() -> RemoteError>) {
+        self.inner.lock().unwrap().file_commits_error = error;
     }
 
     /// Every `file_commits` call so far as `(reference, path, page,
@@ -1338,6 +1347,9 @@ impl Provider for MockProvider {
         inner
             .file_commits_calls
             .push((reference.to_string(), path.to_string(), page, per_page));
+        if let Some(error) = inner.file_commits_error {
+            return Err(error());
+        }
         let skip = page.saturating_sub(1) as usize * per_page as usize;
         Ok(inner.file_commits.get(path).map_or_else(Vec::new, |all| {
             all.iter()
