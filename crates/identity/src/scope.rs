@@ -6994,36 +6994,14 @@ mod tests {
         }
     }
 
-    /// Give the accounts database at `path` a grants table of the wrong
-    /// shape before the store opens it, so every read of the Reflection
-    /// grants fails and nothing else does.
-    async fn break_the_grants_table(path: &std::path::Path) {
-        let db = turso::Builder::new_local(&path.to_string_lossy())
-            .experimental_multiprocess_wal(true)
-            .build()
-            .await
-            .unwrap();
-        db.connect()
-            .unwrap()
-            .execute_batch("CREATE TABLE domain_reflection_grant (domain TEXT, junk TEXT);")
-            .await
-            .unwrap();
-    }
-
     /// One instance drawn from `seed`: accounts of every role and Reflection
     /// level, some disabled, and domains that are shared, private, governed
     /// by GitHub (public or not, closed, or with a listing that is not
     /// known), with members and Reflection collaborators. `d-gone` has no
-    /// record at all, and a blank name is one no read answers. Every fourth
-    /// instance cannot read the grants.
+    /// record at all, and a blank name is one no read answers.
     async fn drawn(dir: &tempfile::TempDir, seed: u64) -> (DomainAccess, Vec<String>) {
         let mut dice = Dice(seed.wrapping_mul(7_919).wrapping_add(17));
-        let broken_grants = seed % 4 == 3;
-        let path = dir.path().join("web-auth.db");
-        if broken_grants {
-            break_the_grants_table(&path).await;
-        }
-        let auth = Arc::new(AuthStore::open(&path).await.unwrap());
+        let auth = store(dir).await;
         cast(&auth).await;
         let mut accounts: Vec<String> = ["keeper", "mem", "out"].map(String::from).into();
         let levels = [
@@ -7069,7 +7047,7 @@ mod tests {
                 }
             }
             for name in &accounts {
-                if !broken_grants && dice.roll(5) == 0 {
+                if dice.roll(5) == 0 {
                     let level = dice.of(&[ReflectionLevel::Reader, ReflectionLevel::Contributor]);
                     auth.set_reflection_grant(&domain, name, level, "keeper")
                         .await
@@ -7146,6 +7124,56 @@ mod tests {
             }
         }
         assert!(met.values().all(|n| *n > 100), "a mix of answers: {met:?}");
+    }
+
+    /// **A failing read never opens a domain.** Each table the comparison
+    /// reads is renamed away in turn. While it is gone, every pair answers
+    /// with shared reads what it answers alone, so a pair that needs the
+    /// table fails and its source stays hidden. Once the table is back, the
+    /// same shared reads give the true answers: the failure was not kept as
+    /// an empty list.
+    #[tokio::test]
+    async fn a_failing_read_is_never_kept_as_an_empty_list() {
+        for table in [
+            "domain_acl",
+            "domain_member",
+            "domain_reflection_grant",
+            "users",
+        ] {
+            let mut kept_closed = 0;
+            for seed in 0..6 {
+                let dir = tempfile::tempdir().unwrap();
+                let (access, domains) = drawn(&dir, seed).await;
+                let cite = CiteShared::Off;
+                let mut facts = ReaderFacts::default();
+                let mut failed = HashSet::new();
+                for gone in [true, false] {
+                    access.auth.set_table_aside(table, gone).await;
+                    for source in domains.iter().filter(|name| !name.trim().is_empty()) {
+                        for page in domains.iter().filter(|name| !name.trim().is_empty()) {
+                            let alone = cover_pairwise(&access, page, source, cite).await.ok();
+                            let shared = access
+                                .readers_cover_from(&mut facts, page, source, cite)
+                                .await
+                                .ok();
+                            assert_eq!(
+                                shared, alone,
+                                "{table} gone: {gone}, seed {seed}: {page} citing {source}"
+                            );
+                            if gone && shared.is_none() {
+                                failed.insert((page, source));
+                            } else if shared == Some(false) && failed.contains(&(page, source)) {
+                                kept_closed += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(
+                kept_closed > 0,
+                "{table}: no pair failed that an empty list could have opened"
+            );
+        }
     }
 
     /// Shared reads keep answers only: a listing GitHub could not give for

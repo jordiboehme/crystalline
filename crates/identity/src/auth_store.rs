@@ -4109,6 +4109,23 @@ impl AuthStore {
         self.calls.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Rename `table` away (`aside`), so every read of it fails, or back
+    /// with its rows as they were.
+    #[cfg(test)]
+    pub(crate) async fn set_table_aside(&self, table: &str, aside: bool) {
+        let _guard = self.lock().await;
+        let away = format!("{table}_aside");
+        let (from, to) = if aside {
+            (table, away.as_str())
+        } else {
+            (away.as_str(), table)
+        };
+        self.db
+            .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), vec![])
+            .await
+            .unwrap();
+    }
+
     /// On Postgres, drop the credentials an account of `name` left behind
     /// when it vanished other than through [`AuthStore::remove_user`], right
     /// before an account of that name is created ([`SWEEP_ORPHANS_OF`]).

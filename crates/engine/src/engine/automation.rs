@@ -2232,7 +2232,8 @@ impl Engine {
     ///
     /// Every pair is held against the rule on its own, but who reads a
     /// domain is read from the accounts store once for all pairs: the reads
-    /// grow with the domains, not with the pairs.
+    /// grow with the domains, not with the pairs. So a right withdrawn while
+    /// this call runs may count only from the next call on.
     async fn hidden_beside(&self, all: &[String], targets: &[String]) -> HashSet<String> {
         let mut facts = crate::scope::ReaderFacts::default();
         let mut hidden = HashSet::new();
