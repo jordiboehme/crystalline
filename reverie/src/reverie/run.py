@@ -478,13 +478,12 @@ def _tell_cut_short(
     ended = EndKind.STOPPED.value
     if isinstance(e, asyncio.CancelledError):
         why = "the run was cancelled before it was over"
-    elif isinstance(e, Exception):
+    elif isinstance(e, (KeyboardInterrupt, SystemExit)):
+        why = "the process was told to end before the run was over"
+    else:
         # Not an EndKind: `judge` never sees such a run, and nothing is recorded.
         level, ended = "ERROR", "crashed"
         why = f"the run crashed, which is a bug: {type(e).__name__}"
-    else:
-        # KeyboardInterrupt or SystemExit.
-        why = "the process was told to end before the run was over"
     with suppress(Exception):
         took, used = tally.used()
         _outcome_line(

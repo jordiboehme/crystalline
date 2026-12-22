@@ -1603,6 +1603,30 @@ def test_a_process_told_to_end_is_no_bug(
     assert "bug" not in line["message"]
 
 
+@pytest.mark.parametrize(
+    "error", [GeneratorExit(), BaseExceptionGroup("two", [GeneratorExit()])]
+)
+def test_any_other_end_counts_as_a_crash(
+    capsys: pytest.CaptureFixture[str], error: BaseException
+):
+    # Neither is an Exception, and neither says that the process was told to end.
+    _tell_cut_short(
+        Loop.REFLECT,
+        "eng",
+        loop_settings(Loop.REFLECT),
+        "eu-central-1",
+        _Tally(started=datetime.now(UTC)),
+        error,
+    )
+    line = the_line(capsys.readouterr().out)
+    assert (line["level"], line["ended"], line["outcome"]) == (
+        "ERROR",
+        "crashed",
+        "failed",
+    )
+    assert line["detail"] == f"the run crashed, which is a bug: {type(error).__name__}"
+
+
 async def test_a_line_that_cannot_be_written_hides_no_crash(
     fake: FakeCrystalline, http: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
 ):
