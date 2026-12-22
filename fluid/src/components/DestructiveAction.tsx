@@ -28,7 +28,12 @@
  *   policies card's select, which arms this by being changed. The confirm and
  *   the Keep press are then the whole control, and the focus that goes back
  *   when the question is given up is the caller's to hand over, since it owns
- *   what asked.
+ *   what asked;
+ * * `details` and `confirmBlockedReason`, for a question that needs more than
+ *   a sentence: what will happen, drawn above the typed name, and why the
+ *   confirm press waits while that is still being found out. The details are
+ *   inside the control, so a press on something in them does not count as
+ *   leaving the question.
  */
 
 import { focusLeft } from "../focusLeft";
@@ -71,6 +76,9 @@ export function DestructiveAction({
   confirmAriaLabel,
   pending,
   disabledReason,
+  describedBy,
+  details,
+  confirmBlockedReason,
   requireValue = false,
   requireMatch,
   hideTrigger = false,
@@ -96,6 +104,15 @@ export function DestructiveAction({
    * guessing at, so the door is shown shut rather than removed.
    */
   disabledReason?: string | undefined;
+  /** The id of what else describes the trigger, such as the last failure. */
+  describedBy?: string | undefined;
+  /** What the confirmation shows above its field, in a block of its own. */
+  details?: ReactNode;
+  /**
+   * When set, the confirm press waits: it is drawn disabled with this as its
+   * accessible description, while the question stays open.
+   */
+  confirmBlockedReason?: string | undefined;
   /** Whether the confirm press needs a non-empty `value` before it may fire. */
   requireValue?: boolean;
   /**
@@ -125,6 +142,7 @@ export function DestructiveAction({
   const name = ariaLabel ?? label;
   const confirmName = confirmAriaLabel ?? confirmLabel;
   const reasonId = useId();
+  const blockedId = useId();
   const fieldId = useId();
   // A disabled action never shows its second step, not even when a parent
   // holds `confirming` true: the door is shut, and a panel behind a shut door
@@ -150,6 +168,7 @@ export function DestructiveAction({
   const confirmDisabled =
     pending ||
     disabledReason !== undefined ||
+    confirmBlockedReason !== undefined ||
     (requireValue && value.trim() === "") ||
     (requireMatch !== undefined && value !== requireMatch);
 
@@ -189,9 +208,17 @@ export function DestructiveAction({
     wasOpen.current = open;
   }, [open]);
 
+  const described = [
+    disabledReason !== undefined ? reasonId : null,
+    describedBy ?? null,
+  ].filter((id) => id !== null);
+  // A block inside a span is no valid nesting, so the control is one too
+  // where it holds details.
+  const Box = details === undefined ? "span" : "div";
+
   return (
-    <span
-      className="inline-flex flex-wrap items-center gap-2"
+    <Box
+      className={`${details === undefined ? "inline-flex" : "flex"} flex-wrap items-center gap-2`}
       onKeyDown={(event) => {
         if (event.key === "Escape" && open) {
           event.stopPropagation();
@@ -226,7 +253,9 @@ export function DestructiveAction({
           type="button"
           aria-label={name}
           aria-expanded={open}
-          aria-describedby={disabledReason !== undefined ? reasonId : undefined}
+          aria-describedby={
+            described.length > 0 ? described.join(" ") : undefined
+          }
           aria-disabled={disabled}
           onClick={() => {
             if (disabled) {
@@ -246,6 +275,9 @@ export function DestructiveAction({
       )}
       {open && (
         <>
+          {details !== undefined && (
+            <div className="min-w-0 basis-full">{details}</div>
+          )}
           {requireMatch === undefined ? (
             children?.(value, setValue)
           ) : (
@@ -280,7 +312,7 @@ export function DestructiveAction({
             autoFocus={children === undefined && requireMatch === undefined}
             aria-label={confirmName}
             aria-describedby={
-              disabledReason !== undefined ? reasonId : undefined
+              confirmBlockedReason !== undefined ? blockedId : undefined
             }
             aria-disabled={confirmDisabled}
             onClick={() => {
@@ -296,11 +328,16 @@ export function DestructiveAction({
           >
             {confirmLabel}
           </button>
+          {confirmBlockedReason !== undefined && (
+            <span id={blockedId} className="sr-only">
+              {confirmBlockedReason}
+            </span>
+          )}
           <button type="button" onClick={abandon} className={BUTTON.secondary}>
             Keep
           </button>
         </>
       )}
-    </span>
+    </Box>
   );
 }

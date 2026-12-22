@@ -1,0 +1,207 @@
+/**
+ * Making this server the home of a domain's Reflection, and bringing the
+ * Reflection back from GitHub. Instance admins only, on every route.
+ *
+ * The plain status asks GitHub nothing, so it may be read when a page opens
+ * and polled while something runs ({@link takeoverPollMs}). The preview
+ * downloads the backup and compares it, so it is asked only when a person is
+ * about to confirm.
+ *
+ * A start answers as soon as its first step is saved. What fails later is in
+ * the status, with the time of the next try, and the server goes on by itself.
+ */
+
+import { api, encodeSegment } from "./client";
+import type { TakeoverChoice, TakeoverMode, TakeoverStep } from "./gen";
+import { asArray, asNumber, asObject, asString, asStrings } from "./json";
+import { reflectionStatusKey } from "./reflectionDomains";
+
+export type { TakeoverChoice, TakeoverMode, TakeoverStep };
+
+/** Every step the server names, so an unknown word is not drawn as one. */
+const STEPS: readonly TakeoverStep[] = [
+  "none",
+  "changing_home",
+  "waiting_merge",
+  "restoring",
+  "done",
+  "declined",
+  "backup_held",
+];
+
+/** Where the takeover of one domain's Reflection stands. */
+export interface ReflectionTakeover {
+  /** Null when the server cannot read its record; `lastError` says why. */
+  step: TakeoverStep | null;
+  /** Null when neither is offered: no GitHub repository, or no Reflection. */
+  mode: TakeoverMode | null;
+  /** Why none can start now, in the server's sentence. */
+  refusal: string | null;
+  /** The pull request that waits for its merge. */
+  number: number | null;
+  url: string | null;
+  /** The home before the last takeover. */
+  oldHome: string | null;
+  /** How many files were restored; in a preview, how many would be. */
+  files: number;
+  /** The folder on the server that keeps the old Reflection. */
+  setAside: string | null;
+  finishedAt: string | null;
+  /** Why the last try failed, or what the takeover waits for. */
+  lastError: string | null;
+  nextTry: string | null;
+  /** Whether the server has something to cancel. */
+  canCancel: boolean;
+}
+
+export interface TooLargeFile {
+  path: string;
+  bytes: number;
+}
+
+/** What a start would do. The paths are below the Reflection folder. */
+export interface ReflectionTakeoverPreview {
+  mode: TakeoverMode;
+  /** The home the MANIFEST on GitHub names now; null when it names none. */
+  home: string | null;
+  newHome: string;
+  evolveMoves: boolean;
+  /** The server evolve runs on now; null when none is named. */
+  evolveHome: string | null;
+  /** Null when the backup branch does not tell. */
+  backupAt: string | null;
+  files: number;
+  onlyHere: string[];
+  differs: string[];
+  tooLarge: TooLargeFile[];
+  /** A commit onto the connected branch rather than a pull request. */
+  direct: boolean;
+}
+
+function readMode(value: unknown): TakeoverMode | null {
+  return value === "take_over" || value === "restore" ? value : null;
+}
+
+export function readTakeover(payload: unknown): ReflectionTakeover {
+  const record = asObject(payload);
+  return {
+    step: STEPS.find((step) => step === record?.step) ?? null,
+    mode: readMode(record?.mode),
+    refusal: asString(record?.refusal),
+    number: asNumber(record?.number),
+    url: asString(record?.url),
+    oldHome: asString(record?.old_home),
+    files: asNumber(record?.files) ?? 0,
+    setAside: asString(record?.set_aside),
+    finishedAt: asString(record?.finished_at),
+    lastError: asString(record?.last_error),
+    nextTry: asString(record?.next_try),
+    canCancel: record?.can_cancel === true,
+  };
+}
+
+export function readTakeoverPreview(
+  payload: unknown,
+): ReflectionTakeoverPreview {
+  const record = asObject(payload);
+  return {
+    mode: readMode(record?.mode) ?? "take_over",
+    home: asString(record?.home),
+    newHome: asString(record?.new_home) ?? "",
+    evolveMoves: record?.evolve_moves === true,
+    evolveHome: asString(record?.evolve_home),
+    backupAt: asString(record?.backup_at),
+    files: asNumber(record?.files) ?? 0,
+    onlyHere: asStrings(record?.only_here),
+    differs: asStrings(record?.differs),
+    tooLarge: asArray(record?.too_large).flatMap((value) => {
+      const row = asObject(value);
+      const path = asString(row?.path);
+      return path === null ? [] : [{ path, bytes: asNumber(row?.bytes) ?? 0 }];
+    }),
+    direct: record?.direct === true,
+  };
+}
+
+/**
+ * Below the status of the Reflection on purpose: whatever makes that stale (a
+ * switch in the MANIFEST, a restore that finished) makes this stale too, and
+ * reading it again costs GitHub nothing.
+ */
+export function takeoverKey(domain: string): readonly unknown[] {
+  return [...reflectionStatusKey(domain), "takeover"];
+}
+
+/** On its own, so no change event downloads the backup again. */
+export function takeoverPreviewKey(domain: string): readonly unknown[] {
+  return ["reflection-takeover-preview", domain];
+}
+
+/** While the server works on it. */
+const WORKING_POLL_MS = 2_000;
+/** While a person has to merge; the server itself looks every few minutes. */
+const WAITING_POLL_MS = 15_000;
+
+/** How soon to ask for the status again; false once nothing moves by itself. */
+export function takeoverPollMs(
+  step: TakeoverStep | null | undefined,
+): number | false {
+  switch (step) {
+    case "changing_home":
+    case "restoring":
+      return WORKING_POLL_MS;
+    case "waiting_merge":
+      return WAITING_POLL_MS;
+    default:
+      return false;
+  }
+}
+
+/** Whether a takeover is on its way, so no other can start. */
+export function takeoverRuns(step: TakeoverStep | null | undefined): boolean {
+  return takeoverPollMs(step) !== false;
+}
+
+function path(domain: string): string {
+  return `/domains/${encodeSegment(domain)}/reflection/takeover`;
+}
+
+export async function fetchTakeover(
+  domain: string,
+): Promise<ReflectionTakeover> {
+  return readTakeover(await api<unknown>(path(domain)));
+}
+
+/** Asks GitHub and downloads the backup: only for a person who confirms. */
+export async function fetchTakeoverPreview(
+  domain: string,
+): Promise<ReflectionTakeoverPreview> {
+  return readTakeoverPreview(
+    await api<unknown>(`${path(domain)}?preview=true`),
+  );
+}
+
+export async function startTakeover(
+  domain: string,
+): Promise<ReflectionTakeover> {
+  return readTakeover(await api<unknown>(path(domain), { method: "POST" }));
+}
+
+export async function cancelTakeover(
+  domain: string,
+): Promise<ReflectionTakeover> {
+  return readTakeover(await api<unknown>(path(domain), { method: "DELETE" }));
+}
+
+/** Settle a backup that is on hold. */
+export async function resolveTakeover(
+  domain: string,
+  choice: TakeoverChoice,
+): Promise<ReflectionTakeover> {
+  return readTakeover(
+    await api<unknown>(`${path(domain)}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ choice }),
+    }),
+  );
+}

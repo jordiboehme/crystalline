@@ -16,6 +16,9 @@
  * exactly that reason: administering a team is one thing, and deciding who
  * may see everything in a domain is another.
  *
+ * Taking the Reflection over from another server stands here too, for an
+ * instance admin: it replaces every page the domain's Reflection holds here.
+ *
  * On a domain GitHub governs, the visibility control is not drawn here:
  * the members card carries that domain's "who may read" switch, and
  * opening it forgets nobody.
@@ -57,6 +60,7 @@ import {
 } from "./DestructiveAction";
 import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { ProblemNotice } from "./ProblemNotice";
+import { ReflectionTakeover } from "./ReflectionTakeover";
 
 export function DangerZoneCard({
   domain,
@@ -290,6 +294,9 @@ export function DangerZoneCard({
           </p>
         </div>
       )}
+
+      {/* Asks for itself, and only for an instance admin. */}
+      <ReflectionTakeover domain={domain} renaming={renaming} />
     </section>
   );
 }
