@@ -1,0 +1,142 @@
+/**
+ * Two texts against each other, drawn by CodeMirror's merge view: unified or
+ * side by side, markdown highlighting from the editor's own language,
+ * read-only, with word-level marks inside a changed chunk.
+ *
+ * Only behind a lazy import, on its own or through the pane that holds it:
+ * the merge package is a cost the reading path never pays.
+ */
+
+import { syntaxHighlighting } from "@codemirror/language";
+import { MergeView as SplitView, unifiedMergeView } from "@codemirror/merge";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import type { ReactElement } from "react";
+import { useEffect, useRef } from "react";
+
+import {
+  documentLanguage,
+  editorHighlight,
+  editorTheme,
+} from "../editor/setup";
+import { useTheme } from "../theme/context";
+import type { PaneLayout } from "./diffFace";
+
+/**
+ * The pane's own faces for the merge classes, as tokens both schemes define in
+ * index.css. The box around the view is what caps and scrolls it, so nothing
+ * here sets a height.
+ *
+ * Every selector is written at the shape the package's own base theme uses,
+ * side class and all, because that is what decides which of the two paints.
+ * A plain `.cm-changedLine` lands at two classes against the base theme's
+ * three (`&.cm-merge-a .cm-changedLine`) and loses every time - specificity
+ * is read before precedence, and a base theme is mounted first, so raising
+ * this layer would not have rescued it either. The word marks use the
+ * `background` shorthand for the same reason: the base theme paints them with
+ * a gradient through the shorthand, and a `background-color` longhand under
+ * it is not the same property.
+ */
+const diffTheme = EditorView.theme({
+  // The team's copy, and the chunks a unified view draws in its place.
+  "&.cm-merge-a .cm-changedLine, .cm-deletedChunk": {
+    backgroundColor: "var(--color-diff-removed)",
+  },
+  // This copy: the right-hand pane, and the whole buffer in a unified view,
+  // which is the `b` side.
+  "&.cm-merge-b .cm-changedLine, .cm-inlineChangedLine": {
+    backgroundColor: "var(--color-diff-added)",
+  },
+  // Word level, inside a changed line, on either side and in either scheme.
+  "&.cm-merge-a .cm-changedText, &.cm-merge-b .cm-changedText, .cm-deletedChunk .cm-deletedText":
+    { background: "var(--color-diff-word)" },
+});
+
+function readOnly(dark: boolean) {
+  return [
+    EditorState.readOnly.of(true),
+    EditorView.editable.of(false),
+    // An engram's paragraph is one long line, so without this the pane
+    // scrolls sideways for nearly every change it shows. A merge view aligns
+    // its chunks with wrapping on.
+    EditorView.lineWrapping,
+    documentLanguage,
+    syntaxHighlighting(editorHighlight),
+    editorTheme(dark),
+    diffTheme,
+  ];
+}
+
+/** Mount the view for a face into `parent`; the returned function tears it down. */
+function mountView(
+  parent: HTMLElement,
+  layout: PaneLayout,
+  base: string,
+  current: string,
+  dark: boolean,
+): () => void {
+  if (layout === "split") {
+    const view = new SplitView({
+      parent,
+      orientation: "a-b",
+      highlightChanges: true,
+      gutter: true,
+      collapseUnchanged: { margin: 3, minSize: 4 },
+      a: { doc: base, extensions: readOnly(dark) },
+      b: { doc: current, extensions: readOnly(dark) },
+    });
+    return () => {
+      view.destroy();
+    };
+  }
+  const view = new EditorView({
+    parent,
+    state: EditorState.create({
+      doc: current,
+      extensions: [
+        unifiedMergeView({
+          original: base,
+          // There is nothing to accept: a chunk is not a decision here.
+          mergeControls: false,
+          highlightChanges: true,
+          gutter: true,
+          collapseUnchanged: { margin: 3, minSize: 4 },
+        }),
+        ...readOnly(dark),
+      ],
+    }),
+  });
+  return () => {
+    view.destroy();
+  };
+}
+
+export interface MergeViewProps {
+  layout: PaneLayout;
+  /** The text before. */
+  base: string;
+  /** The text after. */
+  current: string;
+  /** The box around the view, which caps and scrolls it. */
+  className?: string;
+}
+
+export function MergeView({
+  layout,
+  base,
+  current,
+  className,
+}: MergeViewProps): ReactElement {
+  const dark = useTheme().resolved === "dark";
+  const host = useRef<HTMLDivElement>(null);
+  // Rebuilt when any of these moves, so a re-read with different text is a
+  // different diff rather than a stale one.
+  useEffect(
+    () =>
+      host.current === null
+        ? undefined
+        : mountView(host.current, layout, base, current, dark),
+    [layout, base, current, dark],
+  );
+  return <div ref={host} className={className} />;
+}
