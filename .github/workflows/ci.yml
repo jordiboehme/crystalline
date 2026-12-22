@@ -1416,6 +1416,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/release-check.sh
 
+      # rerun-outages.yml runs only from main, so this is where a change to
+      # its script is tried: which failed runs it restarts, and that it never
+      # restarts one that also has a real failure. No network, no token.
+      - name: Only an outage at GitHub restarts a run
+        run: bash scripts/ci/rerun-outages-test.sh
+
   # Static checks of the workflows and the bundled action. actionlint catches
   # expression, type and shell errors; zizmor catches the security mistakes
   # (template injection, over-wide tokens, persisted credentials, unpinned

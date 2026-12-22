@@ -1,0 +1,5 @@
+[
+  {"name":"style","conclusion":"success","runner_id":11,"steps":8,"annotations":[]},
+  {"name":"test (ubuntu-latest)","conclusion":"failure","runner_id":18,"steps":19,"annotations":["Process completed with exit code 101.","assertion failed: the log says: No server is currently available to service your request. Sorry about that. Please try resubmitting your request and contact us if the problem persists."]},
+  {"name":"ci-passed","conclusion":"failure","runner_id":12,"steps":6,"annotations":["Process completed with exit code 1.","not every gated job passed: test: failure "]}
+]

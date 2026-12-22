@@ -1,0 +1,60 @@
+name: Rerun outages
+
+# Restarts the failed jobs of a CI run that only an outage at GitHub stopped:
+# no runner for a job, or an API that was down for a moment.
+# scripts/ci/rerun-outages.sh decides, and it keeps every run that has a real
+# failure as well. CI's `style` job tests it.
+#
+# A schedule and not `workflow_run`: an event that the workflow token causes
+# starts no new workflow run, so a second outage in a restarted run could go
+# unseen. It also needs no trigger that hands a privileged token to the code
+# of a pull request. The minutes stay away from the full hour, where GitHub
+# delays or drops scheduled runs. A schedule runs on the default branch only.
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only say what would be restarted
+        type: boolean
+        default: true
+
+permissions: {}
+
+# One sweep at a time, so no run is restarted twice.
+concurrency:
+  group: rerun-outages
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    name: restart runs that an outage stopped
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      # Read the runs and their jobs, restart the failed ones.
+      actions: write
+      # Read the failure annotations of a job.
+      checks: read
+      # Check out main and look up the tip of a branch.
+      contents: read
+    steps:
+      # Always main, also when it is started by hand from another branch.
+      # Nothing of the run it restarts is checked out or downloaded.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Restart what only an outage stopped
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = true ]; then
+            bash scripts/ci/rerun-outages.sh sweep --dry-run
+          else
+            bash scripts/ci/rerun-outages.sh sweep
+          fi
