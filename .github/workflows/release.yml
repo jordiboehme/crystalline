@@ -203,17 +203,21 @@ jobs:
 
   # One file for both Mac arches: MCPB picks a binary by OS, never by arch,
   # so the Desktop-only bundle carries a universal Mach-O. The slices come
-  # from build.yml, signed and notarized there. lipo keeps each slice's own
-  # signature, and notarization is recorded per slice, so the signed and
-  # notarized thin binaries make a signed fat one. On a dry run without the
-  # Apple secrets the slices are unsigned and there is nothing to verify.
+  # from build.yml, which signs, notarizes, verifies and runs each one and
+  # refuses a tag build without signing secrets. A signature lives inside its
+  # slice and notarization is recorded per slice, so joining them unchanged
+  # keeps both, and the script compares each slice of the joined file with
+  # its input. That needs no Mac: GitHub often has no macOS ARM runner to
+  # give, and a release must not wait for one here.
   macos-universal:
     name: universal macOS binary
     needs: [notes, build]
-    runs-on: macos-latest
-    env:
-      RELEASE_TAG: ${{ needs.notes.outputs.tag }}
+    runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Download macos-arm64 artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -234,36 +238,7 @@ jobs:
           tar xzf downloads/intel/*.tar.gz -C downloads/intel
           arm=$(find downloads/arm64 -type f -name crystalline | head -n1)
           intel=$(find downloads/intel -type f -name crystalline | head -n1)
-          mkdir -p universal
-          lipo -create "$arm" "$intel" -output universal/crystalline
-          lipo universal/crystalline -verify_arch arm64 x86_64
-          # An unsigned branch build still carries the linker's ad-hoc
-          # signature on the arm64 slice, so only a Developer ID authority
-          # means the slices were really signed and notarized. The output is
-          # read into a variable first, as build.yml does: a grep -q that
-          # stops reading early could make codesign fail on a closed pipe,
-          # and under pipefail a signed build would then skip the check.
-          info="$(codesign -dvv "$arm" 2>&1 || true)"
-          if grep -q 'Authority=Developer ID' <<<"$info"; then
-            codesign --verify --strict --verbose=2 --arch arm64 universal/crystalline
-            codesign --verify --strict --verbose=2 --arch x86_64 universal/crystalline
-          elif [ -n "${RELEASE_TAG}" ]; then
-            echo "::error::the macOS slices carry no Developer ID signature, and a tag must ship a signed and notarized binary"
-            exit 1
-          else
-            echo "unsigned dry run: no signature to verify"
-          fi
-          universal/crystalline --version
-          # The Intel slice runs through Rosetta on this arm runner. The
-          # runner image has carried Rosetta so far; if one does not, the
-          # check is skipped with a note instead of failing the release.
-          # Rosetta is probed by its file, not by running a system binary:
-          # newer macOS ships those without an x86_64 slice.
-          if [ -x /Library/Apple/usr/share/rosetta/rosetta ]; then
-            arch -x86_64 universal/crystalline --version
-          else
-            echo "::warning::Rosetta is not installed on this runner, so the x86_64 slice was not run"
-          fi
+          bash scripts/ci/join-macos-slices.sh "$arm" "$intel" universal/crystalline
 
       - name: Upload the universal binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
