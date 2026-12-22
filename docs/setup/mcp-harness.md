@@ -10,7 +10,7 @@ codex mcp add crystalline -- crystalline mcp --harness codex
 copilot mcp add crystalline -- crystalline mcp --harness copilot
 ```
 
-For Cursor, Kiro, Gemini CLI and Qwen Code, run `crystalline install <harness>` instead of writing a registration by hand (see [Cursor](cursor.md), [Kiro](kiro.md) and [Gemini CLI and Qwen Code](gemini.md)).
+For Cursor, Kiro, Gemini CLI, Qwen Code and OpenCode, run `crystalline install <harness>` instead of writing a registration by hand (see [Cursor](cursor.md), [Kiro](kiro.md), [Gemini CLI and Qwen Code](gemini.md) and [OpenCode](opencode.md)).
 
 `--harness` is optional and tells the server which harness spawned it, so a harness that already has the skills installed as files is not served them a second time over MCP (see [Skills over MCP](../learning-loop.md#skills-over-mcp)). Leave it out and the full surface is served. The `--` matters on the Claude Code line: without it, `claude mcp add` reads the server's own flags as its options.
 

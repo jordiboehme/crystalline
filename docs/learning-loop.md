@@ -38,7 +38,7 @@ The generic harness recipe: run `crystalline prompt system` at session start and
 }
 ```
 
-Any harness with an equivalent session-start hook can run the same command the same way. `crystalline install` writes that hook for Cursor (`~/.cursor/hooks.json`, `--format cursor`), Kiro (`~/.kiro/hooks/crystalline.json`), Gemini CLI (`~/.gemini/settings.json`, `--format hook-specific`) and Qwen Code (`~/.qwen/settings.json`, `--format hook-specific`). It never edits an instruction file such as CLAUDE.md, AGENTS.md, GEMINI.md or QWEN.md.
+Any harness with an equivalent session-start hook can run the same command the same way. `crystalline install` writes that hook for Cursor (`~/.cursor/hooks.json`, `--format cursor`), Kiro (`~/.kiro/hooks/crystalline.json`), Gemini CLI (`~/.gemini/settings.json`, `--format hook-specific`) and Qwen Code (`~/.qwen/settings.json`, `--format hook-specific`). It never edits an instruction file such as CLAUDE.md, AGENTS.md, GEMINI.md or QWEN.md. OpenCode V2 has no hooks system; its routing block arrives through the MCP server instructions instead (see [OpenCode](setup/opencode.md)).
 
 ## The learning loop
 
