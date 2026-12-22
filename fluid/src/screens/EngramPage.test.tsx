@@ -3064,11 +3064,45 @@ describe("task boxes on the engram page", () => {
 });
 
 describe("the history section", () => {
+  /** The listing, whose row says whether the domain has a history. */
+  const listing = (history: boolean) => ({
+    "/domains": () => ({
+      behavior: [],
+      domains: domainsResponse().domains.map((row) => ({
+        ...row,
+        may_share: false,
+        history,
+      })),
+    }),
+  });
+
+  it.each([true, false])(
+    "follows the listing for a member who may not share (%s)",
+    async (history) => {
+      serve({
+        ...listing(history),
+        "/auth/me": () => meResponse({ user: userFixture({ role: "viewer" }) }),
+      });
+      renderApp("/d/eng/e/alpha");
+      await screen.findByRole("heading", { name: "Linked from" });
+      if (history) {
+        await screen.findByRole("button", { name: "History" });
+      } else {
+        // Every answer is there and drawn by then.
+        await act(() => new Promise((done) => setTimeout(done, 100)));
+        expect(screen.queryByRole("button", { name: "History" })).toBeNull();
+      }
+      expect(
+        apiMock.mock.calls.filter(([path]) => path.includes("/history")),
+      ).toEqual([]);
+    },
+  );
+
   it.each(["measure", "full"])(
     "stands on the page and reads nothing before it is opened (%s)",
     async (width) => {
       localStorage.setItem(LAYOUT_WIDTH_KEY, width);
-      serve();
+      serve(listing(true));
       renderApp("/d/eng/e/alpha");
       const history = await screen.findByRole("button", { name: "History" });
       expect(history).toHaveAttribute("aria-expanded", "false");
@@ -3082,6 +3116,7 @@ describe("the history section", () => {
   it("asks for the page by its permalink, and reads the page again after a restore", async () => {
     let restored = false;
     serve({
+      ...listing(true),
       "/domains/eng/engrams/alpha": () =>
         detailResponse(
           restored ? { content: "The old words.", checksum: "after" } : {},

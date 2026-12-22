@@ -9,17 +9,25 @@ import {
   QueryClientProvider,
   focusManager,
 } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-import { GITHUB_STATUS_KEY, syncStatusKey } from "../api/admin";
 import { ApiProblem, api } from "../api/client";
-import { DOMAINS_QUERY_KEY } from "../api/domains";
-import { reflectionStatusKey } from "../api/reflectionDomains";
-import { AuthContext } from "../auth/AuthContext";
-import type { AuthValue } from "../auth/AuthContext";
+import { DOMAINS_QUERY_KEY, fetchDomains, readListing } from "../api/domains";
+import {
+  readReflectionStatus,
+  reflectionStatusKey,
+} from "../api/reflectionDomains";
 import { formatInstant } from "../format";
+import { createQueryClient } from "../query/client";
 import type { Answer } from "../test/harness";
 import { answersFor } from "../test/harness";
 import { ThemeProvider } from "../theme/ThemeProvider";
@@ -88,18 +96,24 @@ const failing = (status: number, detail: string, retryAfter?: number) => () => {
   });
 };
 
+const ENGRAM = { kind: "engram", address: "guides/deploy" } as const;
+const PAGE = { kind: "reflection", address: "arch/db.md" } as const;
+
+/** The listing with the row of `eng`, as the frame of the page read it. */
+const listed = (row: Record<string, unknown>) => (client: QueryClient) => {
+  client.setQueryData(
+    DOMAINS_QUERY_KEY,
+    readListing({ domains: [{ name: "eng", kind: "file", ...row }] }),
+  );
+};
+
 function mount(
   routes: Record<string, Answer> = {},
   props: Partial<HistorySectionProps> = {},
   {
-    anonymous = false,
-    canAdminister = false,
-    seed,
-  }: {
-    anonymous?: boolean;
-    canAdminister?: boolean;
-    seed?: (client: QueryClient) => void;
-  } = {},
+    client = new QueryClient(),
+    seed = listed({ history: true }),
+  }: { client?: QueryClient; seed?: (client: QueryClient) => void } = {},
 ) {
   apiMock.mockImplementation(
     answersFor({
@@ -109,29 +123,22 @@ function mount(
       ...routes,
     }),
   );
-  const client = new QueryClient();
-  seed?.(client);
+  seed(client);
   const onChanged = vi.fn();
-  const auth = {
-    user: null,
-    capabilities: { anonymous, canAdminister },
-  } as unknown as AuthValue;
   const view = render(
     <QueryClientProvider client={client}>
       <ThemeProvider>
-        <AuthContext value={auth}>
-          <Tooltips>
-            <HistorySection
-              domain="eng"
-              page={{ kind: "engram", address: "guides/deploy" }}
-              checksum="sum-1"
-              mayEdit
-              saves="edit"
-              onChanged={onChanged}
-              {...props}
-            />
-          </Tooltips>
-        </AuthContext>
+        <Tooltips>
+          <HistorySection
+            domain="eng"
+            page={ENGRAM}
+            checksum="sum-1"
+            mayEdit
+            saves="edit"
+            onChanged={onChanged}
+            {...props}
+          />
+        </Tooltips>
       </ThemeProvider>
     </QueryClientProvider>,
   );
@@ -236,6 +243,52 @@ describe("the list", () => {
     expect(screen.queryByRole("button", { name: "Show older" })).toBeNull();
   });
 
+  it("stops at the last page the server lists", async () => {
+    mount({
+      [LIST]: (path) => {
+        const n = new URLSearchParams(path.split("?")[1]).get("page") ?? "";
+        return list({ more: true, versions: [row(`p${n}`)] });
+      },
+    });
+    await open();
+    for (let shown = 1; shown < 100; shown += 1) {
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Show older" }),
+      );
+      await waitFor(() => {
+        expect(rows()).toHaveLength(shown + 1);
+      });
+    }
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /older/ })).toBeNull();
+    });
+    expect(calls(LIST)).toHaveLength(100);
+  }, 60_000);
+
+  it("is not read again when everything is", async () => {
+    const { client } = mount();
+    await openVersion();
+    await screen.findByText("Written by Anna A");
+    await act(() => client.invalidateQueries());
+    expect(calls(LIST)).toHaveLength(1);
+    expect(calls(VERSION)).toHaveLength(1);
+  });
+
+  it("keeps the region of its news in the page while it is empty", async () => {
+    const { container } = mount();
+    await open();
+    await screen.findByText("Add backup section");
+    const news = container.querySelector("[aria-live]");
+    expect(news).toBeEmptyDOMElement();
+    expect(news).not.toHaveClass("empty:hidden");
+    await userEvent.click(rows()[1] as HTMLElement);
+    await confirm(await screen.findByRole("dialog"));
+    await waitFor(() => {
+      expect(news).toHaveTextContent("The page has the old text again.");
+    });
+    expect(news).toBeInTheDocument();
+  });
+
   it("keeps the rows when Show older fails, and tries that page again", async () => {
     let fail = true;
     mount({
@@ -306,100 +359,58 @@ describe("the list", () => {
 });
 
 describe("where the section is", () => {
-  it("is absent for a visitor who is not signed in", () => {
-    mount({}, {}, { anonymous: true });
-    expect(screen.queryByRole("button", { name: "History" })).toBeNull();
-  });
-
-  const listing = (kind: string) => (client: QueryClient) => {
-    client.setQueryData(DOMAINS_QUERY_KEY, {
-      domains: [{ name: "eng", kind }],
-      mounted: [],
-      behavior: [],
-    });
+  const status = (row: Record<string, unknown>) => (client: QueryClient) => {
+    client.setQueryData(
+      reflectionStatusKey("eng"),
+      readReflectionStatus({ state: "on", home: "here", ...row }, "eng"),
+    );
   };
-  it.each<[string, (client: QueryClient) => void]>([
-    ["a virtual domain", listing("virtual")],
+  const nothing = () => undefined;
+
+  it.each([
+    ["an engram where the listing says no", ENGRAM, listed({ history: false })],
+    ["an engram where an older server says nothing", ENGRAM, listed({})],
+    ["an engram before the listing is there", ENGRAM, nothing],
     [
-      "a domain whose Reflection is local",
-      (client) => {
-        client.setQueryData(reflectionStatusKey("eng"), {
-          state: "on",
-          home: "local",
-          governance: "crystalline",
-        });
-      },
+      "an engram where only the Reflection has one",
+      ENGRAM,
+      status({ history: true }),
     ],
-    [
-      "an instance with GitHub off",
-      (client) => {
-        client.setQueryData(GITHUB_STATUS_KEY, { enabled: false });
-      },
-    ],
-  ])("is absent for %s, without a request", (_, seed) => {
-    mount({}, {}, { seed, canAdminister: true });
+    ["a page where the status says no", PAGE, status({ history: false })],
+    ["a page where an older server says nothing", PAGE, status({})],
+    ["a page before the status is there", PAGE, nothing],
+  ])("is absent for %s, without a request", (_, page, seed) => {
+    mount({}, { page }, { seed });
     expect(screen.queryByRole("button", { name: "History" })).toBeNull();
     expect(apiMock).not.toHaveBeenCalled();
   });
 
-  it("is absent where the sync status said the domain has no origin", async () => {
-    const { client } = mount();
+  it("is there for a page where the status says yes, whatever the listing holds", () => {
+    mount({}, { page: PAGE }, { seed: status({ history: true }) });
     expect(toggle()).toBeVisible();
-    await act(async () => {
-      await client
-        .fetchQuery({
-          queryKey: syncStatusKey("eng"),
-          queryFn: failing(404, "no origin"),
-          retry: false,
-        })
-        .catch(() => undefined);
-    });
-    await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "History" })).toBeNull();
-    });
+    expect(apiMock).not.toHaveBeenCalled();
   });
 
-  it("waits for a sync status that is on its way", async () => {
-    let answer: (value: unknown) => void = () => undefined;
-    mount(
-      {},
-      {},
+  it("follows the listing when it arrives", async () => {
+    const { client } = mount(
       {
-        seed: (client) => {
-          void client.fetchQuery({
-            queryKey: syncStatusKey("eng"),
-            queryFn: () =>
-              new Promise((resolve) => {
-                answer = resolve;
-              }),
-          });
-        },
+        "/domains": () => ({
+          domains: [{ name: "eng", kind: "file", history: true }],
+        }),
       },
+      {},
+      { seed: nothing },
     );
     expect(screen.queryByRole("button", { name: "History" })).toBeNull();
-    act(() => {
-      answer({});
-    });
+    await act(() =>
+      client.fetchQuery({
+        queryKey: DOMAINS_QUERY_KEY,
+        queryFn: fetchDomains,
+      }),
+    );
     expect(
       await screen.findByRole("button", { name: "History" }),
     ).toBeVisible();
-  });
-
-  it("is there for a Reflection whose home is here", () => {
-    mount(
-      {},
-      {},
-      {
-        seed: (client) => {
-          client.setQueryData(reflectionStatusKey("eng"), {
-            state: "on",
-            home: "here",
-            governance: "crystalline",
-          });
-        },
-      },
-    );
-    expect(toggle()).toBeVisible();
   });
 });
 
@@ -421,6 +432,9 @@ describe("one version", () => {
       expect(dialog.querySelector(".cm-deletedChunk")).not.toBeNull();
     });
     expect(dialog.querySelector(".cm-mergeView")).toBeNull();
+    expect(
+      within(dialog).getByRole("region", { name: "Changes in this version" }),
+    ).toHaveAttribute("tabindex", "0");
 
     await userEvent.click(
       within(dialog).getByRole("button", { name: "Full text" }),
@@ -472,6 +486,20 @@ describe("one version", () => {
         "The page was not on GitHub in the version before.",
       ),
     ).toBeVisible();
+  });
+
+  it("claims nothing about the last row while older ones are not loaded", async () => {
+    mount({
+      [LIST]: () => list({ more: true }),
+      [VERSION]: () => version({ before: null, added: 3, removed: 0 }),
+    });
+    const dialog = await openVersion(2);
+    expect(
+      await within(dialog).findByText(
+        "There is no text before this version to compare it with.",
+      ),
+    ).toBeVisible();
+    expect(within(dialog).queryByText(/first version|on GitHub in/)).toBeNull();
   });
 
   it("shows why a text is missing", async () => {
@@ -704,25 +732,16 @@ describe("a restore", () => {
     view.rerender(
       <QueryClientProvider client={view.client}>
         <ThemeProvider>
-          <AuthContext
-            value={
-              {
-                user: null,
-                capabilities: { anonymous: false, canAdminister: false },
-              } as unknown as AuthValue
-            }
-          >
-            <Tooltips>
-              <HistorySection
-                domain="eng"
-                page={{ kind: "engram", address: "guides/deploy" }}
-                checksum="sum-2"
-                mayEdit
-                saves="edit"
-                onChanged={view.onChanged}
-              />
-            </Tooltips>
-          </AuthContext>
+          <Tooltips>
+            <HistorySection
+              domain="eng"
+              page={ENGRAM}
+              checksum="sum-2"
+              mayEdit
+              saves="edit"
+              onChanged={view.onChanged}
+            />
+          </Tooltips>
         </ThemeProvider>
       </QueryClientProvider>,
     );
@@ -748,5 +767,77 @@ describe("a restore", () => {
     mount({ [RESTORE]: () => ({ checksum: "n", room: "conflict" }) });
     await confirm(await openVersion());
     expect(await screen.findByText(/unsaved text in the editor/)).toBeVisible();
+  });
+
+  it("is sent once, and a lost answer claims nothing", async () => {
+    let first = true;
+    const { onChanged } = mount(
+      {
+        [RESTORE]: () => {
+          // The first one was saved, so a second would be stale.
+          if (first) {
+            first = false;
+            failing(0, "the server did not answer")();
+          }
+          failing(412, "stale edit")();
+        },
+      },
+      {},
+      { client: createQueryClient() },
+    );
+    const dialog = await openVersion();
+    await confirm(dialog);
+    const alert = await within(dialog).findByRole(
+      "alert",
+      {},
+      { timeout: 5_000 },
+    );
+    expect(alert).toHaveTextContent(/not known whether this version was/);
+    expect(alert).not.toHaveTextContent(/Nothing was restored/);
+    expect(calls(RESTORE)).toHaveLength(1);
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Load the page again" }),
+    );
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the dialog open while it runs, and shows a failure after the wait", async () => {
+    let fail: (error: Error) => void = () => undefined;
+    mount({
+      [RESTORE]: () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    });
+    const dialog = await openVersion();
+    await confirm(dialog);
+    const cancel = within(dialog).getByRole("button", { name: "Cancel" });
+    const close = within(dialog).getByRole("button", { name: "Close" });
+    await waitFor(() => {
+      expect(cancel).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(close).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(cancel);
+    await userEvent.click(close);
+    await userEvent.keyboard("{Escape}");
+    const overlay = document.querySelector(".fixed.inset-0") as HTMLElement;
+    fireEvent.pointerDown(overlay);
+    fireEvent.click(overlay);
+    expect(screen.getByRole("dialog")).toBe(dialog);
+    expect(
+      within(dialog).getByRole("button", { name: "Restoring" }),
+    ).toBeVisible();
+
+    act(() => {
+      fail(new ApiProblem(422, "title", "the page is retired"));
+    });
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "the page is retired",
+    );
+    expect(close).toHaveAttribute("aria-disabled", "false");
+    await userEvent.click(close);
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
   });
 });

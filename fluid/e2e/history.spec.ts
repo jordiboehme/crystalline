@@ -3,10 +3,11 @@
  * Reflection page, one version in its dialog, and a restore.
  *
  * The smoke has no GitHub, so the spec answers the three history routes
- * itself (`page.route`). Everything else is the real daemon: the pages, the
- * accounts, and the save behind a restore, which the faked route passes on to
- * the page's ordinary save with the checksum it was given. A page that
- * changed is therefore a real 412.
+ * itself (`page.route`), and says in the listing and in the Reflection status
+ * that there is a history (`connected`). Everything else is the real daemon:
+ * the pages, the accounts, and the save behind a restore, which the faked
+ * route passes on to the page's ordinary save with the checksum it was given.
+ * A page that changed is therefore a real 412.
  *
  * Every page here is its own, made through the API and removed at the end.
  *
@@ -22,7 +23,7 @@ import { expect, test } from "@playwright/test";
 
 const ADMIN = process.env.FLUID_E2E_USER ?? "smoke";
 const ADMIN_PASSWORD = process.env.FLUID_E2E_PASSWORD ?? "smoke-password";
-// An editor: not told whether the domain is connected, so the section shows.
+// An editor who may not share.
 const PEER = process.env.FLUID_E2E_PEER ?? "peer";
 const PEER_PASSWORD = process.env.FLUID_E2E_PEER_PASSWORD ?? "peer-password";
 const DOMAIN = process.env.FLUID_E2E_DOMAIN ?? "fluid-smoke";
@@ -98,6 +99,8 @@ async function saveEngram(
 }
 
 test.afterEach(async ({ page }) => {
+  // A faked answer may still be on its way.
+  await page.unrouteAll({ behavior: "ignoreErrors" });
   for (const permalink of made.splice(0)) {
     const { checksum } = await engram(page, permalink);
     const removed = await page.request.delete(
@@ -146,7 +149,32 @@ function answer(route: Route, json: Json | Problem): Promise<void> {
   });
 }
 
+/** Say in the server's own answers that these domains have a history. */
+async function connected(page: Page): Promise<void> {
+  const patch = (path: string, change: (answer: Json) => Json) =>
+    page.route(
+      (url) => url.pathname === `${API}${path}`,
+      async (route) => {
+        const response = await route.fetch();
+        const json = change((await response.json()) as Json);
+        await route.fulfill({ response, json });
+      },
+    );
+  await patch("/domains", (listing) => ({
+    ...listing,
+    domains: (listing.domains as Json[]).map((row) => ({
+      ...row,
+      history: true,
+    })),
+  }));
+  await patch(`/domains/${PAGES}/reflection`, (status) => ({
+    ...status,
+    history: true,
+  }));
+}
+
 async function fakeHistory(page: Page, over: Partial<Fake>): Promise<Fake> {
+  await connected(page);
   const fake: Fake = {
     list: () => list(),
     version: () => version(),
@@ -349,44 +377,26 @@ test("a page that changed is not written, and is loaded again", async ({
   expect((await engram(page, permalink)).content).toBe(moved);
 });
 
-test("the section is absent where the app knows there is no GitHub", async ({
-  page,
-}) => {
-  // The admin's client reads the GitHub settings, and they are off here.
-  await signIn(page, ADMIN, ADMIN_PASSWORD);
-  const permalink = await createEngram(page, "The bell is silent today.\n");
-  await page.goto(`d/${DOMAIN}/e/${permalink}`);
-  await expect(page.getByRole("article")).toContainText("silent");
-  await expect(
-    page.getByRole("heading", { name: "Linked from" }),
-  ).toBeVisible();
-  await page.waitForLoadState("networkidle");
-  await expect(toggle(page)).toHaveCount(0);
-});
-
-/** Let the client believe that this Reflection is backed up from here. */
-async function reflectionIsHere(page: Page): Promise<void> {
-  await page.route(
-    (url) => url.pathname === `${API}/domains/${PAGES}/reflection`,
-    async (route) => {
-      const response = await route.fetch();
-      const status = (await response.json()) as Json;
-      await route.fulfill({ response, json: { ...status, home: "here" } });
-    },
-  );
-  await page.route(
-    (url) => url.pathname === `${API}/settings/github`,
-    async (route) => {
-      const response = await route.fetch();
-      const status = (await response.json()) as Json;
-      await route.fulfill({ response, json: { ...status, enabled: true } });
-    },
-  );
-  // Asked once GitHub reads as on; the real one says there is no origin.
-  await page.route(
-    (url) => url.pathname === `${API}/domains/${PAGES}/sync`,
-    (route) => answer(route, { problem: 503, detail: "GitHub is away." }),
-  );
+for (const [who, user, password] of [
+  ["an admin", ADMIN, ADMIN_PASSWORD],
+  ["an editor who may not share", PEER, PEER_PASSWORD],
+] as const) {
+  test(`the section is absent without GitHub, for ${who}`, async ({ page }) => {
+    await signIn(page, user, password);
+    const permalink = await createEngram(page, "The bell is silent today.\n");
+    const asked: string[] = [];
+    page.on("request", (request) => {
+      if (request.url().includes("/history")) asked.push(request.url());
+    });
+    await page.goto(`d/${DOMAIN}/e/${permalink}`);
+    await expect(page.getByRole("article")).toContainText("silent");
+    await expect(
+      page.getByRole("heading", { name: "Linked from" }),
+    ).toBeVisible();
+    await page.waitForLoadState("networkidle");
+    await expect(toggle(page)).toHaveCount(0);
+    expect(asked).toEqual([]);
+  });
 }
 
 test("a Reflection page restores a version, and a held page says why", async ({
@@ -406,7 +416,6 @@ test("a Reflection page restores a version, and a held page says why", async ({
   });
   expect(written.ok(), await written.text()).toBeTruthy();
   try {
-    await reflectionIsHere(page);
     await fakeHistory(page, {
       list: () =>
         list({

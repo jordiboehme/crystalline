@@ -21,6 +21,7 @@ import {
 } from "../editor/setup";
 import { useTheme } from "../theme/context";
 import type { PaneLayout } from "./diffFace";
+import { FOCUS_RING } from "./primitives";
 
 /**
  * The pane's own faces for the merge classes, as tokens both schemes define in
@@ -117,6 +118,8 @@ export interface MergeViewProps {
   base: string;
   /** The text after. */
   current: string;
+  /** The name of the box for a screen reader. */
+  label: string;
   /** The box around the view, which caps and scrolls it. */
   className?: string;
 }
@@ -125,7 +128,8 @@ export function MergeView({
   layout,
   base,
   current,
-  className,
+  label,
+  className = "",
 }: MergeViewProps): ReactElement {
   const dark = useTheme().resolved === "dark";
   const host = useRef<HTMLDivElement>(null);
@@ -138,5 +142,14 @@ export function MergeView({
         : mountView(host.current, layout, base, current, dark),
     [layout, base, current, dark],
   );
-  return <div ref={host} className={className} />;
+  return (
+    <div
+      ref={host}
+      role="region"
+      aria-label={label}
+      // Reachable by keyboard, so a long diff scrolls without a mouse.
+      tabIndex={0}
+      className={`${className} ${FOCUS_RING}`}
+    />
+  );
 }

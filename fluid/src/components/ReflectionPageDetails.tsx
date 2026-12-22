@@ -141,7 +141,7 @@ export function ReflectionPageDetails({
   /** Read the page again after a version was restored. */
   onChanged: () => void;
 }): ReactElement | null {
-  const history = useGithubHistory(settings.domain);
+  const history = useGithubHistory(settings.domain, "reflection");
   if (page === null && !history) {
     return null;
   }

@@ -17,6 +17,7 @@ import type { HistoryPage, PageVersion, PageVersionRow } from "../api/history";
 import {
   fetchVersion,
   historyProblemText,
+  isLostRestore,
   isStaleRestore,
   restoreVersion,
   versionKey,
@@ -41,8 +42,11 @@ export interface VersionDialogProps {
   /** The row's time and names, as the list says them. */
   when: string;
   names: string;
-  /** Whether no older version is in the list. */
-  oldest: boolean;
+  /**
+   * Whether the list has an older version: one is there, there is none, or
+   * the older ones are not loaded.
+   */
+  older: "listed" | "none" | "unknown";
   /** The page's checksum when the dialog opened. */
   checksum: string;
   mayEdit: boolean;
@@ -64,7 +68,7 @@ export default function HistoryVersionDialog({
   row,
   when,
   names,
-  oldest,
+  older,
   checksum,
   mayEdit,
   saves,
@@ -77,18 +81,31 @@ export default function HistoryVersionDialog({
   const version = useQuery({
     queryKey: versionKey(domain, page, row),
     queryFn: () => fetchVersion(domain, page, row.commit, row.page),
+    staleTime: "static",
     gcTime: 0,
     retry: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
   });
   const [asking, setAsking] = useState(false);
   const restore = useMutation({
     mutationFn: () =>
       restoreVersion(domain, page, row.commit, row.page, checksum),
     onSuccess: onDone,
+    // A second try after a lost answer would meet the text the first saved.
+    retry: false,
+    // Offline it fails at once: by default it would wait for the network, and
+    // the dialog with it.
+    networkMode: "always",
   });
-  const stale = isStaleRestore(restore.error);
+  // After these two only the page itself says what its text is.
+  const reload = isStaleRestore(restore.error)
+    ? "The page changed since you opened this version. Nothing was restored."
+    : isLostRestore(restore.error)
+      ? "It is not known whether this version was restored. Load the page again to see its text."
+      : null;
+  // A running restore cannot be taken back, and its answer is said here.
+  const close = () => {
+    if (!restore.isPending) onClose();
+  };
   const offer = useRef<HTMLButtonElement>(null);
   // Cancel brings the button back, and the focus with it.
   const cancelled = useRef(false);
@@ -103,7 +120,7 @@ export default function HistoryVersionDialog({
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) close();
       }}
     >
       <Dialog.Portal>
@@ -134,7 +151,7 @@ export default function HistoryVersionDialog({
             )}
           </div>
           {version.data !== undefined ? (
-            <VersionText version={version.data} oldest={oldest} />
+            <VersionText version={version.data} older={older} />
           ) : version.error !== null ? (
             <>
               <ProblemNotice
@@ -156,11 +173,8 @@ export default function HistoryVersionDialog({
           ) : (
             <Loading compact label="Loading the version" />
           )}
-          {stale ? (
-            <ProblemNotice
-              error={restore.error ?? ""}
-              message="The page changed since you opened this version. Nothing was restored."
-            />
+          {reload !== null ? (
+            <ProblemNotice error={restore.error ?? ""} message={reload} />
           ) : (
             asking && (
               <Question
@@ -191,7 +205,7 @@ export default function HistoryVersionDialog({
               </a>
             )}
             <div className="ml-auto flex flex-wrap items-center gap-2">
-              {stale ? (
+              {reload !== null ? (
                 <button
                   type="button"
                   autoFocus
@@ -220,8 +234,9 @@ export default function HistoryVersionDialog({
               )}
               <button
                 type="button"
-                className={BUTTON.secondary}
-                onClick={onClose}
+                aria-disabled={restore.isPending}
+                className={`${BUTTON.secondary} aria-disabled:opacity-50`}
+                onClick={close}
               >
                 Close
               </button>
@@ -236,10 +251,10 @@ export default function HistoryVersionDialog({
 /** The counts, the writer and the two views of a version that was read. */
 function VersionText({
   version,
-  oldest,
+  older,
 }: {
   version: PageVersion;
-  oldest: boolean;
+  older: VersionDialogProps["older"];
 }): ReactElement {
   const { text, before, added, removed, writer, note } = version;
   const [full, setFull] = useState(false);
@@ -248,9 +263,7 @@ function VersionText({
       ? `${plural(added, "line", "lines")} added, ${plural(removed, "line", "lines")} removed`
       : null,
     text !== null && before === null && note === null
-      ? oldest
-        ? "This is the first version of the page."
-        : "The page was not on GitHub in the version before."
+      ? NOTHING_BEFORE[older]
       : null,
     note,
     writer === null ? null : `Written by ${writer}`,
@@ -298,6 +311,7 @@ function VersionText({
           layout="unified"
           base={before}
           current={text}
+          label="Changes in this version"
           className={PANE}
           fallback={<Loading compact label="Loading the changes" />}
         />
@@ -360,13 +374,27 @@ function Question({
         >
           {pending ? "Restoring" : "Yes, restore it"}
         </button>
-        <button type="button" className={BUTTON.secondary} onClick={onNo}>
+        <button
+          type="button"
+          aria-disabled={pending}
+          className={`${BUTTON.secondary} aria-disabled:opacity-50`}
+          onClick={() => {
+            if (!pending) onNo();
+          }}
+        >
           Cancel
         </button>
       </div>
     </div>
   );
 }
+
+/** What a version with no text before it says. */
+const NOTHING_BEFORE = {
+  none: "This is the first version of the page.",
+  listed: "The page was not on GitHub in the version before.",
+  unknown: "There is no text before this version to compare it with.",
+} as const;
 
 const WHAT_HAPPENS = {
   edit: "The old text becomes a new edit by you.",

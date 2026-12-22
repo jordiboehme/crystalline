@@ -8,7 +8,13 @@
  */
 
 import { focusManager } from "@tanstack/react-query";
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -1187,18 +1193,39 @@ describe("the text is read again only when it moved", () => {
 });
 
 describe("the history section", () => {
-  const here = {
+  const status = (right: string, history: boolean) => ({
     "/domains/eng/reflection": () => ({
       domain: "eng",
       enabled: true,
       state: "on",
       home: "here",
       home_url: null,
-      right: "curate",
+      right,
       engrams_visible: true,
+      history,
       pending_engrams: [],
     }),
-  };
+  });
+  const here = status("curate", true);
+
+  it.each([true, false])(
+    "follows the status for a reader who may not share (%s)",
+    async (history) => {
+      serve("read", status("read", history));
+      renderApp(`/d/eng/reflection/${PAGE}`);
+      await screen.findByRole("article");
+      if (history) {
+        await screen.findByRole("button", { name: "History" });
+      } else {
+        // Every answer is there and drawn by then.
+        await act(() => new Promise((done) => setTimeout(done, 100)));
+        expect(screen.queryByRole("button", { name: "History" })).toBeNull();
+      }
+      expect(
+        apiMock.mock.calls.filter(([path]) => path.includes("/history")),
+      ).toEqual([]);
+    },
+  );
 
   it("stands under the settings, and reads nothing before it is opened", async () => {
     serve("curate", here);

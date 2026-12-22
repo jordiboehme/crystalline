@@ -105,6 +105,7 @@ export default function DiffPane({
           layout={face.layout}
           base={face.base}
           current={face.current}
+          label={`Changes in ${path}`}
           className={PANE_CLASSES}
         />
       )}

@@ -5,6 +5,7 @@ import {
   fetchHistory,
   fetchVersion,
   historyProblemText,
+  isLostRestore,
   isStaleRestore,
   restoreVersion,
 } from "./history";
@@ -129,6 +130,19 @@ describe("a stale restore", () => {
     expect(isStaleRestore(problem(409, "stale edit: expected a"))).toBe(true);
     expect(isStaleRestore(problem(409, "it lives elsewhere"))).toBe(false);
     expect(isStaleRestore(new Error("x"))).toBe(false);
+  });
+});
+
+describe("a restore with an unknown end", () => {
+  it("is one whose answer was lost or did not come from the server's rules", () => {
+    expect(isLostRestore(problem(0))).toBe(true);
+    expect(isLostRestore(problem(500))).toBe(true);
+    expect(isLostRestore(new ApiProblem(502, "t", "d", {}, false))).toBe(true);
+    expect(isLostRestore(new Error("x"))).toBe(true);
+    for (const status of [401, 403, 404, 409, 412, 422, 503]) {
+      expect(isLostRestore(problem(status)), String(status)).toBe(false);
+    }
+    expect(isLostRestore(null)).toBe(false);
   });
 });
 

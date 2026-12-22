@@ -2,9 +2,10 @@
  * The history of a page: its versions on GitHub, one version beside the one
  * before it, and bringing an old text back.
  *
- * The keys sit outside every prefix a change event invalidates
- * (`events/invalidation.ts`): each read costs the server a call to GitHub, so
- * only the reader's own click starts one.
+ * Each read costs the server a call to GitHub, so only the reader's own click
+ * starts one. The keys sit outside every prefix a change event invalidates
+ * (`events/invalidation.ts`), and the queries are `static`, so a reset of the
+ * stream, which invalidates everything, does not read again what is there.
  */
 
 import { ApiProblem, api, encodeSegment, problemDetail } from "./client";
@@ -185,6 +186,20 @@ export function isStaleRestore(error: unknown): boolean {
     error instanceof ApiProblem &&
     (error.status === 412 ||
       (error.status === 409 && error.detail.startsWith("stale edit")))
+  );
+}
+
+/**
+ * Whether a restore failed in a way that does not say if it was saved: the
+ * answer was lost, came from a proxy, or the server broke on the way.
+ */
+export function isLostRestore(error: unknown): boolean {
+  return (
+    error !== null &&
+    (!(error instanceof ApiProblem) ||
+      !error.described ||
+      error.status === 0 ||
+      error.status === 500)
   );
 }
 

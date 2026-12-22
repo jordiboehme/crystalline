@@ -96,6 +96,9 @@ describe("the diff pane", () => {
       "aria-readonly",
       "true",
     );
+    expect(
+      screen.getByRole("region", { name: "Changes in notes/a.md" }),
+    ).toHaveAttribute("tabindex", "0");
     expect(container.textContent).toContain("the new rule");
     expect(screen.getByText("Modified, 8 B to 8 B")).toBeInTheDocument();
   });

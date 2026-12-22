@@ -47,13 +47,16 @@ export interface HistorySectionProps {
   onChanged: () => void;
 }
 
+/** The server lists no page after this one. */
+const LAST_PAGE = 100;
+
 const PROBLEM =
   "rounded bg-red-50 px-2 py-1 text-red-800 dark:bg-red-950 dark:text-red-200";
 
 export function HistorySection(
   props: HistorySectionProps,
 ): ReactElement | null {
-  const offered = useGithubHistory(props.domain);
+  const offered = useGithubHistory(props.domain, props.page.kind);
   const [open, setOpen] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const id = useId();
@@ -110,12 +113,12 @@ function Versions({
     queryKey: historyKey(domain, page),
     queryFn: ({ pageParam }) => fetchHistory(domain, page, pageParam),
     initialPageParam: 1,
-    getNextPageParam: (last) => (last.more ? last.page + 1 : undefined),
+    getNextPageParam: (last) =>
+      last.more && last.page < LAST_PAGE ? last.page + 1 : undefined,
     // Read when opened, and then only when the reader asks.
+    staleTime: "static",
     gcTime: 0,
     retry: false,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
   });
   /** The open version, with the page's checksum of the moment it opened. */
   const [shown, setShown] = useState<{
@@ -194,7 +197,9 @@ function Versions({
         </p>
       )}
       {first.held !== null && <p className="mb-2 text-muted">{first.held}</p>}
-      <p aria-live="polite" className="mb-2 empty:hidden">
+      {/* Rendered while it is empty too: some screen readers say only what
+          changes in a region they know. */}
+      <p aria-live="polite" className={said === "" ? undefined : "mb-2"}>
         {said}
       </p>
       {rows.length === 0 && !history.hasNextPage && (
@@ -256,8 +261,12 @@ function Versions({
           row={shown.row}
           when={rowTime(shown.row)}
           names={rowNames(shown.row)}
-          oldest={
-            !history.hasNextPage && rows.at(-1)?.commit === shown.row.commit
+          older={
+            rows.at(-1)?.commit !== shown.row.commit
+              ? "listed"
+              : pages.at(-1)?.more === true
+                ? "unknown"
+                : "none"
           }
           checksum={shown.checksum}
           mayEdit={mayEdit}
@@ -269,8 +278,7 @@ function Versions({
             setShown(null);
           }}
           onDone={(outcome) => {
-            // The reader may have closed this one and opened another.
-            setShown((now) => (now === shown ? null : now));
+            setShown(null);
             if (outcome !== "reload") {
               setSaid(restoredWords(saves, outcome.room));
             }

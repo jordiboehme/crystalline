@@ -123,6 +123,12 @@ export interface DomainSummary {
    * say (an older server).
    */
   maySync: boolean;
+  /**
+   * Whether this session gets the history of an engram here: a signed-in
+   * person, in a domain that is connected to GitHub. False when the listing
+   * did not say (an older server).
+   */
+  history: boolean;
 }
 
 /** An open rename question on a domain, as the listing names it. */
@@ -240,6 +246,7 @@ function readDomain(value: unknown): DomainSummary | null {
     writeBlocked: record?.read_only === true,
     mayShare: typeof record?.may_share === "boolean" ? record.may_share : null,
     maySync: record?.may_sync === true,
+    history: record?.history === true,
   };
 }
 
