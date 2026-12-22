@@ -67,6 +67,11 @@ export class ApiProblem extends Error {
   readonly requestId: string | null;
   /** What the browser said when the request never reached the server. */
   override readonly cause: string | null;
+  /**
+   * How many seconds the server asks to wait (`Retry-After`). Null when it
+   * named no number.
+   */
+  readonly retryAfter: number | null;
 
   constructor(
     status: number,
@@ -88,6 +93,7 @@ export class ApiProblem extends Error {
     this.at = context.at ?? new Date().toISOString();
     this.requestId = context.requestId ?? null;
     this.cause = context.cause ?? null;
+    this.retryAfter = context.retryAfter ?? null;
   }
 }
 
@@ -98,6 +104,7 @@ export interface ProblemContext {
   at?: string;
   requestId?: string | null;
   cause?: string | null;
+  retryAfter?: number | null;
 }
 
 /** The header the server names each request's id in. */
@@ -280,6 +287,7 @@ async function problemFrom(
   where: { method: string; path: string },
 ): Promise<ApiProblem> {
   const header = response.headers.get(REQUEST_ID_HEADER);
+  const retryAfter = secondsIn(response.headers.get("retry-after"));
   const fallbackTitle = `The server answered ${String(response.status)}`;
   const sentence = statusSentence(response.status);
   const body = await readBody(response);
@@ -316,6 +324,7 @@ async function problemFrom(
     const bodyId = (body.value as { request_id?: unknown }).request_id;
     return new ApiProblem(response.status, title, detail, extensions, true, {
       ...where,
+      retryAfter,
       requestId: header ?? (typeof bodyId === "string" ? bodyId : null),
     });
   }
@@ -325,8 +334,13 @@ async function problemFrom(
     `${fallbackTitle}. ${sentence}`,
     {},
     false,
-    { ...where, requestId: header },
+    { ...where, retryAfter, requestId: header },
   );
+}
+
+/** The seconds in a `Retry-After`. Its other form, a date, is not read. */
+function secondsIn(header: string | null): number | null {
+  return header !== null && /^\d+$/.test(header) ? Number(header) : null;
 }
 
 /**

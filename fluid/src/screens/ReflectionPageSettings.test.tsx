@@ -1185,3 +1185,69 @@ describe("the text is read again only when it moved", () => {
     expect(reads()).toBe(2);
   });
 });
+
+describe("the history section", () => {
+  const here = {
+    "/domains/eng/reflection": () => ({
+      domain: "eng",
+      enabled: true,
+      state: "on",
+      home: "here",
+      home_url: null,
+      right: "curate",
+      engrams_visible: true,
+      pending_engrams: [],
+    }),
+  };
+
+  it("stands under the settings, and reads nothing before it is opened", async () => {
+    serve("curate", here);
+    renderApp(`/d/eng/reflection/${PAGE}`);
+    const panel = await screen.findByRole("complementary", {
+      name: "Page details",
+    });
+    expect(
+      await within(panel).findByRole("button", { name: "History" }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(
+      within(panel).getByRole("heading", { name: "Page settings" }),
+    ).toBeVisible();
+    expect(
+      apiMock.mock.calls.filter(([path]) => path.includes("/history")),
+    ).toEqual([]);
+  });
+
+  it("is alone in the column of a pact file", async () => {
+    const pact = "arch/overview/db.pact.md";
+    serve("curate", {
+      ...here,
+      [`/domains/eng/reflections/${pact}`]: () => ({
+        ...doc(null),
+        path: pact,
+        title: "Pact for Database",
+      }),
+      "/domains/eng/history": () => ({
+        connected: true,
+        more: false,
+        versions: [],
+        held: "It waits for a curator.",
+      }),
+    });
+    renderApp(`/d/eng/reflection/${pact}`);
+    const panel = await screen.findByRole("complementary", {
+      name: "Page details",
+    });
+    expect(
+      within(panel).queryByRole("heading", { name: "Page settings" }),
+    ).toBeNull();
+    await userEvent.click(
+      within(panel).getByRole("button", { name: "History" }),
+    );
+    expect(
+      await within(panel).findByText("It waits for a curator."),
+    ).toBeVisible();
+    expect(
+      apiMock.mock.calls.find(([path]) => path.includes("/history"))?.[0],
+    ).toContain(`reflection=${encodeURIComponent(pact)}`);
+  });
+});

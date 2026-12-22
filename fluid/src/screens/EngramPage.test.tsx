@@ -3062,3 +3062,79 @@ describe("task boxes on the engram page", () => {
     expect(puts()).toEqual([]);
   });
 });
+
+describe("the history section", () => {
+  it.each(["measure", "full"])(
+    "stands on the page and reads nothing before it is opened (%s)",
+    async (width) => {
+      localStorage.setItem(LAYOUT_WIDTH_KEY, width);
+      serve();
+      renderApp("/d/eng/e/alpha");
+      const history = await screen.findByRole("button", { name: "History" });
+      expect(history).toHaveAttribute("aria-expanded", "false");
+      expect(
+        apiMock.mock.calls.filter(([path]) => path.includes("/history")),
+      ).toEqual([]);
+      localStorage.removeItem(LAYOUT_WIDTH_KEY);
+    },
+  );
+
+  it("asks for the page by its permalink, and reads the page again after a restore", async () => {
+    let restored = false;
+    serve({
+      "/domains/eng/engrams/alpha": () =>
+        detailResponse(
+          restored ? { content: "The old words.", checksum: "after" } : {},
+        ),
+      "/domains/eng/history": () => ({
+        connected: true,
+        more: false,
+        versions: [
+          {
+            commit: "c1",
+            at: null,
+            authors: ["Ann"],
+            server_backup: false,
+            message: null,
+            url: null,
+          },
+        ],
+      }),
+      "/domains/eng/history/version": () => ({
+        commit: "c1",
+        text: "The old words.",
+        before: null,
+        added: 1,
+        removed: 0,
+        writer: null,
+        restorable: true,
+      }),
+      "/domains/eng/history/restore": () => {
+        restored = true;
+        return {};
+      },
+    });
+    renderApp("/d/eng/e/alpha");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "History" }));
+    await user.click(await screen.findByRole("button", { name: /Ann/ }));
+    await user.click(
+      await screen.findByRole("button", { name: "Restore this version" }),
+    );
+    await user.click(screen.getByRole("button", { name: "Yes, restore it" }));
+    expect(
+      await within(await screen.findByRole("article")).findByText(
+        "The old words.",
+      ),
+    ).toBeVisible();
+    const sent = apiMock.mock.calls.find(([path]) =>
+      path.endsWith("/history/restore"),
+    );
+    expect(JSON.parse(sent?.[1]?.body as string)).toEqual({
+      engram: "alpha",
+      page: 1,
+      commit: "c1",
+      expected_checksum: "3f8a1c05e2",
+    });
+  });
+});
