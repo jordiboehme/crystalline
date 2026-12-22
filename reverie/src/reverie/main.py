@@ -2,8 +2,8 @@
 
 Exit codes: 0 after a clean stop; 2 when a setting is bad or a check refused (an old server, no
 `skills` tool, an unreachable server, a refused status), at start or again when a run saw the
-server's version change (D8); 1 when a loop ended by itself, so its pod restarts rather than
-living on with a heartbeat and no beat. Every refusal is one log line, never a stack trace, and
+server's version change (D8); 1 when a loop ended by itself or a bug ended the process, so its pod
+restarts rather than living on with a heartbeat and no beat. Every refusal is one log line, never a stack trace, and
 never a token.
 """
 
@@ -11,18 +11,19 @@ import asyncio
 import os
 import signal
 import sys
-from collections.abc import Mapping, Sequence
-from typing import NoReturn
+from collections.abc import Callable, Coroutine, Mapping, Sequence
+from typing import Any, NoReturn
 
 import httpx2
 
-from reverie import agent, log, pricing
+from reverie import agent, bedrock, log, pricing
 from reverie.beats import (
     ModelFactory,
     Runner,
     SystemClock,
     heartbeat,
     start_checks,
+    start_refused,
 )
 from reverie.config import (
     ConfigError,
@@ -103,20 +104,65 @@ def cli(
     env: Mapping[str, str] | None = None,
     model_factory: ModelFactory | None = None,
 ) -> int:
-    """Run until SIGTERM or SIGINT; the process's exit code."""
+    """Run until SIGTERM or SIGINT; the process's exit code.
+
+    With a `model_factory` of the caller's there is no Bedrock, so nothing about it is logged
+    or asked.
+    """
+    with log.library_lines():
+        try:
+            return _run(os.environ if env is None else env, model_factory)
+        except Exception as e:  # noqa: BLE001 (a bug: one line, never a plain traceback)
+            log.event(
+                "crashed",
+                f"Reverie ended by a bug: {error_text(e)}",
+                level="ERROR",
+                **log.bug_fields(e),
+            )
+            return 1
+
+
+def _run(env: Mapping[str, str], model_factory: ModelFactory | None) -> int:
     try:
-        settings = load_settings(os.environ if env is None else env)
+        settings = load_settings(env)
         # A cap with no price refuses the start before any network call (D5).
         for s in settings.loops.values():
             pricing.require_price_if_capped(s)
     except ConfigError as e:
-        log.event("config_error", error=redact(str(e)))
+        log.event(
+            "config_error",
+            f"a setting is missing or bad: {e}",
+            level="ERROR",
+            error=redact(str(e)),
+        )
         return 2
-    factory = model_factory if model_factory is not None else _bedrock(settings)
-    return asyncio.run(_serve(settings, factory))
+    if model_factory is not None:
+        return asyncio.run(_serve(settings, model_factory))
+    bedrock.log_ready(settings, env)
+
+    def for_check(model_id: str) -> agent.BedrockConverseModel:
+        return agent.bedrock_model(
+            model_id,
+            settings.aws_region,
+            settings.bedrock_api_key,
+            connect_s=bedrock.CONNECT_LIMIT_S,
+            read_s=bedrock.READ_LIMIT_S,
+        )
+
+    return asyncio.run(
+        _serve(
+            settings,
+            _bedrock(settings),
+            lambda: bedrock.check_models(settings, for_check),
+        )
+    )
 
 
-async def _serve(settings: Settings, factory: ModelFactory) -> int:
+async def _serve(
+    settings: Settings,
+    factory: ModelFactory,
+    check_models: Callable[[], Coroutine[Any, Any, None]] | None = None,
+) -> int:
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
 
@@ -124,11 +170,14 @@ async def _serve(settings: Settings, factory: ModelFactory) -> int:
         first = not stopping.is_set()
         stopping.set()
         if first:
-            log.event("signal", signal=sig.name)
+            log.event("signal", f"got {sig.name}, stopping", signal=sig.name)
 
     for sig in _SIGNALS:
         loop.add_signal_handler(sig, on_signal, sig)
-    alive = asyncio.create_task(heartbeat(settings.heartbeat_path))
+    beside = [asyncio.create_task(heartbeat(settings.heartbeat_path))]
+    if check_models is not None:
+        # Beside everything else: it neither holds the loops up nor ends the process.
+        beside.append(asyncio.create_task(check_models()))
     try:
         timeout = httpx2.Timeout(None, connect=_CONNECT_S)
         async with httpx2.AsyncClient(timeout=timeout) as http:
@@ -144,27 +193,28 @@ async def _serve(settings: Settings, factory: ModelFactory) -> int:
             if not checks.done():
                 checks.cancel()
                 await asyncio.gather(checks, return_exceptions=True)
-                log.event("stopped")
+                log.event("stopped", "stopped")
                 return 0
             try:
                 version = checks.result()
             except StartupError as e:
-                log.event("start_refused", error=redact(str(e)))
+                start_refused(redact(str(e)), **e.fields)
                 return 2
             except Exception as e:  # noqa: BLE001 (D8: one line and exit 2, never a traceback)
-                log.event("start_refused", error=error_text(e))
+                start_refused(**log.bug_fields(e))
                 return 2
             runner = Runner(settings, ctls, factory, SystemClock(), version=version)
             await runner.run_forever(stopping)
-        log.event("stopped")
+        log.event("stopped", "stopped")
         if runner.refused is not None:
             return 2
         if runner.died is not None:
             return 1
         return 0
     finally:
-        alive.cancel()
-        await asyncio.gather(alive, return_exceptions=True)
+        for task in beside:
+            task.cancel()
+        await asyncio.gather(*beside, return_exceptions=True)
         for sig in _SIGNALS:
             loop.remove_signal_handler(sig)
 

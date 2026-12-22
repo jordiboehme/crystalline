@@ -189,7 +189,7 @@ def test_secret_never_printed(capsys: pytest.CaptureFixture[str]) -> None:
     text = repr(s) + str(s)
     assert "cag_shared" not in text
     assert "bk_secret" not in text
-    log.event("x", detail="cag_shared and bk_secret")
+    log.event("x", "x", detail="cag_shared and bk_secret")
     out = capsys.readouterr().out
     assert "cag_shared" not in out
     assert "bk_secret" not in out
@@ -214,7 +214,7 @@ def test_unused_shared_token_is_still_redacted(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     load_settings({**BASE, "REVERIE_REFLECT_TOKEN": "cag_reflect"})
-    log.event("x", detail="cag_shared")
+    log.event("x", "x", detail="cag_shared")
     assert "cag_shared" not in capsys.readouterr().out
 
 
@@ -252,7 +252,7 @@ def test_loop_tokens_never_printed(capsys: pytest.CaptureFixture[str]) -> None:
     }
     s = load_settings(env)
     text = repr(s) + str(s)
-    log.event("x", detail="cag_reflect cag_evolve")
+    log.event("x", "x", detail="cag_reflect cag_evolve")
     out = capsys.readouterr().out
     for token in ("cag_reflect", "cag_evolve"):
         assert token not in text

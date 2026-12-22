@@ -5,9 +5,9 @@
 describe a Pydantic AI run the way `run.rs` describes a Claude Code session.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
-from typing import Literal
+from typing import Any, Literal
 
 from reverie.contract import MAX_TURNS_AFTER_WRITES, NO_SUMMARY_AFTER_WRITES
 
@@ -145,6 +145,8 @@ class Ended:
 
     kind: EndKind
     detail: str = ""
+    fields: dict[str, Any] = field(default_factory=dict[str, Any], compare=False)
+    """What the log line of the run's end says beside `detail`: Bedrock's error, for example."""
 
 
 @dataclass(frozen=True)

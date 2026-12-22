@@ -5,6 +5,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from typing import Any
+from urllib.parse import unquote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from reverie.contract import Loop
@@ -26,7 +28,14 @@ class ConfigError(Exception):
 
 
 class StartupError(Exception):
-    """A start check refused: an old server, no `skills` tool, an unreachable server."""
+    """A start check refused: an old server, no `skills` tool, an unreachable server.
+
+    `fields` go into the log line beside the sentence.
+    """
+
+    def __init__(self, text: str, **fields: Any) -> None:
+        super().__init__(text)
+        self.fields = fields
 
 
 @dataclass(frozen=True)
@@ -126,6 +135,7 @@ def _label(env: Mapping[str, str]) -> str:
 # Every token is replaced in every log line (log.register_secret); one this short would
 # mangle plain words. Crystalline's agent tokens are `cag_` and 64 characters.
 MIN_TOKEN_LENGTH = 8
+MIN_LOGIN_LENGTH = 4
 
 
 def _secret(name: str, value: str) -> str:
@@ -208,14 +218,37 @@ def _loop_settings(
     )
 
 
+def _hide_login(url: str) -> None:
+    """Register a URL's user and password as secrets, as written and decoded.
+
+    A log line cuts the login out of every URL by its shape as well (log.py), which is all a
+    part under MIN_LOGIN_LENGTH gets: cutting `me` out of every line would spoil the words.
+    """
+    login = url.partition("://")[2].partition("/")[0].rpartition("@")[0]
+    user, _, password = login.partition(":")
+    for part in (
+        login,
+        unquote(login),
+        user,
+        unquote(user),
+        password,
+        unquote(password),
+    ):
+        if len(part) >= MIN_LOGIN_LENGTH:
+            register_secret(part)
+
+
 def load_settings(env: Mapping[str, str]) -> Settings:
     url = _get(env, "CRYSTALLINE_REMOTE_URL")
     if url is None:
         raise ConfigError("CRYSTALLINE_REMOTE_URL is required")
+    # Never the login of a URL, whatever is wrong with the rest of it.
+    shown = url.rpartition("@")[2]
     if not url.startswith(("http://", "https://")):
         raise ConfigError(
-            f"CRYSTALLINE_REMOTE_URL must be an http or https URL, got {url!r}"
+            f"CRYSTALLINE_REMOTE_URL must be an http or https URL, got {shown!r}"
         )
+    _hide_login(url)
     url = url.rstrip("/")
 
     region = _get(env, "AWS_REGION")

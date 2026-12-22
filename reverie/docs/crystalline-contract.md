@@ -119,6 +119,13 @@ marked below.
 The time of an agent's handshake is no fixed fact. Before 0.40.4 the server compares the readers of every pair of domains
 in it, so it grows with the square of their number. `agent.py` (`MCP_INIT_LIMIT_S`) gives it 60 s.
 
+## The log
+
+| Fact | Source at v0.40.3 | Used in |
+|---|---|---|
+| The server keeps an incoming `x-request-id` of 1 to 64 letters, digits, `.`, `_` or `-`, and writes it as `request_id` on its own lines. | `crates/engine/src/request_id.rs` (`HEADER`, `accepted`) | `ctl.py`, `agent.py` |
+| A JSON line starts with `timestamp`, `level`, `message` and `target`, with the event's fields beside them. | `crates/service/src/logging.rs` | `log.py` |
+
 ## Not read from source
 
 - **The queue tool of each loop** (`reflect` for reflect, `evolve_engrams` for evolve) comes from the two prompts,

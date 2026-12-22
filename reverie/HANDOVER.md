@@ -39,7 +39,10 @@ The modules in `src/reverie/`:
 | `schedule.py` | `@due` and five-field cron schedules. |
 | `config.py` | Settings from the environment. |
 | `pricing.py` | Model prices for the cost cap. |
-| `log.py` | One JSON line per event; every token is cut out. |
+| `bedrock.py` | The kind of AWS credentials, the check of each model at start, what an error of AWS means. |
+| `failure.py` | Why a connection failed, from the exceptions the libraries raise. |
+| `threads.py` | AWS work beside the event loop, and the end of the process while a request hangs. |
+| `log.py` | One JSON line per event, in the shape of Crystalline's own log; every secret is cut out. |
 | `main.py` | Start checks, both loops, the heartbeat, the stop. |
 
 `docs/design.md` is the decision record. Read it before you change anything structural: most questions are answered there,
@@ -49,7 +52,7 @@ with the reason.
 
 ### Tests
 
-- 436 tests pass (`uv run pytest`).
+- 474 tests pass (`uv run pytest`).
 - The tests run against a fake Crystalline server (`tests/fakes/crystalline.py`, a control route and a Streamable HTTP MCP
   server) and a scripted model. A fake proves the runner against our reading of Crystalline's source, not against
   Crystalline.

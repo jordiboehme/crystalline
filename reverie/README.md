@@ -272,6 +272,19 @@ The model must be enabled for the account in Bedrock.
 With a Bedrock API key, the IAM identity behind the key needs the same two actions. AWS's documentation on Bedrock API keys
 names any further permission the key itself needs.
 
+### The check at start
+
+At each start the runner logs `bedrock_ready`: the region, the models and the kind of credentials it found (`api_key`,
+`irsa`, `pod_identity`, `other` or `none`), never a value. Then it sends one very small request to each distinct model,
+beside the loops:
+
+- A model that answers is one `bedrock_check_passed` line with the time it took.
+- A model that does not is one `bedrock_check_failed` line with AWS's error code, the HTTP status, AWS's request id, the
+  reason and a hint. The process goes on, because an outage passes.
+
+The check uses the same operation as a run, so it needs the same IAM permission and the same network route. It ends after
+30 seconds and never holds up the loops or a stop. It costs some tokens per start and model.
+
 ### The model and its price
 
 `REVERIE_MODEL_ID` (or per loop) names the model or inference profile. There is no default.
@@ -412,7 +425,7 @@ helm install reverie ./chart -n knowledge -f my-values.yaml
 | Code | When |
 |---|---|
 | 0 | A clean stop after SIGTERM or SIGINT (also a stop during the start checks), or `--help`. |
-| 1 | A loop ended by itself, which is a bug. The process exits so the pod restarts, rather than living on with a heartbeat and no beat. |
+| 1 | A loop ended by itself, or an unexpected error ended the process (`crashed`). Both are bugs. The process exits so the pod restarts, rather than living on with a heartbeat and no beat. |
 | 2 | A bad setting or an unknown command-line argument; a cost cap with no price; a start check that refused the server (an older version, no `skills` tool, a server that cannot be reached, a refused status or prompt); or the version and `skills` re-check refused after a run saw the server's version change. |
 
 Every refusal is one log line, never a stack trace and never a token. Under Kubernetes, a refusal shows as a pod that
@@ -426,8 +439,9 @@ chart's liveness probe is an exec probe that fails when the file is older than 6
 ### Stopping
 
 On SIGTERM the runner starts no new run, stops every agent, records each run as `failed` (transient) and releases its
-lease, all within 25 seconds. A request to AWS that still waits for its answer does not hold the process. The chart's grace period is 30 seconds. A lease the runner could not release goes stale on
-the server within 5 minutes, as with Crystalline's own runner. The runner keeps no state on disk.
+lease, all within 25 seconds. A request to AWS that still waits for its answer does not hold the process. The chart's
+grace period is 30 seconds. A lease the runner could not release goes stale on the server within 5 minutes, as with
+Crystalline's own runner. The runner keeps no state on disk.
 
 ### Server version changes
 
@@ -441,67 +455,115 @@ holds the run that saw it too, and stops the process with exit code 2 once the r
 Every event is one JSON line on stdout:
 
 ```json
-{"ts": "2026-12-18T03:00:00.123456+00:00", "event": "run_recorded", "loop": "evolve", "domain": "team", "outcome": "done", "done": 3}
+{"timestamp": "2026-12-18T03:04:12.123456Z", "level": "INFO", "message": "recorded the evolve run on team: done", "target": "reverie", "event": "run_recorded", "loop": "evolve", "domain": "team", "outcome": "done", "done": 3}
 ```
 
-`ts` is the time in UTC and `event` the event's name; the other fields depend on the event. A field whose name would
-clash with `ts` or `event` gets a trailing `_`. Every token is replaced by `[secret]`. A tool call is logged with its name
-and whether it succeeded, never with its arguments.
+The line has the same shape as Crystalline's own JSON log:
+
+- `timestamp` is the time in UTC.
+- `level` is `INFO`, `WARN` or `ERROR`. ERROR means something stops or breaks. WARN means it is tried again or is odd.
+- `message` is a short sentence with the reason in it, for a log viewer that shows nothing else.
+- `target` is `reverie`, or the name of the Python library that wrote the line.
+- `event` is the event's name. The other fields depend on the event. A field with the name of one of these five gets a
+  trailing `_`.
+
+Fields that say why something failed:
+
+| Field | Meaning |
+|---|---|
+| `cause` | `dns`, `refused`, `unreachable`, `tls`, `timeout`, `proxy`, `closed`, `http` (an HTTP status), `aws` (an error of AWS), `credentials` or `other`. |
+| `cause_type` | The names of the Python exceptions, the outer one first. |
+| `status` | The HTTP status. |
+| `request_id` | The id of the request to Crystalline. The runner sends it as `x-request-id` and Crystalline writes the same id on its own lines, so one search finds both sides. A proxy may replace it. |
+| `aws_code`, `aws_operation`, `aws_request_id` | AWS's error code, the operation that failed and AWS's id of the request, which AWS support asks for. |
+| `hint` | What to check. |
+| `elapsed` | How long the step took. |
+
+Tokens, API keys, `Authorization` headers, signed URLs, AWS credentials and the login in a URL are replaced by `[secret]`.
+A tool call is logged with its name, whether it succeeded and, when it failed, a code for the reason: `refused` (the
+server answered with an error), `arguments`, `session`, `timeout` or `other`. Its arguments, its result and the text of
+its error are never logged, because they can quote the domain. An error of AWS can name the account and the role.
 
 The events:
 
-| Event | Meaning |
-|---|---|
-| `config_error` | A setting is missing or bad; the process exits 2. |
-| `start_checks_passed` | The checks at start passed. |
-| `start_refused` | A check at start, or a re-check after a version change, refused the server; the process exits 2. |
-| `server_version` | The server's version, after a check passed (at start, or when the first run read it after `version_not_checked`). |
-| `server_version_changed` | A run's prompt named a server version other than the one checked; a re-check starts, and that run waits for it. |
-| `version_not_checked` | No enabled loop listed a domain this runner may work, so the version could not be read at start. |
-| `next_tick` | A cron loop's next tick, logged at start and after each tick. |
-| `beat` | A loop asks its status. |
-| `status_slow` | The status has not answered for 30 s (`seconds`). The runner waits on, up to 240 s. At most once per status call, at start and in a beat. |
-| `beat_failed` | A beat could not read the status, or the status did not answer within 240 s; the next beat tries again. |
-| `domain_runs_elsewhere` | The status says the loop runs on another instance for this domain (logged when it changes). |
-| `domain_waiting` | The status gives a reason the domain is not due, such as a backoff or a hold (logged when it changes). |
-| `domain_notes` | The status carries notes for the domain, such as a connected server that did not answer, so nothing is due from it (logged when they change). |
-| `domain_unbindable` | The domain's name is not ASCII and the server is older than 0.40.3, so it is skipped (see [Known limits](#known-limits)). Once per domain and loop. |
-| `run_held` | A run was not started, with no lease taken, because the server's version is being re-checked (a later beat tries again) or a re-check refused the server (the run that saw the new version included). |
-| `run_not_started` | The prompt or the lease was refused, or a run that had its lease could not start; the reason is given. |
-| `run_error` | A run ended with an unexpected error; the beat goes on. |
-| `lease_busy` | Another run holds the lease, or the loop runs elsewhere; the run ends quietly with no record. |
-| `lease_taken` | The lease was taken, with the renew interval. |
-| `lease_note` | What the lease take said about the domain's evolve home. |
-| `run_start` | The agent starts. |
-| `tool_call` | The agent called a tool: its name and whether it succeeded. |
-| `model_slow` | A model request has no complete answer after 60 s (`seconds`). The runner waits on. Once per request. |
-| `transcript` | One model response's text and tool names. Only with `REVERIE_TRANSCRIPT=true`. |
-| `ctl_renew_failed` | One lease renew failed; it is tried again. |
-| `lease_renew_broken` | The renewer itself broke (a bug); the agent stops and a new renewer keeps the lease for the record. |
-| `lease_lost` | A renew was refused: another run holds the lease. The agent stops. |
-| `agent_stop_slow` | The agent did not stop within its grace; the run goes on to its record. |
-| `run_outcome` | How the agent ended, the outcome, the count done and the failure kind. |
-| `share` | The share's answer: its outcome and, when there is one, the pull request's URL. |
-| `share_failed` | The share failed; the run record says the changes stay unshared. |
-| `share_stopped` | A stop came before the share answered. |
-| `ctl_record_retry` | A run record failed and is tried again. |
-| `run_recorded` | The run was recorded; that releases the lease. |
-| `run_not_recorded` | The record failed after every try. |
-| `lease_released` | The lease was released after a failed record, or after a run that raised or was cancelled. |
-| `lease_release_failed` | That release failed too; the lease goes stale within 5 minutes. |
-| `heartbeat_failed` | The heartbeat file could not be touched (logged once until it works again). |
-| `heartbeat_restored` | The heartbeat file can be touched again. |
-| `loop_died` | A loop ended by itself; the process exits 1. |
-| `signal` | SIGTERM or SIGINT arrived. |
-| `stopping` | The stop begins with runs going; the number of runs. |
-| `stop_slow` | Runs were still going when the stop budget ran out. |
-| `stopped` | The process stops. |
+| Event | Level | Meaning |
+|---|---|---|
+| `config_error` | ERROR | A setting is missing or bad; the process exits 2. |
+| `bedrock_ready` | INFO, WARN | Bedrock's region, the models and the kind of credentials. WARN when there are none or their file is missing. |
+| `bedrock_check_passed` | INFO | A model answered the check at start, with the time it took. |
+| `bedrock_check_failed` | ERROR | A model did not answer the check at start, with the reason and a hint. The process goes on. |
+| `start_checks_passed` | INFO | The checks at start passed. |
+| `start_refused` | ERROR | A check at start, or a re-check after a version change, refused the server; the process exits 2. |
+| `server_version` | INFO | The server's version, after a check passed (at start, or when the first run read it after `version_not_checked`). |
+| `server_version_changed` | INFO | A run's prompt named a server version other than the one checked; a re-check starts, and that run waits for it. |
+| `version_not_checked` | WARN | No enabled loop listed a domain this runner may work, so the version could not be read at start. |
+| `next_tick` | INFO | A cron loop's next tick, logged at start and after each tick. |
+| `beat` | INFO | A loop asks its status. |
+| `status_slow` | WARN | The status has not answered for 30 s (`seconds`). The runner waits on, up to 240 s. At most once per status call, at start and in a beat. |
+| `status_answered` | INFO | A status that was logged as slow has answered, with the time it took. |
+| `beat_failed` | WARN, ERROR when it stays | A beat could not read the status, or the status did not answer within 240 s; the next beat tries again. |
+| `domain_runs_elsewhere` | INFO | The status says the loop runs on another instance for this domain (logged when it changes). |
+| `domain_waiting` | INFO | The status gives a reason the domain is not due, such as a backoff or a hold (logged when it changes). |
+| `domain_notes` | WARN | The status carries notes for the domain, such as a connected server that did not answer, so nothing is due from it (logged when they change). |
+| `domain_unbindable` | WARN | The domain's name is not ASCII and the server is older than 0.40.3, so it is skipped (see [Known limits](#known-limits)). Once per domain and loop. |
+| `run_held` | INFO | A run was not started, with no lease taken, because the server's version is being re-checked (a later beat tries again) or a re-check refused the server (the run that saw the new version included). |
+| `run_not_started` | WARN, ERROR | The prompt or the lease was refused, or a run that had its lease could not start; the reason is given. |
+| `run_error` | ERROR | A run ended with an unexpected error; the beat goes on. |
+| `lease_busy` | INFO | Another run holds the lease, or the loop runs elsewhere; the run ends quietly with no record. |
+| `lease_taken` | INFO | The lease was taken, with the renew interval. |
+| `lease_note` | INFO | What the lease take said about the domain's evolve home. |
+| `run_start` | INFO | The agent starts. |
+| `tool_call` | INFO, WARN when it failed | The agent called a tool: its name, whether it succeeded, the time and, when it failed, a `reason`. |
+| `model_slow` | WARN | A model request has no complete answer after 60 s (`seconds`). The runner waits on. Once per request. |
+| `transcript` | INFO | One model response's text and tool names. Only with `REVERIE_TRANSCRIPT=true`. |
+| `ctl_renew_failed` | WARN | One lease renew failed; it is tried again. |
+| `lease_renew_broken` | ERROR | The renewer itself broke (a bug); the agent stops and a new renewer keeps the lease for the record. |
+| `lease_lost` | WARN | A renew was refused: another run holds the lease. The agent stops. |
+| `agent_stop_slow` | WARN | The agent did not stop within its grace; the run goes on to its record. |
+| `run_outcome` | INFO, WARN, ERROR when it failed | How the agent ended, the outcome, the count done, the failure kind, the time and, when it failed, the reason. |
+| `share` | INFO | The share's answer: its outcome and, when there is one, the pull request's URL. |
+| `share_failed` | ERROR | The share failed; the run record says the changes stay unshared. |
+| `share_stopped` | WARN | A stop came before the share answered. |
+| `ctl_record_retry` | WARN | A run record failed and is tried again. |
+| `run_recorded` | INFO | The run was recorded; that releases the lease. |
+| `run_not_recorded` | ERROR | The record failed after every try. |
+| `lease_released` | INFO | The lease was released after a failed record, or after a run that raised or was cancelled. |
+| `lease_release_failed` | WARN | That release failed too; the lease goes stale within 5 minutes. |
+| `heartbeat_failed` | ERROR | The heartbeat file could not be touched (logged once until it works again). |
+| `heartbeat_restored` | INFO | The heartbeat file can be touched again. |
+| `loop_died` | ERROR | A loop ended by itself; the process exits 1. |
+| `signal` | INFO | SIGTERM or SIGINT arrived. |
+| `stopping` | INFO | The stop begins with runs going; the number of runs. |
+| `stop_slow` | WARN | Runs were still going when the stop budget ran out. |
+| `stopped` | INFO | The process stops. |
+| `crashed` | ERROR | An unexpected error ended the process (a bug); it exits 1. |
+| `library_log` | WARN, ERROR | A Python library logged something or gave a warning. Only WARN and above, because the lines below can hold credentials. |
 
 ### Transcript
 
 `REVERIE_TRANSCRIPT=true` adds one `transcript` line per model response, with the agent's text and the names of the
 tools it called. Use it for debugging only: the text can be long, and it can quote the domain's content. Tokens are still
 replaced by `[secret]`.
+
+### When something does not work
+
+Look for lines with the level ERROR first, then WARN. The `message` says the reason, and `hint` what to check.
+
+| What you see | The line | What to do |
+|---|---|---|
+| The pod restarts again and again. | `config_error` | Correct the setting it names. |
+| The pod restarts again and again. | `start_refused` with `cause` `dns`, `refused`, `unreachable` or `tls` | Check `CRYSTALLINE_REMOTE_URL`, the network policy and the certificate. |
+| The pod restarts again and again. | `start_refused` with `cause` `timeout` | The server is too slow or does not answer. See [Known limits](#known-limits) and search the server's log for the `request_id`. |
+| The pod restarts again and again. | `start_refused` with `status` 401 | The token is wrong or has expired. |
+| The pod restarts again and again. | `start_refused` with `status` 403 or 421 | Check `auth.mcp`, the agent's loops and `CRYSTALLINE_SERVICE_ALLOWED_HOSTS` on the server. |
+| The pod restarts again and again. | `start_refused` with `status` 502, 503 or 504 | A proxy in front of the server could not reach it. Check the server and the ingress. |
+| The pod runs and every run fails. | `bedrock_check_failed`, or `run_outcome` with `cause` `aws` | Read `aws_code` and `hint`: the model id, the region, the IAM policy or the quota. |
+| The pod runs and every run fails. | `bedrock_ready` with `credentials` `none`, or `cause` `credentials` | Check the service account's role, or set `AWS_BEARER_TOKEN_BEDROCK`. |
+| The pod runs and every run fails. | `run_outcome` with `aws_operation` `AssumeRoleWithWebIdentity` | AWS does not let the service account use the role. Check the role's trust policy. |
+| A run takes very long. | `model_slow`, `status_slow` | The runner waits. Look for the line that follows. |
+| No run starts. | `domain_waiting`, `domain_notes`, `domain_runs_elsewhere`, `lease_busy` | The server gives the reason. |
+| No run starts and there is only `beat`. | none | Nothing is due. |
+| Changes are not in a pull request. | `share_failed` | Read the reason in the line. The changes stay on the server. |
 
 ## Known limits
 
@@ -529,6 +591,12 @@ replaced by `[secret]`.
 - **The MCP handshake has 60 seconds.** On a server before 0.40.4 with many domains and its database over the network, an
   agent's handshake can take more than 10 seconds. After 10 seconds the MCP client sends a second request beside the
   first, so the server does the work twice.
+- **The start waits for the status of both loops.** A status that takes longer than 240 seconds refuses the start.
+- **An answer cut at the model's maximum length counts as done** when it has a complete summary block. The `run_outcome`
+  line is then a WARN with `finish_reason` `length`.
+- **An instance role is not seen at start.** `bedrock_ready` reads variables and files only, so it says `none` for
+  credentials that come from the instance's metadata service. The check after it uses them.
+- **A Bedrock request can wait 300 seconds.** Only `model_slow` tells of it before that.
 - **No webhook trigger.** The runner polls or follows its schedule; it accepts no incoming connection.
 - **Remote mode only.** It works against the server that is the domain's home; it does not run an instance of its own.
 - **Bedrock only.** No other model provider is built.
@@ -542,12 +610,14 @@ at a round trip of about 1.7 ms, where the handshake needs about 13 seconds. Tha
 new limit itself ran only against the fake server.
 
 **Nothing else is live yet.** All the rest is tested against a fake Crystalline server (the control route and a Streamable HTTP
-MCP server, in `tests/fakes/`) and a scripted model. A fake proves the runner against our idea of Crystalline, not
+MCP server, in `tests/fakes/`) and a scripted model. The Bedrock check and Bedrock's errors ran with the real AWS client
+against a local server that answers like Bedrock, not against AWS. A fake proves the runner against our idea of Crystalline, not
 against Crystalline. The chart is checked with `helm lint` and `helm template`; it has not been installed on a cluster.
 
 No run, no lease and no status went to a live Crystalline server, and nothing ran against real Bedrock or on a cluster.
 Not checked live:
 
+- the Bedrock check at start and AWS's own error texts, on which the hints rely;
 - the Bedrock call itself (`ConverseStream` for a Claude model, prompt caching, both auth modes);
 - whether Bedrock's `input_tokens` include the cache tokens, which the cost cap with configured prices relies on;
 - IRSA and EKS Pod Identity with `automountServiceAccountToken: false`;

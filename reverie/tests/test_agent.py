@@ -664,7 +664,7 @@ def test_both_sessions_wait_longer_than_the_librarys_five_seconds(
 
     monkeypatch.setattr(agent, "MCPToolset", Toolset)
     agent.crystalline_toolset("http://x", Secret(TOKEN), "eng", Loop.REFLECT, [])
-    agent.server_toolset("http://x", Secret(TOKEN))
+    agent.server_toolset("http://x", Secret(TOKEN), agent.SessionWatch())
     assert seen == [60, 60]
 
 

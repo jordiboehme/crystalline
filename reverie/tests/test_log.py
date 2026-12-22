@@ -1,9 +1,21 @@
+import ast
 import json
+import logging
+import re
+import ssl
+import warnings
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from reverie import log
 from reverie.log import Secret
+
+STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z")
+# `level` is a keyword of `event` itself, so no field can have that name.
+OWN = ("timestamp", "message", "target", "event")
+SRC = Path(log.__file__).parent
 
 
 @pytest.fixture(autouse=True)
@@ -14,7 +26,11 @@ def _clean_secrets() -> None:
 def test_secret_redacted(capsys: pytest.CaptureFixture[str]) -> None:
     log.register_secret("cag_abc123")
     log.event(
-        "x", token="cag_abc123", nested={"a": ["cag_abc123"]}, wrapped=Secret("other")
+        "x",
+        "a message",
+        token="cag_abc123",
+        nested={"a": ["cag_abc123"]},
+        wrapped=Secret("other"),
     )
     line = capsys.readouterr().out
     assert "cag_abc123" not in line
@@ -29,21 +45,26 @@ def test_secret_inside_a_longer_string_is_redacted(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     log.register_secret("cag_abc123")
-    log.event("x", msg="header Bearer cag_abc123 failed")
+    log.event("x", "header Bearer cag_abc123 failed", msg="cag_abc123")
     assert "cag_abc123" not in capsys.readouterr().out
 
 
 def test_one_json_line_per_event(capsys: pytest.CaptureFixture[str]) -> None:
-    log.event("one", loop="reflect", n=1)
-    log.event("two")
+    log.event("one", "the first", loop="reflect", n=1)
+    log.event("two", "the second", level="ERROR")
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 2
     first = json.loads(lines[0])
     assert first["event"] == "one"
     assert first["loop"] == "reflect"
     assert first["n"] == 1
-    assert "ts" in first
-    assert json.loads(lines[1])["event"] == "two"
+    # The shape of Crystalline's own JSON log.
+    assert list(first)[:5] == ["timestamp", "level", "message", "target", "event"]
+    assert STAMP.fullmatch(first["timestamp"])
+    assert (first["level"], first["message"]) == ("INFO", "the first")
+    assert first["target"] == "reverie"
+    second = json.loads(lines[1])
+    assert (second["event"], second["level"]) == ("two", "ERROR")
 
 
 def test_redact_replaces_registered_secrets() -> None:
@@ -57,18 +78,17 @@ def test_redact_replaces_registered_secrets() -> None:
 def test_a_field_never_replaces_the_time_or_the_name(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    log.event("one", ts="mine", event="also mine", name="a name")
+    log.event("one", "said", **{k: "mine" for k in OWN}, name="a name")
     data = json.loads(capsys.readouterr().out)
     assert data["event"] == "one"
-    assert data["ts"] != "mine"
-    assert data["ts_"] == "mine"
-    assert data["event_"] == "also mine"
+    assert data["message"] == "said" and data["level"] == "INFO"
+    assert all(data[k] != "mine" and data[f"{k}_"] == "mine" for k in OWN)
     assert data["name"] == "a name"
 
 
 def test_the_event_name_is_redacted_too(capsys: pytest.CaptureFixture[str]) -> None:
     log.register_secret("cag_abc123")
-    log.event("seen cag_abc123")
+    log.event("seen cag_abc123", "x")
     assert "cag_abc123" not in capsys.readouterr().out
 
 
@@ -111,3 +131,140 @@ def test_a_secret_across_the_cut_never_shows() -> None:
         assert len(text.encode()) <= limit
         assert "cag_" not in text, at
         assert "ssssssssss" not in text, at
+
+
+PLANTED = "PLANTEDplantedPLANTED1234"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Authorization: Bearer {PLANTED}",
+        f"{{'authorization': 'Bearer {PLANTED}'}}",
+        f"(b'Authorization', b'Bearer {PLANTED}')",
+        f"Authorization: Basic {PLANTED}",
+        f"AWS4-HMAC-SHA256 Credential=x, Signature={'0123456789abcdef' * 4}",
+        f"sent bearer {PLANTED} away",
+        f"https://b.example/x?X-Amz-Security-Token={PLANTED}&X-Amz-Date=1",
+        f"https://b.example/x?X-Amz-Date=1&X-Amz-Signature={PLANTED}",
+        f"https://b.example/x?token={PLANTED}",
+        f"x-amz-security-token:{PLANTED}",
+        f"{{'SecretAccessKey': '{PLANTED}', 'SessionToken': '{PLANTED}'}}",
+        f"aws_secret_access_key={PLANTED}",
+        f"http://user:{PLANTED}@proxy.example:3128",
+        f"http://{PLANTED}@proxy.example:3128",
+        "a cag_0123456789abcdef0123456789abcdef b",
+        "key AKIAPLANTEDPLANTED12 and ASIAPLANTEDPLANTED12",
+        f"ABSK{PLANTED}",
+        f"bedrock-api-key-{PLANTED}",
+        f"eyJhbGciOiJ9.{PLANTED}.{PLANTED}",
+    ],
+)
+def test_what_looks_like_a_secret_never_shows(
+    text: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    log.event("x", text, error=log.error_text(RuntimeError(text)), deep=[{"a": text}])
+    out = capsys.readouterr().out
+    for part in (PLANTED, "0123456789abcdef", "PLANTEDPLANTED12"):
+        assert part not in out
+    assert log.REDACTED in out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the token does not belong to an agent",
+        "the bearer of this message",
+        "https://crystalline.example/api/v1/ctl answered",
+        "check the authorization: it is off",
+        "key: value, tokens=12",
+    ],
+)
+def test_ordinary_words_stay(text: str) -> None:
+    assert log.redact(text) == text
+
+
+def lines(capsys: pytest.CaptureFixture[str]) -> list[dict[str, Any]]:
+    got = capsys.readouterr()
+    assert got.err == ""
+    return [json.loads(line) for line in got.out.splitlines()]
+
+
+def test_a_librarys_lines_have_the_same_shape(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    log.register_secret("cag_abc123")
+    lib = logging.getLogger("some.library")
+    with log.library_lines():
+        lib.debug("sent cag_abc123")
+        lib.info("fine")
+        lib.warning("odd: %s", "cag_abc123")
+        try:
+            raise RuntimeError(f"Authorization: Bearer {PLANTED}") from ssl.SSLError()
+        except RuntimeError:
+            lib.exception("broke")
+        with warnings.catch_warnings():
+            warnings.simplefilter("always")
+            warnings.showwarning = log._show_warning  # pyright: ignore[reportPrivateUsage]
+            warnings.warn("old thing", DeprecationWarning, stacklevel=1)
+    odd, broke, old = lines(capsys)
+    assert {e["event"] for e in (odd, broke, old)} == {"library_log"}
+    assert (odd["level"], odd["target"]) == ("WARN", "some.library")
+    assert odd["message"] == "odd: [secret]"
+    assert (broke["level"], broke["message"]) == ("ERROR", "broke")
+    assert broke["error"] == "RuntimeError: Authorization: [secret]"
+    assert broke["cause"] == "tls" and broke["at"].startswith("test_log.py:")
+    assert (old["target"], old["category"]) == ("py.warnings", "DeprecationWarning")
+    assert old["message"] == "old thing"
+
+
+def test_a_librarys_own_handler_is_silent_meanwhile(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    lib = logging.getLogger("a.library.with.a.handler")
+    own = logging.StreamHandler()
+    lib.addHandler(own)
+    lib.propagate = False
+    try:
+        with log.library_lines():
+            lib.error("once")
+        assert [e["message"] for e in lines(capsys)] == ["once"]
+        assert lib.handlers == [own] and lib.propagate is False
+    finally:
+        lib.removeHandler(own)
+
+
+def test_a_library_line_that_cannot_be_read_breaks_nobody(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with log.library_lines():
+        logging.getLogger("lib").warning("%d", "no number")
+    (line,) = lines(capsys)
+    assert line["message"] == "a log line could not be read (TypeError)"
+
+
+def calls_of_event() -> list[tuple[str, ast.Call]]:
+    found: list[tuple[str, ast.Call]] = []
+    for path in sorted(SRC.glob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) == "log.event":
+                found.append((f"{path.name}:{node.lineno}", node))
+    return found
+
+
+def test_every_event_has_a_message() -> None:
+    calls = calls_of_event()
+    assert len(calls) > 30
+    for at, node in calls:
+        assert len(node.args) == 2, at
+        said = node.args[1]
+        assert not (isinstance(said, ast.Constant) and not said.value), at
+
+
+def test_the_readme_names_every_event() -> None:
+    readme = (SRC.parents[1] / "README.md").read_text()
+    for at, node in calls_of_event():
+        for name in ast.walk(node.args[0]):
+            if isinstance(name, ast.Constant):
+                assert f"| `{name.value}` |" in readme, f"{at}: {name.value}"
+    assert "| `library_log` |" in readme

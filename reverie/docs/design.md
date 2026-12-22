@@ -262,6 +262,10 @@ at start, so none could be checked), the run waits for that re-check before its 
 re-check passed, and when it refused the run ends with no lease and no record, like every other run held meanwhile. So no
 run ever works on a server whose version was not checked.
 
+Beside these checks each distinct model gets one very small request (since 0.40.4, `bedrock.py`). A failure is an ERROR
+line and nothing more: an outage passes, and a wrong setting is told at once instead of at the first run. It is bounded at
+30 s and runs in a daemon thread, so it holds up neither the loops nor a stop.
+
 A refusal at start stops the process with a non-zero exit, so the pod's restarts make it visible. A token that does not
 carry an enabled loop shows up as a refusal of the first status call for that loop, which also stops the process. The
 README names the server settings this needs: `auth.mcp` on, an agent of the loops with each loop the runner works, the
@@ -346,7 +350,27 @@ after `stopped` is written and with the same exit code.
 
 One JSON line per event on stdout, each with the loop: beat, run start, lease taken or refused, renew failed, tool call
 (name and whether it succeeded, never its arguments), outcome, share and record answers, and the next tick of each cron
-loop at start. Agent text is not logged by default; a setting turns on a per-run transcript to stdout for debugging, still
+loop at start.
+
+Since 0.40.4:
+
+- A line has the shape of Crystalline's JSON log: `timestamp`, `level`, `message`, `target`, then `event` and the fields.
+  The message holds the reason, because a log viewer may show nothing else.
+- A failed step names its cause. The libraries wrap it in several exceptions, so `failure.py` walks the chain and groups
+  to the first one that says what happened. It gives type names and sentences of ours, never a transport error's text,
+  which can hold a URL, a proxy login or a header.
+- An error of AWS is logged with its code, status, request id and text. The text can name the account and the role, which
+  is no secret and is what an operator needs. For a wrong signature only the code is logged, because AWS quotes the whole
+  signed request there.
+- A failed tool call has a code for the reason and never the text, which can quote the domain.
+- Each request to Crystalline has an `x-request-id`. An `httpx2.Auth` on the MCP session sets it and keeps the HTTP
+  status, which the MCP client drops. It needs no HTTP client of our own, so the handshake's limit stays where it was.
+- Secrets are cut out twice: every value we know (tokens, the Bedrock key, the login of the server's URL) and everything
+  with the shape of a secret, for errors that carry what a library sent.
+- The libraries' own lines come out in the same shape from WARN on. Their DEBUG lines stay off: botocore prints
+  credentials there.
+
+Agent text is not logged by default; a setting turns on a per-run transcript to stdout for debugging, still
 without tokens.
 
 ### D13. Tests

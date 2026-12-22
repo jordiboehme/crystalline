@@ -36,16 +36,21 @@ Names read in the installed source of pydantic-ai-slim 2.82.0 (site-packages pat
 
 import asyncio
 import os
+import time
+from collections.abc import Generator
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Self, cast
 
+import httpx2
 from botocore.exceptions import (  # pyright: ignore[reportMissingTypeStubs]
     ReadTimeoutError,
 )
+from fastmcp.exceptions import McpError
+from mcp_types import CONNECTION_CLOSED, INVALID_PARAMS, REQUEST_TIMEOUT
 from pydantic_ai import Agent, capture_run_messages
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import ToolFailed, UsageLimitExceeded
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models import Model
@@ -57,6 +62,7 @@ from pydantic_ai.toolsets.abstract import ToolsetTool
 from pydantic_ai.usage import RequestUsage, UsageLimits
 
 from reverie import log, pricing
+from reverie.bedrock import model_failure
 from reverie.config import LoopSettings, StartupError
 from reverie.contract import (
     HEADLESS_READ_TOOLS,
@@ -66,6 +72,8 @@ from reverie.contract import (
     queue_tool,
     run_domain_header,
 )
+from reverie.ctl import REQUEST_ID_HEADER, new_request_id
+from reverie.failure import Failure, chain, connection, leaf, status_reason
 from reverie.judge import Ended, EndKind, Session
 from reverie.log import Secret, redact
 
@@ -105,17 +113,116 @@ def mcp_headers(token: Secret, domain: str, loop: Loop) -> dict[str, str]:
     }
 
 
+class SessionWatch(httpx2.Auth):
+    """Sees every HTTP answer of one MCP session, and gives each request an id.
+
+    The MCP client turns a 401 or a gateway's 502 into `Server returned an error response`
+    without the status (mcp/client/streamable_http.py:398), so it is kept here. An `Auth` is the
+    one hook that needs no HTTP client of our own; it adds no credentials.
+    """
+
+    def __init__(self) -> None:
+        self.began = time.monotonic()
+        self.status: int | None = None
+        self.request_id: str | None = None
+
+    def auth_flow(
+        self, request: httpx2.Request
+    ) -> Generator[httpx2.Request, httpx2.Response]:
+        request_id = new_request_id()
+        request.headers[REQUEST_ID_HEADER] = request_id
+        if request.method != "POST":
+            # The legacy session's GET stream, which a server may refuse with 405.
+            yield request
+            return
+        # Until it is answered: the id of the request that may never be.
+        self.status, self.request_id = None, request_id
+        response = yield request
+        if response.status_code >= 400:
+            self.status = response.status_code
+            self.request_id = response.headers.get(REQUEST_ID_HEADER) or request_id
+
+
+# Why a tool call failed: a code and a sentence of ours. The server's own text stays out, because
+# it can quote the titles and the text of engrams.
+_TOOL_REASONS = {
+    "refused": "the server answered with an error",
+    "arguments": "the server did not accept the arguments",
+    "session": "the MCP session broke",
+    "timeout": "there was no answer in time",
+    "other": "an unexpected error",
+}
+
+
+def session_failure(e: BaseException, watch: SessionWatch) -> Failure:
+    """Why an MCP session could not open or be read."""
+    fields: dict[str, Any] = {
+        "step": "mcp_connect",
+        "elapsed": log.elapsed(watch.began),
+    }
+    if watch.request_id is not None:
+        fields["request_id"] = watch.request_id
+    # FastMCP gives a handshake over its limit as a RuntimeError caused by a bare TimeoutError
+    # (fastmcp/client/client.py:938), with a text that names neither the limit nor the time.
+    for at, _ in chain(e):
+        if isinstance(at, RuntimeError) and type(at.__cause__) is TimeoutError:
+            return Failure(
+                "the server did not answer the MCP handshake within "
+                f"{MCP_INIT_LIMIT_S:g} s",
+                {**fields, "cause": "timeout"},
+            )
+    if watch.status is not None:
+        return Failure(
+            status_reason(watch.status),
+            {**fields, "cause": "http", "status": watch.status},
+        )
+    why = connection(e)
+    if why is not None:
+        return Failure(
+            f"the server could not be reached: {why.reason}", {**why.fields, **fields}
+        )
+    return Failure(log.error_text(leaf(e)), {**fields, "cause": "other"})
+
+
+def _tool_failure(e: Exception, watch: SessionWatch) -> Failure:
+    """The code of a failed tool call as the reason, and what the transport showed."""
+    code, fields = "other", dict[str, Any]()
+    errors = [at for at, _ in chain(e)]
+    said = next((at for at in errors if isinstance(at, McpError)), None)
+    why = connection(e)
+    if why is not None:
+        code = "timeout" if why.fields["cause"] == "timeout" else "session"
+        fields = why.fields
+    elif watch.status is not None:
+        code, fields = "session", {"cause": "http", "status": watch.status}
+    elif said is not None:
+        code = {
+            INVALID_PARAMS: "arguments",
+            REQUEST_TIMEOUT: "timeout",
+            CONNECTION_CLOSED: "session",
+        }.get(said.error.code, "refused")
+    elif isinstance(e, ToolFailed):
+        code = "refused"
+    if code in ("session", "timeout") and watch.request_id is not None:
+        fields = {**fields, "request_id": watch.request_id}
+    return Failure(code, fields)
+
+
 @dataclass
 class LoggedCalls(WrapperToolset[None]):
-    """Logs one `tool_call` event per call (design D12): the name and whether it succeeded.
+    """Logs one `tool_call` event per call (design D12): the name, whether it succeeded, how
+    long it took and, when it failed, a code for the reason.
 
     Never the arguments, the result or the error's text, which may hold what the domain holds.
-    A call fails when the tool raised (an MCP error result included: `tool_error_behavior`
-    turns it into `ToolFailed`).
+    A call fails when the tool raised (an MCP error result included:
+    `tool_error_behavior` turns it into `ToolFailed`).
     """
 
     loop: Loop
     domain: str
+    watch: SessionWatch = field(default_factory=SessionWatch)
+    going: int = 0
+    """The calls in flight: the model may call several tools at once."""
 
     async def call_tool(
         self,
@@ -124,44 +231,52 @@ class LoggedCalls(WrapperToolset[None]):
         ctx: RunContext[None],
         tool: ToolsetTool[None],
     ) -> Any:
+        began = time.monotonic()
+        self.going += 1
         try:
             result = await self.wrapped.call_tool(name, tool_args, ctx, tool)
         except Exception as e:
+            why = _tool_failure(e, self.watch)
+            if self.going > 1:
+                # The watch saw the last request, which can be another call's.
+                why.fields.pop("request_id", None)
             log.event(
                 "tool_call",
+                f"{name} failed: {_TOOL_REASONS[why.reason]}",
+                level="WARN",
                 loop=self.loop.value,
                 domain=self.domain,
                 tool=name,
                 ok=False,
+                elapsed=log.elapsed(began),
+                reason=why.reason,
                 error=type(e).__name__,
+                **why.fields,
             )
             raise
+        finally:
+            self.going -= 1
         log.event(
-            "tool_call", loop=self.loop.value, domain=self.domain, tool=name, ok=True
+            "tool_call",
+            f"called {name}",
+            loop=self.loop.value,
+            domain=self.domain,
+            tool=name,
+            ok=True,
+            elapsed=log.elapsed(began),
         )
         return result
 
 
-def _session_error(e: BaseException) -> str:
-    """Why an MCP session could not open or be read, in words; redacted.
-
-    FastMCP gives a handshake over its limit as a RuntimeError caused by a bare TimeoutError
-    (fastmcp/client/client.py:938), with a text that names neither the limit nor the time.
-    """
-    at: BaseException | None = e
-    while at is not None:
-        if isinstance(at, RuntimeError) and type(at.__cause__) is TimeoutError:
-            return f"the server did not answer the MCP handshake within {MCP_INIT_LIMIT_S} s"
-        at = at.__cause__
-    return log.error_text(e)
-
-
-def server_toolset(server_url: str, token: Secret) -> MCPToolset[None]:
+def server_toolset(
+    server_url: str, token: Secret, watch: SessionWatch
+) -> MCPToolset[None]:
     """The toolset of the start check: the bearer only, no run headers."""
     return MCPToolset[None](
         _mcp_url(server_url),
         id=TOOLSET_ID,
         headers={"Authorization": f"Bearer {token.reveal()}"},
+        auth=watch,
         init_timeout=MCP_INIT_LIMIT_S,
     )
 
@@ -171,10 +286,12 @@ def crystalline_toolset(
 ) -> LoggedCalls:
     """A new MCP toolset for one run, without the tools the server forbids, names unprefixed."""
     forbidden = frozenset(disallowed)
+    watch = SessionWatch()
     mcp = MCPToolset[None](
         _mcp_url(server_url),
         id=TOOLSET_ID,
         headers=mcp_headers(token, domain, loop),
+        auth=watch,
         init_timeout=MCP_INIT_LIMIT_S,
         # A tool's error is shown to the model and uses no retry (ToolFailed), as Claude Code
         # shows it and carries on (pydantic_ai/exceptions.py:137, mcp.py:1715).
@@ -184,7 +301,7 @@ def crystalline_toolset(
     def allowed(_ctx: RunContext[None], tool: ToolDefinition) -> bool:
         return tool.name not in forbidden
 
-    return LoggedCalls(mcp.filtered(allowed), loop=loop, domain=domain)
+    return LoggedCalls(mcp.filtered(allowed), loop=loop, domain=domain, watch=watch)
 
 
 def _no_second_wait(
@@ -200,7 +317,12 @@ def _no_second_wait(
 
 
 def bedrock_model(
-    model_id: str, region: str, api_key: Secret | None
+    model_id: str,
+    region: str,
+    api_key: Secret | None,
+    *,
+    connect_s: float | None = None,
+    read_s: float | None = None,
 ) -> BedrockConverseModel:
     """Claude on Bedrock: the key when one is given, else the credential chain; caching on.
 
@@ -216,8 +338,10 @@ def bedrock_model(
         region_name=region,
         # The overloads give a key and the limits no `None`; the provider takes it.
         api_key=cast("Any", None if api_key is None else api_key.reveal()),
-        aws_connect_timeout=limit("AWS_CONNECT_TIMEOUT", BEDROCK_CONNECT_LIMIT_S),
-        aws_read_timeout=limit("AWS_READ_TIMEOUT", BEDROCK_READ_LIMIT_S),
+        aws_connect_timeout=limit(
+            "AWS_CONNECT_TIMEOUT", connect_s or BEDROCK_CONNECT_LIMIT_S
+        ),
+        aws_read_timeout=limit("AWS_READ_TIMEOUT", read_s or BEDROCK_READ_LIMIT_S),
     )
     events = cast("Any", provider.client).meta.events
     events.register_first("needs-retry.bedrock-runtime", _no_second_wait)
@@ -332,7 +456,13 @@ async def run_agent(
                 # Open the MCP session before the run, so a session that cannot open is BROKEN.
                 await stack.enter_async_context(toolset)
             except Exception as e:  # noqa: BLE001
-                return _broken(_session_error(e))
+                watch = (
+                    toolset.watch
+                    if isinstance(toolset, LoggedCalls)
+                    else SessionWatch()
+                )
+                why = session_failure(e, watch)
+                return _broken(why.reason, why.fields)
             with capture_run_messages() as messages:
                 try:
                     async with (
@@ -359,14 +489,20 @@ async def run_agent(
                 except Exception as e:  # noqa: BLE001
                     # The model, the toolset, CostCapReached: never the turn limit.
                     _reraise_if_cancelled(e)
-                    ended = Ended(EndKind.EXITED_ERROR, log.error_text(e))
+                    ended = _ended_by(e)
     except Exception as e:  # noqa: BLE001
         # Closing the MCP session failed; the run's own end stands.
         _reraise_if_cancelled(e)
         if ended is None:
-            ended = Ended(EndKind.EXITED_ERROR, log.error_text(e))
+            ended = _ended_by(e)
     assert ended is not None
 
+    finish = next(
+        (m.finish_reason for m in reversed(messages) if isinstance(m, ModelResponse)),
+        None,
+    )
+    if finish is not None:
+        ended = replace(ended, fields={**ended.fields, "finish_reason": finish})
     wrote, read_queue = _flags(messages, loop)
     # run.rs:898: success is Claude Code's `success` result, whatever its text (D4).
     succeeded = ended.kind is EndKind.EXITED_OK
@@ -407,6 +543,9 @@ class _SlowNote:
     def _tell(self) -> None:
         log.event(
             "model_slow",
+            f"no complete answer from the model for {MODEL_SLOW_S} s on {self._domain}, "
+            "still waiting",
+            level="WARN",
             loop=self._loop.value,
             domain=self._domain,
             seconds=MODEL_SLOW_S,
@@ -418,6 +557,7 @@ def _log_response(response: ModelResponse, loop: Loop, domain: str) -> None:
     tools = [p.tool_name for p in response.parts if isinstance(p, ToolCallPart)]
     log.event(
         "transcript",
+        "the model answered",
         loop=loop.value,
         domain=domain,
         text=redact(text),
@@ -432,9 +572,21 @@ def _reraise_if_cancelled(e: Exception) -> None:
         raise asyncio.CancelledError from e
 
 
-def _broken(detail: str) -> AgentResult:
+def _ended_by(e: Exception) -> Ended:
+    """The end of a run whose model, toolset or cost cap raised.
+
+    Bedrock's own error is told by its code and sentence: Pydantic AI's text holds the whole
+    response, every header included.
+    """
+    why = model_failure(e)
+    if why is None:
+        return Ended(EndKind.EXITED_ERROR, log.error_text(e))
+    return Ended(EndKind.EXITED_ERROR, why.reason, why.fields)
+
+
+def _broken(detail: str, fields: dict[str, Any] | None = None) -> AgentResult:
     return AgentResult(
-        ended=Ended(EndKind.BROKEN, detail),
+        ended=Ended(EndKind.BROKEN, detail, fields or {}),
         last_text=None,
         session=Session(
             succeeded=False, wrote=False, read_queue=False, max_turns=False
@@ -448,13 +600,15 @@ async def check_server_tools(server_url: str, token: Secret) -> None:
     The session carries the bearer only, no run headers: it holds no lease.
     """
     url = _mcp_url(server_url)
-    mcp = server_toolset(server_url, token)
+    watch = SessionWatch()
+    mcp = server_toolset(server_url, token, watch)
     try:
         async with mcp:
             tools = await mcp.list_tools()
     except Exception as e:  # noqa: BLE001 (any failure to read the tools refuses the start)
+        why = session_failure(e, watch)
         raise StartupError(
-            f"the MCP endpoint {url} could not be read: {_session_error(e)}"
+            f"the MCP endpoint {url} could not be read: {why.reason}", **why.fields
         ) from None
     if not any(t.name == "skills" for t in tools):
         raise StartupError(

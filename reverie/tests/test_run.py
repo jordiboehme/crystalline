@@ -5,6 +5,7 @@ The cases follow `run.rs: run_one` at Crystalline v0.40.2, for both loops where 
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -923,6 +924,10 @@ async def test_tool_call_events(
         ("write_engram", False),
     ]
     assert all(e["loop"] == "reflect" and e["domain"] == "eng" for e in calls)
+    # Why it failed is a code: the server's text can quote what the domain holds.
+    assert [e.get("reason") for e in calls] == [None, "refused"]
+    assert [e["level"] for e in calls] == ["INFO", "WARN"]
+    assert all(re.fullmatch(r"\d+\.\d{3}s", e["elapsed"]) for e in calls)
     # Never the arguments, never the result or the error's text.
     assert "ARGUMENT-VALUE" not in out
     assert "REFUSAL-DETAIL" not in out

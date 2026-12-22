@@ -1,9 +1,24 @@
-"""One JSON line per event on stdout; secrets never reach a line."""
+"""One JSON line per event on stdout; secrets never reach a line.
+
+A line has the shape of Crystalline's own JSON log (crates/service/src/logging.rs, the
+flattened tracing format): `timestamp`, `level`, `message` and `target`, then the event's fields
+beside them.
+"""
 
 import json
+import logging
+import re
 import sys
+import time
+import warnings
+from collections.abc import Generator
+from contextlib import contextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal, TextIO
+
+from reverie import failure
+
+type Level = Literal["DEBUG", "INFO", "WARN", "ERROR"]
 
 REDACTED = "[secret]"
 
@@ -50,6 +65,45 @@ def clear_secrets() -> None:
     _secrets.clear()
 
 
+# Secrets nobody registered, known by their shape: a library's error can carry what it sent. AWS
+# quotes the whole canonical request, session token included, when a signature is wrong.
+_SHAPES: tuple[tuple[re.Pattern[str], str], ...] = (
+    # An Authorization header's value, however it is quoted.
+    (
+        re.compile(
+            r"(authorization['\"]*\s*[:=,]\s*b?['\"]*)"
+            r"(?:(?:bearer|basic|digest)\s+[^\s'\",;)]+|aws4-hmac-sha256[^'\"\n)]*"
+            r"|[^\s'\",;)]{16,})",
+            re.IGNORECASE,
+        ),
+        rf"\1{REDACTED}",
+    ),
+    (
+        re.compile(r"\b(bearer\s+)[A-Za-z0-9._~+/=-]{16,}", re.IGNORECASE),
+        rf"\1{REDACTED}",
+    ),
+    # The parts of a signed URL, and the header and JSON names of the same values.
+    (
+        re.compile(
+            r"((?:x-amz-(?:signature|security-token|credential)|awsaccesskeyid"
+            r"|(?:aws_?)?(?:secret_?access_?key|session_?token|access_?key_?id)"
+            r"|[?&](?:signature|sig|token|access_token|api_?key|key|password))"
+            r"['\"]*\s*[:=]\s*b?['\"]*)[^\s'\"&,;)]+",
+            re.IGNORECASE,
+        ),
+        rf"\1{REDACTED}",
+    ),
+    (re.compile(r"\bSignature=[0-9a-fA-F]{16,}"), f"Signature={REDACTED}"),
+    # A login in a URL, such as a proxy's.
+    (re.compile(r"(://)[^\s/'\"]+@"), rf"\1{REDACTED}@"),
+    # Crystalline's agent tokens, AWS key ids, Bedrock API keys and JSON web tokens.
+    (re.compile(r"\bcag_[0-9a-fA-F]{16,}"), REDACTED),
+    (re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{12,}\b"), REDACTED),
+    (re.compile(r"\b(?:ABSK|bedrock-api-key-)[A-Za-z0-9+/=_-]{16,}"), REDACTED),
+    (re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*"), REDACTED),
+)
+
+
 def _clean(value: Any) -> Any:
     if isinstance(value, Secret):
         return REDACTED
@@ -57,6 +111,8 @@ def _clean(value: Any) -> Any:
         # Longest first, so a secret that contains another is replaced whole.
         for secret in sorted(_secrets, key=len, reverse=True):
             value = value.replace(secret, REDACTED)
+        for shape, put in _SHAPES:
+            value = shape.sub(put, value)
         return value
     if isinstance(value, dict):
         return {_clean(str(k)): _clean(v) for k, v in value.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
@@ -66,7 +122,7 @@ def _clean(value: Any) -> Any:
 
 
 def redact(text: str) -> str:
-    """`text` with every registered secret replaced by `[secret]`."""
+    """`text` with every registered secret, and all that looks like one, replaced by `[secret]`."""
     return str(_clean(text))
 
 
@@ -95,17 +151,127 @@ def error_text(e: BaseException) -> str:
     return cut(redact(f"{type(e).__name__}: {text}" if text else type(e).__name__))
 
 
+def brief(text: str, limit: int = ERROR_TEXT_MAX_BYTES) -> str:
+    """`text` on one line, redacted, then cut."""
+    return cut(" ".join(redact(text).split()), limit)
+
+
+# The target of our own lines; a library's line has the name of its logger.
+TARGET = "reverie"
 # The keys every line starts with; a field of the same name is kept as `<key>_`.
-_OWN_KEYS = frozenset({"ts", "event"})
+_OWN_KEYS = frozenset({"timestamp", "level", "message", "target", "event"})
 
 
-def event(name: str, /, **fields: Any) -> None:
-    """One line: the time, the event's name and its fields, every value redacted."""
+def event(name: str, message: str, /, *, level: Level = "INFO", **fields: Any) -> None:
+    """One line: the event's name, a short sentence with the reason in it, and the fields.
+
+    A log viewer shows the message alone, so it says what happened and why. Every value is
+    redacted.
+    """
+    _write(level, message, TARGET, name, fields)
+
+
+def elapsed(began: float) -> str:
+    """The time since `began` (`time.monotonic()`), spelled as the server does: `1.234s`."""
+    return f"{time.monotonic() - began:.3f}s"
+
+
+def _write(
+    level: Level, message: str, target: str, name: str, fields: dict[str, Any]
+) -> None:
     record: dict[str, Any] = {
-        "ts": datetime.now(UTC).isoformat(),
+        # Six digits and `Z`, as the server writes it.
+        "timestamp": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "level": level,
+        "message": brief(message),
+        # Our own is a fixed word, also when somebody's login is the same word.
+        "target": target if target == TARGET else _clean(target),
         "event": _clean(name),
     }
     for key, value in fields.items():
         record[f"{key}_" if key in _OWN_KEYS else key] = _clean(value)
     sys.stdout.write(json.dumps(record, default=lambda o: _clean(str(o))) + "\n")
     sys.stdout.flush()
+
+
+def bug_fields(e: BaseException) -> dict[str, Any]:
+    """The fields of an error nobody expected: its text and where it was raised."""
+    at = failure.where(e)
+    return {"error": error_text(e)} | ({"at": at} if at is not None else {})
+
+
+# --- the libraries' own lines ----------------------------------------------------------------
+
+
+class _Lines(logging.Handler):
+    """Writes a library's log record as a `library_log` line; WARN and above only.
+
+    Below that a library may print what it sends: botocore's DEBUG lines hold credentials.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(logging.WARNING)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        level: Level = "ERROR" if record.levelno >= logging.ERROR else "WARN"
+        fields: dict[str, Any] = {}
+        try:
+            message = record.getMessage()
+            error = record.exc_info[1] if record.exc_info else None
+            if error is not None:
+                fields = bug_fields(error)
+                why = failure.connection(error)
+                if why is not None:
+                    fields |= why.fields
+        except Exception as e:  # noqa: BLE001 (a bad record must not break its caller)
+            message = f"a log line could not be read ({type(e).__name__})"
+        _write(level, message or record.name, record.name, "library_log", fields)
+
+
+def _show_warning(
+    message: Warning | str,
+    category: type[Warning],
+    filename: str,
+    lineno: int,
+    file: TextIO | None = None,
+    line: str | None = None,
+) -> None:
+    del filename, lineno, file, line
+    _write(
+        "WARN",
+        str(message),
+        "py.warnings",
+        "library_log",
+        {"category": category.__name__},
+    )
+
+
+@contextmanager
+def library_lines() -> Generator[None]:
+    """While open, what Python's libraries log or warn about comes out as lines like ours.
+
+    FastMCP gives its logger a handler of its own that prints to stderr; every such handler is
+    taken off meanwhile, so nothing is written twice or in another shape.
+    """
+    root = logging.getLogger()
+    loggers = [
+        each
+        for each in logging.root.manager.loggerDict.values()
+        if isinstance(each, logging.Logger) and (each.handlers or not each.propagate)
+    ]
+    before = [(each, each.handlers[:], each.propagate) for each in (root, *loggers)]
+    level, show = root.level, warnings.showwarning
+    for each in (root, *loggers):
+        each.handlers = []
+        each.propagate = True
+    root.addHandler(_Lines())
+    root.setLevel(logging.WARNING)
+    warnings.showwarning = _show_warning
+    try:
+        yield
+    finally:
+        warnings.showwarning = show
+        root.setLevel(level)
+        for each, handlers, propagate in before:
+            each.handlers = handlers
+            each.propagate = propagate

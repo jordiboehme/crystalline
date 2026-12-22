@@ -7,6 +7,7 @@ answers. No lease token, agent token or Bedrock key reaches a log line, a record
 """
 
 import asyncio
+import time
 from collections.abc import Callable, Coroutine
 from datetime import UTC, datetime
 from enum import Enum
@@ -15,16 +16,19 @@ from typing import Any
 from pydantic_ai.models import Model
 from pydantic_ai.toolsets import AbstractToolset
 
-from reverie import agent, log
+from reverie import agent, failure, log
+from reverie.bedrock import model_failure
 from reverie.config import LoopSettings, Settings
 from reverie.contract import (
+    ENCODED_DOMAINS_SINCE,
     RENEW_LIMIT_S,
     RUN_NOT_SHARED,
     STOP_GRACE_S,
     Loop,
     bindable,
 )
-from reverie.ctl import CtlClient, CtlRefused, CtlUnreachable, Lease, is_busy
+from reverie.ctl import CtlClient, CtlError, CtlRefused, CtlUnreachable, Lease, is_busy
+from reverie.failure import Failure
 from reverie.judge import Ended, EndKind, Session, judge, parse_run_summary
 from reverie.log import redact
 from reverie.threads import in_thread
@@ -114,9 +118,17 @@ async def run_one(
             return RunResult.HELD
     if not bindable(domain, setup.version):
         # An older server cannot bind the session to this domain, so its lease is not taken.
-        log.event("domain_unbindable", loop=loop.value, domain=domain)
+        log.event(
+            "domain_unbindable",
+            f"{domain} is skipped: its name needs Crystalline {ENCODED_DOMAINS_SINCE} or "
+            f"newer, and the server runs {setup.version}",
+            level="WARN",
+            loop=loop.value,
+            domain=domain,
+        )
         return RunResult.UNBINDABLE
 
+    asked_at = time.monotonic()
     try:
         took, grant = await _unless_stopped(
             ctl.lease_take(loop, domain, settings.label), stopping
@@ -124,18 +136,35 @@ async def run_one(
     except CtlRefused as e:
         # run.rs: run_one, is_busy. Any other refusal is the caller's error.
         if is_busy(e):
-            log.event("lease_busy", loop=loop.value, domain=domain, reason=str(e))
+            log.event(
+                "lease_busy",
+                f"no {loop.value} run on {domain} now: {e}",
+                loop=loop.value,
+                domain=domain,
+                reason=str(e),
+            )
             return RunResult.BUSY
         raise
     if not took or grant is None:
         return RunResult.BUSY
     # run.rs: run_one. What the take says about the domain's evolve home.
     if grant.note is not None:
-        log.event("lease_note", loop=loop.value, domain=domain, note=grant.note)
+        log.event(
+            "lease_note",
+            f"the server says about {domain}: {grant.note}",
+            loop=loop.value,
+            domain=domain,
+            note=grant.note,
+        )
     started = datetime.now(UTC)
     lease = Lease(ctl, loop, domain, grant)
     log.event(
-        "lease_taken", loop=loop.value, domain=domain, renew_secs=grant.renew_secs
+        "lease_taken",
+        f"took the {loop.value} lease on {domain}",
+        loop=loop.value,
+        domain=domain,
+        renew_secs=grant.renew_secs,
+        elapsed=log.elapsed(asked_at),
     )
     result = await _with_lease(
         loop,
@@ -191,8 +220,9 @@ async def _with_lease(
             )
         except Exception as e:  # noqa: BLE001 (run.rs: run_one, every setup failure is recorded)
             await renewer.stop()
+            why = model_failure(e) or Failure(log.error_text(e))
             return await _fail_and_record(
-                lease, loop, domain, started, log.error_text(e), stopping
+                lease, loop, domain, started, why.reason, stopping, **why.fields
             )
         result = await _run_and_finish(
             loop,
@@ -206,6 +236,7 @@ async def _with_lease(
             started,
             stopping,
             settings.transcript,
+            settings.aws_region,
         )
     except BaseException:
         # Not a path run.rs has: a bug here, or the caller cancelled this run. The lease
@@ -230,8 +261,14 @@ async def _run_and_finish(
     started: datetime,
     stopping: asyncio.Event,
     transcript: bool,
+    region: str,
 ) -> RunResult:
-    log.event("run_start", loop=loop.value, domain=domain)
+    log.event(
+        "run_start",
+        f"the {loop.value} run on {domain} starts",
+        loop=loop.value,
+        domain=domain,
+    )
     ended, last, session = await _run_agent(
         loop, domain, s, prompt, model, toolset, renewer, stopping, transcript
     )
@@ -245,8 +282,26 @@ async def _run_and_finish(
     done = summary.done if summary is not None else 0
     # run.rs: run_one (:263). Shared when the agent ended by itself, whatever the outcome.
     share_it = s.share and ended.kind in (EndKind.EXITED_OK, EndKind.EXITED_ERROR)
+    bad = outcome == "failed"
+    message = f"the {loop.value} run on {domain} ended: {outcome}"
+    if bad:
+        # The judge's first paragraph is its own sentence on why, never the agent's text.
+        message += f" - {text.partition('\n\n')[0]}"
+    level: log.Level = "INFO"
+    if bad:
+        odd = ended.kind in (EndKind.STOPPED, EndKind.LEASE_LOST)
+        level = "WARN" if odd else "ERROR"
+    cut = ended.fields.get("finish_reason") in ("length", "content_filter")
+    if cut and not bad:
+        # Recorded as the summary block says, but the last answer is not a whole one.
+        level = "WARN"
+        message += (
+            f", but the last answer was cut off ({ended.fields['finish_reason']})"
+        )
     log.event(
         "run_outcome",
+        message,
+        level=level,
         loop=loop.value,
         domain=domain,
         ended=ended.kind.value,
@@ -254,6 +309,10 @@ async def _run_and_finish(
         outcome=outcome,
         done=done,
         failure_kind=failure_kind,
+        region=region,
+        model=s.model_id,
+        elapsed=f"{(datetime.now(UTC) - started).total_seconds():.3f}s",
+        **{k: v for k, v in ended.fields.items() if k != "elapsed"},
     )
 
     async def finish() -> tuple[bool, Data | Exception]:
@@ -283,9 +342,7 @@ async def _run_and_finish(
     lost = renewer.refusal()
     if lost is not None and ended.kind is not EndKind.LEASE_LOST:
         # The renew was refused as the agent ended, and the agent's end won the race.
-        log.event(
-            "lease_lost", loop=loop.value, domain=domain, reason=lost, at_end=True
-        )
+        _lease_lost(loop, domain, lost, at_end=True)
     try:
         while lost is None and not finishing.done():
             await asyncio.wait(
@@ -297,40 +354,58 @@ async def _run_and_finish(
             if lost is None:
                 renewer.restart()
             else:
-                log.event(
-                    "lease_lost",
-                    loop=loop.value,
-                    domain=domain,
-                    reason=lost,
-                    at_end=True,
-                )
+                _lease_lost(loop, domain, lost, at_end=True)
         _, record = await finishing
     except BaseException:
         finishing.cancel()
         raise
 
     if isinstance(record, Exception):
-        if lost is not None:
-            # run.rs: run_one. Another run holds the lease now: nothing to release.
-            log.event(
-                "run_not_recorded",
-                loop=loop.value,
-                domain=domain,
-                reason=f"another run holds the lease now: {lost}",
-                error=str(record),
-            )
-        else:
-            log.event(
-                "run_not_recorded", loop=loop.value, domain=domain, error=str(record)
-            )
+        _not_recorded(loop, domain, record, lost)
+        if lost is None:
             # Design D3 step 7: release when the record failed (run.rs leaves the lease to
-            # go stale within 5 minutes).
+            # go stale within 5 minutes). When another run holds the lease now there is
+            # nothing to release (run.rs: run_one).
             await _release(lease, loop, domain, stopping)
         return RunResult.NOT_RECORDED
     log.event(
-        "run_recorded", loop=loop.value, domain=domain, outcome=outcome, done=done
+        "run_recorded",
+        f"recorded the {loop.value} run on {domain}: {outcome}",
+        loop=loop.value,
+        domain=domain,
+        outcome=outcome,
+        done=done,
     )
     return RunResult.RECORDED_FAILED if outcome == "failed" else RunResult.RECORDED_OK
+
+
+def _lease_lost(loop: Loop, domain: str, why: str, **fields: Any) -> None:
+    log.event(
+        "lease_lost",
+        f"lost the {loop.value} lease on {domain}: {why}",
+        level="WARN",
+        loop=loop.value,
+        domain=domain,
+        reason=why,
+        **fields,
+    )
+
+
+def _not_recorded(
+    loop: Loop, domain: str, e: Exception, lost: str | None = None
+) -> None:
+    fields: Data = dict(e.fields) if isinstance(e, CtlError) else {}
+    if lost is not None:
+        fields["reason"] = f"another run holds the lease now: {lost}"
+    log.event(
+        "run_not_recorded",
+        f"could not record the {loop.value} run on {domain}: {e}",
+        level="ERROR",
+        loop=loop.value,
+        domain=domain,
+        error=str(e),
+        **fields,
+    )
 
 
 async def _run_agent(
@@ -373,7 +448,7 @@ async def _run_agent(
                 # kept its lease fresh, and a new renewer keeps it for the record.
                 ended = Ended(EndKind.RENEW_FAILED, renewer.restart())
             else:
-                log.event("lease_lost", loop=loop.value, domain=domain, reason=why)
+                _lease_lost(loop, domain, why)
                 ended = Ended(EndKind.LEASE_LOST, why)
         else:
             ended = Ended(EndKind.STOPPED)
@@ -390,6 +465,8 @@ async def _run_agent(
             if not finished:
                 log.event(
                     "agent_stop_slow",
+                    f"the agent on {domain} did not stop within {STOP_GRACE_S} s",
+                    level="WARN",
                     loop=loop.value,
                     domain=domain,
                     grace_s=STOP_GRACE_S,
@@ -412,16 +489,37 @@ async def _share(
     try:
         answered, answer = await _unless_stopped(lease.share(summary), stopping)
     except (CtlRefused, CtlUnreachable) as e:
-        log.event("share_failed", loop=loop.value, domain=domain, error=str(e))
+        log.event(
+            "share_failed",
+            f"could not share the changes of {domain}: {e}",
+            level="ERROR",
+            loop=loop.value,
+            domain=domain,
+            error=str(e),
+            **e.fields,
+        )
         return True
     if not answered or answer is None:
-        log.event("share_stopped", loop=loop.value, domain=domain)
+        log.event(
+            "share_stopped",
+            f"the stop came before the changes of {domain} were shared",
+            level="WARN",
+            loop=loop.value,
+            domain=domain,
+        )
         return False
+    outcome = answer.get("outcome")
+    said = {
+        "shared": f"shared the changes of {domain}",
+        "nothing_to_share": f"nothing to share in {domain}",
+        "no_origin": f"{domain} has no origin to share to",
+    }
     log.event(
         "share",
+        said.get(str(outcome), f"the share of {domain} answered {outcome}"),
         loop=loop.value,
         domain=domain,
-        outcome=answer.get("outcome"),
+        outcome=outcome,
         url=answer.get("url"),
     )
     return False
@@ -434,9 +532,19 @@ async def _fail_and_record(
     started: datetime,
     reason: str,
     stopping: asyncio.Event,
+    **fields: Any,
 ) -> RunResult:
     """Record a run that could not start as failed (run.rs: Lease::fail_and_err)."""
-    log.event("run_not_started", loop=loop.value, domain=domain, reason=reason)
+    # The lease was taken for nothing, and the server backs the domain off.
+    log.event(
+        "run_not_started",
+        f"the {loop.value} run on {domain} could not start: {reason}",
+        level="ERROR",
+        loop=loop.value,
+        domain=domain,
+        reason=reason,
+        **fields,
+    )
     report: Data = {
         "started_at": started.isoformat(),
         "outcome": "failed",
@@ -447,14 +555,21 @@ async def _fail_and_record(
     try:
         await lease.record(report, stopping)
     except (CtlRefused, CtlUnreachable) as e:
-        log.event("run_not_recorded", loop=loop.value, domain=domain, error=str(e))
+        _not_recorded(loop, domain, e)
         await _release(lease, loop, domain, stopping)
         return RunResult.NOT_RECORDED
     except BaseException:
         # A bug or the caller's cancellation: the lease must not wait to go stale.
         await _release(lease, loop, domain, stopping)
         raise
-    log.event("run_recorded", loop=loop.value, domain=domain, outcome="failed", done=0)
+    log.event(
+        "run_recorded",
+        f"recorded the {loop.value} run on {domain}: failed",
+        loop=loop.value,
+        domain=domain,
+        outcome="failed",
+        done=0,
+    )
     return RunResult.RECORDED_FAILED
 
 
@@ -466,15 +581,25 @@ async def _release(
     try:
         async with asyncio.timeout(limit):
             await lease.release()
-    except (CtlRefused, CtlUnreachable, TimeoutError) as e:
+    except (CtlError, TimeoutError) as e:
+        error = str(e) if isinstance(e, CtlError) else f"no answer within {limit} s"
         log.event(
             "lease_release_failed",
+            f"could not release the {loop.value} lease on {domain}, it ends by itself "
+            f"within 5 minutes: {error}",
+            level="WARN",
             loop=loop.value,
             domain=domain,
-            error=str(e) or "took too long",
+            error=error,
+            **(e.fields if isinstance(e, CtlError) else {"cause": "timeout"}),
         )
         return
-    log.event("lease_released", loop=loop.value, domain=domain)
+    log.event(
+        "lease_released",
+        f"released the {loop.value} lease on {domain}",
+        loop=loop.value,
+        domain=domain,
+    )
 
 
 class _Renewer:
@@ -507,7 +632,13 @@ class _Renewer:
         error = task.exception() if task.done() and not task.cancelled() else None
         name = type(error).__name__ if error is not None else "cancelled"
         log.event(
-            "lease_renew_broken", loop=self._loop.value, domain=self._domain, error=name
+            "lease_renew_broken",
+            f"renewing the lease on {self._domain} broke, which is a bug: {name}",
+            level="ERROR",
+            loop=self._loop.value,
+            domain=self._domain,
+            error=name,
+            **({"at": failure.where(error)} if error is not None else {}),
         )
         self.task = asyncio.create_task(self._lease.keep_renewed())
         return log.error_text(error) if error is not None else name

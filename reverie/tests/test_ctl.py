@@ -192,9 +192,10 @@ def test_a_403_names_what_to_check() -> None:
     error = classify(httpx2.Response(403, text=""))
     assert isinstance(error, CtlUnreachable)
     assert str(error) == (
-        "the server answered 403: is auth.mcp on, and does the token belong to an agent "
-        "of the loops?"
+        "the server answered 403: is auth.mcp on, does the token belong to an agent of "
+        "the loops, and is the host name in CRYSTALLINE_SERVICE_ALLOWED_HOSTS?"
     )
+    assert error.fields == {"cause": "http", "status": 403}
 
 
 def test_is_busy() -> None:

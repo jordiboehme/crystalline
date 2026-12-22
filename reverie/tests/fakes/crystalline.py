@@ -123,6 +123,7 @@ class FakeCrystalline:
         self.shares: list[Json] = []
         # (status, body) the ctl route answers instead of the protocol, e.g. a refused Host.
         self.ctl_answer: tuple[int, str] | None = None
+        self.mcp_answer: tuple[int, str] | None = None
         # Seconds an MCP method waits before its answer, by method; None: it never answers.
         self.mcp_delays: dict[str, float | None] = {}
         self._counter = 0
@@ -460,6 +461,12 @@ class _Gate:
             return
         raw = await request.body()
         method = self._record(request, raw)
+        if self._fake.mcp_answer is not None:
+            code, text = self._fake.mcp_answer
+            await Response(text, status_code=code, media_type="text/plain")(
+                scope, receive, send
+            )
+            return
         if method in self._fake.mcp_delays:
             wait = self._fake.mcp_delays[method]
             if wait is None:
