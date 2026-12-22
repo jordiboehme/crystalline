@@ -184,3 +184,25 @@ async fn a_visitor_who_reads_the_page_restores_nothing() {
         "{answer}"
     );
 }
+
+/// The status a page loads says whether its history can be asked for, also to
+/// a reader who may not share and reads no engrams.
+#[tokio::test]
+async fn the_status_says_whether_the_pages_have_a_history() {
+    let status = "/api/v1/domains/eng/reflection";
+    let (s, _) = two_versions(true).await;
+    for name in ["ed", "ann"] {
+        let who = Session::login(s.addr, name).await;
+        let (code, answer) = who.get(status).await;
+        assert_eq!(code, 200, "{answer}");
+        assert_eq!(answer["history"], true, "{name}: {answer}");
+    }
+    // Local: no repository behind the domain.
+    let s = serve_with(true).await;
+    let ed = Session::login(s.addr, "ed").await;
+    let (_, answer) = ed.get(status).await;
+    assert_eq!(answer["state"], "on", "{answer}");
+    assert_eq!(answer["history"], false, "{answer}");
+    let (code, visitor) = anonymous(s.addr, Method::GET, status, None).await;
+    assert_eq!((code, &visitor["history"]), (200, &json!(false)));
+}

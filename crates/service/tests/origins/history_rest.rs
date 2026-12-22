@@ -637,3 +637,83 @@ async fn the_manifest_is_shown_and_not_restored() {
         "{refused}"
     );
 }
+
+/// `history` of each row of the listing `who` gets, by domain name.
+async fn offered(s: &Served, who: Option<&Session>) -> std::collections::BTreeMap<String, Value> {
+    let (status, _, listing) = s.ask(who, Method::GET, "/api/v1/domains", None).await;
+    assert_eq!(status, 200, "{listing}");
+    listing["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let name = row["name"].as_str().unwrap().to_string();
+            (name, row["history"].clone())
+        })
+        .collect()
+}
+
+/// A row of the listing offers a history exactly where the route has one, for
+/// people who may not share too, and asks GitHub nothing for it.
+#[tokio::test]
+async fn the_listing_says_which_domains_have_a_history() {
+    let (team, _) = three_versions().await;
+    team.eng.domain_add_virtual("cloud").await.unwrap();
+    let plain = team.tmp.path().join("plain");
+    std::fs::create_dir_all(&plain).unwrap();
+    std::fs::write(
+        plain.join("MANIFEST.md"),
+        crystalline_core::manifest_template("plain", "2026-01-01"),
+    )
+    .unwrap();
+    std::fs::write(plain.join("alpha.md"), engram("Alpha", "alpha", "one")).unwrap();
+    team.eng
+        .domain_add_local(Some("plain"), Some(plain.to_str().unwrap()))
+        .await
+        .unwrap();
+    team.eng.sync(None).await.unwrap();
+    team.eng
+        .configure(&crystalline_service::engine::ConfigureAction::Set {
+            key: "auth.anonymous".into(),
+            value: "true".into(),
+        })
+        .await
+        .unwrap();
+    let s = serve(team).await;
+    let calls = s.mock.file_commits_calls().len();
+    for name in ["ada", "vera"] {
+        let who = s.login(name).await;
+        let rows = offered(&s, Some(&who)).await;
+        assert_eq!(rows["team"], true, "{name}: {rows:?}");
+        assert_eq!(rows["plain"], false, "{name}: {rows:?}");
+        assert_eq!(rows["cloud"], false, "{name}: {rows:?}");
+    }
+    let visitor = offered(&s, None).await;
+    assert_eq!(visitor["team"], false, "{visitor:?}");
+    assert_eq!(s.mock.file_commits_calls().len(), calls);
+    let ada = s.login("ada").await;
+    for (domain, connected) in [("team", true), ("plain", false)] {
+        let path = format!("/api/v1/domains/{domain}/history?engram=alpha");
+        let (status, answer) = s.get(&ada, &path).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["connected"], connected, "{domain}: {answer}");
+    }
+}
+
+/// With GitHub switched off a connected domain has no history.
+#[tokio::test]
+async fn the_listing_offers_no_history_while_github_is_off() {
+    let (team, _) = three_versions().await;
+    team.eng
+        .configure(&crystalline_service::engine::ConfigureAction::Set {
+            key: "github.enabled".into(),
+            value: "false".into(),
+        })
+        .await
+        .unwrap();
+    let s = serve(team).await;
+    let ada = s.login("ada").await;
+    assert_eq!(offered(&s, Some(&ada)).await["team"], false);
+    let (status, answer) = s.get(&ada, &format!("{HISTORY}?engram=alpha")).await;
+    assert_eq!((status, &answer["connected"]), (200, &json!(false)));
+}

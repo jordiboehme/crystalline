@@ -337,12 +337,16 @@ async fn only_people_who_are_signed_in_see_a_history() {
         reaches_mounts: false,
     };
     let mut texts = std::collections::BTreeSet::new();
+    assert!(team.eng.offers_history("team", &person()));
+    assert!(team.eng.offers_history("team", &account("ada")));
+    assert!(!team.eng.offers_history("nope", &person()));
     for who in [
         ReflectionCaller::person(Scope::Anonymous, "anonymous"),
         open_tier,
         ReflectionCaller::agent(Scope::Unrestricted, "claude-code", false),
         ReflectionCaller::agent(Scope::Unrestricted, "claude-code", true),
     ] {
+        assert!(!team.eng.offers_history("team", &who), "{who:?}");
         // The same words for a page, a page that is not there and a domain
         // that is not there.
         for (domain, page) in [("team", "alpha"), ("team", "nope"), ("nope", "alpha")] {

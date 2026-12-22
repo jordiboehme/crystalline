@@ -250,12 +250,17 @@ pub async fn domains(
                            `governance` is `github` when access to the \
                            domain follows the GitHub App (then `member` is \
                            always false), else `crystalline`; `private` says \
-                           whether the domain is private.",
+                           whether the domain is private. `history` says \
+                           whether the history routes answer this caller \
+                           for a page of this Reflection: true for a \
+                           signed-in person where the Reflection is `on` \
+                           here, the domain is connected to GitHub and \
+                           GitHub is switched on.",
             body = Object,
             example = json!({ "domain": "eng", "enabled": true, "state": "on",
                 "home": "here", "home_url": null, "host_label": null, "right": "curate",
                 "engrams_visible": true, "member": false, "collaborator": false,
-                "governance": "crystalline", "private": false,
+                "governance": "crystalline", "private": false, "history": true,
                 "pending_engrams": [] }),
         ),
         (
@@ -319,6 +324,11 @@ pub async fn status(
         .map_err(|e| ApiError::hidden(format!("reading this domain's visibility: {e:#}")))?
         .is_some();
     answer["private"] = Value::Bool(private);
+    // The history routes' own decision. A Reflection that is not on here
+    // serves no page and so no history.
+    answer["history"] = Value::Bool(
+        answer["state"] == "on" && state.engine.offers_history(&domain, &caller(&identity)),
+    );
     Ok(Json(answer))
 }
 

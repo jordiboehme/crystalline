@@ -101,7 +101,38 @@ struct Track {
     newer_here: bool,
 }
 
+/// Whether `caller` is a person who is signed in: nobody else gets a history.
+fn reads_history(caller: &ReflectionCaller) -> bool {
+    matches!(caller.scope, Scope::User { .. } | Scope::Unrestricted)
+        && !caller.author.agent
+        && !caller.open_tier
+}
+
 impl Engine {
+    /// Whether [`Engine::page_history`] answers `caller` with a connected
+    /// history for a page of `domain` that they may read. From what this
+    /// server knows, without a call to GitHub or a question to the index, so
+    /// a listing can ask it for every row.
+    pub fn offers_history(&self, domain: &str, caller: &ReflectionCaller) -> bool {
+        reads_history(caller)
+            && !self.mounted_for(domain, caller)
+            && self.has_history(domain).unwrap_or(false)
+    }
+
+    /// Whether the pages of `domain` have a history: GitHub is switched on
+    /// here and the domain is connected to it.
+    fn has_history(&self, domain: &str) -> Result<bool> {
+        let enabled = self.config.read().unwrap().github_enabled();
+        Ok(enabled && self.domain_has_origin(domain)?)
+    }
+
+    /// Whether `domain` is one of the owner's on a connected server.
+    fn mounted_for(&self, domain: &str, caller: &ReflectionCaller) -> bool {
+        caller.reaches_mounts
+            && caller_is_owner(&caller.scope)
+            && self.mounted_key(domain).is_some()
+    }
+
     /// Page `n` (from 1) of the versions of `page`, newest first.
     pub async fn page_history(
         &self,
@@ -170,16 +201,10 @@ impl Engine {
     ) -> Result<Option<Page>> {
         // Before anything is looked up, so these words are the same for a
         // page, a missing page and a domain nobody registered.
-        let person = matches!(caller.scope, Scope::User { .. } | Scope::Unrestricted)
-            && !caller.author.agent
-            && !caller.open_tier;
-        if !person {
+        if !reads_history(caller) {
             return Err(EngineError::Forbidden(SIGN_IN.into()));
         }
-        if caller.reaches_mounts
-            && caller_is_owner(&caller.scope)
-            && self.mounted_key(domain).is_some()
-        {
+        if self.mounted_for(domain, caller) {
             return Ok(None);
         }
         match page {
@@ -222,8 +247,7 @@ impl Engine {
     /// call. `None` when the domain has none: it is not connected to GitHub.
     fn history_track(&self, page: Option<Page>) -> Result<Option<(Page, Track)>> {
         let Some(page) = page else { return Ok(None) };
-        let enabled = self.config.read().unwrap().github_enabled();
-        if !enabled || !self.domain_has_origin(&page.domain)? {
+        if !self.has_history(&page.domain)? {
             return Ok(None);
         }
         let (origin, _root, state_dir) = self.origin_spec_for_domain(&page.domain)?;
