@@ -7,8 +7,7 @@ use super::*;
 const ABSENT: &str = "The page was not on GitHub in this version.";
 const NOT_UTF8: &str = "This version is not UTF-8 text, so it cannot be shown.";
 const TOO_LARGE: &str = "This version is too large to be shown.";
-pub(super) const NO_RECORD_CUT: &str =
-    "The frontmatter of this version cannot be read, so the version cannot be shown.";
+pub(super) const NO_RECORD_CUT: &str = "The words of this version cannot be told apart from its frontmatter, so the version cannot be shown.";
 const BEFORE_NOT_SHOWN: &str =
     "The version before this one cannot be shown, so the changes are not marked.";
 
@@ -213,26 +212,68 @@ pub(super) fn without_record(text: &str) -> Option<String> {
         // An opening line that never closes, or one with a mark or an empty
         // line before it: no frontmatter to the parser, and one to a reader.
         let start = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-        let opens = start.lines().next().is_some_and(|l| l.trim_end() == "---");
+        let opens = start
+            .split(ends_line)
+            .next()
+            .is_some_and(|l| l.trim_end() == "---");
         return (!opens && !may_hold_record(text)).then(|| text.to_string());
     };
     let blocks = key_blocks(parts.yaml)?.blocks;
-    let mut records = blocks
+    let records: Vec<_> = blocks
         .iter()
         .filter(|block| block.key == r::PROVENANCE_KEY)
-        .peekable();
-    // Indented lines right below the closing line can be the rest of a
-    // record it was put into.
-    let below = parts.body.lines().next().unwrap_or_default();
-    let runs_on =
-        records.peek().is_some() && below.starts_with([' ', '\t']) && !below.trim().is_empty();
+        .map(|block| &block.value)
+        .collect();
     // A record that is no map lost its indent, and its lines are among the
     // other keys.
-    if runs_on || !records.all(|block| block.value.is_mapping()) {
+    if !records.iter().all(|record| record.is_mapping()) {
         return None;
+    }
+    if !records.is_empty() {
+        // The first line below the closing line can be the rest of a record
+        // that line was put into: an indented one always, a list item when
+        // the record waits for one. A page may open with a list.
+        let below = parts
+            .body
+            .split(ends_line)
+            .find(|line| !line.trim().is_empty() && !is_conflict_marker(line))
+            .unwrap_or_default();
+        let item = below.trim_end() == "-" || below.starts_with("- ") || below.starts_with("-\t");
+        if below.starts_with(char::is_whitespace)
+            || (item && records.iter().any(|record| ends_without_value(record)))
+        {
+            return None;
+        }
     }
     let rest = r::write_provenance(text, &r::Provenance::new()).ok()?;
     (!may_hold_record(&rest)).then_some(rest)
+}
+
+/// Whether `c` ends a line for somebody who looks at the text: the parser
+/// knows only `\n`, and a text whose lines end otherwise is one line to it.
+fn ends_line(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
+/// Whether `line` is one a merge puts around the two sides of a conflict.
+fn is_conflict_marker(line: &str) -> bool {
+    ["<<<<<<<", "|||||||", "=======", ">>>>>>>"]
+        .iter()
+        .any(|marker| line.starts_with(marker))
+}
+
+/// Whether the last key in `value` has no value.
+fn ends_without_value(value: &serde_yaml_ng::Value) -> bool {
+    use serde_yaml_ng::Value;
+    match value {
+        Value::Null => true,
+        Value::Mapping(map) => map.values().last().is_some_and(ends_without_value),
+        Value::Sequence(items) => items.last().is_some_and(ends_without_value),
+        _ => false,
+    }
 }
 
 /// Whether `text` has a line outside fenced code that can be one of a
@@ -247,17 +288,16 @@ fn may_hold_record(text: &str) -> bool {
         Some(parts) => (parts.yaml, parts.body),
         None => ("", text),
     };
-    // A lone CR ends a line too, for YAML and for a reader.
-    let ends = ['\n', '\r'];
-    if yaml.split(ends).any(is_record_line) {
+    if yaml.split(ends_line).any(is_record_line) {
         return true;
     }
     let mut fences = FenceTracker::new();
     // Found in a fence that is still open: without its end it is no fence.
     let mut unsure = false;
-    for line in body.split(ends) {
+    // Only these two end a line for a fence.
+    for line in body.split(['\n', '\r']) {
         let fenced = fences.in_fence(line);
-        if is_record_line(line) {
+        if line.split(ends_line).any(is_record_line) {
             if !fenced {
                 return true;
             }

@@ -349,7 +349,18 @@ async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
             format!("---\n{record}---\n\n---\n\n{words}"),
             format!("---\n\n{words}"),
         ),
+        // A page may open with a list.
+        (
+            format!("---\n{record}---\n\n- one\n- two\n"),
+            "- one\n- two\n".to_string(),
+        ),
     ];
+    // A record cut in two at its last key, and what is left of it below.
+    let cut_at_key = |rest: &str| {
+        format!("---\nreflection:\n  _top:\n    changed_by:\n---\n{rest}- {ANNA}\n---\n{words}")
+    };
+    // One line to the parser, many to a reader.
+    let with_ends = |end: &str| format!("---\n{record}---\n\n{words}").replace('\n', end);
     let broken = [
         // Never closed.
         format!("---\n{record}\n{words}"),
@@ -386,6 +397,21 @@ async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
         format!("---\ntitle: T\n# changed_by: {ANNA}\n---\n\n{words}"),
         // Code that never ends hides nothing.
         format!("{words}\n```\n\n---\n{record}---\n"),
+        // The names below a closing line put into the record.
+        cut_at_key("\n    "),
+        cut_at_key(""),
+        cut_at_key("\n"),
+        cut_at_key("<<<<<<< ours\n    "),
+        cut_at_key("\n<<<<<<< ours\n"),
+        cut_at_key("=======\n>>>>>>> theirs\n\n"),
+        cut_at_key("\u{2028}    "),
+        // Other line ends.
+        with_ends("\u{85}"),
+        with_ends("\u{2028}"),
+        with_ends("\u{2029}"),
+        with_ends("\u{b}"),
+        with_ends("\u{c}"),
+        format!("{words}\nan end\u{2028}changed_by:\u{2028}- {ANNA}\n"),
     ];
     let readable = readable.map(|(text, shown)| (seed(text.clone()), text, shown));
     let broken = broken.map(|text| (seed(text.clone()), text));
@@ -394,14 +420,20 @@ async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
     shas.extend(readable.iter().map(|(sha, _, _)| sha));
     let path = "a.md";
     listed(&mock, path, &shas);
+    // More versions than one page of the list holds.
+    let at = |sha: &String| shas.iter().position(|there| *there == sha).unwrap() as u32 / 20 + 1;
+    let page = HistoryPage::Reflection(path);
+    let who = owner();
     for (sha, text, shown) in &readable {
-        let answer = version(&fx, path, sha, &owner()).await.unwrap();
+        let answer = fx.engine.page_version("eng", page, at(sha), sha, &who);
+        let answer = answer.await.unwrap();
         assert_eq!(answer["text"], json!(shown), "{text}");
         assert_eq!(answer["restorable"], true, "{text}");
         assert_no_record(&answer);
     }
     for (sha, text) in &broken {
-        let answer = version(&fx, path, sha, &owner()).await.unwrap();
+        let answer = fx.engine.page_version("eng", page, at(sha), sha, &who);
+        let answer = answer.await.unwrap();
         assert_eq!(answer["text"], Value::Null, "{text}");
         assert!(answer["note"].is_string(), "{answer}");
         assert_eq!(answer["added"], Value::Null);
@@ -410,7 +442,11 @@ async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
         assert_eq!(answer["restorable"], false, "{text}");
         assert_no_record(&answer);
         let sum = checksum(&fx, path).await;
-        let refused = restore(&fx, path, sha, &sum, &owner()).await.unwrap_err();
+        let refused = fx
+            .engine
+            .restore_page_version("eng", page, at(sha), sha, &sum, &who)
+            .await
+            .unwrap_err();
         assert!(matches!(refused, EngineError::Refused(_)), "{refused:?}");
         assert!(!refused.to_string().contains(ANNA), "{refused}");
     }
