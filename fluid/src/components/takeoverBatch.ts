@@ -7,6 +7,11 @@
  * One check at a time and one start at a time, because each of them makes the
  * server download a whole backup. A check that already runs cannot be called
  * back; when its domain is no longer selected, its answer is dropped.
+ *
+ * A check counts for the home the server's list named when it began. The list
+ * is held against that one and not against the home the check read, because
+ * the list can be behind GitHub. A home that moved on GitHub only is refused
+ * by the server, which gets the confirmed home with every start.
  */
 
 import type { ReflectionTakeoverPreview } from "../api/reflectionTakeover";
@@ -14,7 +19,9 @@ import { homeKey } from "../api/reflectionTakeover";
 
 export type CheckResult =
   | { state: "passed"; preview: ReflectionTakeoverPreview }
-  | { state: "failed"; error: Error };
+  | { state: "failed"; error: Error }
+  /** The list names another home than when the check began. */
+  | { state: "moved" };
 
 /** Why a start whose turn came was not sent. */
 export type Unsent =
@@ -31,16 +38,21 @@ export interface FromServer {
 
 export interface Batch {
   selected: readonly string[];
+  /** The home the list names for each domain that can be chosen. */
+  homes: ReadonlyMap<string, string>;
   /** The finished checks of selected domains. */
-  results: Readonly<Record<string, CheckResult>>;
+  results: ReadonlyMap<string, CheckResult>;
   toCheck: readonly string[];
-  /** A new object for every check, so a repeated one is a new one. */
-  checking: { domain: string } | null;
-  /** The starts without an answer; the first one has its turn. */
+  /** A new object for every check, so a repeated one is a new one. `home` is
+   *  the one the list named when it began. */
+  checking: { domain: string; home: string | undefined } | null;
+  /** The starts without an answer; the first one has its turn. The home is
+   *  the one its check read, as the server wrote it. */
   starts: readonly FromServer[];
   /** The domains whose own status is asked, with their old server. */
-  followed: Readonly<Record<string, string>>;
-  unsent: Readonly<Record<string, Unsent>>;
+  followed: ReadonlyMap<string, string>;
+  /** The starts that were not sent, with their old server. */
+  unsent: ReadonlyMap<string, { why: Unsent; home: string }>;
   /** How many of this round are behind us. */
   checksDone: number;
   startsDone: number;
@@ -50,12 +62,13 @@ export interface Batch {
 
 export const EMPTY_BATCH: Batch = {
   selected: [],
-  results: {},
+  homes: new Map(),
+  results: new Map(),
   toCheck: [],
   checking: null,
   starts: [],
-  followed: {},
-  unsent: {},
+  followed: new Map(),
+  unsent: new Map(),
   checksDone: 0,
   startsDone: 0,
   started: false,
@@ -66,12 +79,13 @@ export type BatchAction =
   /** Check what is selected and has no good result, in the page's order. */
   | { type: "check"; order: readonly string[] }
   | { type: "checked"; domain: string; result: CheckResult }
-  | { type: "start"; domains: readonly string[]; home: string }
+  /** Start those of `domains` that passed their check. */
+  | { type: "start"; domains: readonly string[] }
   | { type: "answered"; domain: string; unsent?: Unsent }
   /** What the server's list allows now. */
   | {
       type: "listed";
-      choosable: readonly string[];
+      choosable: readonly FromServer[];
       running: readonly FromServer[];
     };
 
@@ -96,7 +110,7 @@ function apply(batch: Batch, action: BatchAction): Batch {
       const more = action.order.filter(
         (domain) =>
           batch.selected.includes(domain) &&
-          batch.results[domain]?.state !== "passed" &&
+          batch.results.get(domain)?.state !== "passed" &&
           batch.checking?.domain !== domain &&
           !batch.toCheck.includes(domain),
       );
@@ -109,31 +123,42 @@ function apply(batch: Batch, action: BatchAction): Batch {
         started: more.length === 0 && batch.started,
       };
     }
-    case "checked":
+    case "checked": {
+      const { domain, result } = action;
+      const stands = sameHome(batch.checking?.home, batch.homes.get(domain));
       return {
         ...batch,
         checking: null,
         checksDone: batch.checksDone + 1,
-        results: batch.selected.includes(action.domain)
-          ? { ...batch.results, [action.domain]: action.result }
+        results: batch.selected.includes(domain)
+          ? new Map(batch.results).set(
+              domain,
+              stands ? result : { state: "moved" },
+            )
           : batch.results,
       };
+    }
     case "start": {
-      const { domains, home } = action;
+      const { domains } = action;
       return {
         ...deselect(batch, domains),
         starts: [
           ...batch.starts,
-          ...domains
-            .filter((domain) => !batch.starts.some((s) => s.domain === domain))
-            .map((domain) => ({ domain, home })),
+          ...domains.flatMap((domain) => {
+            const home = homeToTake(batch, domain);
+            return home === null ||
+              batch.starts.some((s) => s.domain === domain)
+              ? []
+              : [{ domain, home }];
+          }),
         ],
         startsDone: batch.starts.length === 0 ? 0 : batch.startsDone,
         unsent: without(batch.unsent, domains),
       };
     }
     case "answered": {
-      const { domain, unsent } = action;
+      const { domain, unsent: why } = action;
+      const home = batch.starts.find((s) => s.domain === domain)?.home ?? "";
       const starts = batch.starts.filter((s) => s.domain !== domain);
       return {
         ...batch,
@@ -141,33 +166,47 @@ function apply(batch: Batch, action: BatchAction): Batch {
         startsDone: batch.startsDone + 1,
         started: starts.length === 0 || batch.started,
         unsent:
-          unsent === undefined
+          why === undefined
             ? batch.unsent
-            : { ...batch.unsent, [domain]: unsent },
+            : new Map(batch.unsent).set(domain, { why, home }),
         followed:
-          unsent === "unread"
-            ? without(batch.followed, [domain])
-            : batch.followed,
+          why === "unread" ? without(batch.followed, [domain]) : batch.followed,
       };
     }
     case "listed": {
-      const gone = batch.selected.filter(
-        (domain) => !action.choosable.includes(domain),
-      );
+      const { choosable } = action;
       const running = action.running.filter(
-        ({ domain }) => batch.followed[domain] === undefined,
+        ({ domain }) => !batch.followed.has(domain),
       );
-      if (gone.length + running.length === 0) {
+      const listed =
+        choosable.length === batch.homes.size &&
+        choosable.every(({ domain, home }) => batch.homes.get(domain) === home);
+      if (listed && running.length === 0) {
         return batch;
       }
+      const homes = new Map(
+        choosable.map(({ domain, home }) => [domain, home]),
+      );
+      const rest = deselect(
+        batch,
+        batch.selected.filter((domain) => !homes.has(domain)),
+      );
       return {
-        ...deselect(batch, gone),
-        followed: {
+        ...rest,
+        homes,
+        results: new Map(
+          [...rest.results].map(([domain, result]) => [
+            domain,
+            result.state === "passed" &&
+            !sameHome(batch.homes.get(domain), homes.get(domain))
+              ? { state: "moved" }
+              : result,
+          ]),
+        ),
+        followed: new Map([
           ...batch.followed,
-          ...Object.fromEntries(
-            running.map(({ domain, home }) => [domain, home]),
-          ),
-        },
+          ...running.map(({ domain, home }) => [domain, home] as const),
+        ]),
       };
     }
   }
@@ -177,17 +216,35 @@ function apply(batch: Batch, action: BatchAction): Batch {
 function advance(batch: Batch): Batch {
   const [start] = batch.starts;
   if (start !== undefined) {
-    return batch.followed[start.domain] === start.home
+    return batch.followed.get(start.domain) === start.home
       ? batch
       : {
           ...batch,
-          followed: { ...batch.followed, [start.domain]: start.home },
+          followed: new Map(batch.followed).set(start.domain, start.home),
         };
   }
   const [domain, ...toCheck] = batch.toCheck;
   return batch.checking === null && domain !== undefined
-    ? { ...batch, checking: { domain }, toCheck }
+    ? {
+        ...batch,
+        checking: { domain, home: batch.homes.get(domain) },
+        toCheck,
+      }
     : batch;
+}
+
+function sameHome(one: string | undefined, other: string | undefined): boolean {
+  return one === undefined || other === undefined
+    ? one === other
+    : homeKey(one) === homeKey(other);
+}
+
+/** The home a takeover of this domain was checked for; null without one. */
+function homeToTake(batch: Batch, domain: string): string | null {
+  const check = batch.results.get(domain);
+  return check?.state === "passed" && check.preview.mode === "take_over"
+    ? check.preview.home
+    : null;
 }
 
 function deselect(batch: Batch, domains: readonly string[]): Batch {
@@ -201,12 +258,10 @@ function deselect(batch: Batch, domains: readonly string[]): Batch {
 }
 
 function without<T>(
-  record: Readonly<Record<string, T>>,
+  map: ReadonlyMap<string, T>,
   keys: readonly string[],
-): Readonly<Record<string, T>> {
-  return Object.fromEntries(
-    Object.entries(record).filter(([key]) => !keys.includes(key)),
-  );
+): ReadonlyMap<string, T> {
+  return new Map([...map].filter(([key]) => !keys.includes(key)));
 }
 
 /** Where the check of one domain is; undefined when it has none. */
@@ -220,7 +275,7 @@ export function checkOf(
   if (batch.checking?.domain === domain) {
     return "running";
   }
-  return batch.toCheck.includes(domain) ? "waiting" : batch.results[domain];
+  return batch.toCheck.includes(domain) ? "waiting" : batch.results.get(domain);
 }
 
 /** How many selected domains have no finished check. */
@@ -237,7 +292,7 @@ export function canCheck(batch: Batch): boolean {
     const check = checkOf(batch, domain);
     return (
       check === undefined ||
-      (typeof check === "object" && check.state === "failed")
+      (typeof check === "object" && check.state !== "passed")
     );
   });
 }
@@ -255,15 +310,10 @@ export function groupsToConfirm(
   }
   const groups = new Map<string, { home: string; domains: string[] }>();
   for (const domain of batch.selected.toSorted()) {
-    const check = batch.results[domain];
-    if (
-      check?.state !== "passed" ||
-      check.preview.mode !== "take_over" ||
-      check.preview.home === null
-    ) {
+    const home = homeToTake(batch, domain);
+    if (home === null) {
       continue;
     }
-    const { home } = check.preview;
     const group = groups.get(homeKey(home));
     if (group === undefined) {
       groups.set(homeKey(home), { home, domains: [domain] });

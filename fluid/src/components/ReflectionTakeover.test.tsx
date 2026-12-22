@@ -5,6 +5,7 @@
  * because what is drawn follows the signed-in account.
  */
 
+import { onlineManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -565,6 +566,53 @@ describe("a start", () => {
     // Asking again takes the old failure away.
     await arm();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    [TAKE_OVER, "Confirm takeover", "take_over", "https://old.example.com"],
+    [TAKE_OVER, "Confirm takeover", "take_over", null],
+    [RESTORE, "Confirm restore", "restore", "https://new.example.com"],
+  ])(
+    "sends what the preview said: %s, %s, %s from %s",
+    async (label, press, mode, home) => {
+      now = status({ mode });
+      preview = () => previewOf({ mode, home });
+      serve({ routes: { [TAKEOVER]: answer(WAITING) } });
+      renderApp("/d/eng/settings");
+      await arm(label);
+      await userEvent.type(screen.getByLabelText("Type eng to confirm"), "eng");
+      await userEvent.click(button(press));
+      await waitFor(() => {
+        expect(count("POST", TAKEOVER)).toBe(1);
+      });
+      const sent = apiMock.mock.calls.find(
+        ([, init]) => init?.method === "POST",
+      );
+      expect(JSON.parse(sent?.[1]?.body as string)).toEqual({ mode, home });
+    },
+  );
+
+  it("is not kept for later while the browser is offline", async () => {
+    const lost = new ApiProblem(0, "network error", "No network.");
+    serve({ routes: { [TAKEOVER]: refusing("POST", lost) } });
+    renderApp("/d/eng/settings");
+    await arm();
+    await userEvent.type(screen.getByLabelText("Type eng to confirm"), "eng");
+    try {
+      act(() => {
+        onlineManager.setOnline(false);
+      });
+      await userEvent.click(button("Confirm takeover"));
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        /answer of the server did not arrive/,
+      );
+      expect(count("POST", TAKEOVER)).toBe(1);
+    } finally {
+      act(() => {
+        onlineManager.setOnline(true);
+      });
+    }
+    expect(count("POST", TAKEOVER)).toBe(1);
   });
 });
 

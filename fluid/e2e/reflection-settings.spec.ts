@@ -291,6 +291,11 @@ test("an admin takes a Reflection over with the keyboard, at phone width", async
         return;
       }
       if (request.method() === "POST") {
+        // What the preview said, as the server wants it.
+        expect(request.postDataJSON()).toEqual({
+          mode: "take_over",
+          home: "https://old.example.com",
+        });
         now = {
           ...none,
           step: "waiting_merge",

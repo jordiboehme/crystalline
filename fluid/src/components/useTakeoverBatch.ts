@@ -72,9 +72,7 @@ export function useTakeoverBatch(readOnly: boolean): TakeoverBatch {
   if (rows !== undefined) {
     const listed: BatchAction = {
       type: "listed",
-      choosable: readOnly
-        ? []
-        : rows.filter(isChoosable).map(({ domain }) => domain),
+      choosable: readOnly ? [] : rows.filter(isChoosable),
       running: rows.filter(({ step }) => takeoverRuns(step)),
     };
     if (batchReducer(batch, listed) !== batch) {

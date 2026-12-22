@@ -64,7 +64,7 @@ export function ReflectionTakeover({
   renaming?: boolean;
 }): ReactElement | null {
   const { capabilities } = useAuth();
-  const { takeover, error, busy, problem, run, clearProblem } =
+  const { takeover, error, busy, problem, run, start, clearProblem } =
     useReflectionTakeover(domain, capabilities.canAdminister);
   const queryClient = useQueryClient();
   // What the open question asks about; null while none is open.
@@ -120,7 +120,7 @@ export function ReflectionTakeover({
     onBlur,
     pressed,
   } = useTakeoverFocus(takeover, problem);
-  function press(act: TakeoverAct) {
+  function press(act: Exclude<TakeoverAct, "start">) {
     pressed();
     run(act);
   }
@@ -222,7 +222,10 @@ export function ReflectionTakeover({
               </div>
             }
             onConfirm={() => {
-              press("start");
+              if (preview !== undefined) {
+                pressed();
+                start({ mode: preview.mode, home: preview.home });
+              }
             }}
           />
           <p

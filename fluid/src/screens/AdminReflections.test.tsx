@@ -7,6 +7,7 @@
  * finished restore change the list the way the real one does.
  */
 
+import { onlineManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +34,7 @@ const PAGE = "/admin/reflections";
 const LIST = "/reflection/takeovers";
 const OLD = "https://old.example.com";
 const OLDER = "https://older.example.com";
+const THIRD = "https://third.example.com";
 
 type Json = Record<string, unknown>;
 
@@ -177,6 +179,29 @@ function sent(): string[] {
     });
 }
 const of = (what: string) => sent().filter((one) => one.startsWith(what));
+
+/** What the starts sent as confirmed, by domain. */
+function bodies(): Record<string, unknown> {
+  return Object.fromEntries(
+    apiMock.mock.calls
+      .filter(([, init]) => init?.method === "POST")
+      .map(([path, init]) => [
+        decodeURIComponent(path.split("/")[2] ?? ""),
+        JSON.parse(init?.body as string) as unknown,
+      ]),
+  );
+}
+
+/** Read the list again, as a return to the tab does. */
+async function refreshed() {
+  const before = of("GET list").length;
+  act(() => {
+    window.dispatchEvent(new Event("visibilitychange"));
+  });
+  await waitFor(() => {
+    expect(of("GET list").length).toBeGreaterThan(before);
+  });
+}
 
 /** A promise a test settles when it wants to. */
 function later(): {
@@ -465,6 +490,54 @@ describe("the checks", () => {
   });
 });
 
+describe("a home that moves after the check", () => {
+  it("makes the check worthless once the list says so", async () => {
+    const a = put("a");
+    put("b");
+    serve();
+    renderApp(PAGE);
+    await checked("a", "b");
+    a.home = THIRD;
+    await refreshed();
+    expect(await screen.findByText(`From ${THIRD}`)).toBeVisible();
+    expect(row("a")).toHaveTextContent(/home of this Reflection changed/);
+    expect(button("Take over 1 domain")).toBeVisible();
+    await userEvent.click(button("Check selected"));
+    const form = await screen.findByRole("form", {
+      name: `Old server ${THIRD}`,
+    });
+    expect(form).toHaveTextContent("1 domain: a");
+    expect(of("PREVIEW")).toEqual(["PREVIEW a", "PREVIEW b", "PREVIEW a"]);
+  });
+
+  it("is refused by the server, and needs a new check", async () => {
+    const a = put("a");
+    const sentence = `MANIFEST.md on GitHub names ${THIRD}`;
+    a.start = () => {
+      throw new ApiProblem(409, "conflict", sentence);
+    };
+    serve();
+    renderApp(PAGE);
+    await checked("a");
+    a.preview = () => previewOf({ home: THIRD });
+    await confirm();
+    expect(await within(row("a")).findByRole("alert")).toHaveTextContent(
+      sentence,
+    );
+    await userEvent.click(await screen.findByRole("checkbox", { name: "a" }));
+    expect(screen.queryByRole("form")).toBeNull();
+    await userEvent.click(button("Check selected"));
+    expect(
+      await screen.findByRole("form", { name: `Old server ${THIRD}` }),
+    ).toBeVisible();
+    a.start = () => a.status;
+    await confirm(THIRD);
+    await waitFor(() => {
+      expect(bodies()).toEqual({ a: { mode: "take_over", home: THIRD } });
+    });
+  });
+});
+
 describe("the confirmation", () => {
   it("needs the address of the old server, spaces and a last slash aside", async () => {
     put("a");
@@ -507,6 +580,40 @@ describe("the confirmation", () => {
     await waitFor(() => {
       expect(of("POST")).toEqual(["POST b", "POST c", "POST a"]);
     });
+  });
+
+  it("sends with each start what its own preview said", async () => {
+    put("a", `${OLD}/`);
+    put("b");
+    serve();
+    renderApp(PAGE);
+    await checked("a", "b");
+    await confirm(`${OLD}/`);
+    await waitFor(() => {
+      expect(bodies()).toEqual({
+        a: { mode: "take_over", home: `${OLD}/` },
+        b: { mode: "take_over", home: OLD },
+      });
+    });
+  });
+
+  it("takes a domain with an accent, or with the name of an object's field", async () => {
+    put("caf\u00e9");
+    put("constructor");
+    serve();
+    renderApp(PAGE);
+    await list();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    await userEvent.click(button("Check selected"));
+    await screen.findByRole("form");
+    await confirm();
+    await waitFor(() => {
+      expect(of("POST")).toEqual(["POST caf%C3%A9", "POST constructor"]);
+    });
+    await waitFor(() => {
+      expect(row("caf\u00e9")).toHaveTextContent("Changing the home");
+    });
+    expect(row("constructor")).toHaveTextContent(OLD);
   });
 });
 
@@ -657,6 +764,110 @@ describe("the starts", () => {
     expect(row("b")).toHaveTextContent(
       /home of this Reflection is this server/,
     );
+  });
+
+  it("read the status anew each time, and send nothing without one", async () => {
+    const a = put("a");
+    a.start = () => {
+      throw new ApiProblem(409, "conflict", "not now");
+    };
+    serve();
+    renderApp(PAGE);
+    await checked("a");
+    await confirm();
+    expect(await within(row("a")).findByRole("alert")).toHaveTextContent(
+      "not now",
+    );
+    await userEvent.click(await screen.findByRole("checkbox", { name: "a" }));
+    await userEvent.click(button("Check selected"));
+    await screen.findByRole("form");
+    // The page has an older status, and this read fails.
+    const rows = listed();
+    Object.defineProperty(a, "status", {
+      configurable: true,
+      get: () => {
+        throw new ApiProblem(409, "conflict", "the folder is missing");
+      },
+    });
+    serve({ list: () => ({ domains: rows }) });
+    await confirm();
+    await waitFor(() => {
+      expect(row("a")).toHaveTextContent(/Nothing was started, because/);
+    });
+    expect(row("a")).toHaveTextContent("the folder is missing");
+    expect(of("POST")).toEqual(["POST a"]);
+  });
+
+  it("wait while another old server is confirmed, also for a domain that left the list", async () => {
+    const a = put("a");
+    const answer = later();
+    a.start = () => answer.promise;
+    const b = put("b");
+    put("c", OLDER);
+    serve();
+    renderApp(PAGE);
+    await checked("a", "b", "c");
+    await confirm(OLD);
+    await confirm(OLDER);
+    expect(progress()).toHaveTextContent("Sending start 1 of 3: a.");
+    // Somebody else took it over: it is in no list any more.
+    b.status = { ...NONE, ...DONE };
+    await refreshed();
+    expect(row("b")).toHaveTextContent("Waiting for its start.");
+    expect(row("b")).toHaveTextContent(OLD);
+    expect(row("c")).toHaveTextContent("Waiting for its start.");
+    await settle(() => {
+      answer.resolve({ ...NONE, step: "changing_home" });
+    });
+    await waitFor(() => {
+      expect(of("POST")).toEqual(["POST a", "POST c"]);
+    });
+    expect(row("b")).toHaveTextContent("Nothing was started");
+  });
+
+  it("keep the row of one that was not sent and left the list", async () => {
+    const a = put("a");
+    put("b");
+    serve();
+    renderApp(PAGE);
+    await checked("a");
+    Object.defineProperty(a, "status", {
+      configurable: true,
+      get: () => {
+        throw new ApiProblem(409, "conflict", "the folder is missing");
+      },
+    });
+    serve({ list: () => ({ domains: [{ ...NONE, domain: "b", home: OLD }] }) });
+    await confirm();
+    await waitFor(() => {
+      expect(row("a")).toHaveTextContent(/Nothing was started, because/);
+    });
+    await refreshed();
+    expect(row("a")).toHaveTextContent(OLD);
+    expect(row("a")).toHaveTextContent(/Nothing was started, because/);
+  });
+
+  it("are not sent later when the page was left offline", async () => {
+    put("a");
+    serve();
+    const view = renderApp(PAGE);
+    await checked("a");
+    try {
+      act(() => {
+        onlineManager.setOnline(false);
+      });
+      await confirm();
+      expect(of("POST")).toEqual([]);
+      view.unmount();
+    } finally {
+      act(() => {
+        onlineManager.setOnline(true);
+      });
+    }
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(of("POST")).toEqual([]);
   });
 
   it("stop when the page is left", async () => {

@@ -268,6 +268,11 @@ async function serveTakeovers(page: Page): Promise<string[]> {
       }
       sent.push(`${request.method()} ${domain}`);
       if (request.method() === "POST") {
+        // What the preview said, as the server wants it.
+        expect(request.postDataJSON()).toEqual({
+          mode: "take_over",
+          home: one.home,
+        });
         one.status = waiting;
       }
       if (request.method() === "DELETE") {

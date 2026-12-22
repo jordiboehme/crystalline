@@ -9,7 +9,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { syncStatusKey } from "../api/admin";
 import { ApiProblem } from "../api/client";
@@ -26,6 +26,7 @@ import {
   takeoverPollMs,
 } from "../api/reflectionTakeover";
 import type {
+  ConfirmedTakeover,
   ReflectionTakeover,
   TakeoverChoice,
 } from "../api/reflectionTakeover";
@@ -53,15 +54,17 @@ export interface ReflectionTakeoverState {
   takeover: ReflectionTakeover | undefined;
   /** Why the status could not be read; the last answer stays beside it. */
   error: Error | null;
-  /** Whether the status is being read right now. */
-  fetching: boolean;
+  /** Read the status now, past every cache; null when that failed, also when
+   *  an older answer is there. */
+  read: () => Promise<ReflectionTakeover | null>;
   /** What was pressed and has not answered yet. */
   busy: TakeoverAct | null;
   /** Gone as soon as the takeover moves on from where it was pressed. */
   problem: TakeoverProblem | null;
-  /** `answered` is called once the press has ended, whichever way, and never
-   *  after the caller is gone. */
-  run: (act: TakeoverAct, answered?: () => void) => void;
+  run: (act: Exclude<TakeoverAct, "start">) => void;
+  /** Start what the preview said. `answered` is called once the press has
+   *  ended, whichever way, and never after the caller is gone. */
+  start: (confirmed: ConfirmedTakeover, answered?: () => void) => void;
   /** Forget a failure that is over; the look for a lost answer goes on. */
   clearProblem: () => void;
 }
@@ -71,14 +74,19 @@ function isFinal(error: unknown): boolean {
   return error instanceof ApiProblem && [401, 403, 404].includes(error.status);
 }
 
-function send(domain: string, act: TakeoverAct): Promise<ReflectionTakeover> {
-  switch (act) {
+/** What was pressed, with what the server needs for it. */
+type Press =
+  | { act: "start"; confirmed: ConfirmedTakeover }
+  | { act: Exclude<TakeoverAct, "start"> };
+
+function send(domain: string, press: Press): Promise<ReflectionTakeover> {
+  switch (press.act) {
     case "start":
-      return startTakeover(domain);
+      return startTakeover(domain, press.confirmed);
     case "cancel":
       return cancelTakeover(domain);
     default:
-      return resolveTakeover(domain, act);
+      return resolveTakeover(domain, press.act);
   }
 }
 
@@ -153,9 +161,12 @@ export function useReflectionTakeover(
   const mark = markOf(status.data);
 
   const press = useMutation({
-    mutationFn: ({ act }: { act: TakeoverAct; mark: string | undefined }) =>
-      send(domain, act),
+    mutationFn: ({ press }: { press: Press; mark: string | undefined }) =>
+      send(domain, press),
     retry: false,
+    // Offline it fails at once, as a lost answer. Kept for later, it would go
+    // out when nobody expects it any more.
+    networkMode: "always",
     onSuccess: (answer) => {
       const queryKey = takeoverKey(domain);
       // A read that left before this answer would put the old step back.
@@ -164,7 +175,8 @@ export function useReflectionTakeover(
     },
     onError: (error, pressed) => {
       setFailure({
-        ...pressed,
+        act: pressed.press.act,
+        mark: pressed.mark,
         error,
         outcome: isUnanswered(error) ? "looking" : "refused",
         over: false,
@@ -221,25 +233,42 @@ export function useReflectionTakeover(
     }
   }, [domain, mark, queryClient, step]);
 
+  const { refetch } = status;
+  const read = useCallback(async () => {
+    const { data, isSuccess } = await refetch();
+    return isSuccess ? data : null;
+  }, [refetch]);
+
+  function begin(what: Press, answered?: () => void) {
+    setFailure(null);
+    // From the cache: right after a `read` its answer is not drawn yet.
+    const pressedAt = markOf(
+      queryClient.getQueryData<ReflectionTakeover>(takeoverKey(domain)),
+    );
+    press.mutate(
+      { press: what, mark: pressedAt },
+      {
+        onSettled: () => {
+          answered?.();
+        },
+      },
+    );
+  }
+
   return {
     takeover: status.data,
     error: status.error,
-    fetching: status.isFetching,
-    busy: press.isPending ? press.variables.act : null,
+    read,
+    busy: press.isPending ? press.variables.press.act : null,
     problem:
       failure?.outcome === "lost" && status.error !== null
         ? { ...failure, outcome: "unread" }
         : failure,
-    run: (act, answered) => {
-      setFailure(null);
-      press.mutate(
-        { act, mark },
-        {
-          onSettled: () => {
-            answered?.();
-          },
-        },
-      );
+    run: (act) => {
+      begin({ act });
+    },
+    start: (confirmed, answered) => {
+      begin({ act: "start", confirmed }, answered);
     },
     clearProblem: () => {
       setFailure((was) => (was?.outcome === "looking" ? was : null));

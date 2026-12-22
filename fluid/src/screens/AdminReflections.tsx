@@ -43,11 +43,16 @@ export default function AdminReflections() {
   );
   const progressLine = useRef<HTMLParagraphElement>(null);
 
-  // A row that was followed stays when its domain leaves the list, and in its
-  // place: the server sorts by name in the same way.
+  // A row that was confirmed or followed stays when its domain leaves the
+  // list, and in its place: the server sorts by name in the same way.
   const byDomain = new Map((rows ?? []).map((row) => [row.domain, row]));
   const domains = [
-    ...new Set([...byDomain.keys(), ...Object.keys(batch.followed)]),
+    ...new Set([
+      ...byDomain.keys(),
+      ...batch.followed.keys(),
+      ...batch.starts.map(({ domain }) => domain),
+      ...batch.unsent.keys(),
+    ]),
   ].toSorted();
   const groups = groupsToConfirm(batch);
   const mayCheck = canCheck(batch);
@@ -58,7 +63,7 @@ export default function AdminReflections() {
         .filter(
           (row) =>
             isChoosable(row) &&
-            batch.followed[row.domain] === undefined &&
+            !batch.followed.has(row.domain) &&
             !batch.starts.some(({ domain }) => domain === row.domain),
         )
         .map(({ domain }) => domain);
@@ -117,7 +122,8 @@ export default function AdminReflections() {
                   domain={domain}
                   home={
                     batch.starts[at]?.home ??
-                    batch.followed[domain] ??
+                    batch.followed.get(domain) ??
+                    batch.unsent.get(domain)?.home ??
                     row?.home ??
                     ""
                   }
@@ -125,9 +131,9 @@ export default function AdminReflections() {
                   shut={capabilities.readOnly ? READ_ONLY_REASON : undefined}
                   selected={batch.selected.includes(domain)}
                   check={checkOf(batch, domain)}
-                  followed={batch.followed[domain] !== undefined}
+                  followed={batch.followed.has(domain)}
                   start={at < 0 ? undefined : at === 0 ? "turn" : "waiting"}
-                  unsent={batch.unsent[domain]}
+                  unsent={batch.unsent.get(domain)?.why}
                   onSelect={(on) => {
                     dispatch({ type: "select", domains: [domain], on });
                   }}
@@ -201,7 +207,7 @@ export default function AdminReflections() {
               onConfirm={() => {
                 // The form goes with the press.
                 progressLine.current?.focus();
-                dispatch({ type: "start", domains: covered, home });
+                dispatch({ type: "start", domains: covered });
               }}
             />
           ))}

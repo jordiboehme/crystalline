@@ -7,6 +7,7 @@ import { homeKey } from "../api/reflectionTakeover";
 import {
   EMPTY_BATCH,
   batchReducer,
+  canCheck,
   checkOf,
   groupsToConfirm,
   progressOf,
@@ -16,6 +17,7 @@ import type { Batch, BatchAction } from "./takeoverBatch";
 
 const OLD = "https://old.example.com";
 const OLDER = "https://older.example.com";
+const THIRD = "https://third.example.com";
 
 function preview(
   overrides: Partial<ReflectionTakeoverPreview> = {},
@@ -64,7 +66,12 @@ const failed = (domain: string): BatchAction => ({
 const start = (...domains: string[]): BatchAction => ({
   type: "start",
   domains,
-  home: OLD,
+});
+/** The list as the server gives it now: each domain with its old server. */
+const lists = (homes: Record<string, string>): BatchAction => ({
+  type: "listed",
+  choosable: Object.entries(homes).map(([domain, home]) => ({ domain, home })),
+  running: [],
 });
 const answered = (domain: string): BatchAction => ({
   type: "answered",
@@ -193,7 +200,7 @@ describe("the starts", () => {
     expect(batch.selected).toEqual(["c"]);
     expect(batch.starts.map((one) => one.domain)).toEqual(["a", "b"]);
     // Only the one whose turn it is asks the server.
-    expect(Object.keys(batch.followed)).toEqual(["a"]);
+    expect([...batch.followed.keys()]).toEqual(["a"]);
     expect(progressOf(batch)).toEqual({
       doing: "start",
       domain: "a",
@@ -202,23 +209,80 @@ describe("the starts", () => {
     });
     expect(groupsToConfirm(batch)).toEqual([{ home: OLDER, domains: ["c"] }]);
     batch = batchReducer(batch, answered("a"));
-    expect(Object.keys(batch.followed)).toEqual(["a", "b"]);
+    expect([...batch.followed.keys()]).toEqual(["a", "b"]);
     batch = batchReducer(batch, answered("b"));
     expect(progressOf(batch)).toBeNull();
     expect(batch.started).toBe(true);
   });
 
   it("count one that could not be sent as answered, and say why", () => {
-    let batch = after(pick("a", "b"), start("a", "b"), {
-      type: "answered",
-      domain: "a",
-      unsent: "unread",
-    });
-    expect(batch.unsent).toEqual({ a: "unread" });
+    let batch = after(
+      pick("a", "b"),
+      check("a", "b"),
+      passed("a"),
+      passed("b"),
+      start("a", "b"),
+      { type: "answered", domain: "a", unsent: "unread" },
+    );
+    // Its old server stays known, for a row that has left the list.
+    expect(batch.unsent.get("a")).toEqual({ why: "unread", home: OLD });
     // Its status is asked anew with the next start.
-    expect(Object.keys(batch.followed)).toEqual(["b"]);
+    expect([...batch.followed.keys()]).toEqual(["b"]);
     batch = batchReducer(batch, pick("a"));
-    expect(batch.unsent).toEqual({});
+    expect(batch.unsent.size).toBe(0);
+  });
+
+  it("carry the address each check read, not the first one of the form", () => {
+    const batch = after(
+      pick("a", "b"),
+      check("a", "b"),
+      passed("a", `${OLD}/`),
+      passed("b"),
+      start("a", "b"),
+    );
+    expect(batch.starts).toEqual([
+      { domain: "a", home: `${OLD}/` },
+      { domain: "b", home: OLD },
+    ]);
+  });
+
+  it("of a second server wait for the ones of the first", () => {
+    let batch = after(
+      pick("a", "b", "c"),
+      check("a", "b", "c"),
+      passed("a", OLDER),
+      passed("b"),
+      passed("c"),
+      start("b", "c"),
+      start("a"),
+    );
+    expect(batch.starts.map((one) => one.domain)).toEqual(["b", "c", "a"]);
+    batch = batchReducer(batch, answered("b"));
+    expect(progressOf(batch)).toEqual({
+      doing: "start",
+      domain: "c",
+      at: 2,
+      of: 3,
+    });
+    batch = [answered("c"), answered("a")].reduce(batchReducer, batch);
+    expect([...batch.followed]).toEqual([
+      ["b", OLD],
+      ["c", OLD],
+      ["a", OLDER],
+    ]);
+  });
+
+  it("stay in the row when the list drops their domain", () => {
+    const batch = after(
+      lists({ a: OLD, b: OLD }),
+      pick("a", "b"),
+      check("a", "b"),
+      passed("a"),
+      passed("b"),
+      start("a", "b"),
+      lists({}),
+    );
+    expect(batch.starts.map((one) => one.domain)).toEqual(["a", "b"]);
   });
 });
 
@@ -226,17 +290,69 @@ describe("what the list says", () => {
   it("takes a domain out of the selection once it cannot be chosen", () => {
     const batch = after(pick("a", "b"), check("a", "b"), passed("a"), {
       type: "listed",
-      choosable: ["b"],
+      choosable: [{ domain: "b", home: OLD }],
       running: [{ domain: "a", home: OLD }],
     });
     expect(batch.selected).toEqual(["b"]);
-    expect(batch.followed).toEqual({ a: OLD });
+    expect([...batch.followed]).toEqual([["a", OLD]]);
   });
 
   it("changes nothing when there is nothing new", () => {
-    const batch = after(pick("a"));
-    expect(
-      batchReducer(batch, { type: "listed", choosable: ["a"], running: [] }),
-    ).toBe(batch);
+    const batch = after(lists({ a: OLD }), pick("a"));
+    expect(batchReducer(batch, lists({ a: OLD }))).toBe(batch);
+  });
+
+  it("makes a check worthless when it names another home than before", () => {
+    let batch = after(
+      lists({ a: OLD, b: OLD }),
+      pick("a", "b"),
+      check("a", "b"),
+      passed("a"),
+      passed("b"),
+      lists({ a: THIRD, b: OLD }),
+    );
+    expect(checkOf(batch, "a")).toEqual({ state: "moved" });
+    expect(groupsToConfirm(batch)).toEqual([{ home: OLD, domains: ["b"] }]);
+    batch = [check("a", "b"), passed("a", THIRD)].reduce(batchReducer, batch);
+    expect(groupsToConfirm(batch)).toEqual([
+      { home: THIRD, domains: ["a"] },
+      { home: OLD, domains: ["b"] },
+    ]);
+  });
+
+  it("does so for a check that was running when the home changed", () => {
+    const batch = after(
+      lists({ a: OLD }),
+      pick("a"),
+      check("a"),
+      lists({ a: THIRD }),
+      passed("a"),
+    );
+    expect(checkOf(batch, "a")).toEqual({ state: "moved" });
+    expect(canCheck(batch)).toBe(true);
+  });
+
+  it("keeps a check that read a newer home than the list knows", () => {
+    const batch = after(
+      lists({ a: OLD }),
+      pick("a"),
+      check("a"),
+      passed("a", THIRD),
+      lists({ a: OLD }),
+      lists({ a: `${OLD}/` }),
+    );
+    expect(groupsToConfirm(batch)).toEqual([{ home: THIRD, domains: ["a"] }]);
+  });
+
+  it("may name a domain like something every object has", () => {
+    let batch = after(lists({ constructor: OLD }), pick("constructor"));
+    expect(batch.followed.has("constructor")).toBe(false);
+    expect(checkOf(batch, "constructor")).toBeUndefined();
+    batch = batchReducer(batch, {
+      type: "listed",
+      choosable: [],
+      running: [{ domain: "constructor", home: OLD }],
+    });
+    expect(batch.followed.get("constructor")).toBe(OLD);
   });
 });

@@ -34,6 +34,7 @@ import {
   reflectionKeys,
   reflectionStatusKey,
 } from "../api/reflectionDomains";
+import { TAKEOVERS_KEY } from "../api/reflectionTakeover";
 
 export type QueryKey = readonly unknown[];
 
@@ -82,8 +83,13 @@ export function keysForEngram(change: EngramChange): QueryKey[] {
   if (change.kind === "modified" && change.path === "MANIFEST.md") {
     keys.push(DOMAINS_QUERY_KEY);
     // A Reflection switch is a MANIFEST change: this is how another tab's
-    // switch reaches an engram reader.
-    keys.push(reflectionStatusKey(change.domain), REFLECTION_DOMAINS_KEY);
+    // switch reaches an engram reader. The list of takeovers names the home
+    // each MANIFEST holds.
+    keys.push(
+      reflectionStatusKey(change.domain),
+      REFLECTION_DOMAINS_KEY,
+      TAKEOVERS_KEY,
+    );
   }
   return keys;
 }

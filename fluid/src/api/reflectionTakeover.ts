@@ -12,7 +12,12 @@
  */
 
 import { api, encodeSegment } from "./client";
-import type { TakeoverChoice, TakeoverMode, TakeoverStep } from "./gen";
+import type {
+  TakeoverChoice,
+  TakeoverMode,
+  TakeoverStartBody,
+  TakeoverStep,
+} from "./gen";
 import { asArray, asNumber, asObject, asString, asStrings } from "./json";
 import { reflectionStatusKey } from "./reflectionDomains";
 
@@ -272,10 +277,20 @@ export async function fetchTakeoverPreview(
   );
 }
 
+/** What a person confirmed: the mode and the home the preview named. */
+export type ConfirmedTakeover = TakeoverStartBody;
+
+/** Refused, with nothing started, when GitHub says something else by now. */
 export async function startTakeover(
   domain: string,
+  confirmed: ConfirmedTakeover,
 ): Promise<ReflectionTakeover> {
-  return readTakeover(await api<unknown>(path(domain), { method: "POST" }));
+  return readTakeover(
+    await api<unknown>(path(domain), {
+      method: "POST",
+      body: JSON.stringify(confirmed),
+    }),
+  );
 }
 
 export async function cancelTakeover(

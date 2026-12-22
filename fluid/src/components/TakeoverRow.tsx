@@ -9,11 +9,14 @@
  */
 
 import type { ReactElement, ReactNode } from "react";
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useEffectEvent, useId } from "react";
 import { Link } from "react-router";
 
 import { takeoverOfRow, takeoverRuns } from "../api/reflectionTakeover";
-import type { ReflectionTakeoverRow } from "../api/reflectionTakeover";
+import type {
+  ReflectionTakeover,
+  ReflectionTakeoverRow,
+} from "../api/reflectionTakeover";
 import { domainSettingsRoute } from "../paths";
 import { ProblemNotice } from "./ProblemNotice";
 import { TakeoverFailure } from "./TakeoverFailure";
@@ -44,13 +47,13 @@ export function TakeoverRow({
   selected,
   check,
   followed,
-  start,
+  start: place,
   unsent,
   onSelect,
   onAnswered,
 }: {
   domain: string;
-  /** The old server. */
+  /** The old server. With a start, the one that was confirmed. */
   home: string;
   /** Undefined once the domain has left the list. */
   row: ReflectionTakeoverRow | undefined;
@@ -68,7 +71,7 @@ export function TakeoverRow({
   onAnswered: (unsent?: Unsent) => void;
 }): ReactElement {
   const id = useId();
-  const { takeover, error, fetching, busy, problem, run, clearProblem } =
+  const { takeover, error, read, busy, problem, run, start, clearProblem } =
     useReflectionTakeover(domain, followed, LIST_IS_FRESH_MS);
   const {
     area,
@@ -77,31 +80,35 @@ export function TakeoverRow({
     pressed,
   } = useTakeoverFocus<HTMLLIElement>(followed ? takeover : undefined, problem);
 
-  // The start, once per turn and only with a fresh status: a domain whose
-  // home moved here meanwhile would be restored instead of taken over.
-  const turn = start === "turn";
-  const sent = useRef(false);
-  useEffect(() => {
-    if (!turn) {
-      sent.current = false;
-      return;
-    }
-    if (sent.current || fetching || (takeover === undefined && !error)) {
-      return;
-    }
-    sent.current = true;
-    if (takeover === undefined) {
+  // The start, once per turn and only after a new look at the status.
+  const turn = place === "turn";
+  const send = useEffectEvent((now: ReflectionTakeover | null) => {
+    if (now === null) {
       onAnswered("unread");
-    } else if (takeover.mode === "restore" && !takeoverRuns(takeover.step)) {
+    } else if (now.mode === "restore" && !takeoverRuns(now.step)) {
       onAnswered("home_here");
     } else {
-      run("start", () => {
+      start({ mode: "take_over", home }, () => {
         onAnswered();
       });
     }
-  }, [error, fetching, onAnswered, run, takeover, turn]);
+  });
+  useEffect(() => {
+    if (!turn) {
+      return;
+    }
+    let here = true;
+    void read().then((now) => {
+      if (here) {
+        send(now);
+      }
+    });
+    return () => {
+      here = false;
+    };
+  }, [read, turn]);
 
-  function press(act: TakeoverAct) {
+  function press(act: Exclude<TakeoverAct, "start">) {
     pressed();
     run(act);
   }
@@ -120,7 +127,7 @@ export function TakeoverRow({
     row !== undefined &&
     !takeoverRuns(row.step) &&
     !isUnreadable(row) &&
-    start === undefined &&
+    place === undefined &&
     settled;
 
   const startFailed = problem?.act === "start" ? problem : null;
@@ -193,7 +200,7 @@ export function TakeoverRow({
       </div>
       <div className="flex min-w-0 flex-col gap-2 pl-6.5 empty:hidden">
         {offered && <CheckNote domain={domain} check={check} />}
-        {start === "waiting" && <p className={QUIET}>Waiting for its start.</p>}
+        {place === "waiting" && <p className={QUIET}>Waiting for its start.</p>}
         {turn && (
           <p className={QUIET}>
             The server checks the backup before it starts. This can take a
@@ -261,6 +268,14 @@ function CheckNote({
         <ProblemNotice error={check.error} alert={false} />
         <p>This domain is left out. Press Check selected to check it again.</p>
       </>
+    );
+  }
+  if (check.state === "moved") {
+    return (
+      <p>
+        The home of this Reflection changed after the check, so this domain is
+        left out. Press Check selected to check it again.
+      </p>
     );
   }
   if (check.preview.mode === "restore") {
