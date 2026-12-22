@@ -300,7 +300,7 @@ Take it when your Claude runs on Bedrock, or when you want one pod for everythin
 
 It needs Crystalline 0.40.2 or newer, `auth.mcp` on and an agent of the loops with a `cag_` token (see [An agent of the loops](#an-agent-of-the-loops)). Its [README](../reverie/README.md) has the settings, the Bedrock permissions and the chart.
 
-**Not checked live yet.** It was built and tested against a fake Crystalline server. It has not run against a live server, against Bedrock or on a cluster, so try it on a test domain first. Every release since 0.40.3 publishes the image `ghcr.io/jordiboehme/crystalline-reverie` for amd64 and arm64.
+**Try it on a test domain first.** It ran an evolve run against a real Crystalline server with a stand-in for the model. It has not been tested against Bedrock itself or on a cluster yet. Every release since 0.40.3 publishes the image `ghcr.io/jordiboehme/crystalline-reverie` for amd64 and arm64.
 
 Both runners may work the same server side by side. The lease keeps them off each other's domains.
 

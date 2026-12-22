@@ -57,8 +57,8 @@ The contract (the request and answer shapes, the headers, the read-only tool lis
 source. At start the runner reads the server's version from one prompt and refuses a server older than v0.40.2. It can
 read the version only when an enabled loop lists a domain it may work; otherwise it logs `version_not_checked` and starts
 anyway, and the first run's prompt checks the version then, before that run takes its lease: an older server stops the
-process with exit code 2 and no lease is taken. Only the check of the `skills` tool has run against a real Crystalline
-server yet (see [What was checked live](#what-was-checked-live-and-what-was-not)).
+process with exit code 2 and no lease is taken. An evolve run has worked against a real Crystalline
+server, with a stand-in for the model (see [What was checked live](#what-was-checked-live-and-what-was-not)).
 
 ## What the Crystalline server needs
 
@@ -603,20 +603,22 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
 
 ## What was checked live and what was not
 
-**One check ran against a real server.** On 2026-12-22 the check of the `skills` tool at start (the MCP handshake and the
-list of tools, with an agent token) ran against Crystalline 0.40.2, once with its embedded database and once with
-Postgres, each with 42 domains. With the old limit of 5 seconds it passed on the embedded database and failed on Postgres
-at a round trip of about 1.7 ms, where the handshake needs about 13 seconds. The embedded database failed
-too when the server had very little CPU (0.04 of a core). There the handshake took 26 to 32 seconds, and the same check
-passed with a limit of 60 seconds. That is why the limit is 60 seconds now. The whole start with the new code has not
-run against a real server yet.
+**The service ran against a real server, with a stand-in for the model.** On 2026-12-22 the whole service worked with a real
+Crystalline 0.40.4 on Postgres: 42 domains and a round trip of about 2 ms to the database. Both loops were on. It passed
+its start checks after 9 seconds, read the status, took the lease of a domain that was due for evolve, called
+`evolve_engrams`, recorded the run and stopped on SIGTERM with exit code 0. The server then showed the run and no longer
+called the domain due. The model was a local server that answers like Bedrock, so the run changed no engram and shared
+nothing.
 
-**Nothing else is live yet.** All the rest is tested against a fake Crystalline server (the control route and a Streamable HTTP
-MCP server, in `tests/fakes/`) and a scripted model. The Bedrock check and Bedrock's errors ran with the real AWS client
-against a local server that answers like Bedrock, not against AWS. A fake proves the runner against our idea of Crystalline, not
-against Crystalline. The chart is checked with `helm lint` and `helm template`; it has not been installed on a cluster.
+**An older server is slower to start with.** Against Crystalline 0.40.3 with the same data the start checks took 37 seconds,
+because that server needs about 16 seconds for one MCP handshake of an agent. Reverie 0.40.3 waits only 5 seconds,
+which is not enough there.
 
-No run, no lease and no status went to a live Crystalline server, and nothing ran against real Bedrock or on a cluster.
+**The rest is not live yet.** It is tested against a fake Crystalline server (the control route and a Streamable HTTP MCP
+server, in `tests/fakes/`) and a scripted model. The Bedrock check and Bedrock's errors ran with the real AWS client
+against the local server, not against AWS. The chart is checked with `helm lint` and `helm template`; it has not been
+installed on a cluster.
+
 Not checked live:
 
 - the Bedrock check at start and AWS's own error texts, on which the hints rely;
@@ -629,7 +631,7 @@ Not checked live:
 - on Cilium, whether `toCIDR` matches a node-local DNS address at all: Cilium may give such an address the `host`
   identity, which a CIDR rule does not select (if DNS is blocked there, try a DNS rule with `toEntities: [host]`);
 - the version re-check against a real server whose version changes;
-- every request and answer shape against a real Crystalline v0.40.2 (they were read from its source);
+- a reflect run, a run that changes an engram, renewing a lease during a long run, and sharing as a pull request;
 - the `crystalline agents add` command and the server settings above (read from v0.40.2's documentation, not run);
 - the IAM resource ARNs for a cross-region inference profile;
 - whether the bundled price data knows the real Bedrock model id, and so whether a cost cap needs configured prices.
