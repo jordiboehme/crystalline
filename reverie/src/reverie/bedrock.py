@@ -156,6 +156,7 @@ def log_ready(settings: Settings, env: Mapping[str, str]) -> None:
 
 # --- what went wrong --------------------------------------------------------------------------
 
+_VERSION_ENDING = re.compile(r"-v\d+:\d+$")
 _ACTION = re.compile(r"\bbedrock:[A-Za-z]{1,64}")
 _NO_ROUTE_HINT = (
     "Bedrock cannot be reached from here: check the network policy, the VPC endpoint, DNS "
@@ -172,7 +173,7 @@ _CREDENTIAL_ERRORS = (
 _NO_CREDENTIALS_HINT = "check the service account's role (IRSA or Pod Identity) or AWS_BEARER_TOKEN_BEDROCK"
 
 
-def _hint(code: str, status: int | None, text: str, operation: str) -> str:
+def _hint(code: str, status: int | None, text: str, operation: str, model: str) -> str:
     """What to check, chosen by what AWS answered."""
     low = text.lower()
     kind = code.lower()
@@ -209,11 +210,19 @@ def _hint(code: str, status: int | None, text: str, operation: str) -> str:
             "this model needs the id of an inference profile, such as eu.<model id>: check "
             "REVERIE_MODEL_ID"
         )
-    if status == 404 or "model identifier is invalid" in low:
-        return (
+    invalid = "model identifier is invalid" in low
+    if status == 404 or invalid:
+        hint = (
             "this region does not know the model, or the account has not enabled it: check "
             "REVERIE_MODEL_ID and AWS_REGION"
         )
+        ending = _VERSION_ENDING.search(model) if invalid else None
+        if ending is not None:
+            hint += (
+                f"; the id ends in {ending.group()} and newer models have no such ending: "
+                "try the id without it"
+            )
+        return hint
     if status == 429 or "throttl" in kind:
         return "the account's quota is used up: raise it or run less at once"
     if (status or 0) >= 500 or "unavailable" in kind or "internalserver" in kind:
@@ -225,7 +234,7 @@ def _dict(value: Any) -> Data:
     return cast("Data", value) if isinstance(value, dict) else {}
 
 
-def _aws_failure(e: aws.ClientError) -> Failure:
+def _aws_failure(e: aws.ClientError, model: str) -> Failure:
     response = _dict(cast("Any", e).response)
     error, meta = _dict(response.get("Error")), _dict(response.get("ResponseMetadata"))
     code = str(error.get("Code") or type(e).__name__)
@@ -243,7 +252,7 @@ def _aws_failure(e: aws.ClientError) -> Failure:
         "aws_operation": operation,
         "retries": meta.get("RetryAttempts"),
         "cause": "aws",
-        "hint": _hint(code, status, text, operation),
+        "hint": _hint(code, status, text, operation, model),
     }
     return Failure(
         f"{code}: {text}" if text else code,
@@ -273,12 +282,17 @@ def _wrong_setting(e: BaseException) -> Failure | None:
     return None
 
 
-def model_failure(e: BaseException) -> Failure | None:
-    """Why a call to the model failed; None when `e` is not a failed call to the model."""
+def model_failure(e: BaseException, model: str = "") -> Failure | None:
+    """Why a call to the model failed; None when `e` is not a failed call to the model.
+
+    `model` is the id that was asked, for an error that does not name it: Pydantic AI's does.
+    """
     of_model = False
     for at, path in chain(e):
+        if isinstance(at, ModelAPIError):
+            model = at.model_name
         if isinstance(at, aws.ClientError):
-            return _aws_failure(at)
+            return _aws_failure(at, model)
         if isinstance(at, _CREDENTIAL_ERRORS):
             return Failure(
                 "no usable AWS credentials",
@@ -359,7 +373,7 @@ async def check_model(model: str, region: str, make: MakeModel) -> None:
             {"cause": "timeout", "hint": _NO_ROUTE_HINT},
         )
     except Exception as e:  # noqa: BLE001 (an outage passes: the process goes on)
-        why = model_failure(e) or Failure(log.error_text(e), {"cause": "other"})
+        why = model_failure(e, model) or Failure(log.error_text(e), {"cause": "other"})
     else:
         took = log.elapsed(began)
         log.event(

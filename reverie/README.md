@@ -280,7 +280,8 @@ beside the loops:
 
 - A model that answers is one `bedrock_check_passed` line with the time it took.
 - A model that does not is one `bedrock_check_failed` line with AWS's error code, the HTTP status, AWS's request id, the
-  reason and a hint. The process goes on, because an outage passes.
+  reason and a hint. The process goes on, because an outage passes. When Bedrock calls an id invalid that ends like
+  `-v1:0`, the hint says to try it without that ending, because newer models have none.
 
 The check uses the same operation as a run, so it needs the same IAM permission and the same network route. It ends after
 30 seconds and never holds up the loops or a stop. It costs some tokens per start and model.
@@ -493,13 +494,13 @@ The events:
 | `bedrock_ready` | INFO, WARN | Bedrock's region, the models and the kind of credentials. WARN when the file that holds them is missing. |
 | `bedrock_check_passed` | INFO | A model answered the check at start, with the time it took. |
 | `bedrock_check_failed` | ERROR | A model did not answer the check at start, with the reason and a hint. The process goes on. |
-| `start_checks_passed` | INFO | The checks at start passed. |
+| `start_checks_passed` | INFO | The checks of the Crystalline server at start passed. The model has a check of its own, see the two rows above. |
 | `start_refused` | ERROR | A check at start, or a re-check after a version change, refused the server; the process exits 2. |
 | `server_version` | INFO | The server's version, after a check passed (at start, or when the first run read it after `version_not_checked`). |
 | `server_version_changed` | INFO | A run's prompt named a server version other than the one checked; a re-check starts, and that run waits for it. |
 | `version_not_checked` | WARN | No enabled loop listed a domain this runner may work, so the version could not be read at start. |
 | `next_tick` | INFO | A cron loop's next tick, logged at start and after each tick. |
-| `beat` | INFO | A loop asks its status. |
+| `beat` | INFO | What a check of the status found: nothing is due, or the domains that are due (`due`, a list). A `@due` loop writes it when the result differs from the last one, after a failed beat, and else once an hour, so the log shows that the loop lives. A cron loop writes it at every tick. |
 | `status_slow` | WARN | The status has not answered for 30 s (`seconds`). The runner waits on, up to 240 s in a beat and up to 300 s at start. At most once per status call. |
 | `status_answered` | INFO | A status that was logged as slow has answered, with the time it took. |
 | `beat_failed` | WARN, ERROR when it stays | A beat could not read the status, or the status did not answer within 240 s; the next beat tries again. |
@@ -560,10 +561,11 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
 | The pod restarts again and again. | `start_refused` with `http_status` 502, 503 or 504 | A proxy in front of the server could not reach it. Check the server and the ingress. |
 | The pod runs and every run fails. | `bedrock_check_failed`, or `run_outcome` with `cause` `aws` | Read `aws_code` and `hint`: the model id, the region, the IAM policy or the quota. |
 | The pod runs and every run fails. | `bedrock_check_failed` or `run_outcome` with `cause` `credentials` | Check the service account's role, or set `AWS_BEARER_TOKEN_BEDROCK`. `bedrock_ready` says which kind was found. When the line names a character that is not allowed, look for a line break in the key or token. |
+| The pod runs and every run fails. | `bedrock_check_failed` or `run_outcome`, and `error` or `detail` says the model identifier is invalid | Check the id and the region. When the id ends like `-v1:0`, try it without that ending: newer models have none. |
 | The pod runs and every run fails. | `run_outcome` with `aws_operation` `AssumeRoleWithWebIdentity` | AWS does not let the service account use the role. Check the role's trust policy. |
 | A run takes very long. | `model_slow`, `status_slow` | The runner waits. Look for the line that follows. |
 | No run starts. | `domain_waiting`, `domain_notes`, `domain_runs_elsewhere`, `lease_busy` | The server gives the reason. |
-| No run starts and there is only `beat`. | none | Nothing is due. |
+| No run starts and there is only `beat`. | `beat` with an empty `due` | Nothing is due. The line comes again after an hour when nothing changes. |
 | Changes are not in a pull request. | `share_failed` | Read the reason in the line. The changes stay on the server. |
 
 ## Known limits

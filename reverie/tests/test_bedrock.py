@@ -182,6 +182,40 @@ async def test_a_model_that_refuses(
     assert code in line["message"] and line["hint"] in line["message"]
 
 
+INVALID = (400, "ValidationException", "The provided model identifier is invalid.")
+NO_ENDING = "newer models have no such ending"
+
+
+@pytest.mark.parametrize(
+    ("model", "answer", "told"),
+    [
+        ("eu.anthropic.claude-sonnet-5-5-v1:0", INVALID, True),
+        ("eu.anthropic.claude-sonnet-5-5-v12:3", INVALID, True),
+        (CLAUDE, INVALID, False),
+        ("eu.example.model-v1:0-more", INVALID, False),
+        # The id is right: Bedrock refuses for another reason.
+        (
+            "eu.anthropic.claude-sonnet-5-5-v1:0",
+            (403, "AccessDeniedException", "no access to it"),
+            False,
+        ),
+    ],
+)
+async def test_an_invalid_id_with_a_version_ending_gets_a_hint(
+    model: str,
+    answer: tuple[int, str, str],
+    told: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with FakeAWS(answer) as aws:
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
+        line, _ = await check(capsys, model)
+    assert (NO_ENDING in line["hint"]) is told
+    if answer is INVALID:
+        assert "REVERIE_MODEL_ID" in line["hint"]
+
+
 async def test_a_wrong_signature_shows_the_code_only(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -302,7 +336,10 @@ def test_the_checks_limits() -> None:
 
 
 async def run_outcome(
-    aws: FakeAWS, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    aws: FakeAWS,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    model: str = CLAUDE,
 ) -> tuple[Line, str, str]:
     """The `run_outcome` line of a run on `aws`, everything printed, and the recorded summary."""
     from pydantic_ai.models import override_allow_model_requests
@@ -311,12 +348,12 @@ async def run_outcome(
 
     class Bedrock:
         def factory(self) -> Any:
-            return lambda _s: make(CLAUDE)  # pyright: ignore[reportUnknownLambdaType]
+            return lambda _s: make(model)  # pyright: ignore[reportUnknownLambdaType]
 
     async with FakeCrystalline(token=TOKEN) as fake, httpx2.AsyncClient() as http:
         fake.domain(Loop.REFLECT, "eng").due = True
         with override_allow_model_requests(True):
-            await go(fake, http, Bedrock(), model_id=CLAUDE)  # pyright: ignore[reportArgumentType]
+            await go(fake, http, Bedrock(), model_id=model)  # pyright: ignore[reportArgumentType]
         summary = fake.records[0]["report"]["summary"]
     out = capsys.readouterr().out
     (line,) = events(out, "run_outcome")
@@ -337,6 +374,14 @@ async def test_a_run_that_bedrock_refuses_says_why(
     # Not the whole response with its headers, as Pydantic AI's text has it.
     assert "HTTPHeaders" not in out and "HTTPHeaders" not in summary
     assert "AccessDeniedException" in summary
+
+
+async def test_a_run_with_an_invalid_id_gets_the_same_hint(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with FakeAWS(INVALID) as aws:
+        line, _, _ = await run_outcome(aws, monkeypatch, capsys, f"{CLAUDE}-v1:0")
+    assert NO_ENDING in line["hint"]
 
 
 async def test_an_answer_cut_at_the_maximum_is_named(

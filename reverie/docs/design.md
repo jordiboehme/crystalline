@@ -155,7 +155,8 @@ A beat for a loop, started by its schedule:
    every beat failed, evolve never started, and each beat left one more sweep running on the server, which finishes it
    after the client has left. After 30 s without an answer the runner logs `status_slow` once, so the wait shows in the
    log. A status over the limit ends the beat as failed, and the next beat asks again. Keep only the domains that are due, not running, not
-   backing off, not held, not `runs on` another instance, and in `domains` when that list is set.
+   backing off, not held, not `runs on` another instance, and in `domains` when that list is set. Then log `beat` with
+   these domains, before any run starts (D12).
 2. For each such domain, while fewer than `max_parallel` runs are active in the whole process and none is active for that
    loop and domain: start a run task (D3).
 
@@ -379,6 +380,9 @@ Since 0.41.0:
 - The HTTP status is the field `http_status`. It was `status`, and Datadog reads a field of that name as the severity by
   default, so an ERROR line could show as something else. `log.py` renames a field called `status`, `severity`, `host`,
   `service` or `source` by a trailing `_`, as it does for the line's own keys.
+- `beat` is written after the status came and says what is due. A `@due` loop writes it when the result differs from the
+  last one, after a failed beat, and else once an hour. A cron loop writes it at every tick.
+- `start_checks_passed` speaks of the server only. The model's check runs beside it and has its own line.
 
 Agent text is not logged by default; a setting turns on a per-run transcript to stdout for debugging, still
 without tokens.

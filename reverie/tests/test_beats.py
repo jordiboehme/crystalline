@@ -23,7 +23,7 @@ from reverie import run as run_module
 from reverie.beats import Runner, check_version, due_domains, start_checks
 from reverie.config import LoopSettings, Settings, StartupError
 from reverie.contract import Loop
-from reverie.ctl import CtlClient, PromptSetup
+from reverie.ctl import CtlClient, CtlUnreachable, PromptSetup
 from reverie.log import Secret
 from reverie.run import RunResult
 from reverie.schedule import parse
@@ -244,6 +244,139 @@ async def test_notes_logged_when_they_change(
     assert len(lines) == 2
     assert lines[0]["loop"] == "reflect" and lines[0]["domain"] == "eng"
     assert lines[0]["notes"] == ["pi did not answer, so nothing is due from it"]
+
+
+class ScriptedCtl:
+    """Answers the due domains a test sets, or fails while they are None."""
+
+    def __init__(self) -> None:
+        self.due: list[str] | None = []
+
+    async def status(self, _loop: Loop) -> list[Json]:
+        if self.due is None:
+            raise CtlUnreachable("the server could not be reached")
+        return [{"domain": d, "due": True} for d in self.due]
+
+
+class Beats:
+    """Beats on a fake clock, and the `beat` lines each one wrote. No run ever starts."""
+
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        **settings: Any,
+    ) -> None:
+        async def no_run(*_a: Any, **_k: Any) -> RunResult:
+            return RunResult.HELD
+
+        monkeypatch.setattr(beats, "run_one", no_run)
+        self._capsys = capsys
+        self.ctl = {loop: ScriptedCtl() for loop in Loop}
+        self.clock = FakeClock(datetime(2026, 12, 18, tzinfo=UTC))
+        self.runner = Runner(
+            both_loops("http://127.0.0.1:1", **settings),
+            self.ctl,  # pyright: ignore[reportArgumentType]
+            factory(summary_model()),
+            self.clock,
+        )
+
+    async def lines(self, loop: Loop, after: float = 30) -> list[Json]:
+        self.clock.advance(after)
+        await self.runner._safe_beat(loop)  # pyright: ignore[reportPrivateUsage]
+        await self.runner.wait_idle()
+        return events(self._capsys.readouterr().out, "beat")
+
+
+async def test_a_beat_says_what_it_found(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    going = Beats(monkeypatch, capsys, domains=frozenset({"a", "b"}))
+    (line,) = await going.lines(Loop.REFLECT)
+    assert line["message"] == "nothing is due for the reflect loop"
+    assert (line["level"], line["loop"], line["due"]) == ("INFO", "reflect", [])
+    # Only what this runner may work.
+    going.ctl[Loop.REFLECT].due = ["a", "b", "other"]
+    (line,) = await going.lines(Loop.REFLECT)
+    assert line["message"] == "due for the reflect loop: a, b"
+    assert line["due"] == ["a", "b"]
+
+
+async def test_an_equal_result_is_told_once_an_hour(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    going = Beats(monkeypatch, capsys)
+    told = [len(await going.lines(Loop.REFLECT)) for _ in range(10)]
+    assert told == [1] + [0] * 9
+    # An hour after the line, not after the last beat; then the hour begins again.
+    assert await going.lines(Loop.REFLECT, 3600 - 9 * 30 - 1) == []
+    assert len(await going.lines(Loop.REFLECT, 1)) == 1
+    assert await going.lines(Loop.REFLECT, 3599) == []
+    assert len(await going.lines(Loop.REFLECT, 1)) == 1
+
+
+async def test_every_change_of_the_result_is_told(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    going = Beats(monkeypatch, capsys)
+    told: list[list[str]] = []
+    for due in (["a"], [], ["a"], ["a"], ["a", "b"], ["b"], []):
+        going.ctl[Loop.REFLECT].due = due
+        told += [line["due"] for line in await going.lines(Loop.REFLECT)]
+    assert told == [["a"], [], ["a"], ["a", "b"], ["b"], []]
+
+
+async def test_each_loop_tells_its_own_result(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    going = Beats(monkeypatch, capsys)
+    for loop in Loop:
+        (line,) = await going.lines(loop)
+        assert line["loop"] == loop.value
+    going.ctl[Loop.EVOLVE].due = ["a"]
+    assert await going.lines(Loop.REFLECT) == []
+    assert len(await going.lines(Loop.EVOLVE)) == 1
+
+
+async def test_the_first_good_beat_after_a_failed_one_is_told(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    going = Beats(monkeypatch, capsys)
+    assert len(await going.lines(Loop.REFLECT)) == 1
+    assert len(await going.lines(Loop.EVOLVE)) == 1
+    going.ctl[Loop.REFLECT].due = None
+    assert await going.lines(Loop.REFLECT) == []
+    going.ctl[Loop.REFLECT].due = []
+    assert len(await going.lines(Loop.REFLECT)) == 1
+    assert await going.lines(Loop.REFLECT) == []
+    # The other loop did not fail.
+    assert await going.lines(Loop.EVOLVE) == []
+
+
+async def test_a_cron_loop_always_tells_its_result(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    going = Beats(monkeypatch, capsys, evolve="*/5 * * * *")
+    assert [len(await going.lines(Loop.EVOLVE, 300)) for _ in range(3)] == [1, 1, 1]
+
+
+async def test_the_result_is_told_before_its_runs_start(
+    fake: FakeCrystalline,
+    http: httpx2.AsyncClient,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    fake.domain(Loop.REFLECT, "eng").due = True
+    runner = Runner(
+        both_loops(fake.url, evolve=""),
+        ctls(fake, http),
+        factory(summary_model()),
+        FakeClock(datetime(2026, 12, 18, tzinfo=UTC)),
+        version=CHECKED,
+    )
+    assert await runner.beat(Loop.REFLECT) == ["eng"]
+    await runner.wait_idle()
+    names = [json.loads(x)["event"] for x in capsys.readouterr().out.splitlines()]
+    assert names[0] == "beat" and "run_start" in names
 
 
 async def test_max_parallel_across_loops(
@@ -694,12 +827,17 @@ async def test_start_check_keeps_to_the_allowlist(
 
 
 async def test_start_check_returns_the_version(
-    fake: FakeCrystalline, http: httpx2.AsyncClient
+    fake: FakeCrystalline,
+    http: httpx2.AsyncClient,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     fake.domain(Loop.REFLECT, "eng")
     fake.version = "0.40.3-x"
     settings = both_loops(fake.url, evolve="")
     assert await start_checks(settings, ctls(fake, http)) == "0.40.3-x"
+    # The model has a check of its own, so the line claims the server only.
+    (line,) = events(capsys.readouterr().out, "start_checks_passed")
+    assert line["message"] == "the server checks passed"
 
 
 async def test_a_beat_error_without_text_names_its_type(
