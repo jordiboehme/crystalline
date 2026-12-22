@@ -61,6 +61,7 @@ decides hand-cancelled-leg-beside-another-jobs-outage 'keep: release / build the
 decides hand-cancelled-leg-beside-a-failed-leg 'keep: release / build the Reverie image (arm64)'
 decides hand-cancelled-leg-that-a-person-stopped 'keep: release / build the Reverie image (amd64)'
 decides hand-cancelled-leg-that-also-failed 'keep: release / build the Reverie image (amd64)'
+decides hand-failed-leg-with-the-strategy-annotation 'keep: release / build the Reverie image (amd64)'
 decides hand-only-ci-passed-failed 'keep: no job'
 decides hand-failure-without-annotations 'keep: test (ubuntu-latest)'
 decides hand-timed-out-beside-a-lost-runner 'keep: test (ubuntu-latest)'
@@ -262,9 +263,19 @@ add_run 7 1 fix/a aaa aaa owner/repo hand-lost-runner-and-failed-test
 jobs="${api}_actions_runs_7_attempts_1_jobs"
 cp "$jobs" "$tmp/all"
 jq '.jobs |= .[:2]' "$tmp/all" >"$jobs"
-check 'a list of jobs that is too short' 1 '' '::error::' sweep
+check 'a list of jobs that is too short' 1 '' 'found 2, expected 4' sweep
 jq '.jobs |= .[2:]' "$tmp/all" >"$jobs.2"
 check 'the second page counts' 0 '' 'keep: test (ubuntu-latest)' sweep
+
+# An answer jq cannot read is named with its run.
+reset
+add_run 7 1 fix/a aaa aaa owner/repo "$lost"
+echo 'not json' >"${api}_git_ref_heads_fix_a"
+check 'a branch answer that is no JSON' 1 '' 'newest commit of the branch of run 7' sweep
+reset
+add_run 7 1 fix/a aaa aaa owner/repo "$lost"
+for f in "${api}"_check-runs_7*_annotations; do echo 'not json' >"$f"; done
+check 'an annotations answer that is no JSON' 1 '' 'in run 7' sweep
 
 # run: one past attempt, never a restart.
 reset

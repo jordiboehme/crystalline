@@ -137,32 +137,39 @@ api_error() {
 # part of it is missing, because a job that is not in the list could be the
 # one that really failed.
 collect() {
-  local run="$1" attempt="$2" out="$3" id
+  local run="$1" attempt="$2" out="$3" id counts found expected
   : >"$tmp/err"
   get "$tmp/jobs" "repos/$repo/actions/runs/$run/attempts/$attempt/jobs?per_page=100" --paginate \
     || api_error "could not read the jobs of run $run attempt $attempt" || return 1
-  jq -es '(map(.jobs[]) | length) as $n | $n > 0 and $n == .[0].total_count' \
-    "$tmp/jobs" >/dev/null 2>"$tmp/err" \
-    || api_error "the list of jobs of run $run attempt $attempt is empty or not complete" || return 1
+  counts="$(jq -rs '"\(map(.jobs[]) | length) \(.[0].total_count)"' "$tmp/jobs" 2>"$tmp/err")" \
+    || api_error "could not count the jobs of run $run attempt $attempt" || return 1
+  read -r found expected <<<"$counts"
+  if [ "$found" = 0 ] || [ "$found" != "$expected" ]; then
+    echo "found $found, expected $expected" >"$tmp/err"
+    api_error "the list of jobs of run $run attempt $attempt is empty or not complete" || return 1
+  fi
 
   # Only a job that did not pass is asked for its annotations. A job's id is
   # the id of its check run.
   jq -r '.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | .id' \
-    "$tmp/jobs" >"$tmp/ids" || return 1
+    "$tmp/jobs" >"$tmp/ids" 2>"$tmp/err" \
+    || api_error "could not read the job ids of run $run attempt $attempt" || return 1
   : >"$tmp/annotations"
   while read -r id; do
     get "$tmp/page" "repos/$repo/check-runs/$id/annotations?per_page=100" --paginate \
       || api_error "could not read the annotations of job $id in run $run" || return 1
     jq -cs --arg id "$id" \
       '{id: $id, says: [.[][] | select(.annotation_level == "failure") | .message // ""]}' \
-      "$tmp/page" >>"$tmp/annotations" || return 1
+      "$tmp/page" >>"$tmp/annotations" 2>"$tmp/err" \
+      || api_error "could not read the annotations of job $id in run $run" || return 1
   done <"$tmp/ids"
 
   jq -s --slurpfile annotations "$tmp/annotations" '
     ($annotations | map({key: .id, value: .says}) | from_entries) as $says
     | [.[].jobs[] | {name, conclusion, runner_id, steps: (.steps | length),
                      annotations: ($says[.id | tostring] // [])}]' \
-    "$tmp/jobs" >"$out"
+    "$tmp/jobs" >"$out" 2>"$tmp/err" \
+    || api_error "could not put the jobs of run $run attempt $attempt together" || return 1
 }
 
 # Looks at one failed run and restarts it when it may. Returns 1 on an error.
@@ -170,7 +177,8 @@ visit() {
   local run="$1" attempt="$2" sha="$3" branch="$4" dry_run="$5" tip answer
   # The lookup by name takes a / in a branch as it is, but not a # or a %.
   local ref
-  ref="$(jq -rn --arg b "$branch" '$b | split("/") | map(@uri) | join("/")')" || return 1
+  ref="$(jq -rn --arg b "$branch" '$b | split("/") | map(@uri) | join("/")' 2>"$tmp/err")" \
+    || api_error "could not encode the branch of run $run" || return 1
   if ! get "$tmp/ref" "repos/$repo/git/ref/heads/$ref"; then
     if grep -q 'HTTP 404' "$tmp/err"; then
       echo "run $run: skipped, its branch $branch is gone"
@@ -178,7 +186,9 @@ visit() {
     fi
     api_error "could not look up the branch of run $run" || return 1
   fi
-  tip="$(jq -er '.object.sha' "$tmp/ref")" || return 1
+  : >"$tmp/err"
+  tip="$(jq -er '.object.sha' "$tmp/ref" 2>"$tmp/err")" \
+    || api_error "could not read the newest commit of the branch of run $run" || return 1
   if [ "$tip" != "$sha" ]; then
     echo "run $run: skipped, its commit is not the newest commit of $branch"
     return 0
