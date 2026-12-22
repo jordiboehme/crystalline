@@ -3358,6 +3358,137 @@ export type ReflectionSettingsReceipt = {
 };
 
 /**
+ * Where the takeover of a domain's Reflection stands. The fields from
+ * `home` on are the preview's, and are absent without it. The route passes
+ * the engine's answer through unchanged; this names its shape for the
+ * generated client.
+ */
+export type ReflectionTakeover = {
+    /**
+     * Preview: when the backup was made, RFC 3339; `null` when the backup
+     * branch does not tell.
+     */
+    backup_at?: string | null;
+    /**
+     * Preview: files that differ from the backup. They are set aside.
+     */
+    differs?: Array<string>;
+    /**
+     * Preview: `true` for a commit onto the connected branch, `false` for a
+     * pull request.
+     */
+    direct?: boolean;
+    /**
+     * Preview: the server the evolve loop runs on now.
+     */
+    evolve_home?: string | null;
+    /**
+     * Preview: whether the evolve loop moves here too.
+     */
+    evolve_moves?: boolean;
+    /**
+     * How many files were restored; in a preview, how many would be.
+     */
+    files: number;
+    /**
+     * When the restore finished, RFC 3339.
+     */
+    finished_at: string | null;
+    /**
+     * Preview: the home the MANIFEST on GitHub names now.
+     */
+    home?: string | null;
+    /**
+     * Why the last try failed, or what the takeover waits for.
+     */
+    last_error: string | null;
+    mode: TakeoverMode | null;
+    /**
+     * Preview: this server's address.
+     */
+    new_home?: string;
+    /**
+     * When the server tries again, RFC 3339; `null` when that is now, or
+     * when it waits for something else.
+     */
+    next_try: string | null;
+    /**
+     * The pull request that waits for its merge.
+     */
+    number: number | null;
+    /**
+     * The home before the last takeover.
+     */
+    old_home: string | null;
+    /**
+     * Preview: files only this server has. They are set aside.
+     */
+    only_here?: Array<string>;
+    /**
+     * Why none can start right now, in one sentence.
+     */
+    refusal: string | null;
+    /**
+     * The folder on the server that keeps the old Reflection.
+     */
+    set_aside: string | null;
+    step: TakeoverStep | null;
+    /**
+     * Preview: files that stay on GitHub only.
+     */
+    too_large?: Array<TooLargeFile>;
+    /**
+     * Where a person opens it.
+     */
+    url: string | null;
+};
+
+/**
+ * One domain whose Reflection this server could take over, or takes over.
+ */
+export type ReflectionTakeoverRow = {
+    /**
+     * The domain.
+     */
+    domain: string;
+    /**
+     * The other server, also while the takeover from it runs.
+     */
+    home: string;
+    /**
+     * Why the last try failed, or what the takeover waits for.
+     */
+    last_error: string | null;
+    /**
+     * When the server tries again, RFC 3339.
+     */
+    next_try: string | null;
+    /**
+     * The pull request that waits for its merge.
+     */
+    number: number | null;
+    /**
+     * Why this domain cannot be taken over right now.
+     */
+    refusal: string | null;
+    step: TakeoverStep | null;
+    /**
+     * Where a person opens it.
+     */
+    url: string | null;
+};
+
+/**
+ * The answer of `GET /reflection/takeovers`.
+ */
+export type ReflectionTakeovers = {
+    /**
+     * Sorted by name.
+     */
+    domains: Array<ReflectionTakeoverRow>;
+};
+
+/**
  * RFC 7591 client metadata. Members this server does not implement (`application_type`, `scope`, `contacts`, `logo_uri` and the rest) are accepted and ignored.
  */
 export type RegisterBody = {
@@ -3836,6 +3967,31 @@ export type TagAliasesView = {
 };
 
 /**
+ * What an admin does with a backup that is held.
+ */
+export type TakeoverChoice = 'restore_again' | 'keep_here';
+
+/**
+ * The body of the resolve route.
+ */
+export type TakeoverChoiceBody = {
+    /**
+     * What to do.
+     */
+    choice: TakeoverChoice;
+};
+
+/**
+ * What the button does.
+ */
+export type TakeoverMode = 'take_over' | 'restore';
+
+/**
+ * Where a takeover stands.
+ */
+export type TakeoverStep = 'none' | 'changing_home' | 'waiting_merge' | 'restoring' | 'done' | 'declined' | 'backup_held';
+
+/**
  * What the three thread actions take.
  */
 export type ThreadStepBody = {
@@ -3938,6 +4094,20 @@ export type TokenResponse = {
      * Always `Bearer`.
      */
     token_type: string;
+};
+
+/**
+ * A file of the backup that is too large to restore.
+ */
+export type TooLargeFile = {
+    /**
+     * Its size in bytes.
+     */
+    bytes: number;
+    /**
+     * Its path below the Reflection folder.
+     */
+    path: string;
 };
 
 /**
@@ -8009,6 +8179,200 @@ export type GetReflectionSummaryResponses = {
 
 export type GetReflectionSummaryResponse = GetReflectionSummaryResponses[keyof GetReflectionSummaryResponses];
 
+export type CancelReflectionTakeoverData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/reflection/takeover';
+};
+
+export type CancelReflectionTakeoverErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Nothing waits, or the change is on GitHub already or may be; the detail says which.
+     */
+    409: ProblemDetail;
+    /**
+     * Not cancelled, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+};
+
+export type CancelReflectionTakeoverError = CancelReflectionTakeoverErrors[keyof CancelReflectionTakeoverErrors];
+
+export type CancelReflectionTakeoverResponses = {
+    /**
+     * Cancelled; `step` is `declined`.
+     */
+    200: ReflectionTakeover;
+};
+
+export type CancelReflectionTakeoverResponse = CancelReflectionTakeoverResponses[keyof CancelReflectionTakeoverResponses];
+
+export type GetReflectionTakeoverData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: {
+        /**
+         * Also say what a start would do. This asks GitHub and downloads the
+         * backup, so it can take a while; nothing is written.
+         */
+        preview?: boolean;
+    };
+    url: '/api/v1/domains/{domain}/reflection/takeover';
+};
+
+export type GetReflectionTakeoverErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, or a preview was asked of a read-only instance or domain.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Preview only: a start would be refused, and the detail says why.
+     */
+    409: ProblemDetail;
+    /**
+     * Preview only: GitHub did not answer as it should, and the detail says how.
+     */
+    500: ProblemDetail;
+};
+
+export type GetReflectionTakeoverError = GetReflectionTakeoverErrors[keyof GetReflectionTakeoverErrors];
+
+export type GetReflectionTakeoverResponses = {
+    /**
+     * The step, and with `preview` what a start would do. `mode` is `null` for a domain without a GitHub repository or a Reflection. `step` is `null` when the record of the last takeover cannot be read; `last_error` says why, and a new start writes a new one.
+     */
+    200: ReflectionTakeover;
+};
+
+export type GetReflectionTakeoverResponse = GetReflectionTakeoverResponses[keyof GetReflectionTakeoverResponses];
+
+export type StartReflectionTakeoverData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/reflection/takeover';
+};
+
+export type StartReflectionTakeoverErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * Nothing was started, and the detail says why.
+     */
+    409: ProblemDetail;
+    /**
+     * Nothing was started, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+};
+
+export type StartReflectionTakeoverError = StartReflectionTakeoverErrors[keyof StartReflectionTakeoverErrors];
+
+export type StartReflectionTakeoverResponses = {
+    /**
+     * It started, or one runs already. The step it is at now.
+     */
+    200: ReflectionTakeover;
+};
+
+export type StartReflectionTakeoverResponse = StartReflectionTakeoverResponses[keyof StartReflectionTakeoverResponses];
+
+export type ResolveReflectionTakeoverData = {
+    body: TakeoverChoiceBody;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/reflection/takeover/resolve';
+};
+
+export type ResolveReflectionTakeoverErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain.
+     */
+    404: ProblemDetail;
+    /**
+     * No backup is held, or it cannot be settled now; the detail says why.
+     */
+    409: ProblemDetail;
+    /**
+     * `choice` is neither `restore_again` nor `keep_here`.
+     */
+    422: ProblemDetail;
+    /**
+     * Nothing was decided, because GitHub did not answer as it should; the detail says how.
+     */
+    500: ProblemDetail;
+};
+
+export type ResolveReflectionTakeoverError = ResolveReflectionTakeoverErrors[keyof ResolveReflectionTakeoverErrors];
+
+export type ResolveReflectionTakeoverResponses = {
+    /**
+     * The choice is saved. The step it led to.
+     */
+    200: ReflectionTakeover;
+};
+
+export type ResolveReflectionTakeoverResponse = ResolveReflectionTakeoverResponses[keyof ResolveReflectionTakeoverResponses];
+
 export type ListReflectionThreadsData = {
     body?: never;
     path: {
@@ -10775,6 +11139,35 @@ export type ListMissedReflectionPagesResponses = {
 };
 
 export type ListMissedReflectionPagesResponse = ListMissedReflectionPagesResponses[keyof ListMissedReflectionPagesResponses];
+
+export type ListReflectionTakeoversData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/v1/reflection/takeovers';
+};
+
+export type ListReflectionTakeoversErrors = {
+    /**
+     * No identity, or an anonymous one.
+     */
+    401: ProblemDetail;
+    /**
+     * The caller is no instance admin.
+     */
+    403: ProblemDetail;
+};
+
+export type ListReflectionTakeoversError = ListReflectionTakeoversErrors[keyof ListReflectionTakeoversErrors];
+
+export type ListReflectionTakeoversResponses = {
+    /**
+     * One row per domain, sorted by name. A domain that cannot be taken over right now says why in `refusal`.
+     */
+    200: ReflectionTakeovers;
+};
+
+export type ListReflectionTakeoversResponse = ListReflectionTakeoversResponses[keyof ListReflectionTakeoversResponses];
 
 export type SearchData = {
     body?: never;

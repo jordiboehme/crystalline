@@ -4134,6 +4134,30 @@ fn write_ops() -> Vec<WriteOp> {
             min_role: Role::Admin,
             read_only_exempt: false,
         },
+        // The takeover of a Reflection: an instance admin only, whatever the
+        // caller holds on the domain. `eng` has no origin, so the allowed leg
+        // answers 409.
+        WriteOp {
+            method: Method::POST,
+            path: "/api/v1/domains/eng/reflection/takeover",
+            body: None,
+            min_role: Role::Admin,
+            read_only_exempt: false,
+        },
+        WriteOp {
+            method: Method::DELETE,
+            path: "/api/v1/domains/eng/reflection/takeover",
+            body: None,
+            min_role: Role::Admin,
+            read_only_exempt: false,
+        },
+        WriteOp {
+            method: Method::POST,
+            path: "/api/v1/domains/eng/reflection/takeover/resolve",
+            body: Some(serde_json::json!({"choice": "keep_here"})),
+            min_role: Role::Admin,
+            read_only_exempt: false,
+        },
         WriteOp {
             method: Method::POST,
             path: "/api/v1/domains/eng/reflection/mark-stale",

@@ -6243,6 +6243,7 @@ async fn no_rest_response_carries_an_operator_setting() {
         "/api/v1/evolve",
         "/api/v1/reflection/domains",
         "/api/v1/reflection/missed",
+        "/api/v1/reflection/takeovers",
         "/api/v1/users",
         "/api/v1/accounts/search?q=ad",
         "/api/v1/agents",

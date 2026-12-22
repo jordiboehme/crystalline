@@ -64,6 +64,7 @@ mod oidc;
 pub mod transport_security;
 use crystalline_engine::pending;
 mod reflection_pages;
+mod reflection_takeover;
 mod reflections;
 pub mod request_id;
 #[cfg(test)]
@@ -190,6 +191,11 @@ use crate::scope::{DomainAccess, DomainRight};
         domains_admin::sync_status,
         domains_admin::sync_now,
         domains_admin::skip_reflection_restore,
+        reflection_takeover::status,
+        reflection_takeover::start,
+        reflection_takeover::cancel,
+        reflection_takeover::resolve,
+        reflection_takeover::list,
         domains_admin::sync_summary,
         domains_admin::share_changes_preview,
         domains_admin::share_now,
@@ -1256,6 +1262,19 @@ fn routes(state: RestState) -> Router {
             "/domains/{domain}/reflection/restore/skip",
             post(domains_admin::skip_reflection_restore),
         )
+        // This server as the new home of a Reflection: an instance admin
+        // only, on every route.
+        .route(
+            "/domains/{domain}/reflection/takeover",
+            get(reflection_takeover::status)
+                .post(reflection_takeover::start)
+                .delete(reflection_takeover::cancel),
+        )
+        .route(
+            "/domains/{domain}/reflection/takeover/resolve",
+            post(reflection_takeover::resolve),
+        )
+        .route("/reflection/takeovers", get(reflection_takeover::list))
         .route(
             "/domains/{domain}/reflection/move",
             post(reflections::move_to),

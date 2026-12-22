@@ -25,6 +25,8 @@ use crate::restore::{
 };
 use crate::support::MockProvider;
 
+mod rest;
+
 /// This server's own older copy of a page the backup has too.
 const OLD_OVERVIEW: &str = "# Overview\n\nAn old copy.\n\n## Night\n<!-- r:bbbb2222 -->\n\nOld.\n";
 const FIVE_MIB: usize = 5 * 1024 * 1024;
@@ -2088,6 +2090,30 @@ async fn a_start_leaves_nothing_under_a_name_that_went_away() {
         assert!(!marker(&b).exists());
         assert_eq!(mock.branch_commit("main"), main);
         assert_eq!(b.page("own.md"), OWN);
+    }
+}
+
+/// The second start waited for one that was refused, so it says the reason
+/// too and not that nothing runs.
+#[tokio::test]
+async fn a_start_that_waited_for_a_refused_one_is_refused_itself() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    let empty = mock.add_commit(BTreeMap::new());
+    mock.set_branch(BACKUP_BRANCH, &empty);
+    let downloads = mock.tarball_calls();
+    let gate = mock.block_tarball();
+    let open = async {
+        while mock.tarball_calls() == downloads {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        gate.send(true).unwrap();
+    };
+    let (one, two, ()) = tokio::join!(b.try_start(), b.try_start(), open);
+    for refused in [one.unwrap_err(), two.unwrap_err()] {
+        assert!(refused.contains("holds no backup"), "{refused}");
     }
 }
 

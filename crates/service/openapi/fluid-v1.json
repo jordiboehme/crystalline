@@ -7652,6 +7652,415 @@
         }
       }
     },
+    "/api/v1/domains/{domain}/reflection/takeover": {
+      "get": {
+        "tags": [
+          "reflection"
+        ],
+        "summary": "Where the takeover of a domain's Reflection stands.",
+        "description": "Instance admins only. Without `preview` this asks GitHub nothing, so a client may poll it while `step` is `changing_home` or `restoring`. Served on a read-only instance, the preview is not.",
+        "operationId": "get_reflection_takeover",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "description": "The domain.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "description": "Also say what a start would do. This asks GitHub and downloads the\nbackup, so it can take a while; nothing is written.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The step, and with `preview` what a start would do. `mode` is `null` for a domain without a GitHub repository or a Reflection. `step` is `null` when the record of the last takeover cannot be read; `last_error` says why, and a new start writes a new one.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReflectionTakeover"
+                },
+                "example": {
+                  "files": 0,
+                  "finished_at": null,
+                  "last_error": null,
+                  "mode": "take_over",
+                  "next_try": "2026-12-21T12:05:00Z",
+                  "number": 7,
+                  "old_home": "https://old.example.com",
+                  "refusal": null,
+                  "set_aside": null,
+                  "step": "waiting_merge",
+                  "url": "https://github.com/acme/kb/pull/7"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity, or an anonymous one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no instance admin, or a preview was asked of a read-only instance or domain.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Preview only: a start would be refused, and the detail says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Preview only: GitHub did not answer as it should, and the detail says how.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "reflection"
+        ],
+        "summary": "Make this server the home of a domain's Reflection.",
+        "description": "Instance admins only. Writes this server into the MANIFEST on GitHub (a commit, or a pull request that must be merged) and then replaces the Reflection folder with the backup; the old folder is kept. When this server is the home already, only the restore runs.\n\nThe answer comes as soon as the first step is saved and does not wait for GitHub's side or for the restore: `step` is `changing_home`, or `restoring` when the home is here already. Before that the server checks everything that refuses a start, which includes one download of the backup. The rest goes on in the server, also when the client goes away. Poll the status route while `step` is `changing_home` or `restoring`; what fails from here on is in its `last_error`, and the server tries again by itself. While a takeover of this domain runs, a second start changes nothing and answers the step it is at, except for one whose change did not reach GitHub: that is sent again as this admin.",
+        "operationId": "start_reflection_takeover",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "description": "The domain.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "It started, or one runs already. The step it is at now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReflectionTakeover"
+                },
+                "example": {
+                  "files": 0,
+                  "finished_at": null,
+                  "last_error": null,
+                  "mode": "take_over",
+                  "next_try": null,
+                  "number": null,
+                  "old_home": "https://old.example.com",
+                  "refusal": null,
+                  "set_aside": null,
+                  "step": "changing_home",
+                  "url": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity, or an anonymous one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nothing was started, and the detail says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Nothing was started, because GitHub did not answer as it should; the detail says how.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "reflection"
+        ],
+        "summary": "Cancel a takeover that waits for its change on GitHub.",
+        "description": "Instance admins only. Closes the pull request; nothing on this server has changed by then. Once the change is on the connected branch it cannot be cancelled: the restore runs, and `POST /domains/{domain}/reflection/restore/skip` stops that.",
+        "operationId": "cancel_reflection_takeover",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "description": "The domain.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Cancelled; `step` is `declined`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReflectionTakeover"
+                },
+                "example": {
+                  "files": 0,
+                  "finished_at": null,
+                  "last_error": null,
+                  "mode": "take_over",
+                  "next_try": null,
+                  "number": null,
+                  "old_home": "https://old.example.com",
+                  "refusal": null,
+                  "set_aside": null,
+                  "step": "declined",
+                  "url": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity, or an anonymous one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nothing waits, or the change is on GitHub already or may be; the detail says which.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Not cancelled, because GitHub did not answer as it should; the detail says how.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/domains/{domain}/reflection/takeover/resolve": {
+      "post": {
+        "tags": [
+          "reflection"
+        ],
+        "summary": "Decide what happens to a held Reflection backup.",
+        "description": "Instance admins only, while `step` is `backup_held`: a restore was stopped, or another server wrote to the backup branch. `restore_again` replaces the Reflection folder with the backup once more; the answer comes when the step `restoring` is saved, as for a start. `keep_here` keeps this server's files, and the next backup writes them over the branch, whose history keeps the others; `step` is `done` then.",
+        "operationId": "resolve_reflection_takeover",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "description": "The domain.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeoverChoiceBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The choice is saved. The step it led to.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReflectionTakeover"
+                },
+                "example": {
+                  "files": 0,
+                  "finished_at": null,
+                  "last_error": null,
+                  "mode": "restore",
+                  "next_try": null,
+                  "number": null,
+                  "old_home": "https://new.example.com",
+                  "refusal": null,
+                  "set_aside": null,
+                  "step": "restoring",
+                  "url": null
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity, or an anonymous one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no instance admin, the request did not echo its CSRF token, or this instance or the domain is read-only.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "No backup is held, or it cannot be settled now; the detail says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`choice` is neither `restore_again` nor `keep_here`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Nothing was decided, because GitHub did not answer as it should; the detail says how.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/domains/{domain}/reflection/threads": {
       "get": {
         "tags": [
@@ -13182,6 +13591,72 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MissedReflectionPages"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reflection/takeovers": {
+      "get": {
+        "tags": [
+          "reflection"
+        ],
+        "summary": "The Reflections this server could take over from another one.",
+        "description": "Instance admins only. The domains connected to GitHub whose Reflection has its home on another server, and those whose takeover from another server runs. A domain without a Reflection, without a home or with its home here is not listed. Asks GitHub nothing; preview, start and cancel are the routes of each domain.",
+        "operationId": "list_reflection_takeovers",
+        "responses": {
+          "200": {
+            "description": "One row per domain, sorted by name. A domain that cannot be taken over right now says why in `refusal`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReflectionTakeovers"
+                },
+                "example": {
+                  "domains": [
+                    {
+                      "domain": "eng",
+                      "home": "https://old.example.com",
+                      "last_error": null,
+                      "next_try": null,
+                      "number": null,
+                      "refusal": null,
+                      "step": "none",
+                      "url": null
+                    },
+                    {
+                      "domain": "ops",
+                      "home": "https://old.example.com",
+                      "last_error": null,
+                      "next_try": null,
+                      "number": null,
+                      "refusal": "'ops' has open sync conflicts; resolve them first: MANIFEST.md",
+                      "step": "none",
+                      "url": null
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity, or an anonymous one.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller is no instance admin.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
                 }
               }
             }
@@ -19887,6 +20362,253 @@
           }
         }
       },
+      "ReflectionTakeover": {
+        "type": "object",
+        "description": "Where the takeover of a domain's Reflection stands. The fields from\n`home` on are the preview's, and are absent without it. The route passes\nthe engine's answer through unchanged; this names its shape for the\ngenerated client.",
+        "required": [
+          "step",
+          "mode",
+          "refusal",
+          "number",
+          "url",
+          "old_home",
+          "files",
+          "set_aside",
+          "finished_at",
+          "last_error",
+          "next_try"
+        ],
+        "properties": {
+          "backup_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Preview: when the backup was made, RFC 3339; `null` when the backup\nbranch does not tell."
+          },
+          "differs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Preview: files that differ from the backup. They are set aside."
+          },
+          "direct": {
+            "type": "boolean",
+            "description": "Preview: `true` for a commit onto the connected branch, `false` for a\npull request."
+          },
+          "evolve_home": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Preview: the server the evolve loop runs on now."
+          },
+          "evolve_moves": {
+            "type": "boolean",
+            "description": "Preview: whether the evolve loop moves here too."
+          },
+          "files": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many files were restored; in a preview, how many would be.",
+            "minimum": 0
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the restore finished, RFC 3339."
+          },
+          "home": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Preview: the home the MANIFEST on GitHub names now."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last try failed, or what the takeover waits for."
+          },
+          "mode": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TakeoverMode",
+                "description": "`null` when neither is offered: the domain has no GitHub repository or\nno Reflection."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "new_home": {
+            "type": "string",
+            "description": "Preview: this server's address."
+          },
+          "next_try": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the server tries again, RFC 3339; `null` when that is now, or\nwhen it waits for something else."
+          },
+          "number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The pull request that waits for its merge.",
+            "minimum": 0
+          },
+          "old_home": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The home before the last takeover."
+          },
+          "only_here": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Preview: files only this server has. They are set aside."
+          },
+          "refusal": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why none can start right now, in one sentence."
+          },
+          "set_aside": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder on the server that keeps the old Reflection."
+          },
+          "step": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TakeoverStep",
+                "description": "`null` when the record of the last takeover cannot be read;\n`last_error` says why, and a new start writes a new one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "too_large": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TooLargeFile"
+            },
+            "description": "Preview: files that stay on GitHub only."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where a person opens it."
+          }
+        }
+      },
+      "ReflectionTakeoverRow": {
+        "type": "object",
+        "description": "One domain whose Reflection this server could take over, or takes over.",
+        "required": [
+          "domain",
+          "home",
+          "step",
+          "refusal",
+          "number",
+          "url",
+          "last_error",
+          "next_try"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "description": "The domain."
+          },
+          "home": {
+            "type": "string",
+            "description": "The other server, also while the takeover from it runs."
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the last try failed, or what the takeover waits for."
+          },
+          "next_try": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When the server tries again, RFC 3339."
+          },
+          "number": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The pull request that waits for its merge.",
+            "minimum": 0
+          },
+          "refusal": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why this domain cannot be taken over right now."
+          },
+          "step": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/TakeoverStep",
+                "description": "As in `ReflectionTakeover`."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where a person opens it."
+          }
+        }
+      },
+      "ReflectionTakeovers": {
+        "type": "object",
+        "description": "The answer of `GET /reflection/takeovers`.",
+        "required": [
+          "domains"
+        ],
+        "properties": {
+          "domains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReflectionTakeoverRow"
+            },
+            "description": "Sorted by name."
+          }
+        }
+      },
       "RegisterBody": {
         "type": "object",
         "description": "RFC 7591 client metadata. Members this server does not implement (`application_type`, `scope`, `contacts`, `logo_uri` and the rest) are accepted and ignored.",
@@ -20556,6 +21278,48 @@
           }
         }
       },
+      "TakeoverChoice": {
+        "type": "string",
+        "description": "What an admin does with a backup that is held.",
+        "enum": [
+          "restore_again",
+          "keep_here"
+        ]
+      },
+      "TakeoverChoiceBody": {
+        "type": "object",
+        "description": "The body of the resolve route.",
+        "required": [
+          "choice"
+        ],
+        "properties": {
+          "choice": {
+            "$ref": "#/components/schemas/TakeoverChoice",
+            "description": "What to do."
+          }
+        }
+      },
+      "TakeoverMode": {
+        "type": "string",
+        "description": "What the button does.",
+        "enum": [
+          "take_over",
+          "restore"
+        ]
+      },
+      "TakeoverStep": {
+        "type": "string",
+        "description": "Where a takeover stands.",
+        "enum": [
+          "none",
+          "changing_home",
+          "waiting_merge",
+          "restoring",
+          "done",
+          "declined",
+          "backup_held"
+        ]
+      },
       "ThreadStepBody": {
         "type": "object",
         "description": "What the three thread actions take.",
@@ -20685,6 +21449,26 @@
             "type": "string",
             "description": "Always `Bearer`.",
             "example": "Bearer"
+          }
+        }
+      },
+      "TooLargeFile": {
+        "type": "object",
+        "description": "A file of the backup that is too large to restore.",
+        "required": [
+          "path",
+          "bytes"
+        ],
+        "properties": {
+          "bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Its size in bytes.",
+            "minimum": 0
+          },
+          "path": {
+            "type": "string",
+            "description": "Its path below the Reflection folder."
           }
         }
       },

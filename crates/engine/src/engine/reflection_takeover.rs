@@ -33,7 +33,8 @@ use crystalline_remote::provider::ProposalState;
 use crystalline_remote::reflections_restore::{self as restore, RestoreOutcome};
 use crystalline_remote::reflections_takeover::{self as takeover, HomeChange, Step, Takeover};
 use crystalline_remote::state::{DirectRefusal, OriginState};
-use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard};
+use tracing::Instrument;
 
 use super::reflection_restore::RestoreDecision;
 use super::*;
@@ -49,6 +50,10 @@ const ASK_EVERY: Duration = Duration::from_secs(300);
 /// How long a swap waits for an index pass that runs.
 const SWAP_WAIT: Duration = Duration::from_secs(30);
 
+/// How often a caller who waits for another step looks whether the record
+/// answers it already.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
 /// What an admin decides for a backup that is held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackupChoice {
@@ -57,6 +62,23 @@ pub enum BackupChoice {
     /// Keep this server's files: the next backup writes them over the branch
     /// head as it is now.
     KeepHere,
+}
+
+/// A takeover or restore whose record is saved, with what is left to do and
+/// the locks it keeps until that is done.
+struct Begun {
+    left: Left,
+    _step: OwnedMutexGuard<()>,
+    /// For a restore, the origin lock its record was saved under: neither a
+    /// pull nor the restore pass comes in between.
+    _origin: Option<OwnedMutexGuard<()>>,
+}
+
+enum Left {
+    /// Send the change of the home to GitHub as this admin.
+    SendHome(ShareActor),
+    /// Replace the Reflection folder with the backup.
+    Restore,
 }
 
 /// When a waiting step may ask GitHub again, and its failures in a row.
@@ -448,19 +470,121 @@ impl Engine {
 
     /// Start: change the home and restore, or only restore when the home is
     /// here. `actor` is the admin as a share sees them, `by` their account.
-    /// Answers the status. A step that fails is in it, and the daemon goes on
-    /// with it; an error here means that nothing was started. While one runs,
-    /// also one another admin starts right now, the answer is its status.
+    /// Answers the status once the first try is over. A step that fails is in
+    /// it, and the daemon goes on with it; an error here means that nothing
+    /// was started. While one runs, also one another admin starts right now,
+    /// the answer is its status.
     pub async fn start_reflection_takeover(
         &self,
         domain: &str,
         actor: ShareActor,
         by: &str,
     ) -> Result<Value> {
-        let lock = self.takeovers.step_lock(domain);
-        let Ok(_guard) = lock.try_lock() else {
-            drop(lock.lock().await);
-            return self.reflection_takeover_status(domain).await;
+        if let Some(begun) = self.begin_takeover(domain, actor, by).await? {
+            self.go_on_with(domain, begun).await;
+        }
+        self.reflection_takeover_status(domain).await
+    }
+
+    /// [`Engine::start_reflection_takeover`] for a caller that cannot wait for
+    /// a restore: answers the status as soon as the first step is saved, and
+    /// the rest runs on a task of its own. An error means that nothing was
+    /// started, as there; later ones are in the status.
+    pub async fn begin_reflection_takeover(
+        self: &Arc<Self>,
+        domain: &str,
+        actor: ShareActor,
+        by: &str,
+    ) -> Result<Value> {
+        let begun = self.begin_takeover(domain, actor, by).await?;
+        self.answer_and_go_on(domain, begun).await
+    }
+
+    /// The status as it is now, with what is left of `begun` on a task of its
+    /// own.
+    async fn answer_and_go_on(
+        self: &Arc<Self>,
+        domain: &str,
+        begun: Option<Begun>,
+    ) -> Result<Value> {
+        let status = self.reflection_takeover_status(domain).await;
+        if let Some(begun) = begun {
+            let (engine, domain) = (self.clone(), domain.to_string());
+            let work = async move { engine.go_on_with(&domain, begun).await };
+            tokio::spawn(
+                crate::request_id::within(crate::request_id::current(), work).in_current_span(),
+            );
+        }
+        status
+    }
+
+    async fn go_on_with(&self, domain: &str, begun: Begun) {
+        match &begun.left {
+            Left::SendHome(actor) => self.send_new_home(domain, actor).await,
+            Left::Restore => {
+                let now = Instant::now();
+                let attempt = match self.resolve_origin_provider() {
+                    Ok(provider) => self.run_reflection_restore(domain, provider.as_ref()).await,
+                    Err(e) => Err(e),
+                };
+                self.settle_restore_attempt(domain, &attempt, now);
+            }
+        }
+    }
+
+    /// The step lock of `domain`, or `None` once the step in the record is
+    /// `enough` for the caller's answer: who holds the lock may restore for
+    /// minutes.
+    async fn step_lock_unless(
+        &self,
+        domain: &str,
+        enough: impl Fn(Option<&Step>) -> bool,
+    ) -> Result<Option<OwnedMutexGuard<()>>> {
+        let dir = self.origin_state_dir(domain)?;
+        let mut lock = std::pin::pin!(self.takeovers.step_lock(domain).lock_owned());
+        loop {
+            tokio::select! {
+                biased;
+                guard = &mut lock => return Ok(Some(guard)),
+                () = tokio::time::sleep(LOOK_EVERY) => {}
+            }
+            let record = takeover::read(&dir).ok().flatten();
+            if enough(record.as_ref().map(|r| &r.step)) {
+                return Ok(None);
+            }
+        }
+    }
+
+    /// The step lock for a start, or `None` when somebody else's takeover runs
+    /// or ran while this start waited. A wait for the pass or for a start that
+    /// was refused is no reason not to try.
+    async fn step_lock_for_start(&self, domain: &str) -> Result<Option<OwnedMutexGuard<()>>> {
+        if let Ok(guard) = self.takeovers.step_lock(domain).try_lock_owned() {
+            return Ok(Some(guard));
+        }
+        let dir = self.origin_state_dir(domain)?;
+        let record = || takeover::read(&dir).ok().flatten();
+        let before = record();
+        if before.as_ref().is_some_and(|r| is_running(&r.step)) {
+            return Ok(None);
+        }
+        let guard = self
+            .step_lock_unless(domain, |step| step.is_some_and(is_running))
+            .await?;
+        Ok(guard.filter(|_| record() == before))
+    }
+
+    /// The part of a start before its first step is saved, which refuses, and
+    /// the save. `None` when there is nothing left to do.
+    async fn begin_takeover(
+        &self,
+        domain: &str,
+        actor: ShareActor,
+        by: &str,
+    ) -> Result<Option<Begun>> {
+        self.domain_entry(domain)?;
+        let Some(step) = self.step_lock_for_start(domain).await? else {
+            return Ok(None);
         };
         let entry = self.domain_entry(domain)?;
         let mode = self.offered_takeover(domain, &entry)?;
@@ -470,17 +594,22 @@ impl Engine {
         if let Some(before) = before.filter(|r| is_running(&r.step)) {
             // One that waits for its change goes on with this admin's
             // credential, which may be the one that works.
-            if matches!(before.step, Step::ChangingHome | Step::SendingHome) {
-                self.takeover_allowed(domain).await?;
-                self.resolve_share_provider(&actor, &spec.repo).await?;
-                let next = Takeover {
-                    by: by.to_string(),
-                    ..before.clone()
-                };
-                self.move_takeover_step(&dir, &before.step, &next)?;
-                self.send_new_home(domain, &actor).await;
+            if !matches!(before.step, Step::ChangingHome | Step::SendingHome) {
+                return Ok(None);
             }
-            return self.reflection_takeover_status(domain).await;
+            self.takeover_allowed(domain).await?;
+            self.resolve_share_provider(&actor, &spec.repo).await?;
+            let next = Takeover {
+                by: by.to_string(),
+                ..before.clone()
+            };
+            self.move_takeover_step(&dir, &before.step, &next)?;
+            self.forget_failures(domain);
+            return Ok(Some(Begun {
+                left: Left::SendHome(actor),
+                _step: step,
+                _origin: None,
+            }));
         }
         self.takeover_allowed(domain).await?;
         let new_home = self.takeover_address()?;
@@ -509,8 +638,12 @@ impl Engine {
         };
         tracing::info!(domain = %domain, by = %by, mode, "reflection takeover: started for {domain}");
         if mode == "restore" {
-            self.restore_for_takeover(domain, &entry, record).await?;
-            return self.reflection_takeover_status(domain).await;
+            let origin = self.begin_restore(domain, &entry, record).await?;
+            return Ok(Some(Begun {
+                left: Left::Restore,
+                _step: step,
+                _origin: Some(origin),
+            }));
         }
         let text = answers_logged_quietly(takeover::manifest_text(provider.as_ref(), &spec))
             .await
@@ -528,16 +661,23 @@ impl Engine {
             self.same_registration(domain, &entry)?;
             takeover::save(&dir, &record)?;
             self.expect_restore_decision(domain);
+            self.forget_failures(domain);
         }
-        self.send_new_home(domain, &actor).await;
-        self.reflection_takeover_status(domain).await
+        Ok(Some(Begun {
+            left: Left::SendHome(actor),
+            _step: step,
+            _origin: None,
+        }))
     }
 
-    /// Try the change of the home now, whatever wait is booked, and book what
-    /// came of it.
-    async fn send_new_home(&self, domain: &str, actor: &ShareActor) {
+    /// Forget the last error and the wait it booked, for a new try.
+    fn forget_failures(&self, domain: &str) {
         self.takeovers.forget(domain);
         self.restore_errors.lock().unwrap().remove(domain);
+    }
+
+    /// Try the change of the home now and book what came of it.
+    async fn send_new_home(&self, domain: &str, actor: &ShareActor) {
         let now = Instant::now();
         let changed = self.change_reflection_home(domain, actor).await;
         self.settle_takeover_step(domain, &changed, now);
@@ -607,8 +747,6 @@ impl Engine {
         actor: ShareActor,
         by: &str,
     ) -> Result<Value> {
-        let lock = self.takeovers.step_lock(domain);
-        let _guard = lock.lock().await;
         if self.read_only {
             return Err(EngineError::ReadOnly);
         }
@@ -618,15 +756,20 @@ impl Engine {
         if entry.origin.is_none() {
             return Err(not_connected(domain));
         }
+        let nothing_waits = || {
+            EngineError::Refused(format!(
+                "no takeover of the Reflection of '{domain}' waits, so there is nothing to cancel"
+            ))
+        };
+        let _guard = self
+            .step_lock_unless(domain, |step| !step.is_some_and(waits_for_home))
+            .await?
+            .ok_or_else(nothing_waits)?;
         let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
         let mut record = takeover::read(&dir)
             .map_err(as_refusal)?
             .filter(|r| waits_for_home(&r.step))
-            .ok_or_else(|| {
-                EngineError::Refused(format!(
-                    "no takeover of the Reflection of '{domain}' waits, so there is nothing to cancel"
-                ))
-            })?;
+            .ok_or_else(nothing_waits)?;
         // Before the first call nothing can be on GitHub, so it is not asked.
         if record.step != Step::ChangingHome {
             let provider = self.resolve_origin_provider()?;
@@ -754,25 +897,54 @@ impl Engine {
     }
 
     /// Settle a backup that is held ([`Step::BackupHeld`]) the way an admin
-    /// chose. Answers the status.
+    /// chose. Answers the status once the first try is over.
     pub async fn resolve_reflection_backup(
         &self,
         domain: &str,
         choice: BackupChoice,
     ) -> Result<Value> {
-        let lock = self.takeovers.step_lock(domain);
-        let _guard = lock.lock().await;
+        if let Some(begun) = self.settle_held_backup(domain, choice).await? {
+            self.go_on_with(domain, begun).await;
+        }
+        self.reflection_takeover_status(domain).await
+    }
+
+    /// [`Engine::resolve_reflection_backup`] for a caller that cannot wait for
+    /// a restore: the restore runs on a task of its own, as in
+    /// [`Engine::begin_reflection_takeover`].
+    pub async fn begin_reflection_backup_choice(
+        self: &Arc<Self>,
+        domain: &str,
+        choice: BackupChoice,
+    ) -> Result<Value> {
+        let begun = self.settle_held_backup(domain, choice).await?;
+        self.answer_and_go_on(domain, begun).await
+    }
+
+    /// Save what an admin chose for a held backup. A restore is left to do.
+    async fn settle_held_backup(
+        &self,
+        domain: &str,
+        choice: BackupChoice,
+    ) -> Result<Option<Begun>> {
         let entry = self.domain_entry(domain)?;
+        let not_held = || {
+            EngineError::Refused(format!(
+                "the backup of the Reflection of '{domain}' is not held, so there is nothing to choose"
+            ))
+        };
+        let step = self
+            .step_lock_unless(domain, |step| {
+                !matches!(step, Some(Step::BackupHeld { .. }))
+            })
+            .await?
+            .ok_or_else(not_held)?;
         self.offered_takeover(domain, &entry)?;
         let (spec, _, dir) = self.origin_spec_for_domain(domain)?;
         let held = takeover::read(&dir)
             .map_err(as_refusal)?
             .filter(|r| matches!(r.step, Step::BackupHeld { .. }))
-            .ok_or_else(|| {
-                EngineError::Refused(format!(
-                    "the backup of the Reflection of '{domain}' is not held, so there is nothing to choose"
-                ))
-            })?;
+            .ok_or_else(not_held)?;
         self.takeover_allowed(domain).await?;
         let provider = self.resolve_origin_provider()?;
         match choice {
@@ -794,7 +966,12 @@ impl Engine {
                     files: 0,
                     ..held
                 };
-                self.restore_for_takeover(domain, &entry, record).await?;
+                let origin = self.begin_restore(domain, &entry, record).await?;
+                Ok(Some(Begun {
+                    left: Left::Restore,
+                    _step: step,
+                    _origin: Some(origin),
+                }))
             }
             BackupChoice::KeepHere => {
                 let origin = self.origin_lock(domain);
@@ -819,9 +996,59 @@ impl Engine {
                     domain = %domain,
                     "reflection takeover: this server's files of {domain} go to the backup branch over the head another server left there"
                 );
+                Ok(None)
             }
         }
-        self.reflection_takeover_status(domain).await
+    }
+
+    /// The domains whose Reflection another server is the home of and this
+    /// one could take over, or takes over right now, sorted by name, each
+    /// with where its takeover stands. A domain that refuses one says why in
+    /// `refusal`, and `home` is the old home also while a takeover runs. Asks
+    /// GitHub nothing.
+    pub async fn reflection_takeovers(&self) -> Result<Value> {
+        let mut domains: Vec<(String, DomainEntry)> =
+            self.registered_domain_entries().into_iter().collect();
+        domains.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut out = Vec::new();
+        for (domain, entry) in domains {
+            let Some(home) = self.taken_from(&domain, &entry) else {
+                continue;
+            };
+            let status = match self.reflection_takeover_status(&domain).await {
+                Ok(status) => status,
+                // Removed since the names were read.
+                Err(EngineError::UnknownDomain { .. }) => continue,
+                Err(e) => json!({ "refusal": e.to_string() }),
+            };
+            let mut row = json!({ "domain": domain, "home": home });
+            for key in ["step", "refusal", "number", "url", "last_error", "next_try"] {
+                row[key] = status[key].clone();
+            }
+            out.push(row);
+        }
+        Ok(json!({ "domains": out }))
+    }
+
+    /// The other server `domain`'s Reflection is taken over from, by a
+    /// takeover that runs or by one that could start.
+    fn taken_from(&self, domain: &str, entry: &DomainEntry) -> Option<String> {
+        entry.origin.as_ref()?;
+        let record = self
+            .origin_state_dir(domain)
+            .ok()
+            .and_then(|dir| takeover::read(&dir).ok().flatten());
+        if let Some(running) = record.filter(|r| is_running(&r.step)) {
+            // With this server as the old home it is a restore.
+            return running.old_home.filter(|home| *home != running.new_home);
+        }
+        if self.takeover_mode(domain, entry) != Some("take_over") {
+            return None;
+        }
+        let ContentSource::File { root } = self.read_source(domain) else {
+            return None;
+        };
+        crystalline_core::reflection_home_at(&root)
     }
 
     /// `take_over` or `restore`, or `None` when neither is offered.
@@ -921,28 +1148,24 @@ impl Engine {
         self.restore_marks.clear(domain);
     }
 
-    /// Save `record`, whose step is [`Step::Restoring`], close the gate and
-    /// restore. A restore that fails is left to the restore pass.
-    async fn restore_for_takeover(
+    /// Save `record`, whose step is [`Step::Restoring`], and close the gate.
+    /// The restore is next, under the origin lock this answers.
+    async fn begin_restore(
         &self,
         domain: &str,
         entry: &DomainEntry,
         mut record: Takeover,
-    ) -> Result<()> {
-        let lock = self.origin_lock(domain);
-        let _guard = lock.lock().await;
+    ) -> Result<OwnedMutexGuard<()>> {
+        let guard = self.origin_lock(domain).lock_owned().await;
         self.same_registration(domain, entry)?;
         let dir = self.origin_state_dir(domain)?;
         record.set_aside = Some(restore::set_aside_name());
         self.expect_restore_decision(domain);
         takeover::save(&dir, &record)?;
         restore::begin(&dir)?;
-        let now = Instant::now();
-        self.restore_marks.mark(domain, BackupCause::Settled, now);
-        let provider = self.resolve_origin_provider()?;
-        let attempt = self.run_reflection_restore(domain, provider.as_ref()).await;
-        self.settle_restore_attempt(domain, &attempt, now);
-        Ok(())
+        self.restore_marks
+            .mark(domain, BackupCause::Settled, Instant::now());
+        Ok(guard)
     }
 
     /// Save `next` when the record still stands at `from`, and say whether it
