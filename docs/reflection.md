@@ -449,7 +449,7 @@ A plain clone of the team's repository, added as a local domain, is not connecte
 
 On a PostgreSQL database only the active instance serves a domain's Reflection (see [Run on PostgreSQL](deployment.md#run-on-postgresql)). A standby serves nothing until it takes over. The new owner serves the Reflection from its own disk, so it needs the domain folder, as described below. A command that runs without a daemon never serves the Reflection: it answers that the Reflection is not served by a command and that you start the daemon.
 
-Each instance keeps the Reflection's files on its own disk: the pages, the threads, the hidden baselines and the files under `reflections/assets/`. The files on disk are the truth, so when the Reflection moves to another instance, copy the domain folder to the new host, or keep it on a volume the instance that takes over can mount. For a domain shared through GitHub, the Reflection can also come back from the `crystalline/reflections` branch (see [Restore from the backup](#restore-from-the-backup)). A new host never writes a page from the database to its disk, and never deletes the row of a page it does not have. It keeps those rows, its queue shows one `host_moved` item with the counts, and it does not back up the Reflection. While the item is open, a write that would create one of those pages, files or engrams on this disk is refused with the same remedy (409 over the JSON API): a whole-page write, a page move onto its path, an upload to its path, a file move onto it, an overwriting capture of an engram and an engram move onto its path. An edit or a delete of such a file or engram is refused too, because its row is the only shared copy. A row this instance wrote after the move, whose file was then deleted by hand, is refused the same way until the move is resolved. Pages without their baseline raise no feedback while the item is open. The item goes away when a sync finds every file, or when a person runs `crystalline sync --domain <name> --accept-disk` after the item appeared, which deletes the rows of the files that are still missing.
+Each instance keeps the Reflection's files on its own disk: the pages, the threads, the hidden baselines and the files under `reflections/assets/`. The files on disk are the truth, so when the Reflection moves to another instance, copy the domain folder to the new host, or keep it on a volume the instance that takes over can mount. For a domain shared through GitHub, the Reflection can also come back from the `crystalline/reflections` branch (see [Restore from the backup](#restore-from-the-backup), and [Move the home to another server](#move-the-home-to-another-server) for a server with another address). A new host never writes a page from the database to its disk, and never deletes the row of a page it does not have. It keeps those rows, its queue shows one `host_moved` item with the counts, and it does not back up the Reflection. While the item is open, a write that would create one of those pages, files or engrams on this disk is refused with the same remedy (409 over the JSON API): a whole-page write, a page move onto its path, an upload to its path, a file move onto it, an overwriting capture of an engram and an engram move onto its path. An edit or a delete of such a file or engram is refused too, because its row is the only shared copy. A row this instance wrote after the move, whose file was then deleted by hand, is refused the same way until the move is resolved. Pages without their baseline raise no feedback while the item is open. The item goes away when a sync finds every file, or when a person runs `crystalline sync --domain <name> --accept-disk` after the item appeared, which deletes the rows of the files that are still missing.
 
 The home backs the `reflections/` folder up to the branch `crystalline/reflections` of the domain's repository, with its own GitHub token. The hidden baselines in `.reflected/` (the text at the last reflect, which tells a person's change apart) stay on this disk and never go to the branch; a branch that still holds them from an earlier backup loses them from its head with the next backup, and its history keeps them. A backup goes out:
 
@@ -474,7 +474,9 @@ On the new home:
 - The `crystalline/reflections` branch holds a backup of this domain.
 - The domain can change: it is not read-only and has no open sync conflicts.
 
-When something is missing, the page says what it is and starts nothing.
+If the old server still runs, let it finish its last backup, then stop it. Or leave it running and let it pull the change after the takeover.
+
+When the domain is not connected or its Reflection is off, the button is not there. When something else is missing, the page says what it is and starts nothing.
 
 ### Take over one domain
 
@@ -488,9 +490,9 @@ Then the server does this, in this order:
 2. A pull request must be merged. The server looks for the merge about every five minutes.
 3. It closes the open editors, which save first. It copies the old `reflections/` folder aside and puts the backup in its place.
 
-While it restores, nobody can change the pages. A page that the restore changes gets a new baseline, so feedback on it that the agent had not taken in yet is gone. A file over 5 MB stays on GitHub.
+While it restores, nobody can change the pages. A page that the restore changes gets its text and threads from the backup and a new baseline. So the agent no longer sees an earlier change of that page as feedback. A file over 5 MB stays on GitHub.
 
-The old folder is in the server's state folder, under `origins/<domain>/reflections-set-aside/`. The page shows the full path as "Old folder on the server". Crystalline never deletes it by itself. Delete it by hand when you do not need it any more.
+The old folder is in the server's state folder, under `origins/<domain>/reflections-set-aside/`. The page shows the full path as "Old folder on the server". Crystalline never deletes it by itself. Delete it by hand when you do not need it any more. In a container, keep the state folder on a volume (see [Where credentials and tokens are kept](deployment.md#where-credentials-and-tokens-are-kept)).
 
 ### What the states mean
 
@@ -504,16 +506,18 @@ The old folder is in the server's state folder, under `origins/<domain>/reflecti
 | Backup on hold | This server does not back up its Reflection now. Another server changed the backup on GitHub, or the restore was stopped. | Choose one of the two buttons below. |
 | Not known | The server cannot read how the last takeover ended. | Start again. |
 
-When a step fails, the page shows the reason and the time of the next try. The server tries again by itself.
+When a step fails, the page shows the reason and the time of the next try. The server tries again by itself. Some reasons need you first, for example a sync conflict in the MANIFEST. The takeover goes on after that.
 
 For "Backup on hold" you choose which copy to keep:
 
-- "Restore again" replaces the pages here with the backup on GitHub. The pages here are set aside, not deleted.
+- "Restore again" replaces the pages here with the backup on GitHub. The pages here are set aside, not deleted. After a late write by the old server, this brings the old server's version.
 - "Keep this server's copy" keeps the pages here. The next backup writes them over the backup on GitHub. The branch history keeps the old one.
+
+After a stopped restore, the pages here are the old folder of this server, which can be empty or out of date. "Keep this server's copy" then also removes from the head of the branch every file that folder does not hold.
 
 ### Take over several domains
 
-Open "Take over Reflections" in Administration (`/admin/reflections`). It lists the domains whose home is another server.
+Open "Take over Reflections" in Administration (`/admin/reflections`). It lists the domains whose home is another server. A domain whose MANIFEST names no home is not in the list. Take it over in its danger zone.
 
 1. Select the domains and press "Check selected". The server downloads each backup and shows what would change. Nothing is changed yet.
 2. Under "Confirm the takeover", type the address of the old server and press the button for its domains. You confirm once for each old server.
@@ -527,8 +531,9 @@ On the home, the same place in the danger zone has the button "Restore the Refle
 
 ### What does not come along
 
-- What the old server writes after its last backup does not arrive. Neither do pages it holds back from the backup. Stop the old server or let it pull the change. Its folder stays as it is.
-- An editor program on the new home that still has an old file open, and saves into it after the copy was made, loses that save. Write through Crystalline.
+- What the old server writes after its last backup does not arrive. Neither do pages it holds back from the backup. The folder on the old server stays as it is.
+- Scheduled runners do not move. Point the reflect runner, and the evolve runner when `evolve_home` moved, at the new server, with a token from there. A server that is not the home refuses their runs (see [What a runner sees](automation.md#what-a-runner-sees)).
+- An editor program on the new home that keeps a file open can save into the old file after the server replaced it. That save is lost, so write through Crystalline. Other changes made during the restore are kept with the old folder, under `later/`.
 
 When the old server still runs and writes to the backup branch after the takeover, the new home puts its backup on hold.
 
@@ -544,7 +549,7 @@ All routes are for instance admins.
 
 ### The second way: by hand
 
-You can also move the home yourself, for example to a new `service.public_url` of the same server. Copy the `reflections/` folder there first (the restore steps below work for that too). Then switch Reflection off and on again at the new home, in one go. That fills in `reflection_home` again. Do not share changes between the two steps: while the switch is off, "share changes" offers the files in `reflections/` as engram changes. Share the MANIFEST change at once after the switch-on. Until the old home pulls it, both instances act as the home and back up to the same branch. The old home stops when it pulls the change.
+You can also move the home yourself, for example to a new `service.public_url` of the same server. When it is another server, copy the `reflections/` folder there first (the restore steps below work for that too). Then switch Reflection off and on again at the new home, in one go. That fills in `reflection_home` again. Do not share changes between the two steps: while the switch is off, "share changes" offers the files in `reflections/` as engram changes. Share the MANIFEST change at once after the switch-on. Until the old home pulls it, both instances act as the home and back up to the same branch. The old home stops when it pulls the change.
 
 ## Restore from the backup
 
@@ -556,7 +561,7 @@ A restore starts only when GitHub collaboration is on and a GitHub connection is
 
 When the backup can never be read (a repository this server may not read, a token that was taken back), end the wait by hand with `crystalline reflect restore --skip <domain>`, or with `POST /api/v1/domains/{domain}/reflection/restore/skip` as an instance admin or a manager of the domain. Nothing is restored. The Reflection opens with its folder as it is, and the next backup removes from the head of the branch every file the folder does not hold. The branch history keeps them.
 
-While a takeover, or a restore an admin started with the button, is restoring, the same command and route work another way. The old folder comes back, and the backup is on hold until an instance admin chooses what to keep (see [What the states mean](#what-the-states-mean)). Only an instance admin or the machine owner may do this then, not a manager of the domain.
+While a takeover, or a restore an admin started with the button, is restoring, the same command and route work another way. The old folder comes back, and the backup is on hold until an instance admin chooses what to keep (see [What the states mean](#what-the-states-mean)). Only an instance admin or the machine owner may do this then, not a manager of the domain. This server stays the home. To give the home to another server, take the Reflection over there.
 
 To restore by hand:
 
