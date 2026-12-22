@@ -49,6 +49,7 @@ At the default level these lines are written. The table lists them by message.
 | `GitHub answered an error` | warn | GitHub answered with an error status. Fields: `method`, `path`, `status`, `github_message`, `github_request_id`, `ratelimit_remaining`, `ratelimit_resource` | `status` and `github_message`. A `403` or `429` with a low `ratelimit_remaining` is a limit |
 | `GitHub asked to wait` | warn | GitHub asked for a pause, for example at a secondary rate limit. The server waits and tries again. Fields: `repo`, `wait`, `path` | How often it comes. Many in a row means too many shares at the same time |
 | `GitHub unreachable` | warn | The server could not reach GitHub at all. Fields: `host`, `cause` | The `cause`. Check the network, DNS and the proxy of the server |
+| `the history of a page could not be read from GitHub` | warn | Somebody opened the history of a page and GitHub did not give it. Field: `error`. The person saw only a sentence without the reason | The `error` field. Check the server's GitHub connection and whether it may still read the repository |
 | `engram could not be read` | warn | A file in a domain could not be read or parsed. Fields: `domain`, `path`, `error`, `failures`. After many such files one line says how many more there are | The `path` and the `error`. Open the file |
 | `engram readable again` | info | A file that failed before can be read now | Nothing |
 | `unreadable engram gone` | info | A file that failed before was deleted | Nothing |

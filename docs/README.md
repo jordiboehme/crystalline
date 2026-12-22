@@ -16,7 +16,7 @@ The [Crystalline Handbook](https://jordiboehme.github.io/crystalline/) is the lo
 | [From the terminal](setup/terminal.md) | The CLI walkthrough: a domain, an engram, a search |
 | [How an agent learns](learning-loop.md) | Domains and engrams, session onboarding, the learning loop, the tools, skills and provisioning |
 | [Fluid, the web UI](fluid.md) | What a person does in the browser |
-| [Teams](teams.md) | Team domains on GitHub, private domains and review mode |
+| [Teams](teams.md) | Team domains on GitHub, the history of a page, private domains and review mode |
 | [Verify, evolve and doctor](evolve.md) | The three checks, the GitHub Action, the importer and the generated listings |
 | [The Reflection](reflection.md) | Documents for people beside the engrams: the pact, threads, rights, the reflect queue, search, files, the home instance and its backup |
 | [Run the loops on their own](automation.md) | `reflect run`, `evolve run` and `watch`, the n8n, Kubernetes and GitHub Actions examples, the webhook and what a headless run leaves for a person |
