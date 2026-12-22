@@ -7349,6 +7349,11 @@ impl McpServer {
     /// - the caller may read no domain at all, where the full block would
     ///   say "(no domains are registered yet)", which is false for it.
     ///
+    /// The read limit is worked out here, after those tests, and not by the
+    /// caller: it holds the readers of the domains against each other, and
+    /// an agent outside a run, on every start of its runner, would wait for
+    /// an answer the pointer does not use.
+    ///
     /// An error here would end an `initialize` and give the caller nothing to
     /// re-fetch from; the pointer keeps `list_domains` one call away, and
     /// that call is scoped. Only HTTP may take this path: on stdio
@@ -7357,7 +7362,6 @@ impl McpServer {
         &self,
         context: &RequestContext<RoleServer>,
         leases: &Leases,
-        limit: Option<crystalline_engine::read_limit::Limit>,
     ) -> ServerConfig {
         debug_assert_eq!(self.transport, Transport::Http);
         let mut info = self.arrival_info();
@@ -7368,6 +7372,7 @@ impl McpServer {
         {
             return info;
         }
+        let limit = self.read_limit(context, leases).await;
         let scope = self.scope_of(context);
         let model =
             crystalline_engine::read_limit::within(limit, self.engine.routing_model_scoped(&scope))
@@ -8462,24 +8467,26 @@ impl ServerHandler for McpServer {
         context.peer.set_peer_info(request);
 
         let leases = self.leases_of(&context).await;
-        let limit = self.read_limit(&context, &leases).await;
-        let mut info = match (self.transport, limit) {
+        let mut info = match self.transport {
             // Over HTTP the block names the domains this caller may read,
             // and only those, as `server/discover` does.
-            (Transport::Http, limit) => {
+            Transport::Http => {
                 self.engine.refresh_routing_cache().await;
-                self.http_arrival_info(&context, &leases, limit).await
+                self.http_arrival_info(&context, &leases).await
             }
-            // A limited stdio session is onboarded to the domains it may read
-            // only: the stdio block `get_info` renders names every domain.
-            (Transport::Stdio, Some(limit)) => {
-                crystalline_engine::read_limit::within(
-                    Some(limit),
-                    self.arrival_info_scoped(&self.scope_of(&context)),
-                )
-                .await?
-            }
-            (Transport::Stdio, None) => self.arrival_info(),
+            Transport::Stdio => match self.read_limit(&context, &leases).await {
+                // A limited stdio session is onboarded to the domains it may
+                // read only: the stdio block `get_info` renders names every
+                // domain.
+                Some(limit) => {
+                    crystalline_engine::read_limit::within(
+                        Some(limit),
+                        self.arrival_info_scoped(&self.scope_of(&context)),
+                    )
+                    .await?
+                }
+                None => self.arrival_info(),
+            },
         };
         // **We supply the downgrade target; rmcp decides the echo.** Whatever
         // this handler returns is post-processed by rmcp's
@@ -8552,12 +8559,11 @@ impl ServerHandler for McpServer {
         self.engine.refresh_routing_cache().await;
         // A limited session is onboarded to the domains it may read only.
         let leases = self.leases_of(&context).await;
-        let limit = self.read_limit(&context, &leases).await;
         let info = match self.transport {
-            Transport::Http => self.http_arrival_info(&context, &leases, limit).await,
+            Transport::Http => self.http_arrival_info(&context, &leases).await,
             Transport::Stdio => {
                 crystalline_engine::read_limit::within(
-                    limit,
+                    self.read_limit(&context, &leases).await,
                     self.arrival_info_scoped(&self.scope_of(&context)),
                 )
                 .await?
@@ -8959,13 +8965,16 @@ impl ServerHandler for McpServer {
         }
         // An agent reads a built-in skill at any time and anything else
         // only during a run of its loop.
-        let leases = self.leases_of(&context).await;
-        if !is_built_in_skill_uri(&request.uri) {
+        let limit = if is_built_in_skill_uri(&request.uri) {
+            // The legacy alias of a built-in: static text, no domain read.
+            None
+        } else {
+            let leases = self.leases_of(&context).await;
             self.agent_read_refusal(&context, &leases)?;
-        }
-        // An engram's attachment is engram content: an unattended session
-        // reads it within its read limit, as it does every tool.
-        let limit = self.read_limit(&context, &leases).await;
+            // An engram's attachment is engram content: an unattended session
+            // reads it within its read limit, as it does every tool.
+            self.read_limit(&context, &leases).await
+        };
         crystalline_engine::engine::as_mcp_call(crystalline_engine::read_limit::within(
             limit,
             self.read_resource_limited(request, context),

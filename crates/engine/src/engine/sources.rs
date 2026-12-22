@@ -16,7 +16,7 @@ use crystalline_core::config::{BackupSources, CiteShared};
 use super::personal::{MountedKey, RemoteFacts};
 use super::reflection::EngramFact;
 use super::*;
-use crate::scope::Scope;
+use crate::scope::{ReaderFacts, Scope};
 
 /// Which decision a reach check serves: the rule every write and the queue
 /// share, what the Reflection backup leaves out, or what an unattended run
@@ -657,6 +657,21 @@ impl Engine {
         source: &str,
         reach: Reach,
     ) -> Result<bool> {
+        self.readers_cover_from(&mut ReaderFacts::default(), page, source, reach)
+            .await
+    }
+
+    /// [`Engine::readers_cover_in`] with what the accounts store says taken
+    /// from `facts` and read into it, for a question that compares many
+    /// domains ([`crate::scope::DomainAccess::readers_cover_from`]). The
+    /// GitHub half is asked per pair: it answers from the governor's memory.
+    pub(crate) async fn readers_cover_from(
+        &self,
+        facts: &mut ReaderFacts,
+        page: &str,
+        source: &str,
+        reach: Reach,
+    ) -> Result<bool> {
         if self.repository_half_counts(reach) && self.leaves_repository(page, source).await? {
             return Ok(false);
         }
@@ -666,7 +681,7 @@ impl Engine {
             return Ok(self.readers_unknown().is_none());
         };
         access
-            .readers_cover(page, source, self.cite_shared())
+            .readers_cover_from(facts, page, source, self.cite_shared())
             .await
             .map_err(|e| EngineError::Internal(e.to_string()))
     }
