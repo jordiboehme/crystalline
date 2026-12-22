@@ -66,7 +66,7 @@ async def test_the_id_of_a_call_is_sent_and_a_proxys_wins() -> None:
         transport = httpx2.MockTransport(answer(headers))
         async with httpx2.AsyncClient(transport=transport) as http:
             e = await failed_verb("http://x", http)
-        assert e.fields["status"] == 502 and "gateway" in str(e)
+        assert e.fields["http_status"] == 502 and "gateway" in str(e)
         assert e.fields["request_id"] == (wins or sent[-1])
         assert "PAGE" not in str(e)
     assert len(set(sent)) == 2
@@ -115,7 +115,7 @@ async def test_the_mcp_session_names_the_status(status: int, part: str) -> None:
     async with FakeCrystalline(token=TOKEN) as fake:
         fake.mcp_answer = (status, "PAGE")
         e = await refusal(fake.url)
-    assert e.fields["status"] == status and e.fields["cause"] == "http"
+    assert e.fields["http_status"] == status and e.fields["cause"] == "http"
     assert part in str(e) and "PAGE" not in str(e)
     assert e.fields["request_id"]
 
@@ -144,7 +144,11 @@ async def test_a_run_whose_session_cannot_open_carries_the_cause(
         await go(fake, http, Script([[]]))
     (line,) = events(capsys.readouterr().out, "run_outcome")
     assert (line["ended"], line["level"]) == ("broken", "ERROR")
-    assert (line["cause"], line["status"], line["step"]) == ("http", 502, "mcp_connect")
+    assert (line["cause"], line["http_status"], line["step"]) == (
+        "http",
+        502,
+        "mcp_connect",
+    )
     assert "gateway" in line["message"]
 
 
@@ -178,7 +182,7 @@ async def test_a_tool_call_on_a_broken_session(
         fake.mcp_answer = (404, "Session not found PAGE")
 
     line, out = await _tool_call(capsys, gone)
-    assert (line["ok"], line["reason"], line["status"]) == (False, "session", 404)
+    assert (line["ok"], line["reason"], line["http_status"]) == (False, "session", 404)
     assert line["message"] == "write_engram failed: the MCP session broke"
     assert "TITLE" not in out and "PAGE" not in out
 
@@ -232,11 +236,11 @@ async def test_calls_beside_each_other_do_not_take_each_others_status(
     quick, late = events(capsys.readouterr().out, "tool_call")
     assert (late["tool"], late["reason"]) == ("slow", "refused")
     for line in (quick, late):
-        assert "status" not in line and "request_id" not in line
+        assert "http_status" not in line and "request_id" not in line
 
     await one("quick")  # nothing beside it: the watch is its own again
     (alone,) = events(capsys.readouterr().out, "tool_call")
-    assert (alone["status"], alone["request_id"]) == (502, "of-the-other")
+    assert (alone["http_status"], alone["request_id"]) == (502, "of-the-other")
 
 
 @pytest.mark.parametrize("bad", ["", "a b", "x" * 65, "<script>", "caf\u00e9"])

@@ -465,7 +465,8 @@ The line has the same shape as Crystalline's own JSON log:
 - `message` is a short sentence with the reason in it, for a log viewer that shows nothing else.
 - `target` is `reverie`, or the name of the Python library that wrote the line.
 - `event` is the event's name. The other fields depend on the event. A field with the name of one of these five gets a
-  trailing `_`.
+  trailing `_`. So does a field named `status`, `severity`, `host`, `service` or `source`, because log viewers such as
+  Datadog can give these names a meaning of their own.
 
 Fields that say why something failed:
 
@@ -473,7 +474,7 @@ Fields that say why something failed:
 |---|---|
 | `cause` | `dns`, `refused`, `unreachable`, `tls`, `timeout`, `proxy`, `closed`, `http` (an HTTP status), `aws` (an error of AWS), `credentials`, `setting` (a wrong region or endpoint) or `other`. |
 | `cause_type` | The names of the Python exceptions, the outer one first. |
-| `status` | The HTTP status. |
+| `http_status` | The HTTP status. |
 | `request_id` | The id of the request to Crystalline. The runner sends it as `x-request-id` and Crystalline writes the same id on its own lines, so one search finds both sides. A proxy may replace it. |
 | `aws_code`, `aws_operation`, `aws_request_id` | AWS's error code, the operation that failed and AWS's id of the request, which AWS support asks for. |
 | `hint` | What to check. |
@@ -554,9 +555,9 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
 | The pod restarts again and again. | `config_error` | Correct the setting it names. |
 | The pod restarts again and again. | `start_refused` with `cause` `dns`, `refused`, `unreachable` or `tls` | Check `CRYSTALLINE_REMOTE_URL`, the network policy and the certificate. |
 | The pod restarts again and again. | `start_refused` with `cause` `timeout` | The server is too slow or does not answer. See [Known limits](#known-limits) and search the server's log for the `request_id`. |
-| The pod restarts again and again. | `start_refused` with `status` 401 | The token is wrong or has expired. |
-| The pod restarts again and again. | `start_refused` with `status` 403 or 421 | Check `auth.mcp`, the agent's loops and `CRYSTALLINE_SERVICE_ALLOWED_HOSTS` on the server. |
-| The pod restarts again and again. | `start_refused` with `status` 502, 503 or 504 | A proxy in front of the server could not reach it. Check the server and the ingress. |
+| The pod restarts again and again. | `start_refused` with `http_status` 401 | The token is wrong or has expired. |
+| The pod restarts again and again. | `start_refused` with `http_status` 403 or 421 | Check `auth.mcp`, the agent's loops and `CRYSTALLINE_SERVICE_ALLOWED_HOSTS` on the server. |
+| The pod restarts again and again. | `start_refused` with `http_status` 502, 503 or 504 | A proxy in front of the server could not reach it. Check the server and the ingress. |
 | The pod runs and every run fails. | `bedrock_check_failed`, or `run_outcome` with `cause` `aws` | Read `aws_code` and `hint`: the model id, the region, the IAM policy or the quota. |
 | The pod runs and every run fails. | `bedrock_check_failed` or `run_outcome` with `cause` `credentials` | Check the service account's role, or set `AWS_BEARER_TOKEN_BEDROCK`. `bedrock_ready` says which kind was found. When the line names a character that is not allowed, look for a line break in the key or token. |
 | The pod runs and every run fails. | `run_outcome` with `aws_operation` `AssumeRoleWithWebIdentity` | AWS does not let the service account use the role. Check the role's trust policy. |

@@ -718,6 +718,23 @@ async def test_a_beat_error_without_text_names_its_type(
     assert line["error"] == "RuntimeError"
 
 
+@pytest.mark.parametrize(
+    ("status", "level"), [(401, "ERROR"), (403, "ERROR"), (404, "ERROR"), (502, "WARN")]
+)
+async def test_a_refused_token_is_an_error_and_an_outage_a_warning(
+    status: int, level: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    transport = httpx2.MockTransport(lambda _r: httpx2.Response(status))
+    async with httpx2.AsyncClient(transport=transport) as http:
+        settings = both_loops("http://crystalline.example", evolve="")
+        client = CtlClient(settings.server_url, Secret(TOKEN), http)
+        runner = Runner(settings, {Loop.REFLECT: client}, factory(summary_model()))
+        assert await runner.beat(Loop.REFLECT) == []
+    (line,) = events(capsys.readouterr().out, "beat_failed")
+    assert (line["level"], line["http_status"]) == (level, status)
+    assert "status" not in line
+
+
 async def test_a_status_that_never_answers_ends_the_beat_in_its_limit(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

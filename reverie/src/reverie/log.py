@@ -178,8 +178,12 @@ def brief(text: str, limit: int = ERROR_TEXT_MAX_BYTES) -> str:
 
 # The target of our own lines; a library's line has the name of its logger.
 TARGET = "reverie"
-# The keys every line starts with; a field of the same name is kept as `<key>_`.
+# The keys every line starts with.
 _OWN_KEYS = frozenset({"timestamp", "level", "message", "target", "event"})
+# Names a log viewer can read as its own: Datadog takes `status` for the severity by default.
+_VIEWER_KEYS = frozenset({"status", "severity", "host", "service", "source"})
+# A field with one of these names is kept as `<key>_`.
+_RESERVED = _OWN_KEYS | _VIEWER_KEYS
 
 
 def event(name: str, message: str, /, *, level: Level = "INFO", **fields: Any) -> None:
@@ -209,7 +213,7 @@ def _write(
         "event": _clean(name),
     }
     for key, value in fields.items():
-        record[f"{key}_" if key in _OWN_KEYS else key] = _clean(value)
+        record[f"{key}_" if key in _RESERVED else key] = _clean(value)
     sys.stdout.write(json.dumps(record, default=lambda o: _clean(str(o))) + "\n")
     sys.stdout.flush()
 

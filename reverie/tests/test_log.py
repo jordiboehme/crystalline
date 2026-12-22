@@ -86,6 +86,18 @@ def test_a_field_never_replaces_the_time_or_the_name(
     assert data["name"] == "a name"
 
 
+RESERVED = ("status", "severity", "host", "service", "source")
+
+
+def test_a_field_with_a_name_log_viewers_read_is_renamed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    log.event("one", "said", level="ERROR", **{k: "mine" for k in RESERVED})
+    data = json.loads(capsys.readouterr().out)
+    assert data["level"] == "ERROR"
+    assert all(k not in data and data[f"{k}_"] == "mine" for k in RESERVED)
+
+
 def test_the_event_name_is_redacted_too(capsys: pytest.CaptureFixture[str]) -> None:
     log.register_secret("cag_abc123")
     log.event("seen cag_abc123", "x")

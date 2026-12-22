@@ -360,7 +360,9 @@ class Runner:
                 )
             )
             # The next beat tries again, but a refusal or a token that ran out stays.
-            stays = isinstance(e, CtlRefused) or fields.get("status") in (401, 403)
+            stays = isinstance(e, CtlRefused) or (
+                fields.get("http_status") in (401, 403)
+            )
             _beat_failed(loop, error, "ERROR" if stays else "WARN", **fields)
             # What the last status said is no reason to ask again soon.
             self._next_stale[loop] = None

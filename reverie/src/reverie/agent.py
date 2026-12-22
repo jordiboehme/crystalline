@@ -174,7 +174,7 @@ def session_failure(e: BaseException, watch: SessionWatch) -> Failure:
     if watch.status is not None:
         return Failure(
             status_reason(watch.status),
-            {**fields, "cause": "http", "status": watch.status},
+            {**fields, "cause": "http", "http_status": watch.status},
         )
     why = connection(e)
     if why is not None:
@@ -204,7 +204,7 @@ def _tool_failure(e: Exception, watch: SessionWatch | None) -> Failure:
         code = "timeout" if why.fields["cause"] == "timeout" else "session"
         fields = why.fields
     elif watch is not None and watch.status is not None:
-        code, fields = "session", {"cause": "http", "status": watch.status}
+        code, fields = "session", {"cause": "http", "http_status": watch.status}
     elif said is not None and said.error.message in _NO_ANSWER:
         code = "session"
     elif said is not None:

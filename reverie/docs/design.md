@@ -374,6 +374,12 @@ Since 0.40.4:
 - The libraries' own lines come out in the same shape from WARN on. Their DEBUG lines stay off: botocore prints
   credentials there.
 
+Since 0.41.0:
+
+- The HTTP status is the field `http_status`. It was `status`, and Datadog reads a field of that name as the severity by
+  default, so an ERROR line could show as something else. `log.py` renames a field called `status`, `severity`, `host`,
+  `service` or `source` by a trailing `_`, as it does for the line's own keys.
+
 Agent text is not logged by default; a setting turns on a per-run transcript to stdout for debugging, still
 without tokens.
 

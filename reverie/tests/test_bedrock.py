@@ -139,6 +139,12 @@ async def test_a_model_that_answers(
             "may not do bedrock:InvokeModelWithResponseStream",
         ),
         (403, "AccessDeniedException", "You don't have access to it.", "is enabled"),
+        (
+            400,
+            "ValidationException",
+            "The provided model identifier is invalid.",
+            "does not know the model",
+        ),
         (400, "ValidationException", "on-demand throughput isn't supported", "profile"),
         (
             404,
@@ -165,8 +171,10 @@ async def test_a_model_that_refuses(
         monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
         line, _ = await check(capsys)
     assert (line["event"], line["level"]) == ("bedrock_check_failed", "ERROR")
-    assert (line["aws_code"], line["status"]) == (code, status)
+    assert (line["aws_code"], line["http_status"]) == (code, status)
     assert line["aws_request_id"] == REQUEST_ID
+    # A log viewer can take `status` for the severity and show the error as something else.
+    assert "status" not in line
     assert line["aws_operation"] == "ConverseStream"
     assert line["error"] == f"{code}: {message}"
     assert hint in line["hint"]
@@ -205,7 +213,7 @@ async def test_sts_that_refuses_the_role_is_told_from_bedrock(
         monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
         line, out = await check(capsys)
     assert line["aws_operation"] == "AssumeRoleWithWebIdentity"
-    assert (line["aws_code"], line["status"]) == ("AccessDenied", 403)
+    assert (line["aws_code"], line["http_status"]) == ("AccessDenied", 403)
     assert "trust policy" in line["hint"] and text in line["error"]
     assert "PLANTED" not in out
 
@@ -321,7 +329,7 @@ async def test_a_run_that_bedrock_refuses_says_why(
     with FakeAWS((403, "AccessDeniedException", "no access to it")) as aws:
         line, out, summary = await run_outcome(aws, monkeypatch, capsys)
     assert (line["level"], line["outcome"]) == ("ERROR", "failed")
-    assert (line["aws_code"], line["status"]) == ("AccessDeniedException", 403)
+    assert (line["aws_code"], line["http_status"]) == ("AccessDeniedException", 403)
     assert line["aws_request_id"] == REQUEST_ID and line["hint"]
     assert (line["region"], line["model"]) == (REGION, CLAUDE)
     assert line["detail"] == "AccessDeniedException: no access to it"

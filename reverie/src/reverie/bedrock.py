@@ -238,7 +238,7 @@ def _aws_failure(e: aws.ClientError) -> Failure:
     operation = str(cast("Any", e).operation_name)
     fields: Data = {
         "aws_code": code,
-        "status": status,
+        "http_status": status,
         "aws_request_id": meta.get("RequestId"),
         "aws_operation": operation,
         "retries": meta.get("RetryAttempts"),
