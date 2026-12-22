@@ -4558,6 +4558,18 @@ fn write_ops() -> Vec<WriteOp> {
             min_role: Role::Viewer,
             read_only_exempt: true,
         },
+        // A restore is a save, and who may make it is the page's own business:
+        // an instance viewer can edit a Reflection. `eng` has no origin and so
+        // no versions, and every account gets the 404.
+        WriteOp {
+            method: Method::POST,
+            path: "/api/v1/domains/eng/history/restore",
+            body: Some(serde_json::json!({
+                "engram": "alpha", "commit": "abc", "expected_checksum": "x"
+            })),
+            min_role: Role::Viewer,
+            read_only_exempt: false,
+        },
         // Redeeming, joining and leaving are viewer-level: a link binds to
         // whichever account presents it whatever its role, and a viewer opens
         // the draft read-only with the server's reason. The token is one
@@ -4799,7 +4811,13 @@ async fn the_write_matrix_holds_on_every_route() {
             .unwrap();
         assert_eq!(
             resp.status(),
-            401,
+            // The history says the same to a visitor on all its routes, for
+            // every page and domain: sign in to see it.
+            if op.path.ends_with("/history/restore") {
+                403
+            } else {
+                401
+            },
             "{} {} as the anonymous viewer: told to log in, never served",
             op.method,
             op.path

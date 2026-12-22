@@ -21,14 +21,14 @@ use crate::fixture::Fx;
 use crate::support::MockProvider;
 
 /// Back `fx` up and answer the commit.
-async fn commit(fx: &Fx, mock: &MockProvider) -> String {
+pub(crate) async fn commit(fx: &Fx, mock: &MockProvider) -> String {
     backed_up(fx, mock).await;
     mock.branch_commit(BACKUP_BRANCH).unwrap()
 }
 
 /// The list GitHub has of the page `inner`: `shas`, newest first, each with
 /// the message its backup has.
-fn listed(mock: &MockProvider, inner: &str, shas: &[&String]) {
+pub(crate) fn listed(mock: &MockProvider, inner: &str, shas: &[&String]) {
     let rows = shas
         .iter()
         .map(|sha| FileCommit {

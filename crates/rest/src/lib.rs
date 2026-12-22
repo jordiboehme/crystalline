@@ -50,6 +50,7 @@ mod github_link;
 mod github_settings;
 pub mod github_webhook;
 mod graph;
+mod history;
 pub mod host_guard;
 mod identity_links;
 mod invite_redeem;
@@ -150,6 +151,7 @@ use crate::scope::{DomainAccess, DomainRight};
         (name = "attachments", description = "The files an engram carries: bytes in, bytes out, and what a domain holds."),
         (name = "maintenance", description = "The consolidation queue: what the knowledge needs next. Read-only."),
         (name = "reflection", description = "A domain's Reflection: documents for people, their threads and the reflect queue."),
+        (name = "history", description = "The versions of an engram or a Reflection page on GitHub, and bringing one back."),
         (name = "events", description = "Live changes to the knowledge, as one server-sent event stream per tab."),
         (name = "users", description = "Account management. Admin only."),
         (name = "agents", description = "The agents of the loops and their tokens. Admin only."),
@@ -223,6 +225,9 @@ use crate::scope::{DomainAccess, DomainRight};
         engrams::list,
         engrams::detail,
         engrams::inbound,
+        history::list,
+        history::version,
+        history::restore,
         engrams::create,
         engrams::save,
         engrams::retire,
@@ -1210,6 +1215,11 @@ fn routes(state: RestState) -> Router {
             "/domains/{domain}/inbound/{*permalink}",
             get(engrams::inbound),
         )
+        // The page rides in the query or the body: an engram's permalink or a
+        // Reflection page's path, for the same three routes.
+        .route("/domains/{domain}/history", get(history::list))
+        .route("/domains/{domain}/history/version", get(history::version))
+        .route("/domains/{domain}/history/restore", post(history::restore))
         // Actions rather than sub-paths of `/engrams/{*permalink}`, whose
         // wildcard cannot be followed by another segment: the permalink of
         // the engram being retired or moved rides in the body instead.

@@ -4307,6 +4307,418 @@
         }
       }
     },
+    "/api/v1/domains/{domain}/history": {
+      "get": {
+        "tags": [
+          "history"
+        ],
+        "summary": "The versions of an engram or a Reflection page on GitHub.",
+        "description": "For signed-in accounts that may read the page. Newest first, 20 on a page of the list. An engram's versions are its commits on the tracked branch, a Reflection page's the backups of its Reflection. The first reader of a page of the list costs one call to GitHub, the next ones none.",
+        "operationId": "get_page_history",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "description": "The domain.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "engram",
+            "in": "query",
+            "description": "An engram, by its permalink. Exactly one of `engram` and `reflection`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "runbooks/deploy"
+          },
+          {
+            "name": "reflection",
+            "in": "query",
+            "description": "A Reflection page, by its path inside reflections/.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "guides/deploying.md"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page of the list, 1 to 100. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The versions.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageHistoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query that does not read.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity, on an instance without an anonymous viewer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The anonymous viewer: the history is for people who are signed in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain or page, or none this caller may see.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Reflection is not here, as its page's own read says.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, or GitHub does not show the repository (the reason is in the server's log).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "GitHub does not answer, or limits this server; then `Retry-After` says how long.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/domains/{domain}/history/restore": {
+      "post": {
+        "tags": [
+          "history"
+        ],
+        "summary": "Save an old version of a page as its text now.",
+        "description": "An ordinary save of the old text by the caller, with the rights and rules of a save: in a domain that reviews changes an engram becomes the caller's draft. An engram keeps its address; a Reflection page keeps its settings and the sources of its sections. A MANIFEST and a retired page are not restored.",
+        "operationId": "restore_page_version",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "description": "The domain.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreVersionBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Saved. The receipt of the save: for an engram with `domain`, `permalink` and `checksum`, for a Reflection page as `PUT /domains/{domain}/reflections/{path}` answers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The anonymous viewer, a caller who may read the page and not change it, a request without its CSRF token, or a read-only instance or domain.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain or page, none this caller may see, or no such version of the page.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A Reflection page that changed since `expected_checksum` (detail starting \"stale edit\"; nothing is written), or a Reflection that is not here.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "An engram that changed since `expected_checksum`. Nothing is written, and the body carries the text the server holds now.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictDetail"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The body is not `application/json`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, a version that cannot be restored (the detail says why), or GitHub does not show the repository.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "GitHub does not answer, or limits this server; then `Retry-After` says how long.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/domains/{domain}/history/version": {
+      "get": {
+        "tags": [
+          "history"
+        ],
+        "summary": "One version of a page beside the version before it.",
+        "description": "For signed-in accounts that may read the page. `commit` and `page` are the ones the list gave; a commit that is not in this page's list is not read. Costs at most two reads on GitHub the first time.",
+        "operationId": "get_page_version",
+        "parameters": [
+          {
+            "name": "domain",
+            "in": "path",
+            "description": "The domain.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "engram",
+            "in": "query",
+            "description": "An engram, by its permalink. Exactly one of `engram` and `reflection`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "runbooks/deploy"
+          },
+          {
+            "name": "reflection",
+            "in": "query",
+            "description": "A Reflection page, by its path inside reflections/.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "guides/deploying.md"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "The page of the list that showed the version, 1 to 100. Default 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "maximum": 100,
+              "minimum": 1
+            }
+          },
+          {
+            "name": "commit",
+            "in": "query",
+            "description": "The version, by the `commit` the list gave.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The version.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PageVersionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A query that does not read, or no `commit`.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No identity, on an instance without an anonymous viewer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The anonymous viewer: the history is for people who are signed in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such domain or page, none this caller may see, or no such version of the page.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The Reflection is not here, as its page's own read says.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, or GitHub does not show the repository (the reason is in the server's log).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "GitHub does not answer, or limits this server; then `Retry-After` says how long.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/domains/{domain}/inbound/{permalink}": {
       "get": {
         "tags": [
@@ -7754,6 +8166,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "GitHub limits this server; `Retry-After` says how long when GitHub names a time.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         }
       },
@@ -7869,6 +8291,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "GitHub limits this server; `Retry-After` says how long when GitHub names a time.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
           }
         }
       },
@@ -7957,6 +8389,16 @@
           },
           "500": {
             "description": "Not cancelled, because GitHub did not answer as it should; the detail says how.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "GitHub limits this server; `Retry-After` says how long when GitHub names a time.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8074,6 +8516,16 @@
           },
           "500": {
             "description": "Nothing was decided, because GitHub did not answer as it should; the detail says how.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "GitHub limits this server; `Retry-After` says how long when GitHub names a time.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -19283,6 +19735,172 @@
           }
         }
       },
+      "PageHistoryResponse": {
+        "type": "object",
+        "description": "What `GET /domains/{domain}/history` answers.",
+        "required": [
+          "connected",
+          "versions",
+          "more"
+        ],
+        "properties": {
+          "connected": {
+            "type": "boolean",
+            "description": "False when the page has no history here: its domain is not connected\nto GitHub. The list is empty then."
+          },
+          "held": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why this Reflection page is not in the backup, in a sentence, for a\ncurator. Absent when nothing holds it back."
+          },
+          "more": {
+            "type": "boolean",
+            "description": "Whether the next page of the list may hold older ones."
+          },
+          "newer_here": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the page differs from its newest version on GitHub. Absent\nwhen `connected` is false and for a reader of a Reflection page who\ndoes not curate it."
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PageVersionEntry"
+            },
+            "description": "Newest first, at most 20."
+          }
+        }
+      },
+      "PageVersionEntry": {
+        "type": "object",
+        "description": "One version in the list.",
+        "required": [
+          "commit",
+          "at",
+          "authors",
+          "server_backup",
+          "message",
+          "url"
+        ],
+        "properties": {
+          "at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was made; null when GitHub names no time.",
+            "example": "2026-12-01T10:00:00Z"
+          },
+          "authors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Who changed the page, by display name. `Someone` stands for a person\nwith no name to show.",
+            "example": [
+              "Anna A",
+              "Someone"
+            ]
+          },
+          "commit": {
+            "type": "string",
+            "description": "The commit, which names the version on the other two routes."
+          },
+          "message": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first line of the commit message. Null for a Reflection page and\nfor a domain that is a folder of its repository."
+          },
+          "server_backup": {
+            "type": "boolean",
+            "description": "A backup by this server that names nobody. Only for a Reflection page."
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The commit on GitHub; null for somebody who reads the Reflection and\nnot the engrams."
+          }
+        }
+      },
+      "PageVersionResponse": {
+        "type": "object",
+        "description": "What `GET /domains/{domain}/history/version` answers.",
+        "required": [
+          "commit",
+          "text",
+          "before",
+          "added",
+          "removed",
+          "writer",
+          "restorable"
+        ],
+        "properties": {
+          "added": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Lines added since the version before; null when there is nothing to\ncompare.",
+            "minimum": 0
+          },
+          "before": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The text of the version before. Null for the first version and when\nthat text cannot be shown; `note` says so then."
+          },
+          "commit": {
+            "type": "string",
+            "description": "The version."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a text is missing, in a sentence to show. Absent when nothing is."
+          },
+          "removed": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Lines removed since the version before; null like `added`.",
+            "minimum": 0
+          },
+          "restorable": {
+            "type": "boolean",
+            "description": "Whether this caller may restore this version now."
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The page's text in this version, null when it cannot be shown. A\nReflection page comes without its `reflection:` record."
+          },
+          "writer": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who the engram's own text names as its writer: a display name, an\nagent's name or `Someone`, never a login. Null when it names nobody\nand for a Reflection page.",
+            "example": "Anna A"
+          }
+        }
+      },
       "PasswordBody": {
         "type": "object",
         "description": "The replacement password. Setting it revokes every session, MCP token and OAuth grant the account holds, this admin's own session included when they reset themselves.",
@@ -20841,6 +21459,49 @@
           }
         }
       },
+      "RestoreVersionBody": {
+        "type": "object",
+        "description": "What `POST /domains/{domain}/history/restore` takes.",
+        "required": [
+          "commit",
+          "expected_checksum"
+        ],
+        "properties": {
+          "commit": {
+            "type": "string",
+            "description": "The version, by the `commit` the list gave."
+          },
+          "engram": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "An engram, by its permalink. Exactly one of `engram` and `reflection`.",
+            "example": "runbooks/deploy"
+          },
+          "expected_checksum": {
+            "type": "string",
+            "description": "The `checksum` the page's own read answered. A page that changed since\nis not written."
+          },
+          "page": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The page of the list that showed the version, 1 to 100. Default 1.",
+            "maximum": 100,
+            "minimum": 1
+          },
+          "reflection": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A Reflection page, by its path inside reflections/."
+          }
+        }
+      },
       "RestoredReflection": {
         "type": "object",
         "description": "What a restore answers.",
@@ -22044,6 +22705,10 @@
     {
       "name": "reflection",
       "description": "A domain's Reflection: documents for people, their threads and the reflect queue."
+    },
+    {
+      "name": "history",
+      "description": "The versions of an engram or a Reflection page on GitHub, and bringing one back."
     },
     {
       "name": "events",

@@ -17,13 +17,13 @@ use serde_json::{Value, json};
 use super::origin::{commit_files, engine_with, engram, manifest, manifest_sharing_direct};
 use crate::support::MockProvider;
 
-const ALPHA: &str = "notes/alpha.md";
+pub(super) const ALPHA: &str = "notes/alpha.md";
 
-struct Team {
-    tmp: tempfile::TempDir,
-    root: PathBuf,
-    eng: Engine,
-    mock: Arc<MockProvider>,
+pub(super) struct Team {
+    pub(super) tmp: tempfile::TempDir,
+    pub(super) root: PathBuf,
+    pub(super) eng: Engine,
+    pub(super) mock: Arc<MockProvider>,
 }
 
 fn row(sha: &str, name: &str, message: &str) -> FileCommit {
@@ -37,15 +37,15 @@ fn row(sha: &str, name: &str, message: &str) -> FileCommit {
 }
 
 /// A commit of the whole repository with `path` holding `bytes`.
-fn commit(mock: &MockProvider, path: &str, bytes: Vec<u8>) -> String {
+pub(super) fn commit(mock: &MockProvider, path: &str, bytes: Vec<u8>) -> String {
     mock.add_commit(commit_files(&[("MANIFEST.md", manifest()), (path, bytes)]))
 }
 
-async fn connect(mock: Arc<MockProvider>, head: &str, subpath: Option<&str>) -> Team {
+pub(super) async fn connect(mock: Arc<MockProvider>, head: &str, subpath: Option<&str>) -> Team {
     connect_with(mock, head, subpath, false).await
 }
 
-async fn connect_with(
+pub(super) async fn connect_with(
     mock: Arc<MockProvider>,
     head: &str,
     subpath: Option<&str>,
@@ -82,7 +82,7 @@ async fn connect_with(
 }
 
 /// `alpha` in three versions, the newest one here too. Oldest first.
-async fn three_versions() -> (Team, [String; 3]) {
+pub(super) async fn three_versions() -> (Team, [String; 3]) {
     let mock = Arc::new(MockProvider::new());
     let shas = ["one", "one\ntwo", "one\n2\nthree"]
         .map(|body| commit(&mock, ALPHA, engram("Alpha", "alpha", body)));
@@ -92,7 +92,7 @@ async fn three_versions() -> (Team, [String; 3]) {
 }
 
 /// The commits of `path`, newest first.
-fn list(mock: &MockProvider, path: &str, shas: &[&str]) {
+pub(super) fn list(mock: &MockProvider, path: &str, shas: &[&str]) {
     let rows = shas
         .iter()
         .map(|sha| row(sha, "Ada L", &format!("Edit {sha}\n\nMore about it")))
@@ -142,7 +142,7 @@ impl Team {
     }
 
     /// Accounts with these roles, and nobody else.
-    async fn accounts(&self, people: &[(&str, &str, Role)]) -> Arc<AuthStore> {
+    pub(super) async fn accounts(&self, people: &[(&str, &str, Role)]) -> Arc<AuthStore> {
         let auth = Arc::new(
             AuthStore::open(&self.tmp.path().join("web-auth.db"))
                 .await

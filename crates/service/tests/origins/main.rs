@@ -20,6 +20,7 @@ mod github_link;
 mod github_members;
 mod github_webhook;
 mod history;
+mod history_rest;
 mod origin;
 mod origin_names;
 mod poller;

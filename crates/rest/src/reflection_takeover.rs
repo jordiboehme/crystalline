@@ -306,6 +306,13 @@ fn actor(caller: &Caller) -> ShareActor {
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
+        (
+            status = 503,
+            description = "GitHub limits this server; `Retry-After` says how \
+                           long when GitHub names a time.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
     ),
 )]
 pub async fn status(
@@ -409,6 +416,13 @@ pub async fn status(
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
+        (
+            status = 503,
+            description = "GitHub limits this server; `Retry-After` says how \
+                           long when GitHub names a time.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
     ),
 )]
 pub async fn start(
@@ -490,6 +504,13 @@ pub async fn start(
             status = 500,
             description = "Not cancelled, because GitHub did not answer as it \
                            should; the detail says how.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+        (
+            status = 503,
+            description = "GitHub limits this server; `Retry-After` says how \
+                           long when GitHub names a time.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -577,6 +598,13 @@ pub async fn cancel(
             status = 500,
             description = "Nothing was decided, because GitHub did not answer \
                            as it should; the detail says how.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+        (
+            status = 503,
+            description = "GitHub limits this server; `Retry-After` says how \
+                           long when GitHub names a time.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),

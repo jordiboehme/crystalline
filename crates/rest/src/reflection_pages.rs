@@ -816,7 +816,10 @@ fn typed<T: serde::de::DeserializeOwned>(value: Value, what: &str) -> Result<Jso
     typed_value(value, what).map(Json)
 }
 
-fn typed_value<T: serde::de::DeserializeOwned>(value: Value, what: &str) -> Result<T, ApiError> {
+pub(super) fn typed_value<T: serde::de::DeserializeOwned>(
+    value: Value,
+    what: &str,
+) -> Result<T, ApiError> {
     serde_json::from_value(value)
         .map_err(|e| ApiError::hidden(format!("the {what} is unreadable: {e}")))
 }

@@ -2025,7 +2025,7 @@ pub async fn remove(
 /// comparison happened. See `engine::stale_edit_message`, which is its only
 /// source; the phrase is the seam this layer classifies on, so it is spelled
 /// once here rather than at each use.
-const STALE_EDIT: &str = "stale edit";
+pub(super) const STALE_EDIT: &str = "stale edit";
 
 /// The detail read of an engram, answered with `status` and its `ETag`.
 ///

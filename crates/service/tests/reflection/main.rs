@@ -16,6 +16,7 @@ mod docs;
 mod fixture;
 mod guards;
 mod history;
+mod history_rest;
 mod hosts;
 mod kept;
 mod mark_stale;

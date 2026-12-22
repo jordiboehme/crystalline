@@ -2628,6 +2628,112 @@ export type OwnerBody = {
 };
 
 /**
+ * What `GET /domains/{domain}/history` answers.
+ */
+export type PageHistoryResponse = {
+    /**
+     * False when the page has no history here: its domain is not connected
+     * to GitHub. The list is empty then.
+     */
+    connected: boolean;
+    /**
+     * Why this Reflection page is not in the backup, in a sentence, for a
+     * curator. Absent when nothing holds it back.
+     */
+    held?: string | null;
+    /**
+     * Whether the next page of the list may hold older ones.
+     */
+    more: boolean;
+    /**
+     * Whether the page differs from its newest version on GitHub. Absent
+     * when `connected` is false and for a reader of a Reflection page who
+     * does not curate it.
+     */
+    newer_here?: boolean | null;
+    /**
+     * Newest first, at most 20.
+     */
+    versions: Array<PageVersionEntry>;
+};
+
+/**
+ * One version in the list.
+ */
+export type PageVersionEntry = {
+    /**
+     * When it was made; null when GitHub names no time.
+     */
+    at: string | null;
+    /**
+     * Who changed the page, by display name. `Someone` stands for a person
+     * with no name to show.
+     */
+    authors: Array<string>;
+    /**
+     * The commit, which names the version on the other two routes.
+     */
+    commit: string;
+    /**
+     * The first line of the commit message. Null for a Reflection page and
+     * for a domain that is a folder of its repository.
+     */
+    message: string | null;
+    /**
+     * A backup by this server that names nobody. Only for a Reflection page.
+     */
+    server_backup: boolean;
+    /**
+     * The commit on GitHub; null for somebody who reads the Reflection and
+     * not the engrams.
+     */
+    url: string | null;
+};
+
+/**
+ * What `GET /domains/{domain}/history/version` answers.
+ */
+export type PageVersionResponse = {
+    /**
+     * Lines added since the version before; null when there is nothing to
+     * compare.
+     */
+    added: number | null;
+    /**
+     * The text of the version before. Null for the first version and when
+     * that text cannot be shown; `note` says so then.
+     */
+    before: string | null;
+    /**
+     * The version.
+     */
+    commit: string;
+    /**
+     * Why a text is missing, in a sentence to show. Absent when nothing is.
+     */
+    note?: string | null;
+    /**
+     * Lines removed since the version before; null like `added`.
+     */
+    removed: number | null;
+    /**
+     * Whether this caller may restore this version now.
+     */
+    restorable: boolean;
+    /**
+     * The page's text in this version, null when it cannot be shown. A
+     * Reflection page comes without its `reflection:` record.
+     */
+    text: string | null;
+    /**
+     * Who the engram's own text names as its writer: a display name, an
+     * agent's name or `Someone`, never a login. Null when it names nobody
+     * and for a Reflection page.
+     */
+    writer: string | null;
+};
+
+/**
  * The replacement password. Setting it revokes every session, MCP token and OAuth grant the account holds, this admin's own session included when they reset themselves.
  */
 export type PasswordBody = {
@@ -3635,6 +3741,33 @@ export type RestoreReflectionBody = {
      * The retired page's path inside reflections/.
      */
     path: string;
+};
+
+/**
+ * What `POST /domains/{domain}/history/restore` takes.
+ */
+export type RestoreVersionBody = {
+    /**
+     * The version, by the `commit` the list gave.
+     */
+    commit: string;
+    /**
+     * An engram, by its permalink. Exactly one of `engram` and `reflection`.
+     */
+    engram?: string | null;
+    /**
+     * The `checksum` the page's own read answered. A page that changed since
+     * is not written.
+     */
+    expected_checksum: string;
+    /**
+     * The page of the list that showed the version, 1 to 100. Default 1.
+     */
+    page?: number | null;
+    /**
+     * A Reflection page, by its path inside reflections/.
+     */
+    reflection?: string | null;
 };
 
 /**
@@ -6605,6 +6738,208 @@ export type WriteAttachmentResponses = {
 
 export type WriteAttachmentResponse = WriteAttachmentResponses[keyof WriteAttachmentResponses];
 
+export type GetPageHistoryData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: {
+        /**
+         * An engram, by its permalink. Exactly one of `engram` and `reflection`.
+         */
+        engram?: string;
+        /**
+         * A Reflection page, by its path inside reflections/.
+         */
+        reflection?: string;
+        /**
+         * The page of the list, 1 to 100. Default 1.
+         */
+        page?: number;
+    };
+    url: '/api/v1/domains/{domain}/history';
+};
+
+export type GetPageHistoryErrors = {
+    /**
+     * A query that does not read.
+     */
+    400: ProblemDetail;
+    /**
+     * No identity, on an instance without an anonymous viewer.
+     */
+    401: ProblemDetail;
+    /**
+     * The anonymous viewer: the history is for people who are signed in.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain or page, or none this caller may see.
+     */
+    404: ProblemDetail;
+    /**
+     * The Reflection is not here, as its page's own read says.
+     */
+    409: ProblemDetail;
+    /**
+     * Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, or GitHub does not show the repository (the reason is in the server's log).
+     */
+    422: ProblemDetail;
+    /**
+     * GitHub does not answer, or limits this server; then `Retry-After` says how long.
+     */
+    503: ProblemDetail;
+};
+
+export type GetPageHistoryError = GetPageHistoryErrors[keyof GetPageHistoryErrors];
+
+export type GetPageHistoryResponses = {
+    /**
+     * The versions.
+     */
+    200: PageHistoryResponse;
+};
+
+export type GetPageHistoryResponse = GetPageHistoryResponses[keyof GetPageHistoryResponses];
+
+export type RestorePageVersionData = {
+    body: RestoreVersionBody;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query?: never;
+    url: '/api/v1/domains/{domain}/history/restore';
+};
+
+export type RestorePageVersionErrors = {
+    /**
+     * The body is not JSON.
+     */
+    400: ProblemDetail;
+    /**
+     * No identity.
+     */
+    401: ProblemDetail;
+    /**
+     * The anonymous viewer, a caller who may read the page and not change it, a request without its CSRF token, or a read-only instance or domain.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain or page, none this caller may see, or no such version of the page.
+     */
+    404: ProblemDetail;
+    /**
+     * A Reflection page that changed since `expected_checksum` (detail starting "stale edit"; nothing is written), or a Reflection that is not here.
+     */
+    409: ProblemDetail;
+    /**
+     * An engram that changed since `expected_checksum`. Nothing is written, and the body carries the text the server holds now.
+     */
+    412: ConflictDetail;
+    /**
+     * The body is not `application/json`.
+     */
+    415: ProblemDetail;
+    /**
+     * Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, a version that cannot be restored (the detail says why), or GitHub does not show the repository.
+     */
+    422: ProblemDetail;
+    /**
+     * GitHub does not answer, or limits this server; then `Retry-After` says how long.
+     */
+    503: ProblemDetail;
+};
+
+export type RestorePageVersionError = RestorePageVersionErrors[keyof RestorePageVersionErrors];
+
+export type RestorePageVersionResponses = {
+    /**
+     * Saved. The receipt of the save: for an engram with `domain`, `permalink` and `checksum`, for a Reflection page as `PUT /domains/{domain}/reflections/{path}` answers.
+     */
+    200: {
+        [key: string]: unknown;
+    };
+};
+
+export type RestorePageVersionResponse = RestorePageVersionResponses[keyof RestorePageVersionResponses];
+
+export type GetPageVersionData = {
+    body?: never;
+    path: {
+        /**
+         * The domain.
+         */
+        domain: string;
+    };
+    query: {
+        /**
+         * An engram, by its permalink. Exactly one of `engram` and `reflection`.
+         */
+        engram?: string;
+        /**
+         * A Reflection page, by its path inside reflections/.
+         */
+        reflection?: string;
+        /**
+         * The page of the list that showed the version, 1 to 100. Default 1.
+         */
+        page?: number;
+        /**
+         * The version, by the `commit` the list gave.
+         */
+        commit: string;
+    };
+    url: '/api/v1/domains/{domain}/history/version';
+};
+
+export type GetPageVersionErrors = {
+    /**
+     * A query that does not read, or no `commit`.
+     */
+    400: ProblemDetail;
+    /**
+     * No identity, on an instance without an anonymous viewer.
+     */
+    401: ProblemDetail;
+    /**
+     * The anonymous viewer: the history is for people who are signed in.
+     */
+    403: ProblemDetail;
+    /**
+     * No such domain or page, none this caller may see, or no such version of the page.
+     */
+    404: ProblemDetail;
+    /**
+     * The Reflection is not here, as its page's own read says.
+     */
+    409: ProblemDetail;
+    /**
+     * Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, or GitHub does not show the repository (the reason is in the server's log).
+     */
+    422: ProblemDetail;
+    /**
+     * GitHub does not answer, or limits this server; then `Retry-After` says how long.
+     */
+    503: ProblemDetail;
+};
+
+export type GetPageVersionError = GetPageVersionErrors[keyof GetPageVersionErrors];
+
+export type GetPageVersionResponses = {
+    /**
+     * The version.
+     */
+    200: PageVersionResponse;
+};
+
+export type GetPageVersionResponse = GetPageVersionResponses[keyof GetPageVersionResponses];
+
 export type GetInboundReferencesData = {
     body?: never;
     path: {
@@ -8237,6 +8572,10 @@ export type CancelReflectionTakeoverErrors = {
      * Not cancelled, because GitHub did not answer as it should; the detail says how.
      */
     500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
 };
 
 export type CancelReflectionTakeoverError = CancelReflectionTakeoverErrors[keyof CancelReflectionTakeoverErrors];
@@ -8289,6 +8628,10 @@ export type GetReflectionTakeoverErrors = {
      * Preview only: GitHub did not answer as it should, and the detail says how.
      */
     500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
 };
 
 export type GetReflectionTakeoverError = GetReflectionTakeoverErrors[keyof GetReflectionTakeoverErrors];
@@ -8339,6 +8682,10 @@ export type StartReflectionTakeoverErrors = {
      * Nothing was started, because GitHub did not answer as it should; the detail says how.
      */
     500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
 };
 
 export type StartReflectionTakeoverError = StartReflectionTakeoverErrors[keyof StartReflectionTakeoverErrors];
@@ -8389,6 +8736,10 @@ export type ResolveReflectionTakeoverErrors = {
      * Nothing was decided, because GitHub did not answer as it should; the detail says how.
      */
     500: ProblemDetail;
+    /**
+     * GitHub limits this server; `Retry-After` says how long when GitHub names a time.
+     */
+    503: ProblemDetail;
 };
 
 export type ResolveReflectionTakeoverError = ResolveReflectionTakeoverErrors[keyof ResolveReflectionTakeoverErrors];
