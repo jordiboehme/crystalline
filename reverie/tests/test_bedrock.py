@@ -406,3 +406,45 @@ def test_no_text_of_an_unknown_client_error() -> None:
         why = bedrock.model_failure(e)
         assert why is not None and type(e).__name__ in why.reason
         assert "PLANTED" not in repr(why)
+
+
+# --- a wrong setting ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("region", "endpoint", "reason", "hint"),
+    [
+        (
+            "PLANTED region",
+            None,
+            "AWS_REGION is not a valid region name",
+            "eu-central-1",
+        ),
+        (
+            REGION,
+            "http://me:PLANTED@bad host",
+            "the endpoint set for AWS is not a valid URL",
+            "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+        ),
+    ],
+)
+async def test_a_wrong_region_or_endpoint_says_so(
+    region: str,
+    endpoint: str | None,
+    reason: str,
+    hint: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    if endpoint is not None:
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", endpoint)
+
+    def wrong(model: str) -> agent.BedrockConverseModel:
+        return agent.bedrock_model(model, region, None)
+
+    await bedrock.check_model(CLAUDE, REGION, wrong)
+    out = capsys.readouterr().out
+    (line,) = events(out, "bedrock_check_failed")
+    assert (line["error"], line["cause"]) == (reason, "setting")
+    assert hint in line["hint"] and reason in line["message"]
+    assert "PLANTED" not in out

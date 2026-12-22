@@ -52,7 +52,7 @@ with the reason.
 
 ### Tests
 
-- 497 tests pass (`uv run pytest`).
+- 499 tests pass (`uv run pytest`).
 - The tests run against a fake Crystalline server (`tests/fakes/crystalline.py`, a control route and a Streamable HTTP MCP
   server) and a scripted model. A fake proves the runner against our reading of Crystalline's source, not against
   Crystalline.

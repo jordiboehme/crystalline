@@ -35,8 +35,8 @@ __all__ = [
 # The most exceptions looked at: a chain can be a circle, and the MCP client builds deep ones.
 _MOST = 64
 
-# What each cause means. `cause` in a log line is one of these keys, `http`, `aws` or
-# `credentials`.
+# What each cause means. `cause` in a log line is one of these keys, `http`, `aws`,
+# `credentials` or `setting`.
 _SENTENCES = {
     "dns": "the host name could not be resolved",
     "refused": "the connection was refused",

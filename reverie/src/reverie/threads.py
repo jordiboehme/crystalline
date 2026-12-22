@@ -73,8 +73,9 @@ def run_loop[T](main: Coroutine[Any, Any, T]) -> T:
 def end_process(code: int) -> NoReturn:
     """Exit with `code` now, also while a library's thread still waits for an answer.
 
-    A lookup of a host name may hang in a thread of the event loop's, and Pydantic AI sends each Bedrock request from an AnyIO worker thread, which is no daemon: after
-    a stop Python would wait for it until the request's own limit, minutes after `stopped`.
+    A lookup of a host name may hang in a thread of the event loop's, and Pydantic AI sends each
+    Bedrock request from an AnyIO worker thread. Neither is a daemon: after a stop Python would
+    wait for it until its own limit, minutes after `stopped`.
     """
     sys.stdout.flush()
     sys.stderr.flush()

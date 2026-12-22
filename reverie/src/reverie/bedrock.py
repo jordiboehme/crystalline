@@ -257,6 +257,22 @@ def _types(e: BaseException) -> str:
     return next(path for at, path in chain(e) if at is inner)
 
 
+def _wrong_setting(e: BaseException) -> Failure | None:
+    """A region or an endpoint that the AWS client refuses while it is built."""
+    for at, path in chain(e):
+        if isinstance(at, aws.InvalidRegionError):
+            reason = "AWS_REGION is not a valid region name"
+            hint = "set AWS_REGION to a name such as eu-central-1"
+        # botocore/endpoint.py:424, a plain ValueError; the URL in its text can hold a login.
+        elif isinstance(at, ValueError) and str(at).startswith("Invalid endpoint: "):
+            reason = "the endpoint set for AWS is not a valid URL"
+            hint = "check AWS_ENDPOINT_URL and AWS_ENDPOINT_URL_BEDROCK_RUNTIME"
+        else:
+            continue
+        return Failure(reason, {"cause": "setting", "cause_type": path, "hint": hint})
+    return None
+
+
 def model_failure(e: BaseException) -> Failure | None:
     """Why a call to the model failed; None when `e` is not a failed call to the model."""
     of_model = False
@@ -277,6 +293,9 @@ def model_failure(e: BaseException) -> Failure | None:
         )
     if bad_header(e):
         return Failure(BAD_HEADER, {"cause": "credentials", "cause_type": _types(e)})
+    setting = _wrong_setting(e)
+    if setting is not None:
+        return setting
     of_client = any(isinstance(at, aws.HTTPClientError) for at, _ in chain(e))
     why = connection(e) if of_model else None
     if why is None:

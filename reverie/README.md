@@ -471,7 +471,7 @@ Fields that say why something failed:
 
 | Field | Meaning |
 |---|---|
-| `cause` | `dns`, `refused`, `unreachable`, `tls`, `timeout`, `proxy`, `closed`, `http` (an HTTP status), `aws` (an error of AWS), `credentials` or `other`. |
+| `cause` | `dns`, `refused`, `unreachable`, `tls`, `timeout`, `proxy`, `closed`, `http` (an HTTP status), `aws` (an error of AWS), `credentials`, `setting` (a wrong region or endpoint) or `other`. |
 | `cause_type` | The names of the Python exceptions, the outer one first. |
 | `status` | The HTTP status. |
 | `request_id` | The id of the request to Crystalline. The runner sends it as `x-request-id` and Crystalline writes the same id on its own lines, so one search finds both sides. A proxy may replace it. |
@@ -584,10 +584,10 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
   per loop gives each its own. A beat that waited for a free slot can spend takes on domains that are no longer due. When
   the budget is spent, each refused take logs `run_not_started` with that text, and the next beats try again.
 - **A large server can be slow, and the runner waits for it.** The status of the evolve loop looks at every engram of
-  every domain, which can take a minute or more. A beat waits up to 240 seconds for a status, the start up to 300, and both log `status_slow`
-  after 30. While one loop waits, the other goes on; only at start are the two asked one after the other, and a status
-  that does not answer in time there refuses the start. The server finishes a status it has begun, also when the runner
-  has stopped waiting.
+  every domain, which can take a minute or more. A beat waits up to 240 seconds for a status, the start up to 300, and
+  both log `status_slow` after 30. While one loop waits, the other goes on; only at start are the two asked one after the
+  other, and a status that does not answer in time there refuses the start. The server finishes a status it has begun,
+  also when the runner has stopped waiting.
 - **The MCP handshake has 60 seconds.** On a server before 0.40.4 with many domains and its database over the network, an
   agent's handshake can take more than 10 seconds. After 10 seconds the MCP client sends a second request beside the
   first, so the server does the work twice.
@@ -606,10 +606,10 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
 **One check ran against a real server.** On 2026-12-22 the check of the `skills` tool at start (the MCP handshake and the
 list of tools, with an agent token) ran against Crystalline 0.40.2, once with its embedded database and once with
 Postgres, each with 42 domains. With the old limit of 5 seconds it passed on the embedded database and failed on Postgres
-at a round trip of about 1.7 ms, where the handshake needs about 13 seconds. The embedded database failed too when the server had
-very little CPU (0.04 of a core): there the handshake took 26 to 32 seconds, and it passed with a longer limit. That is
-why the limit is 60 seconds now. The
-new limit itself ran only against the fake server.
+at a round trip of about 1.7 ms, where the handshake needs about 13 seconds. The embedded database failed
+too when the server had very little CPU (0.04 of a core). There the handshake took 26 to 32 seconds, and the same check
+passed with a limit of 60 seconds. That is why the limit is 60 seconds now. The whole start with the new code has not
+run against a real server yet.
 
 **Nothing else is live yet.** All the rest is tested against a fake Crystalline server (the control route and a Streamable HTTP
 MCP server, in `tests/fakes/`) and a scripted model. The Bedrock check and Bedrock's errors ran with the real AWS client
