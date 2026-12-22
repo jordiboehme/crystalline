@@ -1126,9 +1126,11 @@ pub fn harness_supports(harness: HarnessKind, kind: ArtifactType) -> bool {
     match harness {
         HarnessKind::ClaudeCode | HarnessKind::Codex => true,
         HarnessKind::Copilot => kind != ArtifactType::Commands,
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
-            kind == ArtifactType::Skills
-        }
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => kind == ArtifactType::Skills,
     }
 }
 

@@ -82,6 +82,8 @@ pub enum EntryShape {
     CursorStdio,
     /// The plain `command` plus `args` entry.
     Plain,
+    /// OpenCode V2's local server entry with command as array and type field.
+    OpenCodeLocal,
 }
 
 /// How a harness registers an MCP server.
@@ -96,6 +98,17 @@ pub enum McpStyle {
         /// The top-level key of the server map.
         map_key: &'static str,
         /// The shape of the entry written under the map.
+        shape: EntryShape,
+    },
+    /// A nested JSON structure with parent and child keys (e.g., `mcp.servers.{name}`).
+    NestedJsonEntry {
+        /// The file that holds the structure.
+        file: PathSpec,
+        /// The parent key (e.g., "mcp").
+        parent_key: &'static str,
+        /// The child key containing servers (e.g., "servers").
+        child_key: &'static str,
+        /// The shape of each server entry.
         shape: EntryShape,
     },
     /// Registered by running the harness CLI; kept for later harnesses
@@ -268,6 +281,7 @@ pub fn profile(kind: HarnessKind) -> &'static HarnessProfile {
         HarnessKind::Kiro => &KIRO,
         HarnessKind::Gemini => &GEMINI,
         HarnessKind::Qwen => &QWEN,
+        HarnessKind::OpenCode => &OPENCODE,
     }
 }
 
@@ -415,6 +429,27 @@ static QWEN: HarnessProfile = HarnessProfile {
     pointer: PointerStyle::None,
     skills_write: PathSpec::home(".qwen/skills"),
     skills_reads: &[PathSpec::home(".qwen/skills")],
+    imports_hooks_from: &[],
+    command_spelling: CommandSpelling::Bare,
+    onboarding_verified: false,
+    project: None,
+};
+
+static OPENCODE: HarnessProfile = HarnessProfile {
+    config_root: PathSpec::home(".config/opencode"),
+    mcp: McpStyle::NestedJsonEntry {
+        file: PathSpec::home(".config/opencode/opencode.jsonc"),
+        parent_key: "mcp",
+        child_key: "servers",
+        shape: EntryShape::OpenCodeLocal,
+    },
+    // OpenCode V2 has no hooks system in config files; it uses plugins instead.
+    // The MCP server instructions mechanism provides the same functionality.
+    hooks: HookDialect::None,
+    session_format: SessionFormat::Text, // Not used when hooks are None
+    pointer: PointerStyle::None,
+    skills_write: PathSpec::home(".config/opencode/skills"),
+    skills_reads: &[PathSpec::home(".config/opencode/skills")],
     imports_hooks_from: &[],
     command_spelling: CommandSpelling::Bare,
     onboarding_verified: false,

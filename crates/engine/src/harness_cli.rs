@@ -254,7 +254,11 @@ fn mcp_add_argv(
         HarnessKind::Copilot => copilot_add_argv(name, parse_server_shape(server_json)?),
         // Provisioned MCP servers are not supported on the profile harnesses
         // in 0.22.1: their MCP entries live in a JSON file, not behind a CLI.
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => None,
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => None,
     }
 }
 
@@ -348,7 +352,11 @@ fn mcp_remove_argv(harness: HarnessKind, name: &str) -> Option<Vec<String>> {
         ),
         // Provisioned MCP servers are not supported on the profile harnesses
         // in 0.22.1, so there is never one to remove.
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => None,
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => None,
     }
 }
 

@@ -51,13 +51,16 @@ pub enum HarnessKind {
     /// Qwen Code: MCP and a SessionStart hook in ~/.qwen/settings.json,
     /// skills under ~/.qwen/skills.
     Qwen,
+    /// OpenCode: MCP and SessionStart hook in ~/.opencode/settings.json,
+    /// skills under ~/.opencode/skills.
+    OpenCode,
 }
 
 impl HarnessKind {
     /// Every harness, in declaration order. Lists that walk all harnesses
     /// (provisioning, doctor) iterate this, so a new variant cannot be
     /// forgotten in one of them; a test pins that it is complete.
-    pub const ALL: [HarnessKind; 7] = [
+    pub const ALL: [HarnessKind; 8] = [
         HarnessKind::ClaudeCode,
         HarnessKind::Codex,
         HarnessKind::Copilot,
@@ -65,6 +68,7 @@ impl HarnessKind {
         HarnessKind::Kiro,
         HarnessKind::Gemini,
         HarnessKind::Qwen,
+        HarnessKind::OpenCode,
     ];
 
     /// This harness's row in the profile table.
@@ -84,6 +88,7 @@ impl HarnessKind {
             HarnessKind::Kiro => "kiro",
             HarnessKind::Gemini => "gemini",
             HarnessKind::Qwen => "qwen",
+            HarnessKind::OpenCode => "opencode",
         }
     }
 
@@ -99,6 +104,7 @@ impl HarnessKind {
             "kiro" => Some(HarnessKind::Kiro),
             "gemini" => Some(HarnessKind::Gemini),
             "qwen" => Some(HarnessKind::Qwen),
+            "opencode" => Some(HarnessKind::OpenCode),
             _ => None,
         }
     }
@@ -155,6 +161,7 @@ impl HarnessKind {
             HarnessKind::Kiro => "Kiro",
             HarnessKind::Gemini => "Gemini CLI",
             HarnessKind::Qwen => "Qwen Code",
+            HarnessKind::OpenCode => "OpenCode",
         }
     }
 
@@ -170,6 +177,7 @@ impl HarnessKind {
             HarnessKind::Kiro => "kiro-cli",
             HarnessKind::Gemini => "gemini",
             HarnessKind::Qwen => "qwen",
+            HarnessKind::OpenCode => "opencode",
         }
     }
 
@@ -189,6 +197,7 @@ impl HarnessKind {
             HarnessKind::Kiro => &[&["kiro-cli"]],
             HarnessKind::Gemini => &[&["gemini"]],
             HarnessKind::Qwen => &[&["qwen"]],
+            HarnessKind::OpenCode => &[&["opencode"]],
         }
     }
 }
@@ -238,7 +247,14 @@ pub fn harness_paths(harness: HarnessKind, project: bool) -> HarnessPaths {
         // their profile row, the same for both scopes. The project arm is
         // never reached, because install and uninstall refuse `--project`
         // for these four.
-        (HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen, _) => {
+        (
+            HarnessKind::Cursor
+            | HarnessKind::Kiro
+            | HarnessKind::Gemini
+            | HarnessKind::Qwen
+            | HarnessKind::OpenCode,
+            _,
+        ) => {
             let profile = harness.profile();
             HarnessPaths {
                 settings: profile
@@ -301,7 +317,11 @@ pub fn artifact_base(harness: HarnessKind, kind: ArtifactType) -> anyhow::Result
         // The profile harnesses provision no commands or agents yet
         // (`harness_supports` is false for them), so they have no base.
         (
-            HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen,
+            HarnessKind::Cursor
+            | HarnessKind::Kiro
+            | HarnessKind::Gemini
+            | HarnessKind::Qwen
+            | HarnessKind::OpenCode,
             ArtifactType::Commands | ArtifactType::Agents,
         ) => None,
     };
@@ -379,7 +399,8 @@ mod tests {
                 HarnessKind::Cursor => HarnessKind::Kiro,
                 HarnessKind::Kiro => HarnessKind::Gemini,
                 HarnessKind::Gemini => HarnessKind::Qwen,
-                HarnessKind::Qwen => HarnessKind::ClaudeCode,
+                HarnessKind::Qwen => HarnessKind::OpenCode,
+                HarnessKind::OpenCode => HarnessKind::ClaudeCode,
             }
         }
         let mut walked = vec![HarnessKind::ClaudeCode];
@@ -399,7 +420,8 @@ mod tests {
                 "cursor",
                 "kiro",
                 "gemini",
-                "qwen"
+                "qwen",
+                "opencode"
             ]
         );
         for k in HarnessKind::ALL {
@@ -461,6 +483,7 @@ mod tests {
             HarnessKind::Kiro,
             HarnessKind::Gemini,
             HarnessKind::Qwen,
+            HarnessKind::OpenCode,
         ] {
             assert!(
                 !k.profile().onboarding_verified,
