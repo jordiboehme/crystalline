@@ -2463,6 +2463,7 @@ enum HarnessArg {
     Qwen,
     /// OpenCode V2: MCP server in ~/.config/opencode/opencode.jsonc,
     /// skills under ~/.config/opencode/skills. No hooks; routing comes from MCP instructions.
+    #[value(name = "opencode")]
     OpenCode,
     /// Claude Desktop (macOS and Windows): build an extension that runs this
     /// crystalline, open it in Claude Desktop and save the

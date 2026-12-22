@@ -3,7 +3,7 @@
 The same integration as Claude Code, one command. **Supports OpenCode V2.**
 
 ```sh
-crystalline install open-code
+crystalline install opencode
 ```
 
 `crystalline install` never edits instruction files such as CLAUDE.md, AGENTS.md or OPENCODE.md. It writes only the files below, and only for you (user scope, `--project` is refused). With `--skip-hooks` the routing block still reaches the agent, through the MCP server instructions.
@@ -19,11 +19,11 @@ Before an existing file is changed, the installer keeps a copy of it under `<sta
 
 ## Uninstall
 
-`crystalline uninstall open-code` takes out the entries and the skills they wrote and leaves the rest of the settings file as it was. A shared skills folder is emptied only when no installed harness still writes it. The one exception to a byte-for-byte give-back: an empty `mcp.servers` object you had before the install goes away too.
+`crystalline uninstall opencode` takes out the entries and the skills they wrote and leaves the rest of the settings file as it was. A shared skills folder is emptied only when no installed harness still writes it. The one exception to a byte-for-byte give-back: an empty `mcp.servers` object you had before the install goes away too.
 
 ## Known limits
 
 - OpenCode V2 does not support the Stop hook for automatic knowledge capture prompting (unlike Claude Code). Users can manually capture knowledge using the crystalline-capture skill or by asking the agent to suggest items.
 - The Windows paths are not verified.
 
-Run `crystalline uninstall open-code` before you downgrade Crystalline below 0.22.1.
+Run `crystalline uninstall opencode` before you downgrade Crystalline below 0.22.1.

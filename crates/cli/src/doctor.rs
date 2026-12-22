@@ -4877,7 +4877,7 @@ fn read_profile_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
 /// parse error, when there is one.
 fn check_profile_mcp(harness: HarnessKind) -> (Option<String>, Option<String>, Option<String>) {
     use crystalline_core::harness::profile::McpStyle;
-    
+
     let file = match harness.profile().mcp {
         McpStyle::JsonEntry { file, .. } => file,
         McpStyle::NestedJsonEntry { file, .. } => file,
@@ -4970,7 +4970,9 @@ fn check_one_harness(harness: HarnessKind, book: &receipt::Receipt) -> HarnessDo
             } else {
                 match read_profile_json(&paths.settings) {
                     Ok(root) => (
-                        root.is_some_and(|r| hook_dialect::session_hook_present(&profile.hooks, &r)),
+                        root.is_some_and(|r| {
+                            hook_dialect::session_hook_present(&profile.hooks, &r)
+                        }),
                         false,
                         None,
                         None,

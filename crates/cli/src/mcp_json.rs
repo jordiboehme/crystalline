@@ -90,7 +90,7 @@ fn is_harness_default(key: &str, value: &Value) -> bool {
 /// Check if a harness uses OpenCode V2 format (command as array)
 fn is_opencode_format(harness: HarnessKind) -> bool {
     use crystalline_core::harness::profile::{EntryShape, McpStyle};
-    
+
     matches!(
         harness.profile().mcp,
         McpStyle::NestedJsonEntry {
@@ -164,9 +164,7 @@ pub(crate) fn classify(harness: HarnessKind, entry: &Value) -> EntryState {
         })
     } else {
         // Other harnesses: args are in separate field
-        map.get("args")
-            .and_then(Value::as_array)
-            .map(|arr| arr.clone())
+        map.get("args").and_then(Value::as_array).cloned()
     };
 
     let Some(args) = args_result else {
@@ -288,7 +286,8 @@ pub(crate) fn plan_mcp_install(
     // replaced.
     let current_program = if is_opencode_format(harness) {
         // OpenCode V2: command is an array, first element is the program
-        entry.get("command")
+        entry
+            .get("command")
             .and_then(Value::as_array)
             .and_then(|arr| arr.first())
             .and_then(Value::as_str)
@@ -296,7 +295,7 @@ pub(crate) fn plan_mcp_install(
         // Other harnesses: command is a string
         entry.get("command").and_then(Value::as_str)
     };
-    
+
     if state == EntryState::UpToDate && current_program != Some(program) {
         state = EntryState::Ours;
     }
@@ -355,18 +354,26 @@ pub(crate) fn uninstall_status(state: EntryState, force: bool) -> &'static str {
 /// customised entry: the entry itself, for the person to add by hand.
 pub(crate) fn manual_hint(harness: HarnessKind, program: &str, path: &Path) -> String {
     use crystalline_core::harness::profile::McpStyle;
-    
+
     let json = serde_json::to_string_pretty(&desired_entry(harness, program).to_value())
         .unwrap_or_default();
-    
+
     let servers_key = match harness.profile().mcp {
-        McpStyle::NestedJsonEntry { parent_key, child_key, .. } => {
+        McpStyle::NestedJsonEntry {
+            parent_key,
+            child_key,
+            ..
+        } => {
             format!("{}.{}", parent_key, child_key)
         }
         _ => SERVERS_KEY.to_string(),
     };
-    
-    format!("Add this under {} in {}: {json}", servers_key, path.display())
+
+    format!(
+        "Add this under {} in {}: {json}",
+        servers_key,
+        path.display()
+    )
 }
 
 #[cfg(test)]
