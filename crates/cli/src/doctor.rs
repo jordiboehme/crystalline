@@ -4876,8 +4876,12 @@ fn read_profile_json(path: &Path) -> Result<Option<serde_json::Value>, String> {
 /// The MCP file of a profile harness: its path, the entry's state and the
 /// parse error, when there is one.
 fn check_profile_mcp(harness: HarnessKind) -> (Option<String>, Option<String>, Option<String>) {
-    let crystalline_core::McpStyle::JsonEntry { file, .. } = harness.profile().mcp else {
-        return (None, None, None);
+    use crystalline_core::harness::profile::McpStyle;
+    
+    let file = match harness.profile().mcp {
+        McpStyle::JsonEntry { file, .. } => file,
+        McpStyle::NestedJsonEntry { file, .. } => file,
+        _ => return (None, None, None),
     };
     let path = file.resolve();
     let shown = Some(path.display().to_string());
@@ -4960,15 +4964,20 @@ fn check_one_harness(harness: HarnessKind, book: &receipt::Receipt) -> HarnessDo
     let (session_start_hook, stop_hook, prompt_hook, subagent_start_hook, settings_parse_error) =
         if is_profile {
             // The profile harnesses have a session hook and nothing else.
-            match read_profile_json(&paths.settings) {
-                Ok(root) => (
-                    root.is_some_and(|r| hook_dialect::session_hook_present(&profile.hooks, &r)),
-                    false,
-                    None,
-                    None,
-                    None,
-                ),
-                Err(e) => (false, false, None, None, Some(e)),
+            // For harnesses with no hooks (like OpenCode V2), skip the check.
+            if profile.hooks.file().is_none() {
+                (false, false, None, None, None)
+            } else {
+                match read_profile_json(&paths.settings) {
+                    Ok(root) => (
+                        root.is_some_and(|r| hook_dialect::session_hook_present(&profile.hooks, &r)),
+                        false,
+                        None,
+                        None,
+                        None,
+                    ),
+                    Err(e) => (false, false, None, None, Some(e)),
+                }
             }
         } else {
             match install::read_settings(&paths.settings) {
