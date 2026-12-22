@@ -14,7 +14,9 @@ use crystalline_remote::provider::ProposalState;
 use crystalline_remote::reflections_backup::{BACKUP_BRANCH, BackupOutcome};
 use crystalline_service::collab::session::{CollabSessions, Joined};
 use crystalline_service::engine::REFUSED_RESTORING;
-use crystalline_service::{BackupChoice, Engine, Scope, ShareActor};
+use crystalline_service::{
+    BackupChoice, ConfirmedTakeover, Engine, Scope, ShareActor, TakeoverMode,
+};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
@@ -988,6 +990,80 @@ async fn a_home_here_names_the_differing_pages_and_restores() {
     b.start().await;
     assert_taken_over(&b).await;
     assert_eq!(mock.branch_commit("main"), main, "the home did not change");
+}
+
+/// Start what the admin read in a preview, as the page does.
+async fn begin(b: &Instance, mode: TakeoverMode, home: Option<&str>) -> Result<Value, String> {
+    let confirmed = ConfirmedTakeover {
+        mode,
+        home: home.map(str::to_string),
+    };
+    b.eng
+        .begin_reflection_takeover("eng", &confirmed, ShareActor::Owner, "owner")
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Between the preview and the start the MANIFEST on GitHub changes, and this
+/// server has not pulled it.
+#[tokio::test]
+async fn a_start_is_refused_when_github_names_another_home_by_now() {
+    let homeless = manifest("reflection: on\n").into_bytes();
+    for (now, says) in [
+        (manifest_of(THIRD, ""), format!("names {THIRD} as")),
+        (homeless, "names no server as".to_string()),
+        (manifest_of(OTHER, ""), format!("names {OTHER} as")),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mock = forge_with(HOME, "");
+        let b = new_server(tmp.path(), &mock).await;
+        let preview = b.eng.reflection_takeover_preview("eng").await.unwrap();
+        assert_eq!(preview["home"], HOME, "{preview}");
+        let main = put_manifest(&mock, now);
+        let sentence = begin(&b, TakeoverMode::TakeOver, Some(HOME))
+            .await
+            .unwrap_err();
+        assert!(sentence.contains(&says), "{sentence}");
+        assert!(sentence.contains("preview again"), "{sentence}");
+        assert!(!record_file(&b).exists(), "nothing is saved");
+        assert_eq!(mock.branch_commit("main").unwrap(), main);
+        assert_eq!(b.page("own.md"), OWN);
+        assert_eq!(b.status().await["step"], "none");
+    }
+}
+
+/// The pull brought the new home before the start came: the button would
+/// replace the folder where the admin agreed to a takeover.
+#[tokio::test]
+async fn a_takeover_that_would_only_restore_by_now_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge(HOME);
+    let b = home_with_other_pages(tmp.path(), &mock).await;
+    for (mode, home) in [
+        (TakeoverMode::TakeOver, Some(HOME)),
+        (TakeoverMode::TakeOver, Some(OTHER)),
+        (TakeoverMode::Restore, Some(OTHER)),
+        (TakeoverMode::Restore, None),
+    ] {
+        let sentence = begin(&b, mode, home).await.unwrap_err();
+        assert!(sentence.contains("preview again"), "{sentence}");
+        assert!(!record_file(&b).exists());
+        assert!(!marker(&b).exists());
+        assert_eq!(b.page("own.md"), OWN);
+    }
+    let status = begin(&b, TakeoverMode::Restore, Some(HOME)).await.unwrap();
+    assert_eq!(status["step"], "restoring", "{status}");
+}
+
+/// What a second admin confirmed does not matter to the one that runs.
+#[tokio::test]
+async fn a_second_start_answers_the_running_step_whatever_was_confirmed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "");
+    let b = new_server(tmp.path(), &mock).await;
+    assert_eq!(b.start().await["step"], "waiting_merge");
+    let second = begin(&b, TakeoverMode::Restore, Some(THIRD)).await.unwrap();
+    assert_eq!(second["step"], "waiting_merge", "{second}");
 }
 
 /// The backup never had them, so a restore here must not take them away.

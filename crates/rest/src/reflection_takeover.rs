@@ -10,7 +10,7 @@
 
 use axum::Json;
 use axum::extract::State;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use utoipa::{IntoParams, ToSchema};
 
@@ -18,7 +18,7 @@ use super::auth::Identity;
 use super::{
     ApiError, ApiJson, ApiPath, ApiQuery, Caller, ProblemDetail, RestState, refuse_read_only,
 };
-use crate::engine::{BackupChoice, EngineError, ShareActor};
+use crate::engine::{self, BackupChoice, ConfirmedTakeover, EngineError, ShareActor};
 
 /// Where a takeover stands.
 #[derive(Debug, Serialize, ToSchema)]
@@ -43,9 +43,8 @@ pub enum TakeoverStep {
 }
 
 /// What the button does.
-#[derive(Debug, Serialize, ToSchema)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
-#[expect(dead_code, reason = "a schema type only")]
 pub enum TakeoverMode {
     /// Another server is the home, or none is.
     TakeOver,
@@ -180,6 +179,23 @@ pub struct TakeoverQuery {
     #[serde(default)]
     #[param(required = false)]
     preview: bool,
+}
+
+/// What the admin read in the preview and confirmed. The start is refused
+/// when it would do something else by now.
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct TakeoverStartBody {
+    /// The preview's `mode`.
+    mode: TakeoverMode,
+    /// The preview's `home`: `null` when the MANIFEST on GitHub names none.
+    #[serde(deserialize_with = "named")]
+    #[schema(required)]
+    home: Option<String>,
+}
+
+/// A field that may be `null` but not absent.
+fn named<'de, D: Deserializer<'de>>(value: D) -> Result<Option<String>, D::Error> {
+    Option::deserialize(value)
 }
 
 /// What an admin does with a backup that is held.
@@ -318,7 +334,12 @@ pub async fn status(
                    on GitHub (a commit, or a pull request that must be merged) \
                    and then replaces the Reflection folder with the backup; \
                    the old folder is kept. When this server is the home \
-                   already, only the restore runs.\n\nThe answer comes as \
+                   already, only the restore runs.\n\nThe body repeats \
+                   what the preview said and the admin confirmed. When the \
+                   MANIFEST on GitHub names another home by now, or the start \
+                   would do the other thing, nothing is started and the \
+                   answer is a 409; ask for a new preview then.\n\nThe \
+                   answer comes as \
                    soon as the first step is saved and does not wait for \
                    GitHub's side or for the restore: `step` is \
                    `changing_home`, or `restoring` when the home is here \
@@ -333,6 +354,7 @@ pub async fn status(
                    one whose change did not reach GitHub: that is sent again \
                    as this admin.",
     params(("domain" = String, Path, description = "The domain.")),
+    request_body = TakeoverStartBody,
     responses(
         (
             status = 200,
@@ -374,6 +396,13 @@ pub async fn status(
             content_type = "application/problem+json",
         ),
         (
+            status = 422,
+            description = "`mode` is neither `take_over` nor `restore`, or \
+                           a field is missing.",
+            body = ProblemDetail,
+            content_type = "application/problem+json",
+        ),
+        (
             status = 500,
             description = "Nothing was started, because GitHub did not answer \
                            as it should; the detail says how.",
@@ -386,12 +415,20 @@ pub async fn start(
     State(state): State<RestState>,
     identity: Identity,
     ApiPath(domain): ApiPath<String>,
+    ApiJson(body): ApiJson<TakeoverStartBody>,
 ) -> Result<Json<Value>, ApiError> {
     let caller = identity.require_admin()?;
     refuse_read_only(&state)?;
+    let confirmed = ConfirmedTakeover {
+        mode: match body.mode {
+            TakeoverMode::TakeOver => engine::TakeoverMode::TakeOver,
+            TakeoverMode::Restore => engine::TakeoverMode::Restore,
+        },
+        home: body.home,
+    };
     state
         .engine
-        .begin_reflection_takeover(&domain, actor(&caller), caller.name())
+        .begin_reflection_takeover(&domain, &confirmed, actor(&caller), caller.name())
         .await
         .map(Json)
         .map_err(takeover_error)

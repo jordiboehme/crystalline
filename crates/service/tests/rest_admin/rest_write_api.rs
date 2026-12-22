@@ -4140,7 +4140,7 @@ fn write_ops() -> Vec<WriteOp> {
         WriteOp {
             method: Method::POST,
             path: "/api/v1/domains/eng/reflection/takeover",
-            body: None,
+            body: Some(serde_json::json!({"mode": "take_over", "home": null})),
             min_role: Role::Admin,
             read_only_exempt: false,
         },

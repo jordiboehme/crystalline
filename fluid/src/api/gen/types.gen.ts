@@ -3997,6 +3997,21 @@ export type TakeoverChoiceBody = {
 export type TakeoverMode = 'take_over' | 'restore';
 
 /**
+ * What the admin read in the preview and confirmed. The start is refused
+ * when it would do something else by now.
+ */
+export type TakeoverStartBody = {
+    /**
+     * The preview's `home`: `null` when the MANIFEST on GitHub names none.
+     */
+    home: string | null;
+    /**
+     * The preview's `mode`.
+     */
+    mode: TakeoverMode;
+};
+
+/**
  * Where a takeover stands.
  */
 export type TakeoverStep = 'none' | 'changing_home' | 'waiting_merge' | 'restoring' | 'done' | 'declined' | 'backup_held';
@@ -8288,7 +8303,7 @@ export type GetReflectionTakeoverResponses = {
 export type GetReflectionTakeoverResponse = GetReflectionTakeoverResponses[keyof GetReflectionTakeoverResponses];
 
 export type StartReflectionTakeoverData = {
-    body?: never;
+    body: TakeoverStartBody;
     path: {
         /**
          * The domain.
@@ -8316,6 +8331,10 @@ export type StartReflectionTakeoverErrors = {
      * Nothing was started, and the detail says why.
      */
     409: ProblemDetail;
+    /**
+     * `mode` is neither `take_over` nor `restore`, or a field is missing.
+     */
+    422: ProblemDetail;
     /**
      * Nothing was started, because GitHub did not answer as it should; the detail says how.
      */

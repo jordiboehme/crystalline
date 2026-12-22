@@ -30,6 +30,11 @@ async fn serve(b: &Instance, private: bool) -> (Served, Session) {
     (served, boss)
 }
 
+/// The body of a start as the preview words it.
+fn confirmed(mode: &str, home: &str) -> Option<Value> {
+    Some(json!({"mode": mode, "home": home}))
+}
+
 /// What the forge was asked so far, reads and writes.
 fn asked(mock: &MockProvider) -> (usize, usize, usize, usize) {
     (
@@ -85,14 +90,16 @@ async fn a_start_answers_the_first_step_and_the_restore_goes_on() {
     assert_eq!(preview["home"], HOME);
 
     let hold = b.eng.hold_next_reflection_swap();
-    let (status, started) = at_once(boss.send(Method::POST, TAKEOVER, None)).await;
+    let (status, started) =
+        at_once(boss.send(Method::POST, TAKEOVER, confirmed("take_over", HOME))).await;
     assert_eq!(status, 200, "{started}");
     assert_eq!(started["step"], "changing_home", "{started}");
     assert_eq!(record(&b)["by"], "boss");
     hold.reached().await;
 
     // Whoever asks while the restore runs is answered at once too.
-    let (status, second) = at_once(boss.send(Method::POST, TAKEOVER, None)).await;
+    let (status, second) =
+        at_once(boss.send(Method::POST, TAKEOVER, confirmed("take_over", HOME))).await;
     assert_eq!((status, &second["step"]), (200, &json!("restoring")));
     let (status, body) = at_once(boss.send(Method::DELETE, TAKEOVER, None)).await;
     assert_eq!(status, 409, "{body}");
@@ -113,11 +120,48 @@ async fn a_start_answers_the_first_step_and_the_restore_goes_on() {
 
     // The same button restores once the home is here.
     let hold = b.eng.hold_next_reflection_swap();
-    let (status, again) = at_once(boss.send(Method::POST, TAKEOVER, None)).await;
+    let body = confirmed("restore", OTHER);
+    let (status, again) = at_once(boss.send(Method::POST, TAKEOVER, body)).await;
     assert_eq!((status, &again["step"]), (200, &json!("restoring")));
     hold.reached().await;
     hold.release();
     assert_eq!(settled(&boss, TAKEOVER).await["step"], "done");
+}
+
+/// The admin confirmed one thing, and GitHub says another by now.
+#[tokio::test]
+async fn a_start_that_was_confirmed_for_something_else_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge_with(HOME, "sharing: direct\n");
+    let b = new_server(tmp.path(), &mock).await;
+    let (_served, boss) = serve(&b, true).await;
+    let main = mock.branch_commit("main");
+    let homeless = Some(json!({"mode": "take_over", "home": null}));
+    for body in [
+        confirmed("take_over", THIRD),
+        confirmed("restore", HOME),
+        homeless,
+    ] {
+        let (status, answer) = boss.send(Method::POST, TAKEOVER, body.clone()).await;
+        assert_eq!(status, 409, "{body:?}: {answer}");
+        assert!(detail(&answer).contains(HOME), "{answer}");
+        assert!(detail(&answer).contains("preview again"), "{answer}");
+    }
+    for body in [
+        json!({}),
+        json!({"mode": "take_over"}),
+        json!({"home": HOME}),
+        json!({"mode": "later", "home": HOME}),
+        json!({"mode": "take_over", "home": 7}),
+    ] {
+        let (status, answer) = boss.send(Method::POST, TAKEOVER, Some(body.clone())).await;
+        assert_eq!(status, 422, "{body}: {answer}");
+    }
+    let (status, answer) = boss.send(Method::POST, TAKEOVER, None).await;
+    assert_eq!(status, 415, "{answer}");
+    assert!(!record_file(&b).exists());
+    assert_eq!(mock.branch_commit("main"), main);
+    assert_eq!(b.page("own.md"), OWN);
 }
 
 #[tokio::test]
@@ -129,7 +173,7 @@ async fn a_client_that_goes_away_does_not_stop_a_start() {
     let downloads = mock.tarball_calls();
     let gate = mock.block_tarball();
     {
-        let start = boss.send(Method::POST, TAKEOVER, None);
+        let start = boss.send(Method::POST, TAKEOVER, confirmed("take_over", HOME));
         tokio::pin!(start);
         while mock.tarball_calls() == downloads {
             tokio::select! {
@@ -156,7 +200,8 @@ async fn a_takeover_that_waits_for_its_merge_is_cancelled() {
     let mock = forge_with(HOME, "");
     let b = new_server(tmp.path(), &mock).await;
     let (_served, boss) = serve(&b, true).await;
-    boss.send(Method::POST, TAKEOVER, None).await;
+    boss.send(Method::POST, TAKEOVER, confirmed("take_over", HOME))
+        .await;
     let waiting = settled(&boss, TAKEOVER).await;
     assert_eq!(waiting["step"], "waiting_merge", "{waiting}");
     let (_, list) = boss.get(LIST).await;
@@ -211,7 +256,7 @@ async fn only_an_instance_admin_reaches_a_takeover() {
     let routes = [
         (Method::GET, TAKEOVER, None),
         (Method::GET, LIST, None),
-        (Method::POST, TAKEOVER, None),
+        (Method::POST, TAKEOVER, confirmed("take_over", HOME)),
         (Method::DELETE, TAKEOVER, None),
         (Method::POST, RESOLVE, Some(choice)),
     ];
@@ -268,7 +313,11 @@ async fn a_read_only_instance_shows_the_step_and_starts_nothing() {
     let before = asked(&mock);
     for (method, path, body) in [
         (Method::GET, format!("{TAKEOVER}?preview=true"), None),
-        (Method::POST, TAKEOVER.to_string(), None),
+        (
+            Method::POST,
+            TAKEOVER.to_string(),
+            confirmed("take_over", HOME),
+        ),
         (Method::DELETE, TAKEOVER.to_string(), None),
         (Method::POST, RESOLVE.to_string(), Some(choice)),
     ] {
@@ -303,11 +352,15 @@ async fn a_refusal_arrives_as_the_engine_says_it() {
         let (_served, boss) = serve(b, true).await;
         let sentence = b.try_start().await.unwrap_err();
         assert!(sentence.contains(says), "{sentence}");
-        for (method, path) in [
-            (Method::POST, TAKEOVER.to_string()),
-            (Method::GET, format!("{TAKEOVER}?preview=true")),
+        for (method, path, body) in [
+            (
+                Method::POST,
+                TAKEOVER.to_string(),
+                confirmed("take_over", HOME),
+            ),
+            (Method::GET, format!("{TAKEOVER}?preview=true"), None),
         ] {
-            let (status, body) = boss.send(method, &path, None).await;
+            let (status, body) = boss.send(method, &path, body).await;
             assert_eq!(status, 409, "{body}");
             assert_eq!(detail(&body), sentence);
         }
@@ -347,7 +400,9 @@ async fn a_domain_with_an_accent_in_its_name_is_taken_over() {
     let (_, list) = boss.get(LIST).await;
     assert_eq!(list["domains"][0]["domain"], "café", "{list}");
     let path = "/api/v1/domains/caf%C3%A9/reflection/takeover";
-    let (status, body) = boss.send(Method::POST, path, None).await;
+    let (status, body) = boss
+        .send(Method::POST, path, confirmed("take_over", HOME))
+        .await;
     assert_eq!(status, 200, "{body}");
     let done = settled(&boss, path).await;
     assert_eq!(done["step"], "done", "{done}");

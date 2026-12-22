@@ -10211,7 +10211,7 @@ pub use reflection::{
     ROOM_WAITING_NOTE, ReflectionSearch, SectionAuthors, TARGET_TAKEN,
 };
 pub use reflection_assets::WrittenReflectionAsset;
-pub use reflection_takeover::BackupChoice;
+pub use reflection_takeover::{BackupChoice, ConfirmedTakeover, TakeoverMode};
 pub use share_job::{
     SHARE_SHUTDOWN_WAIT, SHARE_WAIT, ShareJob, ShareJobState, ShareRequest, ShareRun, ShareStep,
 };

@@ -64,6 +64,33 @@ pub enum BackupChoice {
     KeepHere,
 }
 
+/// What a start does, as [`Engine::reflection_takeover_preview`] names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakeoverMode {
+    /// Make this server the home, then restore.
+    TakeOver,
+    /// Only restore, because this server is the home.
+    Restore,
+}
+
+impl TakeoverMode {
+    fn name(self) -> &'static str {
+        match self {
+            TakeoverMode::TakeOver => "take_over",
+            TakeoverMode::Restore => "restore",
+        }
+    }
+}
+
+/// What the preview said when the admin confirmed a start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfirmedTakeover {
+    /// What the start does.
+    pub mode: TakeoverMode,
+    /// The home the MANIFEST on GitHub named, `None` for no home.
+    pub home: Option<String>,
+}
+
 /// A takeover or restore whose record is saved, with what is left to do and
 /// the locks it keeps until that is done.
 struct Begun {
@@ -305,6 +332,23 @@ fn superseded(domain: &str, home: Option<&str>, left_open: Option<u64>) -> Strin
     )
 }
 
+/// A start whose admin read another preview than the one of now. `mode` is
+/// what the start would do.
+fn not_what_was_confirmed(domain: &str, mode: &str, home: Option<&str>) -> EngineError {
+    let names = match home {
+        Some(home) => format!("names {home} as"),
+        None => "names no server as".to_string(),
+    };
+    let does = if mode == "restore" {
+        "only restore the backup"
+    } else {
+        "take the Reflection over"
+    };
+    EngineError::Refused(format!(
+        "MANIFEST.md on GitHub {names} the home of the Reflection of '{domain}' now, and a start would {does}; that is not what you confirmed, so nothing was started. Look at the preview again"
+    ))
+}
+
 /// The step changed under the caller: a pull or another admin was faster.
 fn went_on(domain: &str) -> EngineError {
     EngineError::Conflict(format!(
@@ -488,14 +532,15 @@ impl Engine {
     /// Answers the status once the first try is over. A step that fails is in
     /// it, and the daemon goes on with it; an error here means that nothing
     /// was started. While one runs, also one another admin starts right now,
-    /// the answer is its status.
+    /// the answer is its status. It takes what GitHub says now, without a
+    /// question to compare it with.
     pub async fn start_reflection_takeover(
         &self,
         domain: &str,
         actor: ShareActor,
         by: &str,
     ) -> Result<Value> {
-        if let Some(begun) = self.begin_takeover(domain, actor, by).await? {
+        if let Some(begun) = self.begin_takeover(domain, None, actor, by).await? {
             self.go_on_with(domain, begun).await;
         }
         self.reflection_takeover_status(domain).await
@@ -505,13 +550,19 @@ impl Engine {
     /// a restore: answers the status as soon as the first step is saved, and
     /// the rest runs on a task of its own. An error means that nothing was
     /// started, as there; later ones are in the status.
+    ///
+    /// Refused when a start would do something else by now than what the admin
+    /// `confirmed`, or take the home from another server.
     pub async fn begin_reflection_takeover(
         self: &Arc<Self>,
         domain: &str,
+        confirmed: &ConfirmedTakeover,
         actor: ShareActor,
         by: &str,
     ) -> Result<Value> {
-        let begun = self.begin_takeover(domain, actor, by).await?;
+        let begun = self
+            .begin_takeover(domain, Some(confirmed), actor, by)
+            .await?;
         self.answer_and_go_on(domain, begun).await
     }
 
@@ -594,6 +645,7 @@ impl Engine {
     async fn begin_takeover(
         &self,
         domain: &str,
+        confirmed: Option<&ConfirmedTakeover>,
         actor: ShareActor,
         by: &str,
     ) -> Result<Option<Begun>> {
@@ -639,6 +691,18 @@ impl Engine {
         if fetched.is_empty() {
             return Err(no_backup(domain));
         }
+        // Last before anything is saved, so what the admin confirmed is held
+        // against what GitHub says now and not against an older pull.
+        let mut named = None;
+        if mode == "take_over" || confirmed.is_some() {
+            let text = answers_logged_quietly(takeover::manifest_text(provider.as_ref(), &spec))
+                .await
+                .map_err(as_refusal)?;
+            named = homes(&text).0;
+        }
+        if confirmed.is_some_and(|c| c.mode.name() != mode || c.home != named) {
+            return Err(not_what_was_confirmed(domain, mode, named.as_deref()));
+        }
         let mut record = Takeover {
             v: takeover::TAKEOVER_VERSION,
             step: Step::Restoring,
@@ -660,11 +724,8 @@ impl Engine {
                 _origin: Some(origin),
             }));
         }
-        let text = answers_logged_quietly(takeover::manifest_text(provider.as_ref(), &spec))
-            .await
-            .map_err(as_refusal)?;
         // An earlier change may be on GitHub and not here yet.
-        record.old_home = match homes(&text).0 {
+        record.old_home = match named {
             Some(home) if home == new_home => crystalline_core::reflection_home_at(&root),
             home => home,
         };

@@ -88,9 +88,9 @@ pub use client::{
 };
 pub use crystalline_core::reflection::{ReflectionHome, ReflectionState};
 pub use crystalline_engine::engine::{
-    BackupChoice, ConvergenceReport, Engine, EngineError, OVERLAY_NEEDS_IDENTITY,
-    REMOTE_APPLY_REFUSAL, REVIEW_NO_STACKING, RenameStep, SectionAuthors, ShareActor, WriteBlock,
-    WrittenAttachment, WrittenReflectionAsset,
+    BackupChoice, ConfirmedTakeover, ConvergenceReport, Engine, EngineError,
+    OVERLAY_NEEDS_IDENTITY, REMOTE_APPLY_REFUSAL, REVIEW_NO_STACKING, RenameStep, SectionAuthors,
+    ShareActor, TakeoverMode, WriteBlock, WrittenAttachment, WrittenReflectionAsset,
 };
 pub use crystalline_engine::harness_cli::{
     CliCapture, CliRun, SystemMcpRunner, run_harness_cli, run_harness_cli_capture,

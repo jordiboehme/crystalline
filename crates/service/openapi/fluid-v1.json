@@ -7762,7 +7762,7 @@
           "reflection"
         ],
         "summary": "Make this server the home of a domain's Reflection.",
-        "description": "Instance admins only. Writes this server into the MANIFEST on GitHub (a commit, or a pull request that must be merged) and then replaces the Reflection folder with the backup; the old folder is kept. When this server is the home already, only the restore runs.\n\nThe answer comes as soon as the first step is saved and does not wait for GitHub's side or for the restore: `step` is `changing_home`, or `restoring` when the home is here already. Before that the server checks everything that refuses a start, which includes one download of the backup. The rest goes on in the server, also when the client goes away. Poll the status route while `step` is `changing_home` or `restoring`; what fails from here on is in its `last_error`, and the server tries again by itself. While a takeover of this domain runs, a second start changes nothing and answers the step it is at, except for one whose change did not reach GitHub: that is sent again as this admin.",
+        "description": "Instance admins only. Writes this server into the MANIFEST on GitHub (a commit, or a pull request that must be merged) and then replaces the Reflection folder with the backup; the old folder is kept. When this server is the home already, only the restore runs.\n\nThe body repeats what the preview said and the admin confirmed. When the MANIFEST on GitHub names another home by now, or the start would do the other thing, nothing is started and the answer is a 409; ask for a new preview then.\n\nThe answer comes as soon as the first step is saved and does not wait for GitHub's side or for the restore: `step` is `changing_home`, or `restoring` when the home is here already. Before that the server checks everything that refuses a start, which includes one download of the backup. The rest goes on in the server, also when the client goes away. Poll the status route while `step` is `changing_home` or `restoring`; what fails from here on is in its `last_error`, and the server tries again by itself. While a takeover of this domain runs, a second start changes nothing and answers the step it is at, except for one whose change did not reach GitHub: that is sent again as this admin.",
         "operationId": "start_reflection_takeover",
         "parameters": [
           {
@@ -7775,6 +7775,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TakeoverStartBody"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "description": "It started, or one runs already. The step it is at now.",
@@ -7832,6 +7842,16 @@
           },
           "409": {
             "description": "Nothing was started, and the detail says why.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "`mode` is neither `take_over` nor `restore`, or a field is missing.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -21322,6 +21342,27 @@
           "take_over",
           "restore"
         ]
+      },
+      "TakeoverStartBody": {
+        "type": "object",
+        "description": "What the admin read in the preview and confirmed. The start is refused\nwhen it would do something else by now.",
+        "required": [
+          "mode",
+          "home"
+        ],
+        "properties": {
+          "home": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The preview's `home`: `null` when the MANIFEST on GitHub names none."
+          },
+          "mode": {
+            "$ref": "#/components/schemas/TakeoverMode",
+            "description": "The preview's `mode`."
+          }
+        }
       },
       "TakeoverStep": {
         "type": "string",
