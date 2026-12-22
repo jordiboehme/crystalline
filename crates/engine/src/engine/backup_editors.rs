@@ -156,16 +156,25 @@ impl Editors {
         held: &BTreeSet<String>,
         carried: &BTreeSet<String>,
     ) -> bool {
+        // A held page is in the files too, but its text stays here.
+        let went_out = |page: &str| carried.contains(page) && !held.contains(page);
         let mut gone = BTreeSet::new();
-        for (inner, notes) in seen.iter().filter(|(inner, _)| !held.contains(*inner)) {
-            // A page that was not in the files and is somewhere else by now
-            // was moving, and no commit named its editors. One that is still
-            // noted at its path was deleted by hand.
-            let there = self.pages.get(inner);
-            gone.extend(notes.iter().map(|note| note.n).filter(|n| {
-                carried.contains(inner)
-                    || there.is_some_and(|there| there.iter().any(|note| note.n == *n))
-            }));
+        for (inner, notes) in seen {
+            for note in notes {
+                let now = page_of(&self.pages, note.n);
+                // The text went out, at the path that was read or at the one
+                // the page has by now. Without a name for it in the commit
+                // the note goes all the same: on the next commit it would put
+                // the name on somebody else's change.
+                let backed_up = went_out(inner) || now.is_some_and(|page| went_out(page));
+                // Still noted at a path that was not in the files: deleted by
+                // hand. One that is elsewhere by now was moving, and the next
+                // backup carries it.
+                let deleted = now == Some(inner) && !held.contains(inner);
+                if backed_up || deleted {
+                    gone.insert(note.n);
+                }
+            }
         }
         self.forget(&gone)
     }
@@ -183,18 +192,24 @@ impl Editors {
     }
 }
 
+/// The page the note numbered `n` is at.
+fn page_of(notes: &Notes, n: u64) -> Option<&String> {
+    notes
+        .iter()
+        .find(|(_, there)| there.iter().any(|note| note.n == n))
+        .map(|(page, _)| page)
+}
+
 /// The notes a backup read, each at the page whose text the backup carries
 /// (`carried`). `now` is a second read, made after the files were read: a page
-/// that moved in between is in the files at its new path only.
+/// that moved in between is in the files at its new path only. One that is in
+/// them at neither path stays where it was read.
 fn located(noted: Notes, now: &Notes, carried: &BTreeSet<String>) -> Notes {
     let mut at = Notes::new();
     for (inner, notes) in noted {
         for note in notes {
-            let moved_to = now
-                .iter()
-                .find(|(_, there)| there.iter().any(|there| there.n == note.n))
-                .map(|(page, _)| page)
-                .filter(|_| !carried.contains(&inner));
+            let moved_to = page_of(now, note.n)
+                .filter(|page| !carried.contains(&inner) && carried.contains(*page));
             at.entry(moved_to.unwrap_or(&inner).clone())
                 .or_default()
                 .push(note);
@@ -522,17 +537,46 @@ mod tests {
         assert_eq!(who(&editors, "new.md"), [account("bo")]);
     }
 
-    /// The files had the new path before the notes did: the commit named
-    /// nobody, so nobody is forgotten.
+    /// The files had the new path before the notes did: the text went out
+    /// with no name. Kept, the note would put anna on the next change, which
+    /// is somebody else's.
     #[test]
-    fn a_move_the_notes_learn_late_forgets_nobody() {
+    fn a_move_the_notes_learn_late_is_no_name_for_a_later_change() {
         let mut editors = Editors::default();
         editors.note("old.md", &[account("anna")]);
         let carried = pages(&["new.md"]);
         let seen = located(editors.pages.clone(), &editors.pages, &carried);
         editors.move_page("old.md", "new.md");
-        assert!(!editors.forget_backed_up(&seen, &pages(&[]), &carried));
+        editors.note("new.md", &[account("bo")]);
+        assert!(editors.forget_backed_up(&seen, &pages(&[]), &carried));
+        assert_eq!(who(&editors, "new.md"), [account("bo")]);
+    }
+
+    /// The same move of a page that is held back: its text did not go out.
+    #[test]
+    fn a_held_page_that_moved_keeps_its_editors() {
+        let mut editors = Editors::default();
+        editors.note("old.md", &[account("anna")]);
+        let carried = pages(&["new.md"]);
+        let seen = located(editors.pages.clone(), &editors.pages, &carried);
+        editors.move_page("old.md", "new.md");
+        assert!(!editors.forget_backed_up(&seen, &carried, &carried));
         assert_eq!(who(&editors, "new.md"), [account("anna")]);
+    }
+
+    /// The files are read folder by folder, so a move can put a page into a
+    /// folder that was read already: neither path is in the files, and the
+    /// next backup is the one that names its editors.
+    #[test]
+    fn a_page_the_file_read_missed_keeps_its_editors() {
+        let mut editors = Editors::default();
+        editors.note("b/old.md", &[account("anna")]);
+        let read = editors.pages.clone();
+        editors.move_page("b/old.md", "a/new.md");
+        let carried = pages(&["other.md"]);
+        let seen = located(read, &editors.pages, &carried);
+        assert!(!editors.forget_backed_up(&seen, &pages(&[]), &carried));
+        assert_eq!(who(&editors, "a/new.md"), [account("anna")]);
     }
 
     /// The files were read before the move: the old path went out.
