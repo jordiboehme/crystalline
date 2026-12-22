@@ -854,7 +854,7 @@ impl Engine {
         })?;
         if homes(&text).0.as_deref() == Some(record.new_home.as_str()) {
             return Err(EngineError::Refused(format!(
-                "the new home of the Reflection of '{domain}' is on GitHub already, so it cannot be cancelled; the restore runs next and can be stopped"
+                "the new home of the Reflection of '{domain}' is on GitHub already, so it cannot be cancelled; the restore runs next, and this stops it: crystalline reflect restore --skip {domain}"
             )));
         }
         Ok(())

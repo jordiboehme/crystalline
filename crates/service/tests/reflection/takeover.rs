@@ -396,6 +396,10 @@ async fn a_waiting_takeover_can_be_cancelled_until_it_is_merged() {
     merge(&mock, 2, &takeover_branch(&b));
     let refused = cancel(&b).await.unwrap_err();
     assert!(refused.contains("on GitHub already"), "{refused}");
+    assert!(
+        refused.contains("crystalline reflect restore --skip eng"),
+        "{refused}"
+    );
     assert_eq!(b.pass().await["step"], "done");
 }
 
