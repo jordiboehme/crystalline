@@ -114,14 +114,16 @@ pub(crate) fn session_start_command(harness: HarnessKind) -> &'static str {
     match harness {
         HarnessKind::ClaudeCode | HarnessKind::Codex => SESSION_START_COMMAND,
         HarnessKind::Copilot => SESSION_START_COMMAND_COPILOT,
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
-            match harness.profile().session_format {
-                SessionFormat::Text => SESSION_START_COMMAND,
-                SessionFormat::Copilot => SESSION_START_COMMAND_COPILOT,
-                SessionFormat::Cursor => SESSION_START_COMMAND_CURSOR,
-                SessionFormat::HookSpecific => SESSION_START_COMMAND_HOOK_SPECIFIC,
-            }
-        }
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => match harness.profile().session_format {
+            SessionFormat::Text => SESSION_START_COMMAND,
+            SessionFormat::Copilot => SESSION_START_COMMAND_COPILOT,
+            SessionFormat::Cursor => SESSION_START_COMMAND_CURSOR,
+            SessionFormat::HookSpecific => SESSION_START_COMMAND_HOOK_SPECIFIC,
+        },
     }
 }
 
@@ -275,9 +277,11 @@ pub(crate) fn hooks_style(harness: HarnessKind) -> HooksStyle {
     match harness {
         HarnessKind::ClaudeCode | HarnessKind::Codex => HooksStyle::Merged,
         HarnessKind::Copilot => HooksStyle::Owned,
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
-            HooksStyle::Profile
-        }
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => HooksStyle::Profile,
     }
 }
 
@@ -918,12 +922,14 @@ fn mcp_add_args(harness: HarnessKind, project: bool) -> Vec<String> {
         // Never reached: the profile harnesses get their MCP entry written
         // into a JSON file, never through `mcp add`. The plain stdio form
         // stands in so the function stays total.
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
-            ["mcp", "add", "crystalline", "--"]
-                .into_iter()
-                .map(String::from)
-                .collect()
-        }
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => ["mcp", "add", "crystalline", "--"]
+            .into_iter()
+            .map(String::from)
+            .collect(),
     };
     args.extend(mcp_server_command(harness));
     args
@@ -1166,7 +1172,11 @@ fn mcp_repair(stored: &StoredMcpEntry, harness: HarnessKind, project: bool) -> M
         }
         HarnessKind::Codex | HarnessKind::Copilot => true,
         // Never reached: `read_back_mcp` reads only Claude Code's entry.
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => true,
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => true,
     };
     if !scope_ok
         || stored.transport != "stdio"
@@ -1302,7 +1312,11 @@ fn mcp_remove_args(harness: HarnessKind, project: bool) -> Vec<String> {
         HarnessKind::Codex | HarnessKind::Copilot => vec!["mcp", "remove", "crystalline"],
         // Never reached: the profile harnesses get their MCP entry removed
         // from a JSON file, never through `mcp remove`.
-        HarnessKind::Cursor | HarnessKind::Kiro | HarnessKind::Gemini | HarnessKind::Qwen => {
+        HarnessKind::Cursor
+        | HarnessKind::Kiro
+        | HarnessKind::Gemini
+        | HarnessKind::Qwen
+        | HarnessKind::OpenCode => {
             vec!["mcp", "remove", "crystalline"]
         }
     };

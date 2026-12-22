@@ -79,6 +79,7 @@ impl Run {
     fn mcp_file(&self) -> Option<PathBuf> {
         match self.harness.profile().mcp {
             McpStyle::JsonEntry { file, .. } => Some(self.at(file)),
+            McpStyle::NestedJsonEntry { file, .. } => Some(self.at(file)),
             McpStyle::Legacy | McpStyle::Cli { .. } => None,
         }
     }
@@ -301,10 +302,8 @@ fn install_hook(run: &mut Run, program: &str) -> HookOutcome {
     let harness = run.harness;
     let dialect = &harness.profile().hooks;
     let Some(path) = run.hook_file() else {
-        return hook_failed(
-            Path::new(""),
-            "this harness has no session hook".to_string(),
-        );
+        // Harness has no hook system (e.g., OpenCode V2 uses MCP instructions instead)
+        return hook_outcome(Path::new(""), "not-needed", false, false);
     };
     let command = hook_dialect::session_command(harness, program);
     let text = match read_text(&path) {
@@ -621,7 +620,8 @@ fn harness_notes(harness: HarnessKind, book: &Receipt, hook_done: bool) -> Vec<S
         HarnessKind::ClaudeCode
         | HarnessKind::Codex
         | HarnessKind::Copilot
-        | HarnessKind::Gemini => {}
+        | HarnessKind::Gemini
+        | HarnessKind::OpenCode => {}
     }
     notes
 }

@@ -15,6 +15,10 @@ const SERVERS_KEY: &str = "mcpServers";
 /// The entry's own key.
 const ENTRY_KEY: &str = "crystalline";
 
+/// OpenCode V2 uses nested structure: mcp.servers.{name}
+const OPENCODE_PARENT_KEY: &str = "mcp";
+const OPENCODE_CHILD_KEY: &str = "servers";
+
 /// What an existing `mcpServers.crystalline` entry is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryState {
@@ -41,13 +45,35 @@ fn args_for(harness: HarnessKind) -> JsonIn {
 /// The minimal stdio entry for a harness (spec 3.3). `env`, `disabled`,
 /// `autoApprove`, `timeout` and `trust` are left out.
 pub(crate) fn desired_entry(harness: HarnessKind, program: &str) -> JsonIn {
-    let mut members = Vec::new();
-    if harness == HarnessKind::Cursor {
-        members.push(("type".to_string(), s("stdio")));
+    use crystalline_core::harness::profile::EntryShape;
+
+    match harness.profile().mcp {
+        crystalline_core::harness::profile::McpStyle::NestedJsonEntry {
+            shape: EntryShape::OpenCodeLocal,
+            ..
+        } => {
+            // OpenCode V2 format: {type: "local", command: [array]}
+            let mut members = Vec::new();
+            members.push(("type".to_string(), s("local")));
+
+            // Build command array: [program, "mcp", "--harness", harness.id()]
+            let command_array =
+                JsonIn::Array(vec![s(program), s("mcp"), s("--harness"), s(harness.id())]);
+            members.push(("command".to_string(), command_array));
+
+            JsonIn::Object(members)
+        }
+        _ => {
+            // Default format for other harnesses
+            let mut members = Vec::new();
+            if harness == HarnessKind::Cursor {
+                members.push(("type".to_string(), s("stdio")));
+            }
+            members.push(("command".to_string(), s(program)));
+            members.push(("args".to_string(), args_for(harness)));
+            JsonIn::Object(members)
+        }
     }
-    members.push(("command".to_string(), s(program)));
-    members.push(("args".to_string(), args_for(harness)));
-    JsonIn::Object(members)
 }
 
 /// Whether a key and value is one a harness fills in by default (spec
@@ -61,37 +87,99 @@ fn is_harness_default(key: &str, value: &Value) -> bool {
     }
 }
 
+/// Check if a harness uses OpenCode V2 format (command as array)
+fn is_opencode_format(harness: HarnessKind) -> bool {
+    use crystalline_core::harness::profile::{EntryShape, McpStyle};
+    
+    matches!(
+        harness.profile().mcp,
+        McpStyle::NestedJsonEntry {
+            shape: EntryShape::OpenCodeLocal,
+            ..
+        }
+    )
+}
+
 /// Read an existing entry back. The command spelling is not judged here
 /// (see [`plan_mcp_install`]); a crystalline program in either spelling
 /// counts.
 pub(crate) fn classify(harness: HarnessKind, entry: &Value) -> EntryState {
+    use crystalline_core::harness::profile::{EntryShape, McpStyle};
+
     let Some(map) = entry.as_object() else {
         return EntryState::Customised;
     };
-    let command_ours = map
-        .get("command")
-        .and_then(Value::as_str)
-        .is_some_and(is_crystalline_program);
+
+    // Check if this is OpenCode V2 format (command as array)
+    let is_opencode_format = matches!(
+        harness.profile().mcp,
+        McpStyle::NestedJsonEntry {
+            shape: EntryShape::OpenCodeLocal,
+            ..
+        }
+    );
+
+    let command_ours = if is_opencode_format {
+        // OpenCode V2: command is an array, first element should be crystalline program
+        map.get("command")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)
+            .is_some_and(is_crystalline_program)
+    } else {
+        // Other harnesses: command is a string
+        map.get("command")
+            .and_then(Value::as_str)
+            .is_some_and(is_crystalline_program)
+    };
+
     if !command_ours {
         return EntryState::Customised;
     }
+
     let others_ok = map.iter().all(|(key, value)| match key.as_str() {
         "command" | "args" => true,
-        "type" => value.as_str() == Some("stdio"),
+        "type" => {
+            if is_opencode_format {
+                value.as_str() == Some("local")
+            } else {
+                value.as_str() == Some("stdio")
+            }
+        }
         other => is_harness_default(other, value),
     });
+
     if !others_ok {
         return EntryState::Customised;
     }
-    let Some(args) = map.get("args").and_then(Value::as_array) else {
+
+    // Extract args from either format
+    let args_result = if is_opencode_format {
+        // OpenCode V2: args are part of command array (after program)
+        map.get("command").and_then(Value::as_array).map(|arr| {
+            arr.iter()
+                .skip(1) // Skip the program name
+                .cloned()
+                .collect::<Vec<Value>>()
+        })
+    } else {
+        // Other harnesses: args are in separate field
+        map.get("args")
+            .and_then(Value::as_array)
+            .map(|arr| arr.clone())
+    };
+
+    let Some(args) = args_result else {
         return EntryState::Customised;
     };
+
+    // Validate that all elements are strings (restore the check that was lost)
     let strings: Vec<&str> = args.iter().filter_map(Value::as_str).collect();
     if strings.len() != args.len() {
         return EntryState::Customised;
     }
-    let args = strings;
-    match args.as_slice() {
+
+    match strings.as_slice() {
         ["mcp"] => EntryState::Ours,
         ["mcp", "--harness", id] if *id == harness.id() => EntryState::UpToDate,
         ["mcp", "--harness", id] if HarnessKind::ALL.iter().any(|k| k.id() == *id) => {
@@ -108,21 +196,74 @@ fn entry_path() -> Vec<SegBuf> {
     ]
 }
 
-/// The existing entry under `mcpServers`, or the sentence the report
+/// Entry path for OpenCode V2's nested structure: mcp.servers.crystalline
+fn opencode_entry_path() -> Vec<SegBuf> {
+    vec![
+        SegBuf::Key(OPENCODE_PARENT_KEY.to_string()),
+        SegBuf::Key(OPENCODE_CHILD_KEY.to_string()),
+        SegBuf::Key(ENTRY_KEY.to_string()),
+    ]
+}
+
+/// Get the appropriate entry path based on harness
+fn get_entry_path(harness: HarnessKind) -> Vec<SegBuf> {
+    use crystalline_core::harness::profile::{EntryShape, McpStyle};
+
+    match harness.profile().mcp {
+        McpStyle::NestedJsonEntry {
+            shape: EntryShape::OpenCodeLocal,
+            ..
+        } => opencode_entry_path(),
+        _ => entry_path(),
+    }
+}
+
+/// The existing entry under `mcpServers` or `mcp.servers`, or the sentence the report
 /// prints when the file's shape does not allow one.
-fn existing_entry(root: Option<&Value>) -> Result<Option<&Value>, String> {
+fn existing_entry(root: Option<&Value>, harness: HarnessKind) -> Result<Option<&Value>, String> {
+    use crystalline_core::harness::profile::{EntryShape, McpStyle};
+
     let Some(root) = root else {
         return Ok(None);
     };
     let Some(top) = root.as_object() else {
         return Err("the file does not hold a JSON object at the top level. Make it an object ({}) and run the command again".to_string());
     };
-    match top.get(SERVERS_KEY) {
-        None => Ok(None),
-        Some(Value::Object(servers)) => Ok(servers.get(ENTRY_KEY)),
-        Some(_) => Err(format!(
-            "\"{SERVERS_KEY}\" is not a JSON object. Make it an object ({{}}) or remove it and run the command again"
-        )),
+
+    match harness.profile().mcp {
+        McpStyle::NestedJsonEntry {
+            shape: EntryShape::OpenCodeLocal,
+            parent_key,
+            child_key,
+            ..
+        } => {
+            // OpenCode V2: mcp.servers.{name}
+            match top.get(parent_key) {
+                None => Ok(None),
+                Some(Value::Object(mcp_obj)) => match mcp_obj.get(child_key) {
+                    None => Ok(None),
+                    Some(Value::Object(servers)) => Ok(servers.get(ENTRY_KEY)),
+                    Some(_) => Err(format!(
+                        "\"{}.{}\" is not a JSON object. Make it an object ({{}}) or remove it and run the command again",
+                        parent_key, child_key
+                    )),
+                },
+                Some(_) => Err(format!(
+                    "\"{}\" is not a JSON object. Make it an object ({{}}) or remove it and run the command again",
+                    parent_key
+                )),
+            }
+        }
+        _ => {
+            // Default: mcpServers.{name}
+            match top.get(SERVERS_KEY) {
+                None => Ok(None),
+                Some(Value::Object(servers)) => Ok(servers.get(ENTRY_KEY)),
+                Some(_) => Err(format!(
+                    "\"{SERVERS_KEY}\" is not a JSON object. Make it an object ({{}}) or remove it and run the command again"
+                )),
+            }
+        }
     }
 }
 
@@ -134,10 +275,10 @@ pub(crate) fn plan_mcp_install(
     program: &str,
 ) -> Result<(EntryState, Vec<Edit>), String> {
     let set = || Edit::Set {
-        path: entry_path(),
+        path: get_entry_path(harness),
         value: desired_entry(harness, program),
     };
-    let Some(entry) = existing_entry(root)? else {
+    let Some(entry) = existing_entry(root, harness)? else {
         return Ok((EntryState::Missing, vec![set()]));
     };
     let mut state = classify(harness, entry);
@@ -145,9 +286,18 @@ pub(crate) fn plan_mcp_install(
     // absolute path is wanted, or another path (maybe dead or old). An
     // explicit install passes the crystalline on PATH, so a stale path is
     // replaced.
-    if state == EntryState::UpToDate
-        && entry.get("command").and_then(Value::as_str) != Some(program)
-    {
+    let current_program = if is_opencode_format(harness) {
+        // OpenCode V2: command is an array, first element is the program
+        entry.get("command")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .and_then(Value::as_str)
+    } else {
+        // Other harnesses: command is a string
+        entry.get("command").and_then(Value::as_str)
+    };
+    
+    if state == EntryState::UpToDate && current_program != Some(program) {
         state = EntryState::Ours;
     }
     let edits = if state == EntryState::Ours {
@@ -165,14 +315,14 @@ pub(crate) fn plan_mcp_uninstall(
     root: &Value,
     force: bool,
 ) -> Result<(EntryState, Vec<Edit>), String> {
-    let Some(entry) = existing_entry(Some(root))? else {
+    let Some(entry) = existing_entry(Some(root), harness)? else {
         return Ok((EntryState::Missing, Vec::new()));
     };
     let state = classify(harness, entry);
     let remove = state != EntryState::Customised || force;
     let edits = if remove {
         vec![Edit::Remove {
-            path: entry_path(),
+            path: get_entry_path(harness),
             prune: Prune::Emptied,
         }]
     } else {
@@ -204,9 +354,19 @@ pub(crate) fn uninstall_status(state: EntryState, force: bool) -> &'static str {
 /// What the report prints when the file could not be edited or holds a
 /// customised entry: the entry itself, for the person to add by hand.
 pub(crate) fn manual_hint(harness: HarnessKind, program: &str, path: &Path) -> String {
+    use crystalline_core::harness::profile::McpStyle;
+    
     let json = serde_json::to_string_pretty(&desired_entry(harness, program).to_value())
         .unwrap_or_default();
-    format!("Add this under {SERVERS_KEY} in {}: {json}", path.display())
+    
+    let servers_key = match harness.profile().mcp {
+        McpStyle::NestedJsonEntry { parent_key, child_key, .. } => {
+            format!("{}.{}", parent_key, child_key)
+        }
+        _ => SERVERS_KEY.to_string(),
+    };
+    
+    format!("Add this under {} in {}: {json}", servers_key, path.display())
 }
 
 #[cfg(test)]
