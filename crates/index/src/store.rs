@@ -2369,6 +2369,56 @@ pub struct PathChecksum {
     pub checksum: String,
 }
 
+/// One path a run's runner wrote, as a lease notes it
+/// ([`Store::note_automation_written`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenPath {
+    /// The domain-relative path.
+    pub path: String,
+    /// The checksum of the bytes the write put there, when the writer knows
+    /// them.
+    pub checksum: Option<String>,
+}
+
+/// What starts the entry of a checksum in a lease's `written` list:
+/// `/sha256/<64 hex>/<path>`. The list holds plain strings, so a checksum
+/// needs no column of its own, a list from before it reads as it is, and an
+/// older version reads such an entry as one more path. A noted path is
+/// relative to its domain and never starts with a slash.
+const WRITTEN_CHECKSUM: &str = "/sha256/";
+
+/// The strings `written` adds to a lease's list: every path, and an entry for
+/// every checksum.
+pub(crate) fn written_entries(written: &[WrittenPath]) -> Vec<String> {
+    let mut out = Vec::new();
+    for noted in written {
+        out.push(noted.path.clone());
+        if let Some(checksum) = &noted.checksum {
+            out.push(format!("{WRITTEN_CHECKSUM}{checksum}/{}", noted.path));
+        }
+    }
+    out
+}
+
+/// A lease's stored list as its paths and the checksums beside them.
+pub(crate) fn read_written(entries: Vec<String>) -> (Vec<String>, Vec<PathChecksum>) {
+    let (mut paths, mut checksums) = (Vec::new(), Vec::new());
+    for entry in entries {
+        match entry.strip_prefix(WRITTEN_CHECKSUM) {
+            Some(rest) => {
+                if let Some((checksum, path)) = rest.split_once('/') {
+                    checksums.push(PathChecksum {
+                        path: path.to_string(),
+                        checksum: checksum.to_string(),
+                    });
+                }
+            }
+            None => paths.push(entry),
+        }
+    }
+    (paths, checksums)
+}
+
 /// One item a loop had due: its kind, a stable key and a version that moves
 /// only when the item really changes. Stored at take time and, for a run that
 /// ended `done`, as the items left for a person.
@@ -2424,6 +2474,11 @@ pub struct AutomationLease {
     /// serialized, like `token`.
     #[serde(skip)]
     pub written: Vec<String>,
+    /// The checksum of what the runner last wrote to each of `written`, where
+    /// it is known. A path without one says nothing about its bytes. Never
+    /// serialized, like `token`.
+    #[serde(skip)]
+    pub written_checksums: Vec<PathChecksum>,
 }
 
 /// The outcome of a [`Store::take_automation_lease`].
@@ -4388,7 +4443,8 @@ pub trait Store: ReadStore {
     /// `account` holds, of the loop `loop_kind` names or of either loop when
     /// it names none, whatever its age: a lease that went stale and that
     /// nobody took over is still its token's, so what its runner wrote
-    /// meanwhile is kept. A path already noted is kept once. One statement
+    /// meanwhile is kept. A path already noted is kept once, with the
+    /// checksum of this note, or none when this note has none. One statement
     /// per lease, so two writers on a shared database never lose each
     /// other's paths. Answers how many leases noted them.
     async fn note_automation_written(
@@ -4396,7 +4452,7 @@ pub trait Store: ReadStore {
         domain: DomainId,
         account: &str,
         loop_kind: Option<&str>,
-        paths: &[String],
+        paths: &[WrittenPath],
     ) -> Result<u64>;
 
     /// Replace the disclosures recorded on one page of `domain`'s

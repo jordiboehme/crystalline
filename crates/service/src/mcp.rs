@@ -3955,6 +3955,13 @@ impl McpServer {
                 }
             }
             for (lp, paths) in by_loop {
+                let paths: Vec<crystalline_index::WrittenPath> = paths
+                    .into_iter()
+                    .map(|path| crystalline_index::WrittenPath {
+                        checksum: crystalline_engine::run_writes::checksum_of(&domain, &path),
+                        path,
+                    })
+                    .collect();
                 if let Err(e) = self
                     .engine
                     .note_written_in(&domain, &holder, lp, &paths)
@@ -8271,9 +8278,12 @@ impl ServerHandler for McpServer {
                 crystalline_engine::request_id::within(
                     facts,
                     crystalline_engine::engine::as_mcp_call(
-                        crystalline_engine::read_limit::within(limit, async move {
-                            server.call_tool_limited(request, context).await
-                        }),
+                        crystalline_engine::read_limit::within(
+                            limit,
+                            crystalline_engine::run_writes::within(async move {
+                                server.call_tool_limited(request, context).await
+                            }),
+                        ),
                     ),
                 ),
             ),

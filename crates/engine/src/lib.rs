@@ -50,6 +50,8 @@ pub mod reflection_backup;
 #[doc(hidden)]
 pub mod review;
 #[doc(hidden)]
+pub mod run_writes;
+#[doc(hidden)]
 pub mod serving;
 pub mod settings;
 #[doc(hidden)]

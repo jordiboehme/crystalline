@@ -1922,6 +1922,30 @@ async fn share(server: &RemoteServer, token: &str, lp: &str, lease: &str) -> Val
     .await
 }
 
+async fn record_done(server: &RemoteServer, token: &str, lp: &str, lease: &str) -> Value {
+    let report = json!({ "started_at": "", "outcome": "done", "done": 1, "summary": "The run." });
+    held(
+        server,
+        token,
+        "automation_run_record",
+        lp,
+        json!({ "token": lease, "report": report }),
+    )
+    .await
+}
+
+/// The files a share answer names, sorted.
+fn files(shared: &Value) -> Vec<String> {
+    let mut files: Vec<String> = shared["files"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{shared}"))
+        .iter()
+        .map(|f| f.as_str().unwrap().to_string())
+        .collect();
+    files.sort();
+    files
+}
+
 /// An engram write on `common` in a session of `lp`.
 async fn writes(server: &RemoteServer, token: &str, lp: &str, title: &str) {
     call(
@@ -1946,6 +1970,73 @@ async fn edits_team_note(server: &RemoteServer, token: &str, lp: &str, text: &st
     )
     .await
     .unwrap();
+}
+
+/// How many calls to the forge start with `prefix`.
+fn calls(server: &RemoteServer, prefix: &str) -> usize {
+    let calls = server.forge.as_ref().unwrap().calls();
+    calls.iter().filter(|c| c.starts_with(prefix)).count()
+}
+
+/// **At its end a reflect run's engram changes go out as a pull request**,
+/// also on a domain that shares directly: one opens, main gets no commit, and
+/// no Reflection page is in it, though the run wrote one. The run is recorded
+/// as done with its address. A second run adds to the open pull request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reflect_run_of_an_agent_shares_its_engrams_as_a_pull_request() {
+    let (server, nightly) = direct_common().await;
+    let forge = server.forge.clone().unwrap();
+    let main = forge.branch_commit("main").unwrap();
+    let lease = take_on(&server, &nightly, "reflect", "common").await;
+    writes(&server, &nightly, "reflect", "From A Person").await;
+    call(
+        &server,
+        &nightly,
+        "write_reflection",
+        json!({ "domain": "common", "path": "d.md", "operation": "replace_section", "section": "## Night deploys", "content": "New words.", "sources": { "aaaa1111": ["from-a-person"] } }),
+        Some("reflect"),
+    )
+    .await
+    .unwrap();
+    call(
+        &server,
+        &nightly,
+        "write_reflection",
+        json!({ "domain": "common", "action": "write_asset", "path": "assets/flow.svg", "content": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>" }),
+        Some("reflect"),
+    )
+    .await
+    .unwrap();
+    edits_team_note(&server, &nightly, "reflect", "a first time").await;
+    let one = share(&server, &nightly, "reflect", &lease).await;
+    assert_eq!(one["outcome"], "shared", "{one}");
+    assert_eq!(one["attributed"], true, "{one}");
+    assert_eq!(files(&one), ["from-a-person.md", "team-note.md"], "{one}");
+    assert_eq!(calls(&server, "create_proposal"), 1);
+    assert_eq!(forge.branch_commit("main").unwrap(), main);
+    let recorded = record_done(&server, &nightly, "reflect", &lease).await;
+    assert_eq!(recorded["run"]["outcome"], "done", "{recorded}");
+    assert_eq!(recorded["run"]["pr_url"], one["url"], "{recorded}");
+
+    // The thread is left for a person at its version, so the second run has
+    // a person's change to work.
+    person_corrects(&server, "common").await;
+    let lease = take_on(&server, &nightly, "reflect", "common").await;
+    writes(&server, &nightly, "reflect", "Once More").await;
+    edits_team_note(&server, &nightly, "reflect", "a second time").await;
+    let two = share(&server, &nightly, "reflect", &lease).await;
+    assert_eq!(two["outcome"], "shared", "{two}");
+    assert_eq!(two["url"], one["url"], "the same pull request");
+    assert_eq!(two["held_back"], json!([]), "{two}");
+    for file in ["once-more.md", "team-note.md"] {
+        assert!(files(&two).contains(&file.to_string()), "{file}: {two}");
+    }
+    assert!(
+        !files(&two).iter().any(|f| f.starts_with("reflections/")),
+        "{two}"
+    );
+    assert_eq!(calls(&server, "create_proposal"), 1);
+    assert_eq!(forge.branch_commit("main").unwrap(), main);
 }
 
 /// **A domain without an origin shares nothing, and the run still ends
@@ -1989,6 +2080,237 @@ async fn a_reflect_run_without_an_origin_shares_nothing_and_ends_done() {
         assert_eq!(reply["data"].pointer(key).unwrap(), value, "{reply}");
     }
     assert!(holds(&server, "open", "from-a-person.md", "corrected"));
+}
+
+/// **A reflect and an evolve run of one agent on one domain at the same time
+/// each share their own engrams**: neither carries the other's, and none is
+/// lost. An engram both changed is shared by the run that ends first, and
+/// what the other one adds after that is shared by the other one, not held
+/// back as a person's work.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reflect_and_an_evolve_run_at_once_each_share_their_own_engrams() {
+    let (server, nightly) = direct_common().await;
+    let evolve = take_on(&server, &nightly, "evolve", "common").await;
+    writes(&server, &nightly, "evolve", "Evolve Fix").await;
+    edits_team_note(&server, &nightly, "evolve", "from evolve").await;
+    // The reflect run starts while evolve's changes wait to be shared.
+    let reflect = take_on(&server, &nightly, "reflect", "common").await;
+    writes(&server, &nightly, "reflect", "Reflect Fix").await;
+
+    let one = share(&server, &nightly, "evolve", &evolve).await;
+    assert_eq!(one["outcome"], "shared", "{one}");
+    let shared = files(&one);
+    for (file, there) in [
+        ("evolve-fix.md", true),
+        ("team-note.md", true),
+        ("reflect-fix.md", false),
+    ] {
+        assert_eq!(shared.contains(&file.to_string()), there, "{file}: {one}");
+    }
+    edits_team_note(&server, &nightly, "reflect", "from reflect").await;
+    let two = share(&server, &nightly, "reflect", &reflect).await;
+    assert_eq!(two["outcome"], "shared", "{two}");
+    assert_eq!(two["held_back"], json!([]), "{two}");
+    let shared = files(&two);
+    for file in ["reflect-fix.md", "team-note.md"] {
+        assert!(shared.contains(&file.to_string()), "{file}: {two}");
+    }
+}
+
+/// A person changes `team-note.md` on `common` in the folder and shares
+/// nothing.
+async fn person_edits_team_note(server: &RemoteServer) {
+    let file = server.file("common", "team-note.md");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("{text}- [fact] a person's own words\n")).unwrap();
+    server.engine.sync(Some("common")).await.unwrap();
+}
+
+/// The reflect run of `token` writes a new engram and changes `team-note`,
+/// then shares: the new engram goes out and `team-note.md` is held back.
+async fn reflect_holds_back_team_note(server: &RemoteServer, token: &str, new: &str) {
+    let sent = || {
+        let files = server.forge.as_ref().unwrap().sent_files();
+        files.iter().filter(|f| *f == "team-note.md").count()
+    };
+    let before = sent();
+    let lease = take_on(server, token, "reflect", "common").await;
+    writes(server, token, "reflect", new).await;
+    edits_team_note(server, token, "reflect", "from reflect").await;
+    let shared = share(server, token, "reflect", &lease).await;
+    assert_eq!(shared["outcome"], "shared", "{shared}");
+    assert_eq!(shared["held_back"], json!(["team-note.md"]), "{shared}");
+    let file = format!("{}.md", new.to_lowercase().replace(' ', "-"));
+    assert!(files(&shared).contains(&file), "{file}: {shared}");
+    assert_eq!(sent(), before, "the text of the file never leaves");
+}
+
+/// **An account's two runs at once are told apart from a person as an
+/// agent's are**: what its evolve run wrote and nobody touched since is
+/// shared by its reflect run when that run changes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accounts_reflect_run_shares_what_its_evolve_run_wrote_before_it() {
+    let (server, _) = direct_common().await;
+    let boss = server.token_for("boss").await;
+    take_on(&server, &boss, "evolve", "common").await;
+    edits_team_note(&server, &boss, "evolve", "from evolve").await;
+    let reflect = take_on(&server, &boss, "reflect", "common").await;
+    edits_team_note(&server, &boss, "reflect", "from reflect").await;
+    let shared = share(&server, &boss, "reflect", &reflect).await;
+    assert_eq!(shared["outcome"], "shared", "{shared}");
+    assert_eq!(shared["held_back"], json!([]), "{shared}");
+    assert_eq!(files(&shared), ["team-note.md"], "{shared}");
+}
+
+/// **A person's edit on top of the other run's write is the person's**: the
+/// evolve run writes the engram, a person changes it and shares nothing, and
+/// the reflect run that starts then holds it back though it changes it too.
+/// The same for an agent and for an account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_edit_after_the_other_runs_write_is_held_back() {
+    for account in [false, true] {
+        let (server, nightly) = direct_common().await;
+        let token = if account {
+            server.token_for("boss").await
+        } else {
+            nightly
+        };
+        take_on(&server, &token, "evolve", "common").await;
+        edits_team_note(&server, &token, "evolve", "from evolve").await;
+        person_edits_team_note(&server).await;
+        reflect_holds_back_team_note(&server, &token, "Reflect Fix").await;
+    }
+}
+
+/// **A stale lease vouches for nothing**: the evolve run wrote the engram and
+/// stopped renewing. Nobody touched the file since, and a reflect run started
+/// later holds it back, for an agent and for an account.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_run_with_a_stale_lease_wrote_is_held_back() {
+    use crystalline_core::automation::LEASE_STALE_SECS;
+    use crystalline_core::time;
+    for account in [false, true] {
+        let (server, nightly) = direct_common().await;
+        let token = if account {
+            server.token_for("boss").await
+        } else {
+            nightly
+        };
+        let now = time::parse_rfc3339(&time::now().rfc3339()).unwrap();
+        server.engine.set_automation_now(Some(now));
+        take_on(&server, &token, "evolve", "common").await;
+        edits_team_note(&server, &token, "evolve", "from evolve").await;
+        server
+            .engine
+            .set_automation_now(Some(now + time::seconds(LEASE_STALE_SECS + 60)));
+        reflect_holds_back_team_note(&server, &token, "Reflect Fix").await;
+    }
+}
+
+/// One finished reflect run that shared `team-note.md` in the pull request 1,
+/// and work for the next one.
+async fn one_shared_run(server: &RemoteServer, token: &str) {
+    let lease = take_on(server, token, "reflect", "common").await;
+    edits_team_note(server, token, "reflect", "a first time").await;
+    let one = share(server, token, "reflect", &lease).await;
+    assert_eq!(files(&one), ["team-note.md"], "{one}");
+    record_done(server, token, "reflect", &lease).await;
+    person_corrects(server, "common").await;
+}
+
+/// **A person's edit after the first share is held back**, though the pull
+/// request that carries the file is still open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persons_edit_of_a_file_an_open_pull_request_carries_is_held_back() {
+    let (server, nightly) = direct_common().await;
+    one_shared_run(&server, &nightly).await;
+    person_edits_team_note(&server).await;
+    reflect_holds_back_team_note(&server, &nightly, "Once More").await;
+}
+
+/// **A pull request closed without a merge vouches for nothing**: the team
+/// declined the change, so the file is a person's to decide.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_of_a_declined_pull_request_is_held_back() {
+    let (server, nightly) = direct_common().await;
+    one_shared_run(&server, &nightly).await;
+    server
+        .forge
+        .as_ref()
+        .unwrap()
+        .set_proposal_state(1, crystalline_remote::provider::ProposalState::Declined);
+    server
+        .engine
+        .origin_update(Some("common"), &Scope::Unrestricted)
+        .await
+        .unwrap();
+    assert!(holds(&server, "common", "team-note.md", "a first time"));
+    reflect_holds_back_team_note(&server, &nightly, "Once More").await;
+}
+
+/// **The evolve home's line belongs to the evolve run**: an evolve take that
+/// claims the home while a reflect run of the same agent goes on notes the
+/// MANIFEST in the evolve lease only, so the reflect run's pull request does
+/// not carry it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reflect_run_does_not_carry_the_evolve_homes_claim() {
+    let (server, nightly) = direct_common().await;
+    let reflect = take_on(&server, &nightly, "reflect", "common").await;
+    writes(&server, &nightly, "reflect", "Reflect Fix").await;
+    let evolve = take_on(&server, &nightly, "evolve", "common").await;
+    assert!(holds(&server, "common", "MANIFEST.md", "evolve_home: "));
+    let one = share(&server, &nightly, "reflect", &reflect).await;
+    assert_eq!(files(&one), ["reflect-fix.md"], "{one}");
+    assert_eq!(one["held_back"], json!([]), "{one}");
+    let two = share(&server, &nightly, "evolve", &evolve).await;
+    assert!(files(&two).contains(&"MANIFEST.md".to_string()), "{two}");
+}
+
+/// **On a domain in review mode a reflect run writes the agent's own draft**
+/// and shares it the same way: the domain's folder does not change, the pull
+/// request carries the engram, and a draft evolve writes at the same time
+/// stays out of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_a_reviewing_domain_a_reflect_run_shares_the_agents_draft() {
+    let (server, nightly) = direct_common().await;
+    server
+        .engine
+        .set_review_mode(
+            "common",
+            Some(crystalline_core::config::ReviewMode::Overlay),
+            crystalline_service::ReviewModeConfirm::Confirmed { folds: Vec::new() },
+            &Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    let evolve = take_on(&server, &nightly, "evolve", "common").await;
+    let reflect = take_on(&server, &nightly, "reflect", "common").await;
+    writes(&server, &nightly, "evolve", "Evolve Fix").await;
+    writes(&server, &nightly, "reflect", "Reflect Fix").await;
+    edits_team_note(&server, &nightly, "reflect", "from reflect").await;
+    assert!(!server.file("common", "reflect-fix.md").exists());
+    assert!(!holds(&server, "common", "team-note.md", "from reflect"));
+
+    let one = share(&server, &nightly, "reflect", &reflect).await;
+    assert_eq!(one["outcome"], "shared", "{one}");
+    assert_eq!(files(&one), ["reflect-fix.md", "team-note.md"], "{one}");
+    let two = share(&server, &nightly, "evolve", &evolve).await;
+    assert_eq!(two["outcome"], "shared", "{two}");
+    assert!(files(&two).contains(&"evolve-fix.md".to_string()), "{two}");
+
+    // The next reflect run changes the engram again while the pull request
+    // is open: the draft is still the agent's, so the change goes out too.
+    record_done(&server, &nightly, "reflect", &reflect).await;
+    person_corrects(&server, "common").await;
+    let reflect = take_on(&server, &nightly, "reflect", "common").await;
+    edits_team_note(&server, &nightly, "reflect", "once more").await;
+    let three = share(&server, &nightly, "reflect", &reflect).await;
+    assert_eq!(three["outcome"], "shared", "{three}");
+    assert_eq!(three["held_back"], json!([]), "{three}");
+    assert!(
+        files(&three).contains(&"team-note.md".to_string()),
+        "{three}"
+    );
 }
 
 /// **A reflect run's draft engrams give no endless update either** on a

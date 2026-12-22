@@ -14,7 +14,7 @@ use crystalline_core::automation::{
     RunOutcome, RunReport, SUMMARY_MAX_BYTES, backoff_reason, backoff_secs, cap_summary,
 };
 use crystalline_index::{
-    AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum,
+    AutomationLease, AutomationRun, DueKey, LeaseClaim, LeaseHolder, PathChecksum, WrittenPath,
 };
 
 use crate::scope::{ReflectionCaller, ReflectionRight, Scope};
@@ -638,7 +638,7 @@ impl Engine {
             self.agent_take_refusal(lp, domain, id, &due, force).await?;
         }
         let still_left = due.still_left.clone();
-        let mut unshared_at_start = self.unshared_now(domain, scope).await?;
+        let mut unshared_at_start = self.unshared_at_take(lp, domain, id, scope).await?;
         // A claim of the evolve home an earlier run wrote and never shared
         // (it failed, was stopped or ran with --no-share) rides with this
         // run: a MANIFEST unshared at the take would be held back as a
@@ -696,6 +696,85 @@ impl Engine {
             }
         }
         Ok(taken)
+    }
+
+    /// The unshared changes a run of `lp` finds when it takes its lease and
+    /// must take for a person's: a path among them stays out of its pull
+    /// request, also when the run changes it.
+    ///
+    /// What the same runner's runs wrote is not a person's, so it is not
+    /// among them:
+    ///
+    /// - on a domain that reviews changes, an agent's own draft: nobody else
+    ///   writes there, and it stays until its pull request is merged;
+    /// - a file that is still, byte for byte, what the runner's run of the
+    ///   other loop wrote, while that run goes on (its lease is live). A file
+    ///   a person changed after that write, one the lease noted without a
+    ///   checksum and everything a stopped run left are a person's;
+    /// - a file that is still as an open pull request of an earlier run
+    ///   carries it.
+    ///
+    /// A lease with no account cannot tell its writes from a person's, so
+    /// there everything unshared counts.
+    async fn unshared_at_take(
+        &self,
+        lp: Loop,
+        domain: &str,
+        id: DomainId,
+        scope: &Scope,
+    ) -> Result<Vec<PathChecksum>> {
+        if matches!(scope, Scope::Agent { .. }) && self.reviews_changes(domain) {
+            return Ok(Vec::new());
+        }
+        let mut unshared = self.unshared_now(domain, scope).await?;
+        let account = scope_account(scope);
+        if unshared.is_empty() || account.is_none() {
+            return Ok(unshared);
+        }
+        let other = match lp {
+            Loop::Reflect => Loop::Evolve,
+            Loop::Evolve => Loop::Reflect,
+        };
+        let (other_lease, runs) = {
+            let store = self.store.lock().await;
+            let lease = store.automation_lease(id, other.as_str()).await?;
+            let mut runs = Vec::new();
+            for kind in [lp, other] {
+                runs.extend(store.automation_runs(id, kind.as_str(), RUNS_KEPT).await?);
+            }
+            (lease, runs)
+        };
+        let (_, stale_before) = self.automation_window();
+        if let Some(other) = other_lease.filter(|other| {
+            other.holder.account == account && other.renewed_at.as_str() >= stale_before.as_str()
+        }) {
+            let found = &other.holder.unshared_at_start;
+            unshared.retain(|file| {
+                !other.written_checksums.contains(file) || found.iter().any(|f| f.path == file.path)
+            });
+        }
+        let run_urls: HashSet<&str> = runs
+            .iter()
+            .filter(|run| run.account == account)
+            .filter_map(|run| run.pr_url.as_deref())
+            .collect();
+        if run_urls.is_empty() || unshared.is_empty() {
+            return Ok(unshared);
+        }
+        let state = crystalline_remote::state::OriginState::load(&self.origin_state_dir(domain)?)?;
+        for proposal in state.iter().flat_map(|state| &state.proposals) {
+            if proposal.status == crystalline_remote::state::ProposalStatus::Open
+                && run_urls.contains(proposal.url.as_str())
+            {
+                unshared.retain(|file| {
+                    !proposal.files.iter().any(|carried| {
+                        carried.path == file.path
+                            && carried.sha256.as_deref().unwrap_or_default() == file.checksum
+                    })
+                });
+            }
+        }
+        Ok(unshared)
     }
 
     /// Why an agent of the loops may not take the lease of `lp` on `domain`
@@ -981,18 +1060,29 @@ impl Engine {
     /// one loop) notes through [`Engine::note_written_in`] instead, so a
     /// reflect run and an evolve run of one account on one domain each
     /// share only their own writes.
+    ///
+    /// The paths alone, with no checksum of what was written: a later take
+    /// then counts such a file as a person's (see `unshared_at_take`).
     pub async fn note_written(&self, domain: &str, account: &str, paths: &[String]) -> Result<()> {
-        self.note_written_in(domain, account, None, paths).await
+        let written: Vec<WrittenPath> = paths
+            .iter()
+            .map(|path| WrittenPath {
+                path: path.clone(),
+                checksum: None,
+            })
+            .collect();
+        self.note_written_in(domain, account, None, &written).await
     }
 
     /// [`Engine::note_written`] into the lease of `lp` only, or of either
-    /// loop when it is `None`.
+    /// loop when it is `None`, with the checksum of what each write put down
+    /// where the caller knows it ([`crate::run_writes::checksum_of`]).
     pub async fn note_written_in(
         &self,
         domain: &str,
         account: &str,
         lp: Option<Loop>,
-        paths: &[String],
+        paths: &[WrittenPath],
     ) -> Result<()> {
         if paths.is_empty() || account.is_empty() {
             return Ok(());
@@ -1486,12 +1576,21 @@ impl Engine {
         )
     }
 
-    /// Note the MANIFEST as the run's own write, for a runner with an
-    /// account, so its attributed share carries the evolve home's line.
+    /// Note the MANIFEST as the evolve run's own write, for a runner with an
+    /// account, so its attributed share carries the evolve home's line. A
+    /// reflect run of the same account at the same time does not carry it.
     async fn note_claim_written(&self, domain: &str, scope: &Scope) {
         if let Some(account) = scope_account(scope)
             && let Err(e) = self
-                .note_written(domain, &account, &[MANIFEST_FILE.to_string()])
+                .note_written_in(
+                    domain,
+                    &account,
+                    Some(Loop::Evolve),
+                    &[WrittenPath {
+                        path: MANIFEST_FILE.to_string(),
+                        checksum: None,
+                    }],
+                )
                 .await
         {
             tracing::warn!("noting the evolve home of '{domain}' for its run: {e}");

@@ -982,6 +982,7 @@ impl<'a> DomainView<'a> {
         self.engine
             .commit_overlay_row(domain_id, actor, &record)
             .await?;
+        crate::run_writes::landed(domain, path, &record.content);
         // A draft moved: the owner's own sessions refetch, nobody else hears
         // it (`draft_of` is what the route filters on). `modified` whether
         // the draft is new or not: the counts a listing draws are the base's.

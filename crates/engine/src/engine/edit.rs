@@ -961,6 +961,7 @@ impl Engine {
                 // either happens or does not, so a refusal here leaves the
                 // source's bytes untouched.
                 write_file(&abs, &edited).map_err(SourceEditFailure::before)?;
+                crate::run_writes::landed(&desc.domain, &desc.path, &edited);
                 if self.take_armed_failure() {
                     return Err(SourceEditFailure::after(EngineError::Internal(
                         "reindex failed (test seam)".to_string(),

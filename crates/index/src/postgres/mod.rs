@@ -1119,6 +1119,9 @@ const AUTOMATION_LEASE_RELEASE_SQL: &str = "DELETE FROM automation_lease WHERE d
 /// An [`AutomationLease`] from a row read by [`AUTOMATION_LEASE_SQL`]'s
 /// columns.
 fn automation_lease_of(r: &PgRow) -> Result<AutomationLease> {
+    let (written, written_checksums) = crate::store::read_written(serde_json::from_str(
+        &cell_text(r, 9).unwrap_or_else(|| "[]".to_string()),
+    )?);
     Ok(AutomationLease {
         holder: LeaseHolder {
             instance_id: cell_text(r, 0).unwrap_or_default(),
@@ -1131,7 +1134,8 @@ fn automation_lease_of(r: &PgRow) -> Result<AutomationLease> {
         taken_at: cell_text(r, 4).unwrap_or_default(),
         renewed_at: cell_text(r, 5).unwrap_or_default(),
         pr_url: cell_text(r, 8),
-        written: serde_json::from_str(&cell_text(r, 9).unwrap_or_else(|| "[]".to_string()))?,
+        written,
+        written_checksums,
     })
 }
 
@@ -5471,20 +5475,27 @@ impl Store for PostgresStore {
         domain: DomainId,
         account: &str,
         only: Option<&str>,
-        paths: &[String],
+        paths: &[crate::store::WrittenPath],
     ) -> Result<u64> {
-        // One statement: the union of what the row holds and `paths`, so two
-        // instances noting at once both land.
+        // One statement: the union of what the row holds, less the checksums
+        // this note replaces, and `paths`, so two instances noting at once
+        // both land. A checksum's entry is `/sha256/<64 hex>/<path>`
+        // (`crate::store::written_entries`), so its path starts at 74.
         let mut conn = self.acquire().await?;
         let done = sqlx::query(
             "UPDATE automation_lease SET written = ( \
              SELECT COALESCE(jsonb_agg(p ORDER BY p), '[]'::jsonb)::text FROM ( \
-             SELECT DISTINCT p FROM jsonb_array_elements_text(written::jsonb || $3::jsonb) AS p) AS u) \
+             SELECT o AS p FROM jsonb_array_elements_text(written::jsonb) AS o \
+             WHERE NOT (o LIKE '/sha256/%' AND substr(o, 74) IN \
+             (SELECT n FROM jsonb_array_elements_text($3::jsonb) AS n)) \
+             UNION SELECT n AS p FROM jsonb_array_elements_text($3::jsonb) AS n) AS u) \
              WHERE domain_id=$1 AND account=$2 AND ($4::text IS NULL OR loop_kind=$4)",
         )
         .bind(domain.0)
         .bind(account)
-        .bind(serde_json::to_string(paths)?)
+        .bind(serde_json::to_string(&crate::store::written_entries(
+            paths,
+        ))?)
         .bind(only)
         .execute(conn.as_mut())
         .await
