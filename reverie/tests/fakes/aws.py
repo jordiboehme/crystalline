@@ -7,6 +7,8 @@ model takes the next step of `script`, the last one again and again:
 - `"hang"`: no answer while the server runs;
 - `"cut"`: the connection is closed without an answer;
 - `(status, code, message)`: an AWS error.
+
+`cache` holds the cache fields of an answer's usage, such as `cacheReadInputTokens`.
 """
 
 import json
@@ -45,11 +47,13 @@ class FakeAWS:
         text: str = "pong",
         stop: str = "end_turn",
         sts: tuple[int, str, str] | None = None,
+        cache: dict[str, int] | None = None,
     ) -> None:
         self.script = list(script) or ["text"]
         self.text = text
         self.stop = stop
         self.sts = sts
+        self.cache = cache or {}
         self.paths: list[str] = []
         self.bodies: list[dict[str, Any]] = []
         self.asked = threading.Event()
@@ -86,6 +90,7 @@ class FakeAWS:
 
             def _text(self) -> None:
                 usage = {"inputTokens": 8, "outputTokens": 1, "totalTokens": 9}
+                usage |= fake.cache
                 if not self.path.endswith("/converse-stream"):
                     content = [{"text": fake.text}]
                     answer = {

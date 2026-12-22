@@ -5,6 +5,7 @@ import subprocess
 import sys
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ from reverie.contract import (
 )
 from reverie.judge import EndKind, judge
 from reverie.log import Secret
+from reverie.pricing import Meter, Price
 from reverie.schedule import parse
 from tests.fakes.crystalline import TOOLS, FakeCrystalline
 
@@ -130,12 +132,15 @@ async def run(
     disallowed: list[str] | None = None,
     prompt: str = "the server's prompt",
     settings: LoopSettings | None = None,
+    meter: Meter | None = None,
 ) -> agent.AgentResult:
     toolset = agent.crystalline_toolset(
         fake.url, Secret(TOKEN), domain, loop, disallowed or []
     )
     s = settings or loop_settings(loop)
-    return await agent.run_agent(script.model, toolset, prompt, s, loop)
+    return await agent.run_agent(
+        script.model, toolset, prompt, s, loop, meter=meter or Meter()
+    )
 
 
 # --- the MCP session -----------------------------------------------------
@@ -219,7 +224,9 @@ async def test_fresh_toolset_per_run(fake: FakeCrystalline):
     s = loop_settings()
     for toolset in (first, second):
         script = Script([[call("reflect", domain="eng")], [TextPart(SUMMARY)]])
-        result = await agent.run_agent(script.model, toolset, "p", s, Loop.REFLECT)
+        result = await agent.run_agent(
+            script.model, toolset, "p", s, Loop.REFLECT, meter=Meter()
+        )
         assert result.ended.kind is EndKind.EXITED_OK
     # The fake's MCP 2.3 server is stateless (no mcp-session-id): one `server/discover` per session.
     opened = [m for _, m, _ in fake.mcp_requests if m == "server/discover"]
@@ -423,7 +430,12 @@ async def test_run_agent_reraises_cancellation(fake: FakeCrystalline):
     )
     task = asyncio.create_task(
         agent.run_agent(
-            FunctionModel(slow), toolset, "p", loop_settings(), Loop.REFLECT
+            FunctionModel(slow),
+            toolset,
+            "p",
+            loop_settings(),
+            Loop.REFLECT,
+            meter=Meter(),
         )
     )
     await started.wait()
@@ -453,7 +465,12 @@ async def test_cancellation_survives_a_failing_cleanup(fake: FakeCrystalline):
     inner = agent.crystalline_toolset(fake.url, Secret(TOKEN), "eng", Loop.REFLECT, [])
     task = asyncio.create_task(
         agent.run_agent(
-            FunctionModel(slow), FailingExit(inner), "p", loop_settings(), Loop.REFLECT
+            FunctionModel(slow),
+            FailingExit(inner),
+            "p",
+            loop_settings(),
+            Loop.REFLECT,
+            meter=Meter(),
         )
     )
     await started.wait()
@@ -522,6 +539,58 @@ async def test_no_cap_no_cost_check(fake: FakeCrystalline):
     )
     result = await run(fake, script)
     assert result.ended.kind is EndKind.EXITED_OK
+
+
+def pricing_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(_self: Price, _usage: object) -> Decimal:
+        raise RuntimeError("the price data is broken")
+
+    monkeypatch.setattr(Price, "cost", broken)
+
+
+async def test_an_error_while_pricing_ends_no_run_without_a_cap(
+    fake: FakeCrystalline, monkeypatch: pytest.MonkeyPatch
+):
+    pricing_fails(monkeypatch)
+    take(fake)
+    meter = Meter()
+    script = Script(
+        [[call("read_reflection", domain="eng")], [TextPart(SUMMARY)]],
+        usage=RequestUsage(input_tokens=1000, output_tokens=10),
+    )
+    s = loop_settings(model_id=KNOWN_MODEL)
+    result = await run(fake, script, settings=s, meter=meter)
+    assert result.ended.kind is EndKind.EXITED_OK
+    assert not meter.cost_known
+    assert (meter.requests, meter.input_tokens, meter.output_tokens) == (2, 2000, 20)
+
+
+async def test_an_error_while_pricing_ends_a_run_with_a_cap(
+    fake: FakeCrystalline, monkeypatch: pytest.MonkeyPatch
+):
+    pricing_fails(monkeypatch)
+    take(fake)
+    meter = Meter()
+    script = Script([[call("read_reflection", domain="eng")], [TextPart(SUMMARY)]])
+    s = loop_settings(model_id=KNOWN_MODEL, max_cost_usd=5.0)
+    result = await run(fake, script, settings=s, meter=meter)
+    assert result.ended.kind is EndKind.EXITED_ERROR
+    assert "the price data is broken" in result.ended.detail
+    assert meter.requests == 1 and not meter.cost_known
+
+
+async def test_a_price_lookup_that_fails_ends_no_run_without_a_cap(
+    fake: FakeCrystalline, monkeypatch: pytest.MonkeyPatch
+):
+    def broken(*_args: object) -> Price:
+        raise RuntimeError("the price data is broken")
+
+    monkeypatch.setattr(agent.pricing, "price_for", broken)
+    take(fake)
+    meter = Meter()
+    result = await run(fake, Script([[TextPart(SUMMARY)]]), meter=meter)
+    assert result.ended.kind is EndKind.EXITED_OK
+    assert meter.requests == 1 and not meter.cost_known
 
 
 # --- the model ------------------------------------------------------------
@@ -741,7 +810,7 @@ async def test_bedrock_request_caches_verbatim_prompt_and_tools(
     )
     with stub, override_allow_model_requests(True):
         result = await agent.run_agent(
-            model, toolset, prompt, loop_settings(), Loop.REFLECT
+            model, toolset, prompt, loop_settings(), Loop.REFLECT, meter=Meter()
         )
     assert result.ended.kind is EndKind.EXITED_ERROR
     assert sent, result.ended

@@ -4,7 +4,7 @@ from dataclasses import replace
 from decimal import Decimal
 
 import pytest
-from pydantic_ai.usage import RunUsage
+from pydantic_ai.usage import RequestUsage, RunUsage
 
 from reverie import pricing
 from reverie.config import ConfigError, LoopSettings
@@ -96,3 +96,74 @@ def test_cap_with_a_price_or_no_cap_starts():
             price_out_per_mtok=1.0,
         )
     )
+
+
+# --- the meter of a run ----------------------------------------------------
+
+
+def test_a_meter_adds_up_tokens_and_cost():
+    price = pricing.price_for(KNOWN, settings())
+    meter = pricing.Meter()
+    assert (meter.requests, meter.cost, meter.cost_known) == (0, Decimal(0), True)
+    for _ in range(2):
+        meter.add(
+            RequestUsage(
+                input_tokens=1000,
+                output_tokens=100,
+                cache_read_tokens=600,
+                cache_write_tokens=300,
+            ),
+            price,
+        )
+    assert (meter.requests, meter.input_tokens, meter.output_tokens) == (2, 2000, 200)
+    assert (meter.cache_read_tokens, meter.cache_write_tokens) == (1200, 600)
+    # Per answer: 100 uncached at $2.20, 600 read at $0.11, 300 written at $2.75, 100 out at $11.
+    assert meter.cost == 2 * Decimal("0.002211") and meter.cost_known
+
+
+def test_a_meter_prices_each_answer_alone():
+    # Haiku 5.5 on Bedrock costs 5x above 100k input tokens of one request.
+    model = "eu.anthropic.claude-haiku-5-5"
+    price = pricing.price_for(model, settings(model_id=model))
+    assert price is not None
+    usage = RequestUsage(input_tokens=60_000)
+    meter = pricing.Meter()
+    meter.add(usage, price)
+    meter.add(usage, price)
+    assert meter.cost == 2 * price.cost(usage)
+    assert meter.cost < price.cost(RequestUsage(input_tokens=120_000))
+
+
+def test_one_answer_without_a_price_makes_the_cost_unknown():
+    price = pricing.price_for(KNOWN, settings())
+    meter = pricing.Meter()
+    meter.add(RequestUsage(input_tokens=1000), None)
+    meter.add(RequestUsage(input_tokens=1000), price)
+    assert (meter.requests, meter.input_tokens) == (2, 2000)
+    assert not meter.cost_known
+
+
+def test_an_answer_that_told_no_usage_makes_the_cost_unknown():
+    price = pricing.price_for(KNOWN, settings())
+    meter = pricing.Meter()
+    meter.add(RequestUsage(unmeasured_requests=1), price)
+    assert meter.requests == 1 and not meter.cost_known
+
+
+@pytest.mark.parametrize(
+    ("requests", "cost", "known", "text"),
+    [
+        (0, "0", True, "no cost"),
+        (3, "0.4249", True, "about $0.42"),
+        (3, "12", True, "about $12.00"),
+        (3, "0.01", True, "about $0.01"),
+        (3, "0.0099", True, "under $0.01"),
+        (3, "0", True, "about $0.00"),
+        (3, "0.42", False, "cost unknown"),
+    ],
+)
+def test_a_cost_reads_in_a_sentence(
+    requests: int, cost: str, known: bool, text: str
+) -> None:
+    meter = pricing.Meter(requests=requests, cost=Decimal(cost), cost_known=known)
+    assert meter.cost_text() == text

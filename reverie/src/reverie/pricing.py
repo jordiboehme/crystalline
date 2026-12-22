@@ -1,4 +1,4 @@
-"""Prices for the cost cap (design D5).
+"""Prices for the cost cap (design D5), and the meter of what a run used.
 
 genai-prices' bundled data (0.4.0) is asked first, with the provider `bedrock` (it matches the
 provider `aws`); prices are never fetched (`update_in_background` is never called). For a model
@@ -36,8 +36,8 @@ class Price:
         """The usage's cost in USD."""
         if self.own_input_per_mtok is None or self.own_output_per_mtok is None:
             return calc_price(usage, self.model_id, provider_id=PROVIDER).total_price
-        # Assumes Bedrock's `input_tokens` include the cache reads and writes, as Pydantic AI
-        # normalises them (pydantic_ai.usage.UsageBase); the live check (Task 12) must confirm it.
+        # `input_tokens` include the cache reads and writes: Bedrock tells them apart, and
+        # Pydantic AI adds them up (pydantic_ai.usage.UsageBase; genai-prices' extractor).
         read = usage.cache_read_tokens
         written = usage.cache_write_tokens
         uncached = max(usage.input_tokens - read - written, 0)
@@ -48,6 +48,55 @@ class Price:
             + written * price_in * CACHE_WRITE_RATIO
         )
         return (input_cost + usage.output_tokens * self.own_output_per_mtok) / _MTOK
+
+
+@dataclass
+class Meter:
+    """What one run used so far, the sum over the model's answers.
+
+    `run.py` makes it and reads it, because a stop or a lost lease cancels the agent, whose
+    result is lost then. A request without an answer is not in it.
+    """
+
+    requests: int = 0
+    input_tokens: int = 0
+    """With the cache reads and writes."""
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost: Decimal = Decimal(0)
+    """In USD, of the answers that had a price."""
+    cost_known: bool = True
+    """Whether `cost` holds every answer."""
+
+    def add(self, usage: RequestUsage, price: Price | None) -> None:
+        """Count one answer; raises what the pricing raises, with the tokens counted.
+
+        Each answer is priced alone: a price tier (genai-prices `TieredPrices`, by the input
+        tokens of one request, as on Bedrock's Haiku 5.5 above 100k) must not apply to the
+        whole run.
+        """
+        self.requests += 1
+        self.input_tokens += usage.input_tokens
+        self.output_tokens += usage.output_tokens
+        self.cache_read_tokens += usage.cache_read_tokens
+        self.cache_write_tokens += usage.cache_write_tokens
+        known, self.cost_known = self.cost_known, False
+        if price is None:
+            return
+        self.cost += price.cost(usage)
+        # An answer that told no usage is priced as if it had used nothing.
+        self.cost_known = known and not usage.unmeasured_requests
+
+    def cost_text(self) -> str:
+        """The cost in the words of a log sentence."""
+        if not self.cost_known:
+            return "cost unknown"
+        if self.requests == 0:
+            return "no cost"
+        if 0 < self.cost < Decimal("0.01"):
+            return "under $0.01"
+        return f"about ${self.cost:.2f}"
 
 
 def _known(model_id: str) -> bool:

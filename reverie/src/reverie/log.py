@@ -200,6 +200,15 @@ def elapsed(began: float) -> str:
     return f"{time.monotonic() - began:.3f}s"
 
 
+def lasted(seconds: float) -> str:
+    """A time in the words of a log sentence: `12s`, `4m 12s`, `1h 4m`."""
+    minutes, secs = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    if hours:
+        return f"{hours}h {minutes}m"
+    return f"{minutes}m {secs}s" if minutes else f"{secs}s"
+
+
 def _write(
     level: Level, message: str, target: str, name: str, fields: dict[str, Any]
 ) -> None:

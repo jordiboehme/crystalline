@@ -21,6 +21,7 @@ from reverie.contract import Loop
 from reverie.ctl import CtlClient
 from reverie.log import Secret
 from reverie.main import cli
+from reverie.pricing import Meter
 from reverie.run import RunResult, run_one
 from reverie.threads import in_thread
 from tests.fakes.aws import FakeAWS
@@ -144,7 +145,7 @@ async def _ask(aws: FakeAWS, monkeypatch: pytest.MonkeyPatch) -> agent.AgentResu
         with override_allow_model_requests(True):
             model = agent.bedrock_model(CLAUDE, "eu-central-1", None)
             return await agent.run_agent(
-                model, toolset, "p", s, Loop.REFLECT, domain="eng"
+                model, toolset, "p", s, Loop.REFLECT, domain="eng", meter=Meter()
             )
 
 

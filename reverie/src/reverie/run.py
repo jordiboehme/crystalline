@@ -31,6 +31,7 @@ from reverie.ctl import CtlClient, CtlError, CtlRefused, CtlUnreachable, Lease, 
 from reverie.failure import Failure
 from reverie.judge import Ended, EndKind, Session, judge, parse_run_summary
 from reverie.log import redact_prose
+from reverie.pricing import Meter
 from reverie.threads import in_thread
 
 __all__ = ["RunResult", "run_one"]
@@ -249,6 +250,22 @@ async def _with_lease(
     return result
 
 
+def _used(started: datetime, meter: Meter) -> tuple[str, Data]:
+    """What a run took: the words for its sentence, and the fields as numbers."""
+    seconds = (datetime.now(UTC) - started).total_seconds()
+    fields: Data = {
+        "elapsed": f"{seconds:.3f}s",
+        "duration_s": round(seconds, 3),
+        "cost_usd": float(meter.cost) if meter.cost_known else None,
+        "requests": meter.requests,
+        "input_tokens": meter.input_tokens,
+        "output_tokens": meter.output_tokens,
+        "cache_read_tokens": meter.cache_read_tokens,
+        "cache_write_tokens": meter.cache_write_tokens,
+    }
+    return f"after {log.lasted(seconds)}, {meter.cost_text()}", fields
+
+
 async def _run_and_finish(
     loop: Loop,
     domain: str,
@@ -269,9 +286,12 @@ async def _run_and_finish(
         loop=loop.value,
         domain=domain,
     )
+    # Made here: a stop or a lost lease cancels the agent, and what it returns is lost.
+    meter = Meter()
     ended, last, session = await _run_agent(
-        loop, domain, s, prompt, model, toolset, renewer, stopping, transcript
+        loop, domain, s, prompt, model, toolset, renewer, stopping, transcript, meter
     )
+    took, used = _used(started, meter)
 
     # run.rs: run_one
     summary = parse_run_summary(last) if last is not None else None
@@ -284,6 +304,9 @@ async def _run_and_finish(
     share_it = s.share and ended.kind in (EndKind.EXITED_OK, EndKind.EXITED_ERROR)
     bad = outcome == "failed"
     message = f"the {loop.value} run on {domain} ended: {outcome}"
+    if not bad:
+        message += f", {done} {'item' if done == 1 else 'items'}"
+    message += f", {took}"
     if bad:
         # The judge's first paragraph is its own sentence on why, never the agent's text.
         message += f" - {text.partition('\n\n')[0]}"
@@ -311,8 +334,8 @@ async def _run_and_finish(
         failure_kind=failure_kind,
         region=region,
         model=s.model_id,
-        elapsed=f"{(datetime.now(UTC) - started).total_seconds():.3f}s",
-        **{k: v for k, v in ended.fields.items() if k != "elapsed"},
+        # The run's own `elapsed`, not the one of the step that failed.
+        **{**ended.fields, **used},
     )
 
     async def finish() -> tuple[bool, Data | Exception]:
@@ -418,6 +441,7 @@ async def _run_agent(
     renewer: _Renewer,
     stopping: asyncio.Event,
     transcript: bool,
+    meter: Meter,
 ) -> tuple[Ended, str | None, Session]:
     """The agent run beside the renewer and the stop signal (run.rs: run_agent).
 
@@ -430,7 +454,14 @@ async def _run_agent(
         return Ended(EndKind.STOPPED), None, _NO_SESSION
     working = asyncio.create_task(
         agent.run_agent(
-            model, toolset, prompt, s, loop, domain=domain, transcript=transcript
+            model,
+            toolset,
+            prompt,
+            s,
+            loop,
+            meter=meter,
+            domain=domain,
+            transcript=transcript,
         )
     )
     stop = asyncio.create_task(stopping.wait())
@@ -535,15 +566,17 @@ async def _fail_and_record(
     **fields: Any,
 ) -> RunResult:
     """Record a run that could not start as failed (run.rs: Lease::fail_and_err)."""
-    # The lease was taken for nothing, and the server backs the domain off.
+    # The lease was taken for nothing, and the server backs the domain off. No agent ran, so
+    # nothing was used.
+    took, used = _used(started, Meter())
     log.event(
         "run_not_started",
-        f"the {loop.value} run on {domain} could not start: {reason}",
+        f"the {loop.value} run on {domain} could not start ({took}): {reason}",
         level="ERROR",
         loop=loop.value,
         domain=domain,
         reason=reason,
-        **fields,
+        **{**fields, **used},
     )
     report: Data = {
         "started_at": started.isoformat(),

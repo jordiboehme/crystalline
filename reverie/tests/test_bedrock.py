@@ -3,6 +3,7 @@
 import asyncio
 import http.client
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -391,7 +392,28 @@ async def test_an_answer_cut_at_the_maximum_is_named(
         line, _, _ = await run_outcome(aws, monkeypatch, capsys)
     # Recorded as the summary block says (a known limit), and the line is odd.
     assert (line["outcome"], line["finish_reason"]) == ("done", "length")
-    assert line["level"] == "WARN" and "cut off" in line["message"]
+    assert line["level"] == "WARN"
+    assert re.fullmatch(
+        r"the reflect run on eng ended: done, 1 item, after \d+s, under \$0\.01, "
+        r"but the last answer was cut off \(length\)",
+        line["message"],
+    ), line["message"]
+
+
+async def test_bedrocks_cache_tokens_are_part_of_the_input(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """Bedrock tells 8 input tokens beside the cache; Pydantic AI adds the cache to them."""
+    cache = {"cacheReadInputTokens": 10_000, "cacheWriteInputTokens": 2_000}
+    with FakeAWS(text=SUMMARY, cache=cache) as aws:
+        line, _, _ = await run_outcome(aws, monkeypatch, capsys)
+    assert line["requests"] == 1 and line["output_tokens"] == 1
+    assert line["input_tokens"] == 12_008
+    assert (line["cache_read_tokens"], line["cache_write_tokens"]) == (10_000, 2_000)
+    # $2.20 in, $0.11 cache read, $2.75 cache write, $11 out.
+    assert line["cost_usd"] == pytest.approx(
+        (8 * 2.2 + 10_000 * 0.11 + 2_000 * 2.75 + 11) / 1_000_000
+    )
 
 
 async def test_the_key_never_shows_when_bedrock_refuses_it(

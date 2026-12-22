@@ -408,24 +408,33 @@ def _last_model_text(messages: list[ModelMessage]) -> str | None:
     return None
 
 
-@dataclass
-class _Spend:
-    """The run's cost so far, the sum of each model response's own price.
+def _price(s: LoopSettings, cap: Decimal | None) -> pricing.Price | None:
+    """The price of the run's model; only a run with a cap fails when the lookup does."""
+    try:
+        return pricing.price_for(s.model_id, s)
+    except Exception:
+        if cap is not None:
+            raise
+        return None
 
-    Each response is priced alone: a price tier (genai-prices `TieredPrices`, by the input tokens
-    of one request, as on Bedrock's Haiku 5.5 above 100k) must not apply to the whole run.
-    """
 
-    price: pricing.Price
-    cap: Decimal
-    total: Decimal = Decimal(0)
-
-    def add(self, usage: RequestUsage) -> None:
-        self.total += self.price.cost(usage)
-        if self.total >= self.cap:
-            raise CostCapReached(
-                f"the run's cost ${self.total:.6f} reached its cap of ${self.cap}"
-            )
+def _count(
+    meter: pricing.Meter,
+    usage: RequestUsage,
+    price: pricing.Price | None,
+    cap: Decimal | None,
+) -> None:
+    """Add one model response to the meter, and end the run when its cost reached the cap."""
+    try:
+        meter.add(usage, price)
+    except Exception:
+        # Without a cap the cost is only for the log, where it is unknown now.
+        if cap is not None:
+            raise
+    if cap is not None and meter.cost >= cap:
+        raise CostCapReached(
+            f"the run's cost ${meter.cost:.6f} reached its cap of ${cap}"
+        )
 
 
 async def run_agent(
@@ -435,19 +444,21 @@ async def run_agent(
     s: LoopSettings,
     loop: Loop,
     *,
+    meter: pricing.Meter,
     domain: str = "",
     transcript: bool = False,
 ) -> AgentResult:
     """One agent run. Never raises, except `asyncio.CancelledError`, which the caller maps.
 
+    Each model response is added to `meter`, which the caller reads however the run ended.
+
     With `transcript`, each model response is logged as one `transcript` event (design D12):
     its text, redacted, and the names of the tools it called.
     """
     cap = Decimal(str(s.max_cost_usd)) if s.max_cost_usd is not None else None
-    price = pricing.price_for(s.model_id, s) if cap is not None else None
+    price = _price(s, cap)
     if cap is not None and price is None:
         return _broken(f"no price is known for the model {s.model_id!r}")
-    spend = _Spend(price, cap) if price is not None and cap is not None else None
 
     # Every exception below is caught on purpose: `run_agent` never raises (`BaseException`s,
     # `asyncio.CancelledError` among them, pass through).
@@ -495,8 +506,7 @@ async def run_agent(
                                 continue
                             if transcript:
                                 _log_response(node.model_response, loop, domain)
-                            if spend is not None:
-                                spend.add(node.model_response.usage)
+                            _count(meter, node.model_response.usage, price, cap)
                     result = run.result
                     output = result.output if result is not None else None
                     ended = Ended(EndKind.EXITED_OK)

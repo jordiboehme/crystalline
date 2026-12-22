@@ -290,11 +290,11 @@ The check uses the same operation as a run, so it needs the same IAM permission 
 
 `REVERIE_MODEL_ID` (or per loop) names the model or inference profile. There is no default.
 
-A price is needed only for the cost cap. The runner first looks the model up in the price data bundled with Pydantic AI
-(never fetched from the network). For a model that data does not know, give `REVERIE_PRICE_INPUT_PER_MTOK` and
-`REVERIE_PRICE_OUTPUT_PER_MTOK`. Configured prices are used only then: for a model the bundled data knows, they are
-ignored. With those configured prices, a cache read costs 10 % of the input price and a cache write 125 %, Claude's usual
-ratios. A model the bundled data knows uses its own cache prices.
+The runner uses a price for the cost in the log and for the cost cap. Only the cap needs one. The runner first looks the
+model up in the price data bundled with Pydantic AI (never fetched from the network). For a model that data does not
+know, give `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK`. Configured prices are used only then: for
+a model the bundled data knows, they are ignored. With those configured prices, a cache read costs 10 % of the input
+price and a cache write 125 %, Claude's usual ratios. A model the bundled data knows uses its own cache prices.
 
 ### The cost cap
 
@@ -303,7 +303,7 @@ and stops the agent as soon as the total reaches the cap. The run is recorded `f
 shared like those of any run whose agent ended by itself.
 
 A cap with no known price for the model stops the process at start (exit 2, `config_error`). Without a cap no price is
-needed.
+needed, and the log then says that the cost is unknown.
 
 `REVERIE_MAX_TURNS` caps the number of model requests in one run, with or without a cost cap.
 
@@ -481,6 +481,27 @@ Fields that say why something failed:
 | `hint` | What to check. |
 | `elapsed` | How long the step took. |
 
+Every run that took a lease writes one line with its duration and its cost: `run_outcome`, or `run_not_started` when the
+agent could not start. The sentence says both, for example "the evolve run on team ended: done, 3 items, after 4m 12s,
+about $0.42". Only a run that ended with an unexpected error (`run_error`) or that was still going when the stop budget
+ran out (`stop_slow`) can be without it. The fields are numbers, so a log viewer can add them up:
+
+| Field | Meaning |
+|---|---|
+| `duration_s` | The seconds from the lease to the end of the agent, without the share and the record. `elapsed` is the same time as text. |
+| `cost_usd` | The cost in US dollars, or null when it is unknown. |
+| `requests` | How many answers the model gave. |
+| `input_tokens` | All input tokens, with the cache reads and the cache writes. Bedrock counts these apart, and the runner adds them up. |
+| `cache_read_tokens`, `cache_write_tokens` | The part of `input_tokens` that was read from the cache or written to it. |
+| `output_tokens` | The output tokens. |
+
+The cost is an estimate from known prices. It is not the AWS bill:
+
+- The prices are the ones of [The model and its price](#the-model-and-its-price). When no price is known, or an answer
+  came without its token counts, the cost is unknown. The run goes on.
+- A request that a stop or a lost lease cut off is not in the numbers. AWS may still bill it.
+- The check of the model at start is not in it either.
+
 Tokens, API keys, `Authorization` headers, signed URLs, AWS credentials and the login in a URL are replaced by `[secret]`.
 A tool call is logged with its name, whether it succeeded and, when it failed, a code for the reason: `refused` (the
 server answered with an error), `arguments`, `session`, `timeout` or `other`. Its arguments, its result and the text of
@@ -509,7 +530,7 @@ The events:
 | `domain_notes` | WARN | The status carries notes for the domain, such as a connected server that did not answer, so nothing is due from it (logged when they change). |
 | `domain_unbindable` | WARN | The domain's name is not ASCII and the server is older than 0.40.3, so it is skipped (see [Known limits](#known-limits)). Once per domain and loop. |
 | `run_held` | INFO | A run was not started, with no lease taken, because the server's version is being re-checked (a later beat tries again) or a re-check refused the server (the run that saw the new version included). |
-| `run_not_started` | WARN, ERROR | The prompt or the lease was refused, or a run that had its lease could not start; the reason is given. |
+| `run_not_started` | WARN, ERROR | The prompt or the lease was refused, or a run that had its lease could not start; the reason is given. A run that had its lease also has its duration and its cost, which is 0. |
 | `run_error` | ERROR | A run ended with an unexpected error; the beat goes on. |
 | `lease_busy` | INFO | Another run holds the lease, or the loop runs elsewhere; the run ends quietly with no record. |
 | `lease_taken` | INFO | The lease was taken, with the renew interval. |
@@ -522,7 +543,7 @@ The events:
 | `lease_renew_broken` | ERROR | The renewer itself broke (a bug); the agent stops and a new renewer keeps the lease for the record. |
 | `lease_lost` | WARN | A renew was refused: another run holds the lease. The agent stops. |
 | `agent_stop_slow` | WARN | The agent did not stop within its grace; the run goes on to its record. |
-| `run_outcome` | INFO, WARN, ERROR when it failed | How the agent ended, the outcome, the count done, the failure kind, the time and, when it failed, the reason. |
+| `run_outcome` | INFO, WARN, ERROR when it failed | How the agent ended, the outcome, the count done, the failure kind, the duration, the cost, the tokens and, when it failed, the reason. |
 | `share` | INFO | The share's answer: its outcome and, when there is one, the pull request's URL. |
 | `share_failed` | ERROR | The share failed; the run record says the changes stay unshared. |
 | `share_stopped` | WARN | A stop came before the share answered. |
@@ -574,9 +595,9 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
   percent-encoded, and an older server does not decode it, so the run's session could not be bound to the domain. On an
   older server the runner skips it before taking its lease, logs `domain_unbindable` once and tries it again when the
   server's version changes.
-- **The cost cap assumes Bedrock's `input_tokens` include the cache tokens.** With configured prices, the runner prices
-  the uncached input as `input_tokens` minus the cache reads and writes. If Bedrock reports cache tokens outside
-  `input_tokens`, a run's cost is counted too low. This is not checked against Bedrock yet.
+- **The cost is not checked against an AWS bill yet.** Bedrock counts the cache tokens apart from the input tokens.
+  Pydantic AI adds them to `input_tokens`, and with configured prices the runner takes them off again to price them. This
+  is tested against a local server that answers like Bedrock, not against Bedrock.
 - **An expired agent token shows only in the logs.** The runner does not read the token's expiry. Once it expires,
   every beat logs `beat_failed` with the error `the server did not accept the token` (the server's 401) while the pod
   stays live; only a restart turns it into exit code 2. Renew the token before it ends (see
@@ -626,7 +647,7 @@ Not checked live:
 
 - the Bedrock check at start and AWS's own error texts, on which the hints rely;
 - the Bedrock call itself (`ConverseStream` for a Claude model, prompt caching, both auth modes);
-- whether Bedrock's `input_tokens` include the cache tokens, which the cost cap with configured prices relies on;
+- the token counts and the cost of a run against the AWS bill;
 - IRSA and EKS Pod Identity with `automountServiceAccountToken: false`;
 - the NetworkPolicy's Crystalline port as seen after Service translation;
 - the Cilium host-name rules, and that `toFQDNs` learns the addresses through Cilium's DNS proxy;
@@ -637,7 +658,8 @@ Not checked live:
 - a reflect run, a run that changes an engram, renewing a lease during a long run, and sharing as a pull request;
 - the `crystalline agents add` command and the server settings above (read from v0.40.2's documentation, not run);
 - the IAM resource ARNs for a cross-region inference profile;
-- whether the bundled price data knows the real Bedrock model id, and so whether a cost cap needs configured prices.
+- whether the bundled price data knows the real Bedrock model id, and so whether the cost in the log and a cost cap need
+  configured prices.
 
 The live check is for a person with Bedrock access. Against a real Crystalline v0.40.2 with a test domain and real
 Bedrock, it runs: a reflect run that answers a feedback item and shares, an evolve run that fixes a mechanical finding and

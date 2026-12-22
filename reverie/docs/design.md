@@ -383,6 +383,9 @@ Since 0.41.0:
 - `beat` is written after the status came and says what is due. A `@due` loop writes it when the result differs from the
   last one, after a failed beat, and else once an hour. A cron loop writes it at every tick.
 - `start_checks_passed` speaks of the server only. The model's check runs beside it and has its own line.
+- Every run that took a lease has one line with its duration, tokens and cost: `run_outcome`, or `run_not_started` when no
+  agent started. `run.py` makes the meter and hands it to the agent, because a stop or a lost lease cancels the agent and
+  its result is lost. The meter counts with and without a cost cap. Without a cap no pricing error ends a run.
 
 Agent text is not logged by default; a setting turns on a per-run transcript to stdout for debugging, still
 without tokens.
