@@ -565,7 +565,7 @@ Look for lines with the level ERROR first, then WARN. The `message` says the rea
 | The pod runs and every run fails. | `run_outcome` with `aws_operation` `AssumeRoleWithWebIdentity` | AWS does not let the service account use the role. Check the role's trust policy. |
 | A run takes very long. | `model_slow`, `status_slow` | The runner waits. Look for the line that follows. |
 | No run starts. | `domain_waiting`, `domain_notes`, `domain_runs_elsewhere`, `lease_busy` | The server gives the reason. |
-| No run starts and there is only `beat`. | `beat` with an empty `due` | Nothing is due. The line comes again after an hour when nothing changes. |
+| No run starts and there is only `beat`. | `beat` with an empty `due` | Nothing is due. For a `@due` loop the line comes again after an hour when nothing changes. A cron loop writes it at every tick. |
 | Changes are not in a pull request. | `share_failed` | Read the reason in the line. The changes stay on the server. |
 
 ## Known limits
