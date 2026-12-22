@@ -8,6 +8,7 @@ cron loop that ticks once a day still starts what was due at its tick.
 """
 
 import asyncio
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,8 +18,8 @@ from pydantic_ai.models import Model
 
 from reverie import agent, log
 from reverie.config import LoopSettings, Settings, StartupError
-from reverie.contract import CRYSTALLINE_VERSION, Loop, version_parts
-from reverie.ctl import CtlClient, CtlRefused, CtlUnreachable
+from reverie.contract import CRYSTALLINE_VERSION, VERB_LIMIT_S, Loop, version_parts
+from reverie.ctl import CtlClient, CtlError, CtlRefused, CtlUnreachable
 from reverie.log import Secret, error_text, redact
 from reverie.run import STOPPED_RELEASE_S, RunResult, run_one
 from reverie.schedule import Cron, Due, next_tick
@@ -33,6 +34,7 @@ __all__ = [
     "due_domains",
     "heartbeat",
     "start_checks",
+    "start_refused",
 ]
 
 # How often the heartbeat file is touched, on a timer of its own (D10). The liveness probe
@@ -47,11 +49,15 @@ STOP_BUDGET_S = 25.0 - STOPPED_RELEASE_S
 # does not make the loop ask the server again at once.
 MIN_DUE_WAIT_S = 1
 # The MCP check at start is bounded; a ctl verb is bounded by VERB_LIMIT_S already.
-START_TOOLS_LIMIT_S = 60
-# A beat's status call, far below VERB_LIMIT_S (300 s): a server that takes the connection and
-# never answers would otherwise hold the loop's beat for 5 minutes with no line in the log.
-# The next beat asks again.
-BEAT_STATUS_LIMIT_S = 30
+# Above agent.MCP_INIT_LIMIT_S, so the handshake ends by its own limit, which says more.
+START_TOOLS_LIMIT_S = 90
+# The status call of a beat, below VERB_LIMIT_S (300 s), which alone bounds the one at start. The
+# status of a large server can take minutes, and the server works on after the client left: a
+# beat that gives up early never learns what is due and leaves one more sweep running each
+# time. The next beat asks again.
+BEAT_STATUS_LIMIT_S = 240
+# A status without an answer for this long is logged once, so the wait shows in the log.
+STATUS_SLOW_S = 30
 
 type Data = dict[str, Any]
 type ModelFactory = Callable[[LoopSettings], Model]
@@ -111,6 +117,44 @@ def check_version(version: str) -> None:
         )
 
 
+async def _read_status(
+    ctl: CtlClient, loop: Loop, limit: float | None = None
+) -> list[Data]:
+    """The loop's status, waited for up to `limit` (else `TimeoutError`).
+
+    Without one the verb's own VERB_LIMIT_S ends it (`CtlUnreachable`).
+    """
+    began, slow = time.monotonic(), False
+
+    def tell() -> None:
+        nonlocal slow
+        slow = True
+        log.event(
+            "status_slow",
+            f"no status of the {loop.value} loop for {STATUS_SLOW_S} s, waiting up to "
+            f"{VERB_LIMIT_S if limit is None else limit} s",
+            level="WARN",
+            loop=loop.value,
+            seconds=STATUS_SLOW_S,
+        )
+
+    timer = asyncio.get_running_loop().call_later(STATUS_SLOW_S, tell)
+    try:
+        async with asyncio.timeout(limit):
+            status = await ctl.status(loop)
+    finally:
+        timer.cancel()
+    if slow:
+        took = log.elapsed(began)
+        log.event(
+            "status_answered",
+            f"the slow status of the {loop.value} loop came after {took}",
+            loop=loop.value,
+            elapsed=took,
+        )
+    return status
+
+
 async def start_checks(settings: Settings, ctls: dict[Loop, CtlClient]) -> str | None:
     """The checks at start, before any lease (D8); the version checked, or None when no
     domain could be asked. Raises `StartupError`.
@@ -122,14 +166,15 @@ async def start_checks(settings: Settings, ctls: dict[Loop, CtlClient]) -> str |
     first: tuple[Loop, str] | None = None
     for loop, s in settings.loops.items():
         try:
-            status = await ctls[loop].status(loop)
+            status = await _read_status(ctls[loop], loop)
         except CtlRefused as e:
             raise StartupError(
-                f"the server at {url} refused the status of the {loop.value} loop: {e}"
+                f"the server at {url} refused the status of the {loop.value} loop: {e}",
+                **e.fields,
             ) from None
         except CtlUnreachable as e:
             raise StartupError(
-                f"the server at {url} gave no usable answer: {e}"
+                f"the server at {url} gave no usable answer: {e}", **e.fields
             ) from None
         if first is None:
             # Only a domain the operator lets this runner work: a prompt for an excluded
@@ -141,9 +186,12 @@ async def start_checks(settings: Settings, ctls: dict[Loop, CtlClient]) -> str |
 
     version: str | None = None
     if first is None:
+        reason = "no enabled loop lists a domain this runner may work"
         log.event(
             "version_not_checked",
-            reason="no enabled loop lists a domain this runner may work",
+            f"the server's version was not checked: {reason}",
+            level="WARN",
+            reason=reason,
         )
     else:
         loop, domain = first
@@ -153,18 +201,21 @@ async def start_checks(settings: Settings, ctls: dict[Loop, CtlClient]) -> str |
             )
         except CtlRefused as e:
             raise StartupError(
-                f"the server at {url} refused the {loop.value} prompt for {domain!r}: {e}"
+                f"the server at {url} refused the {loop.value} prompt for {domain!r}: {e}",
+                **e.fields,
             ) from None
         except CtlUnreachable as e:
             raise StartupError(
-                f"the server at {url} gave no usable answer: {e}"
+                f"the server at {url} gave no usable answer: {e}", **e.fields
             ) from None
         check_version(setup.version)
         version = setup.version
-        log.event("server_version", version=version)
+        log.event(
+            "server_version", f"the server runs Crystalline {version}", version=version
+        )
 
     await check_tools(settings)
-    log.event("start_checks_passed")
+    log.event("start_checks_passed", "the start checks passed")
     return version
 
 
@@ -181,7 +232,8 @@ async def check_tools(settings: Settings) -> None:
         except TimeoutError:
             raise StartupError(
                 f"the MCP endpoint of {url} did not list its tools within "
-                f"{START_TOOLS_LIMIT_S} s"
+                f"{START_TOOLS_LIMIT_S} s",
+                cause="timeout",
             ) from None
 
 
@@ -193,17 +245,47 @@ async def heartbeat(path: Path) -> None:
             path.touch()
         except OSError as e:
             if not failing:
+                error = e.strerror or type(e).__name__
                 log.event(
                     "heartbeat_failed",
+                    f"could not touch the heartbeat file {path}, so the liveness probe "
+                    f"will fail: {error}",
+                    level="ERROR",
                     path=str(path),
-                    error=e.strerror or type(e).__name__,
+                    error=error,
                 )
             failing = True
         else:
             if failing:
-                log.event("heartbeat_restored", path=str(path))
+                log.event(
+                    "heartbeat_restored",
+                    "the heartbeat file can be touched again",
+                    path=str(path),
+                )
             failing = False
         await asyncio.sleep(HEARTBEAT_INTERVAL_S)
+
+
+def start_refused(error: str, **fields: Any) -> None:
+    """The line of a check that refused: the process exits 2 (D8)."""
+    log.event(
+        "start_refused",
+        f"Reverie does not start: {error}",
+        level="ERROR",
+        error=error,
+        **fields,
+    )
+
+
+def _beat_failed(loop: Loop, error: str, level: log.Level, **fields: Any) -> None:
+    log.event(
+        "beat_failed",
+        f"could not read what is due for the {loop.value} loop: {error}",
+        level=level,
+        loop=loop.value,
+        error=error,
+        **fields,
+    )
 
 
 class Runner:
@@ -262,18 +344,24 @@ class Runner:
         s = self._settings.loops[loop]
         if not self._may_start():
             return []
-        log.event("beat", loop=loop.value)
+        log.event(
+            "beat", f"checking what is due for the {loop.value} loop", loop=loop.value
+        )
         try:
             # run.rs: watch_loop. A failed status is logged; the next beat asks again.
-            async with asyncio.timeout(BEAT_STATUS_LIMIT_S):
-                status = await self._ctl[loop].status(loop)
-        except (CtlRefused, CtlUnreachable, TimeoutError) as e:
-            error = (
-                "the status took too long"
-                if isinstance(e, TimeoutError)
-                else redact(str(e))
+            status = await _read_status(self._ctl[loop], loop, BEAT_STATUS_LIMIT_S)
+        except (CtlError, TimeoutError) as e:
+            error, fields = (
+                (str(e), e.fields)
+                if isinstance(e, CtlError)
+                else (
+                    f"the status did not answer within {BEAT_STATUS_LIMIT_S} s",
+                    {"cause": "timeout"},
+                )
             )
-            log.event("beat_failed", loop=loop.value, error=error)
+            # The next beat tries again, but a refusal or a token that ran out stays.
+            stays = isinstance(e, CtlRefused) or fields.get("status") in (401, 403)
+            _beat_failed(loop, error, "ERROR" if stays else "WARN", **fields)
             # What the last status said is no reason to ask again soon.
             self._next_stale[loop] = None
             return []
@@ -314,11 +402,14 @@ class Runner:
                 if self._told.get((loop, name, field)) != value:
                     self._told[(loop, name, field)] = value
                     if value is not None:
+                        told_as: Data = {field: value}
+                        says = "runs on" if field == "runs_on" else "waits:"
                         log.event(
                             name_of_event,
+                            f"the {loop.value} loop of {name} {says} {value}",
                             loop=loop.value,
                             domain=name,
-                            **{field: value},
+                            **told_as,
                         )
             # run.rs: run_due prints each note: a connected server that did not answer.
             raw = entry.get("notes")
@@ -331,7 +422,14 @@ class Runner:
             if self._told.get((loop, name, "notes")) != told:
                 self._told[(loop, name, "notes")] = told
                 if notes:
-                    log.event("domain_notes", loop=loop.value, domain=name, notes=notes)
+                    log.event(
+                        "domain_notes",
+                        f"the server says about {name}: {' '.join(notes)}",
+                        level="WARN",
+                        loop=loop.value,
+                        domain=name,
+                        notes=notes,
+                    )
             # Only a domain a beat could start brings the next check forward: a held,
             # running, elsewhere-run or unbindable one waits for the regular poll.
             # (freshness.rs: next_stale, always more than 0 at v0.40.2.)
@@ -384,16 +482,35 @@ class Runner:
         except (CtlRefused, CtlUnreachable) as e:
             # run.rs: watch_loop. A refused prompt or take is printed and the loop goes on.
             log.event(
-                "run_not_started", loop=loop.value, domain=domain, error=redact(str(e))
+                "run_not_started",
+                f"the {loop.value} run on {domain} could not start: {e}",
+                level="WARN",
+                loop=loop.value,
+                domain=domain,
+                error=str(e),
+                **e.fields,
             )
             return
         except Exception as e:  # noqa: BLE001 (one failing domain never stops the beat)
-            log.event("run_error", loop=loop.value, domain=domain, error=error_text(e))
+            log.event(
+                "run_error",
+                f"the {loop.value} run on {domain} ended with an unexpected error: "
+                f"{error_text(e)}",
+                level="ERROR",
+                loop=loop.value,
+                domain=domain,
+                **log.bug_fields(e),
+            )
             return
         if result is RunResult.UNBINDABLE:
             self._unbindable.add((loop, domain))
         elif result is RunResult.HELD:
-            log.event("run_held", loop=loop.value, domain=domain)
+            log.event(
+                "run_held",
+                f"no run on {domain} yet: the server's version is being checked",
+                loop=loop.value,
+                domain=domain,
+            )
 
     def _done(self, key: tuple[Loop, str]) -> None:
         self._active.pop(key, None)
@@ -422,7 +539,12 @@ class Runner:
         if self.rechecking:
             return False
         if self._version is not None:
-            log.event("server_version_changed", was=self._version, now=version)
+            log.event(
+                "server_version_changed",
+                f"the server's version changed from {self._version} to {version}",
+                was=self._version,
+                now=version,
+            )
         recheck = asyncio.create_task(self._check_again(version))
         self._recheck = recheck
         # `wait`, not `await`: a run cancelled meanwhile must not cancel the shared re-check.
@@ -438,21 +560,25 @@ class Runner:
             check_version(version)
             await check_tools(self._settings)
         except StartupError as e:
-            self._refuse(redact(str(e)))
+            self._refuse(redact(str(e)), **e.fields)
         except Exception as e:  # noqa: BLE001 (a check that cannot run refuses, as at start)
-            self._refuse(error_text(e))
+            self._refuse(**log.bug_fields(e))
         else:
             self._version = version
             self._unbindable.clear()
-            log.event("server_version", version=version)
+            log.event(
+                "server_version",
+                f"the server runs Crystalline {version}",
+                version=version,
+            )
         finally:
             self._recheck = None
 
-    def _refuse(self, why: str) -> None:
+    def _refuse(self, error: str, **fields: Any) -> None:
         """D8: a refused check stops the process with a non-zero exit, once the runs in
         flight have ended by themselves."""
-        self.refused = why
-        log.event("start_refused", error=why)
+        self.refused = error
+        start_refused(error, **fields)
         self._closing.set()
 
     # --- the schedules ---------------------------------------------------------
@@ -474,7 +600,12 @@ class Runner:
                 tick = next_tick(
                     schedule, self._clock.now(), self._settings.schedule_tz
                 )
-                log.event("next_tick", loop=loop.value, at=tick.isoformat())
+                log.event(
+                    "next_tick",
+                    f"the {loop.value} loop runs next at {tick.isoformat()}",
+                    loop=loop.value,
+                    at=tick.isoformat(),
+                )
                 beating[asyncio.create_task(self._cron_loop(loop, schedule, tick))] = (
                     loop
                 )
@@ -488,7 +619,14 @@ class Runner:
                 error = task.exception() if not task.cancelled() else None
                 why = error_text(error) if error is not None else "ended"
                 self.died = why
-                log.event("loop_died", loop=beating[task].value, error=why)
+                name = beating[task].value
+                log.event(
+                    "loop_died",
+                    f"the {name} loop ended by itself, so the process exits: {why}",
+                    level="ERROR",
+                    loop=name,
+                    **(log.bug_fields(error) if error is not None else {"error": why}),
+                )
             if closing in done and not stopping.is_set():
                 # D8 refused: no run starts; the ones in flight end as they would.
                 await self._idle_or(stopping)
@@ -528,13 +666,19 @@ class Runner:
             await self._safe_beat(loop)
             # A tick missed while a beat waited is not made up (D1).
             tick = next_tick(schedule, max(tick, self._clock.now()), tz)
-            log.event("next_tick", loop=loop.value, at=tick.isoformat())
+            log.event(
+                "next_tick",
+                f"the {loop.value} loop runs next at {tick.isoformat()}",
+                loop=loop.value,
+                at=tick.isoformat(),
+            )
 
     async def _safe_beat(self, loop: Loop) -> None:
         try:
             await self.beat(loop)
         except Exception as e:  # noqa: BLE001 (a beat's own bug must not end the loop)
-            log.event("beat_failed", loop=loop.value, error=error_text(e))
+            fields = log.bug_fields(e)
+            _beat_failed(loop, fields.pop("error"), "ERROR", **fields)
 
     def _due_wait(self, loop: Loop) -> float:
         """The poll interval, or sooner when a page falls due before it (D1)."""
@@ -553,10 +697,18 @@ class Runner:
         running = list(self._active.values())
         if not running:
             return
-        log.event("stopping", runs=len(running))
+        log.event(
+            "stopping", f"stopping, runs still going: {len(running)}", runs=len(running)
+        )
         _, pending = await asyncio.wait(running, timeout=STOP_BUDGET_S)
         if pending:
-            log.event("stop_slow", runs=len(pending), budget_s=STOP_BUDGET_S)
+            log.event(
+                "stop_slow",
+                f"runs that did not end within {STOP_BUDGET_S:g} s: {len(pending)}",
+                level="WARN",
+                runs=len(pending),
+                budget_s=STOP_BUDGET_S,
+            )
             for task in pending:
                 task.cancel()
             await asyncio.wait(pending, timeout=STOPPED_RELEASE_S)

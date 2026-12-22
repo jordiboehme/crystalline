@@ -5,6 +5,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
+from typing import Any
+from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from reverie.contract import Loop
@@ -26,7 +28,14 @@ class ConfigError(Exception):
 
 
 class StartupError(Exception):
-    """A start check refused: an old server, no `skills` tool, an unreachable server."""
+    """A start check refused: an old server, no `skills` tool, an unreachable server.
+
+    `fields` go into the log line beside the sentence.
+    """
+
+    def __init__(self, text: str, **fields: Any) -> None:
+        super().__init__(text)
+        self.fields = fields
 
 
 @dataclass(frozen=True)
@@ -126,6 +135,7 @@ def _label(env: Mapping[str, str]) -> str:
 # Every token is replaced in every log line (log.register_secret); one this short would
 # mangle plain words. Crystalline's agent tokens are `cag_` and 64 characters.
 MIN_TOKEN_LENGTH = 8
+MIN_LOGIN_LENGTH = 4
 
 
 def _secret(name: str, value: str) -> str:
@@ -134,8 +144,29 @@ def _secret(name: str, value: str) -> str:
         raise ConfigError(
             f"{name} is shorter than {MIN_TOKEN_LENGTH} characters, which no real token is"
         )
-    register_secret(value)
+    _hide(value)
     return value
+
+
+def _hide(value: str, shortest: int = MIN_TOKEN_LENGTH) -> None:
+    """Register a secret in every form an error could show it.
+
+    As it is, without the spaces around it, each part of one that holds a space or a line break,
+    and each of these percent-encoded. A part under `shortest` would mangle plain words.
+    """
+    forms = {value, value.strip(), *value.split()}
+    for form in forms | {quote(f, safe="") for f in forms}:
+        if len(form.strip()) >= shortest:
+            register_secret(form)
+
+
+# Secrets that botocore reads from the environment by itself.
+_AWS_SECRETS = (
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+)
 
 
 def _read_token_file(name: str, path: str) -> str:
@@ -208,14 +239,38 @@ def _loop_settings(
     )
 
 
+def _hide_login(url: str) -> None:
+    """Register a URL's user and password as secrets, as written and decoded.
+
+    A log line cuts the login out of every URL by its shape as well (log.py), which is all a
+    part under MIN_LOGIN_LENGTH gets: cutting `me` out of every line would spoil the words.
+    """
+    login = url.partition("://")[2].partition("/")[0].rpartition("@")[0]
+    user, _, password = login.partition(":")
+    for part in (
+        login,
+        unquote(login),
+        user,
+        unquote(user),
+        password,
+        unquote(password),
+    ):
+        _hide(part, MIN_LOGIN_LENGTH)
+
+
 def load_settings(env: Mapping[str, str]) -> Settings:
+    for name in _AWS_SECRETS:
+        _hide(env.get(name, ""))
     url = _get(env, "CRYSTALLINE_REMOTE_URL")
     if url is None:
         raise ConfigError("CRYSTALLINE_REMOTE_URL is required")
+    # Never the login of a URL, whatever is wrong with the rest of it.
+    shown = url.rpartition("@")[2]
     if not url.startswith(("http://", "https://")):
         raise ConfigError(
-            f"CRYSTALLINE_REMOTE_URL must be an http or https URL, got {url!r}"
+            f"CRYSTALLINE_REMOTE_URL must be an http or https URL, got {shown!r}"
         )
+    _hide_login(url)
     url = url.rstrip("/")
 
     region = _get(env, "AWS_REGION")

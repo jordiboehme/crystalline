@@ -1,6 +1,7 @@
 # Crystalline Reverie: design
 
-**Status:** built 2026-12-18 and tested against fakes; the live check (D14) has not been run.
+**Status:** built 2026-12-18 and tested against fakes; the live check (D14) has not been run. Since 2026-12-22 (0.40.4)
+the runner waits longer for a slow server (D2, D8).
 
 ## Intent
 
@@ -148,9 +149,12 @@ REVERIE_EVOLVE_SCHEDULE="30 2 * * *"
 
 A beat for a loop, started by its schedule:
 
-1. `automation_status` for the loop (with counts; a status without counts cannot say what is due), bounded by 30 s, far
-   below the 300 s of every ctl verb: a server that takes the connection and never answers ends the beat as failed rather
-   than holding it for 5 minutes, and the next beat asks again. Keep only the domains that are due, not running, not
+1. `automation_status` for the loop (with counts; a status without counts cannot say what is due), bounded by 240 s
+   (at start by the 300 s of every verb),
+   below the 300 s of every ctl verb. It was 30 s until 0.40.4: the evolve status of a large server takes longer, so
+   every beat failed, evolve never started, and each beat left one more sweep running on the server, which finishes it
+   after the client has left. After 30 s without an answer the runner logs `status_slow` once, so the wait shows in the
+   log. A status over the limit ends the beat as failed, and the next beat asks again. Keep only the domains that are due, not running, not
    backing off, not held, not `runs on` another instance, and in `domains` when that list is set.
 2. For each such domain, while fewer than `max_parallel` runs are active in the whole process and none is active for that
    loop and domain: start a run task (D3).
@@ -215,6 +219,9 @@ The values that differ per loop live in one table in the code, with the version 
   `REVERIE_PRICE_INPUT_PER_MTOK` and `REVERIE_PRICE_OUTPUT_PER_MTOK` (USD per million tokens; cache reads and
   writes at the model family's usual ratios, stated in the code). With a cap set and no price known, the runner refuses to
   start. Without a cap, no price is needed.
+- A Bedrock request waits up to 300 s for the next piece of a streamed answer, and is not sent again after that:
+  botocore's own three tries made it 15 minutes without a line. The limit itself stays, because it counts over the whole
+  answer of a model that is not streamed. `model_slow` is logged once after 60 s.
 - One agent run per lease. No memory carries from one run to the next.
 
 ### D6. The summary block and the outcome
@@ -246,13 +253,19 @@ At start, and again when a beat finds the server's version changed, the runner:
   server older than v0.40.2, with a message that names both versions (only the numeric `major.minor.patch` prefix is
   compared, so a build with a suffix such as `0.40.2-custom` is accepted);
 - opens one MCP session per token with no run headers (an agent outside a lease still reaches `tools/list` and the
-  `skills` tool) and refuses to run when no `skills` tool is served. Checking this per run, after the lease, would fail
+  `skills` tool) and refuses to run when no `skills` tool is served. The handshake gets 60 s, as in a run (the library's
+  own 5 s are too short for an agent on a large server before 0.40.4), and the whole check 90 s per token, so the
+  handshake always ends by its own limit and the refusal names it. Checking this per run, after the lease, would fail
   every run and back the domain off up to 6 hours for a setting only an admin can change.
 
 When a run's prompt names a version other than the one checked (or the first one, when no enabled loop listed a domain
 at start, so none could be checked), the run waits for that re-check before its lease: it takes the lease only when the
 re-check passed, and when it refused the run ends with no lease and no record, like every other run held meanwhile. So no
 run ever works on a server whose version was not checked.
+
+Beside these checks each distinct model gets one very small request (since 0.40.4, `bedrock.py`). A failure is an ERROR
+line and nothing more: an outage passes, and a wrong setting is told at once instead of at the first run. It is bounded at
+30 s and runs in a daemon thread, so it holds up neither the loops nor a stop.
 
 A refusal at start stops the process with a non-zero exit, so the pod's restarts make it visible. A token that does not
 carry an enabled loop shows up as a refusal of the first status call for that loop, which also stops the process. The
@@ -329,11 +342,39 @@ long-lived process is what `@due` needs anyway.
 On SIGTERM the runner starts no new run, stops every agent, records each run as `failed`/`transient` and releases its
 lease, all within 25 seconds (the chart's grace period is 30). Then it exits 0.
 
+An AWS request that hangs holds up neither the stop nor the loops (since 0.40.4). The Bedrock model is built in a daemon
+thread, because the AWS client asks for its credentials while it is built. A request to the model runs in a thread of
+Pydantic AI's that Python would wait for at its end, and a lookup of a host name in one of the event loop's. The loop is
+closed without a wait for its threads, and the process ends with `os._exit` when such a thread is left,
+after `stopped` is written and with the same exit code.
+
 ### D12. Logging
 
 One JSON line per event on stdout, each with the loop: beat, run start, lease taken or refused, renew failed, tool call
 (name and whether it succeeded, never its arguments), outcome, share and record answers, and the next tick of each cron
-loop at start. Agent text is not logged by default; a setting turns on a per-run transcript to stdout for debugging, still
+loop at start.
+
+Since 0.40.4:
+
+- A line has the shape of Crystalline's JSON log: `timestamp`, `level`, `message`, `target`, then `event` and the fields.
+  The message holds the reason, because a log viewer may show nothing else.
+- A failed step names its cause. The libraries wrap it in several exceptions, so `failure.py` walks the chain and groups
+  to the first one that says what happened. It gives type names and sentences of ours, never a transport error's text,
+  which can hold a URL, a proxy login or a header. The text of an error about a bad header is left out everywhere,
+  because it quotes the header.
+- An error of AWS is logged with its code, status, request id and text. The text can name the account and the role, which
+  is no secret and is what an operator needs. For a wrong signature only the code is logged, because AWS quotes the whole
+  signed request there.
+- A failed tool call has a code for the reason and never the text, which can quote the domain.
+- Each request to Crystalline has an `x-request-id`. An `httpx2.Auth` on the MCP session sets it and keeps the HTTP
+  status, which the MCP client drops. It needs no HTTP client of our own, so the handshake's limit stays where it was.
+- Secrets are cut out twice: every value we know (tokens, the Bedrock key, the login of the server's URL) and everything
+  with the shape of a secret, for errors that carry what a library sent. The agent's own summary goes into a pull
+  request, so there only the known values and forms that can be nothing but a token are cut out.
+- The libraries' own lines come out in the same shape from WARN on. Their DEBUG lines stay off: botocore prints
+  credentials there.
+
+Agent text is not logged by default; a setting turns on a per-run transcript to stdout for debugging, still
 without tokens.
 
 ### D13. Tests
@@ -394,4 +435,4 @@ may run side by side.
 - Versions: the newest stable of each, pinned, with their changelogs read for breaking changes and bugs that touch this
   runner (`HANDOVER.md`'s "Pinned versions" holds the result of 2026-12-18: Python 3.15, Pydantic AI 2.82, MCP SDK 2.3,
   httpx2, Helm 4).
-- A beat's status call's own bound: decided, 30 s (D2).
+- A status call's own bound: decided, 240 s since 0.40.4 (D2).

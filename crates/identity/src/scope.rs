@@ -1112,17 +1112,50 @@ impl<'a> Governance<'a> {
     }
 }
 
+/// One domain's membership rows: each member's knowledge level and
+/// Reflection level, by the member's folded name.
+type MemberRows = HashMap<String, (MemberLevel, ReflectionLevel)>;
+
+/// What the accounts store and GitHub's reader listings said about the
+/// domains one question compares, each read at most once
+/// ([`DomainAccess::readers_cover_from`]). A question that compares many
+/// domains with each other reads every domain once instead of once per pair,
+/// which on a database over the network is the difference between a moment
+/// and many seconds.
+///
+/// Make a new one for every question and drop it with the answer: it never
+/// notices a change, so one that is kept would answer from old rights.
+///
+/// Only answers are kept. A read that failed and a listing GitHub could not
+/// give are asked again by the next comparison that needs them, so every
+/// comparison fails closed on its own, as if it had been asked alone. What
+/// GitHub governs and which repository is public is never kept here: the
+/// governor answers that from memory, and every comparison asks it.
+#[derive(Default)]
+pub struct ReaderFacts {
+    /// The acl row by domain, `None` for a shared one.
+    acls: HashMap<String, Option<DomainAcl>>,
+    /// The membership rows by domain.
+    members: HashMap<String, Arc<MemberRows>>,
+    /// The Reflection grants by domain, each by account.
+    grants: HashMap<String, Arc<HashMap<String, ReflectionLevel>>>,
+    /// The linked accounts with GitHub read or more, by domain.
+    github_readers: HashMap<String, Arc<HashSet<String>>>,
+    /// Every enabled account.
+    accounts: Option<Arc<Vec<(String, Principal)>>>,
+}
+
 /// What a per-account loop over one domain's readers reads for each
 /// account ([`DomainAccess::readers_of`], [`DomainAccess::page_readers`],
 /// [`DomainAccess::readers_cover`]).
 enum ReaderSide {
     /// A domain Crystalline decides: its membership rows (knowledge level
     /// and Reflection level by folded name), empty for a shared domain.
-    Members(HashMap<String, (MemberLevel, ReflectionLevel)>),
+    Members(Arc<MemberRows>),
     /// A domain GitHub governs: the accounts with GitHub read or more on
     /// its repository, empty on a shared one (where the shared base already
     /// reads) and when the listing is not known and the caller fails closed.
-    Governed(HashSet<String>),
+    Governed(Arc<HashSet<String>>),
     /// A closed domain GitHub governs: nobody but the instance admins.
     Closed,
 }
@@ -1853,18 +1886,18 @@ impl DomainAccess {
             let side = match &acl {
                 _ if governance.closes(domain) => ReaderSide::Closed,
                 None if governor.repository_public(domain.trim()).await => return Ok(None),
-                None => ReaderSide::Governed(HashSet::new()),
+                None => ReaderSide::Governed(Arc::default()),
                 // Unknown fails closed: nobody is a GitHub reader.
-                Some(_) => {
-                    ReaderSide::Governed(governor.readers(domain.trim()).await.unwrap_or_default())
-                }
+                Some(_) => ReaderSide::Governed(Arc::new(
+                    governor.readers(domain.trim()).await.unwrap_or_default(),
+                )),
             };
             return Ok(Some(self.engram_readers(acl.as_ref(), &side).await?));
         }
         let Some(acl) = acl else {
             return Ok(None);
         };
-        let side = ReaderSide::Members(self.member_rows(domain).await?);
+        let side = ReaderSide::Members(Arc::new(self.member_rows(domain).await?));
         Ok(Some(self.engram_readers(Some(&acl), &side).await?))
     }
 
@@ -1895,10 +1928,7 @@ impl DomainAccess {
 
     /// One domain's membership rows: each member's knowledge level and
     /// Reflection level, keyed by the member's folded name.
-    async fn member_rows(
-        &self,
-        domain: &str,
-    ) -> Result<HashMap<String, (MemberLevel, ReflectionLevel)>> {
+    async fn member_rows(&self, domain: &str) -> Result<MemberRows> {
         Ok(self
             .auth
             .domain_members(domain)
@@ -1908,13 +1938,79 @@ impl DomainAccess {
             .collect())
     }
 
+    /// `domain`'s acl row, read once per `facts`.
+    async fn acl_from(&self, facts: &mut ReaderFacts, domain: &str) -> Result<Option<DomainAcl>> {
+        if let Some(acl) = facts.acls.get(domain) {
+            return Ok(acl.clone());
+        }
+        let acl = self.auth.domain_visibility(domain).await?;
+        facts.acls.insert(domain.to_string(), acl.clone());
+        Ok(acl)
+    }
+
+    /// [`DomainAccess::member_rows`], read once per `facts`.
+    async fn members_from(&self, facts: &mut ReaderFacts, domain: &str) -> Result<Arc<MemberRows>> {
+        if let Some(rows) = facts.members.get(domain) {
+            return Ok(rows.clone());
+        }
+        let rows = Arc::new(self.member_rows(domain).await?);
+        facts.members.insert(domain.to_string(), rows.clone());
+        Ok(rows)
+    }
+
+    /// [`DomainAccess::grants_on`], read once per `facts`.
+    async fn grants_from(
+        &self,
+        facts: &mut ReaderFacts,
+        domain: &str,
+    ) -> Result<Arc<HashMap<String, ReflectionLevel>>> {
+        if let Some(grants) = facts.grants.get(domain) {
+            return Ok(grants.clone());
+        }
+        let grants = Arc::new(self.grants_on(domain).await?);
+        facts.grants.insert(domain.to_string(), grants.clone());
+        Ok(grants)
+    }
+
+    /// Every enabled account as [`decide`] takes it, with its name, read
+    /// once per `facts`.
+    async fn accounts_from(
+        &self,
+        facts: &mut ReaderFacts,
+    ) -> Result<Arc<Vec<(String, Principal)>>> {
+        if let Some(accounts) = &facts.accounts {
+            return Ok(accounts.clone());
+        }
+        let accounts: Vec<(String, Principal)> = self
+            .auth
+            .list_users()
+            .await?
+            .into_iter()
+            .filter(|user| !user.disabled)
+            .map(|user| {
+                let principal = Principal::Account {
+                    name: user.name.clone(),
+                    role: user.role,
+                    reflection: user.reflection,
+                };
+                (user.name, principal)
+            })
+            .collect();
+        let accounts = Arc::new(accounts);
+        facts.accounts = Some(accounts.clone());
+        Ok(accounts)
+    }
+
     /// How a per-account loop decides who reads `domain` (private when
     /// `private`): its membership rows, or on a domain GitHub governs the
     /// governor's reader listing (one call, and only for a private domain:
     /// on a shared one the GitHub grant cannot lower the shared base).
-    /// `None` when that listing is not known.
+    /// `None` when that listing is not known. The rows and the listing are
+    /// read once per `facts`; whether GitHub governs the domain and whether
+    /// it is closed comes from `governance`, never from `facts`.
     async fn reader_side(
         &self,
+        facts: &mut ReaderFacts,
         governance: &Governance<'_>,
         domain: &str,
         private: bool,
@@ -1924,17 +2020,23 @@ impl DomainAccess {
                 return Ok(Some(ReaderSide::Closed));
             }
             if !private {
-                return Ok(Some(ReaderSide::Governed(HashSet::new())));
+                return Ok(Some(ReaderSide::Governed(Arc::default())));
             }
-            return Ok(governor
-                .readers(domain.trim())
-                .await
-                .map(ReaderSide::Governed));
+            if let Some(readers) = facts.github_readers.get(domain) {
+                return Ok(Some(ReaderSide::Governed(readers.clone())));
+            }
+            let Some(readers) = governor.readers(domain.trim()).await.map(Arc::new) else {
+                return Ok(None);
+            };
+            facts
+                .github_readers
+                .insert(domain.to_string(), readers.clone());
+            return Ok(Some(ReaderSide::Governed(readers)));
         }
         Ok(Some(ReaderSide::Members(if private {
-            self.member_rows(domain).await?
+            self.members_from(facts, domain).await?
         } else {
-            HashMap::new()
+            Arc::default()
         })))
     }
 
@@ -2005,7 +2107,22 @@ impl DomainAccess {
     /// A page always covers its own domain. Read fresh on every call, so a
     /// membership change counts at once.
     pub async fn readers_cover(&self, page: &str, source: &str, cite: CiteShared) -> Result<bool> {
-        self.cover(page, source, None, cite).await
+        self.readers_cover_from(&mut ReaderFacts::default(), page, source, cite)
+            .await
+    }
+
+    /// [`DomainAccess::readers_cover`] with what the accounts store says
+    /// taken from `facts` and read into it: for a question that compares
+    /// many domains, asked with one `facts` for all of them. The answer for
+    /// each pair is [`DomainAccess::readers_cover`]'s.
+    pub async fn readers_cover_from(
+        &self,
+        facts: &mut ReaderFacts,
+        page: &str,
+        source: &str,
+        cite: CiteShared,
+    ) -> Result<bool> {
+        self.cover(facts, page, source, None, cite).await
     }
 
     /// Who reads a Reflection page of domain `page` right now, as a person's
@@ -2032,9 +2149,17 @@ impl DomainAccess {
             return Ok(PageReaders::Everyone);
         }
         // Unknown fails closed: nobody is a GitHub reader.
-        let side = match self.reader_side(&governance, page, acl.is_some()).await? {
+        let side = match self
+            .reader_side(
+                &mut ReaderFacts::default(),
+                &governance,
+                page,
+                acl.is_some(),
+            )
+            .await?
+        {
             Some(side) => side,
-            None => ReaderSide::Governed(HashSet::new()),
+            None => ReaderSide::Governed(Arc::default()),
         };
         let grants = self.grants_on(page).await?;
         let mut readers = std::collections::BTreeSet::new();
@@ -2085,14 +2210,19 @@ impl DomainAccess {
     ) -> Result<bool> {
         match confirmed {
             PageReaders::Everyone => Ok(true),
-            PageReaders::Accounts(names) => self.cover(page, source, Some(names), cite).await,
+            PageReaders::Accounts(names) => {
+                self.cover(&mut ReaderFacts::default(), page, source, Some(names), cite)
+                    .await
+            }
         }
     }
 
     /// [`DomainAccess::readers_cover`], with the page readers in `confirmed`
-    /// counted as covered whatever they read.
+    /// counted as covered whatever they read. What the accounts store says
+    /// comes from `facts`, read in the order the checks need it.
     async fn cover(
         &self,
+        facts: &mut ReaderFacts,
         page: &str,
         source: &str,
         confirmed: Option<&std::collections::BTreeSet<String>>,
@@ -2102,8 +2232,8 @@ impl DomainAccess {
             return Ok(true);
         }
         let governance = self.governance();
-        let page_acl = self.auth.domain_visibility(page).await?;
-        let source_acl = self.auth.domain_visibility(source).await?;
+        let page_acl = self.acl_from(facts, page).await?;
+        let source_acl = self.acl_from(facts, source).await?;
         let anonymous_reads_page = governance.anonymous_reads(page, page_acl.is_some()).await;
         // A confirmation for named accounts never covers a page anonymous
         // callers read: none of them was named. Without a governor that is
@@ -2131,13 +2261,13 @@ impl DomainAccess {
         // A reader listing GitHub cannot give right now covers nothing,
         // on either side.
         let Some(page_side) = self
-            .reader_side(&governance, page, page_acl.is_some())
+            .reader_side(facts, &governance, page, page_acl.is_some())
             .await?
         else {
             return Ok(false);
         };
         let Some(source_side) = self
-            .reader_side(&governance, source, source_acl.is_some())
+            .reader_side(facts, &governance, source, source_acl.is_some())
             .await?
         else {
             return Ok(false);
@@ -2145,7 +2275,7 @@ impl DomainAccess {
         // Who reads the page: its domain's Reflection readers, its
         // Reflection collaborators among them. The source side never reads
         // a grant: a grant opens pages, never engrams.
-        let page_grants = self.grants_on(page).await?;
+        let page_grants = self.grants_from(facts, page).await?;
         let reads_page = |principal: &Principal, name: &str| {
             let (level, reflection, github) = page_side.inputs(name);
             decide_reflection(
@@ -2171,19 +2301,11 @@ impl DomainAccess {
             let (level, _, github) = page_side.inputs(name);
             decide(principal, page_acl.as_ref(), level, github) >= DomainRight::Read
         };
-        for user in self.auth.list_users().await? {
-            if user.disabled {
-                continue;
-            }
-            let principal = Principal::Account {
-                name: user.name.clone(),
-                role: user.role,
-                reflection: user.reflection,
-            };
-            if reads_page(&principal, &user.name)
-                && !reads_source(&principal, &user.name)
-                && !(skip_reflection_only && !reads_page_engrams(&principal, &user.name))
-                && !confirmed.is_some_and(|names| names.contains(&user.name))
+        for (name, principal) in self.accounts_from(facts).await?.iter() {
+            if reads_page(principal, name)
+                && !reads_source(principal, name)
+                && !(skip_reflection_only && !reads_page_engrams(principal, name))
+                && !confirmed.is_some_and(|names| names.contains(name))
             {
                 return Ok(false);
             }
@@ -6761,6 +6883,353 @@ mod tests {
             access.right(&never, "shared").await.unwrap(),
             DomainRight::None
         );
+    }
+
+    /// [`DomainAccess::cover`] as it stood before the reads were shared
+    /// (0.40.3), with every fact read for this one pair: what the shared
+    /// reads are held against. Kept here only.
+    async fn cover_pairwise(
+        access: &DomainAccess,
+        page: &str,
+        source: &str,
+        cite: CiteShared,
+    ) -> Result<bool> {
+        async fn side(
+            access: &DomainAccess,
+            governance: &Governance<'_>,
+            domain: &str,
+            private: bool,
+        ) -> Result<Option<ReaderSide>> {
+            if let Some(governor) = governance.of(domain) {
+                if governance.closes(domain) {
+                    return Ok(Some(ReaderSide::Closed));
+                }
+                if !private {
+                    return Ok(Some(ReaderSide::Governed(Arc::default())));
+                }
+                return Ok(governor
+                    .readers(domain.trim())
+                    .await
+                    .map(|readers| ReaderSide::Governed(Arc::new(readers))));
+            }
+            Ok(Some(ReaderSide::Members(Arc::new(if private {
+                access.member_rows(domain).await?
+            } else {
+                HashMap::new()
+            }))))
+        }
+
+        if page.trim() == source.trim() {
+            return Ok(true);
+        }
+        let governance = access.governance();
+        let page_acl = access.auth.domain_visibility(page).await?;
+        let source_acl = access.auth.domain_visibility(source).await?;
+        let anonymous_reads_page = governance.anonymous_reads(page, page_acl.is_some()).await;
+        if page_acl.is_none() && source_acl.is_some() {
+            return Ok(false);
+        }
+        if anonymous_reads_page
+            && !governance
+                .anonymous_reads(source, source_acl.is_some())
+                .await
+        {
+            return Ok(false);
+        }
+        let Some(page_side) = side(access, &governance, page, page_acl.is_some()).await? else {
+            return Ok(false);
+        };
+        let Some(source_side) = side(access, &governance, source, source_acl.is_some()).await?
+        else {
+            return Ok(false);
+        };
+        let page_grants = access.grants_on(page).await?;
+        let skip_reflection_only = cite == CiteShared::On && source_acl.is_none();
+        for user in access.auth.list_users().await? {
+            if user.disabled {
+                continue;
+            }
+            let principal = Principal::Account {
+                name: user.name.clone(),
+                role: user.role,
+                reflection: user.reflection,
+            };
+            let (level, reflection, github) = page_side.inputs(&user.name);
+            let reads_page = decide_reflection(
+                &principal,
+                page_acl.as_ref(),
+                level,
+                reflection,
+                page_grants.get(&user.name).copied(),
+                github,
+                false,
+            ) >= ReflectionRight::Read;
+            let reads_page_engrams =
+                decide(&principal, page_acl.as_ref(), level, github) >= DomainRight::Read;
+            let (level, _, github) = source_side.inputs(&user.name);
+            let reads_source =
+                decide(&principal, source_acl.as_ref(), level, github) >= DomainRight::Read;
+            if reads_page && !reads_source && !(skip_reflection_only && !reads_page_engrams) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// A small fixed sequence of numbers, so a mix that fails is the same
+    /// mix on the next run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: u64) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 33) % sides
+        }
+
+        fn of<T: Copy>(&mut self, choices: &[T]) -> T {
+            choices[self.roll(choices.len() as u64) as usize]
+        }
+    }
+
+    /// One instance drawn from `seed`: accounts of every role and Reflection
+    /// level, some disabled, and domains that are shared, private, governed
+    /// by GitHub (public or not, closed, or with a listing that is not
+    /// known), with members and Reflection collaborators. `d-gone` has no
+    /// record at all, and a blank name is one no read answers.
+    async fn drawn(dir: &tempfile::TempDir, seed: u64) -> (DomainAccess, Vec<String>) {
+        let mut dice = Dice(seed.wrapping_mul(7_919).wrapping_add(17));
+        let auth = store(dir).await;
+        cast(&auth).await;
+        let mut accounts: Vec<String> = ["keeper", "mem", "out"].map(String::from).into();
+        let levels = [
+            ReflectionLevel::Default,
+            ReflectionLevel::Default,
+            ReflectionLevel::Reader,
+            ReflectionLevel::Contributor,
+        ];
+        for i in 0..4 {
+            let name = format!("p{i}");
+            let role = dice.of(&[Role::None, Role::None, Role::Viewer, Role::Editor]);
+            auth.add_user(&name, &name, None, role, "pw12345678")
+                .await
+                .unwrap();
+            auth.set_reflection_level(&name, dice.of(&levels))
+                .await
+                .unwrap();
+            accounts.push(name);
+        }
+        let mut governor = FakeGovernor::default();
+        let mut domains = Vec::new();
+        for i in 0..7 {
+            let domain = format!("d{i}");
+            if dice.roll(3) > 0 {
+                let owner = dice.of(&["keeper", "p0", "boss"]);
+                auth.set_domain_visibility(&domain, true, owner)
+                    .await
+                    .unwrap();
+                for name in &accounts {
+                    if name != owner && dice.roll(2) == 0 {
+                        let level =
+                            dice.of(&[MemberLevel::None, MemberLevel::Viewer, MemberLevel::Editor]);
+                        // Knowledge none is refused without a level.
+                        let reflection = Some(if level == MemberLevel::None {
+                            dice.of(&levels[2..])
+                        } else {
+                            dice.of(&levels)
+                        });
+                        auth.upsert_domain_member(&domain, name, level, reflection, "keeper")
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+            for name in &accounts {
+                if dice.roll(5) == 0 {
+                    let level = dice.of(&[ReflectionLevel::Reader, ReflectionLevel::Contributor]);
+                    auth.set_reflection_grant(&domain, name, level, "keeper")
+                        .await
+                        .unwrap();
+                }
+            }
+            if dice.roll(3) == 0 {
+                governor = governor.govern(&domain);
+                for name in &accounts {
+                    if dice.roll(2) == 0 {
+                        let level = dice.of(&[MemberLevel::None, MemberLevel::Viewer]);
+                        governor = governor.grant(name, &domain, level);
+                    }
+                }
+                match dice.roll(5) {
+                    0 | 1 => governor = governor.public(&domain),
+                    2 => governor = governor.close(&domain),
+                    3 => governor = governor.readers(&domain, None),
+                    _ => {}
+                }
+            }
+            domains.push(domain);
+        }
+        for name in ["p1", "mem"] {
+            if dice.roll(2) == 0 {
+                auth.set_disabled(name, true).await.unwrap();
+            }
+        }
+        domains.push("d-gone".to_string());
+        domains.push(" ".to_string());
+        (
+            DomainAccess::new(auth).with_governor(Arc::new(governor)),
+            domains,
+        )
+    }
+
+    /// **Reading each domain once changes no answer.** For many drawn
+    /// instances every pair of domains is asked with one set of shared reads,
+    /// first in order and then again backwards with everything read, and
+    /// answers what the pair answers when everything is read for it alone: a
+    /// yes, a no or a read that failed.
+    #[tokio::test]
+    async fn shared_reads_answer_every_pair_as_reading_it_alone_does() {
+        let mut met = HashMap::from([("yes", 0), ("no", 0), ("failed", 0)]);
+        for seed in 0..12 {
+            let dir = tempfile::tempdir().unwrap();
+            let (access, domains) = drawn(&dir, seed).await;
+            for cite in [CiteShared::On, CiteShared::Off] {
+                let mut facts = ReaderFacts::default();
+                let mut pairs: Vec<(&String, &String)> = domains
+                    .iter()
+                    .flat_map(|source| domains.iter().map(move |page| (page, source)))
+                    .collect();
+                for _ in 0..2 {
+                    for (page, source) in &pairs {
+                        let alone = cover_pairwise(&access, page, source, cite).await.ok();
+                        let shared = access
+                            .readers_cover_from(&mut facts, page, source, cite)
+                            .await
+                            .ok();
+                        assert_eq!(
+                            shared, alone,
+                            "seed {seed}, {cite:?}: {page:?} citing {source:?}"
+                        );
+                        let word = match alone {
+                            Some(true) => "yes",
+                            Some(false) => "no",
+                            None => "failed",
+                        };
+                        *met.get_mut(word).unwrap() += 1;
+                    }
+                    pairs.reverse();
+                }
+            }
+        }
+        assert!(met.values().all(|n| *n > 100), "a mix of answers: {met:?}");
+    }
+
+    /// **A failing read never opens a domain.** Each table the comparison
+    /// reads is renamed away in turn. While it is gone, every pair answers
+    /// with shared reads what it answers alone, so a pair that needs the
+    /// table fails and its source stays hidden. Once the table is back, the
+    /// same shared reads give the true answers: the failure was not kept as
+    /// an empty list.
+    #[tokio::test]
+    async fn a_failing_read_is_never_kept_as_an_empty_list() {
+        for table in [
+            "domain_acl",
+            "domain_member",
+            "domain_reflection_grant",
+            "users",
+        ] {
+            let mut kept_closed = 0;
+            for seed in 0..6 {
+                let dir = tempfile::tempdir().unwrap();
+                let (access, domains) = drawn(&dir, seed).await;
+                let cite = CiteShared::Off;
+                let mut facts = ReaderFacts::default();
+                let mut failed = HashSet::new();
+                for gone in [true, false] {
+                    access.auth.set_table_aside(table, gone).await;
+                    for source in domains.iter().filter(|name| !name.trim().is_empty()) {
+                        for page in domains.iter().filter(|name| !name.trim().is_empty()) {
+                            let alone = cover_pairwise(&access, page, source, cite).await.ok();
+                            let shared = access
+                                .readers_cover_from(&mut facts, page, source, cite)
+                                .await
+                                .ok();
+                            assert_eq!(
+                                shared, alone,
+                                "{table} gone: {gone}, seed {seed}: {page} citing {source}"
+                            );
+                            if gone && shared.is_none() {
+                                failed.insert((page, source));
+                            } else if shared == Some(false) && failed.contains(&(page, source)) {
+                                kept_closed += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(
+                kept_closed > 0,
+                "{table}: no pair failed that an empty list could have opened"
+            );
+        }
+    }
+
+    /// Shared reads keep answers only: a listing GitHub could not give for
+    /// one pair is asked again for the next, and a domain is read once.
+    #[tokio::test]
+    async fn shared_reads_keep_no_unknown_answer_and_read_a_domain_once() {
+        /// Knows `gh-lab`'s readers from the second question on.
+        struct Late {
+            inner: FakeGovernor,
+            asked: std::sync::atomic::AtomicUsize,
+        }
+        #[async_trait::async_trait]
+        impl KnowledgeGovernor for Late {
+            fn governed_domains(&self) -> HashSet<String> {
+                self.inner.governed_domains()
+            }
+            async fn knowledge(&self, account: &str, domain: &str) -> GithubKnowledge {
+                self.inner.knowledge(account, domain).await
+            }
+            async fn repository_public(&self, domain: &str) -> bool {
+                self.inner.repository_public(domain).await
+            }
+            async fn readers(&self, domain: &str) -> Option<HashSet<String>> {
+                let asked = self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if asked == 0 {
+                    return None;
+                }
+                KnowledgeGovernor::readers(&self.inner, domain).await
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let auth = store(&dir).await;
+        github_cast(&auth).await;
+        let governor = Arc::new(Late {
+            inner: FakeGovernor::default().govern("gh-lab"),
+            asked: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let access = DomainAccess::new(auth.clone()).with_governor(governor.clone());
+        let mut facts = ReaderFacts::default();
+        let mut answers = Vec::new();
+        for _ in 0..3 {
+            answers.push(
+                access
+                    .readers_cover_from(&mut facts, "gh-lab", "open", CiteShared::On)
+                    .await
+                    .unwrap(),
+            );
+        }
+        assert_eq!(answers, [false, true, true]);
+        assert_eq!(governor.asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let before = auth.calls();
+        access
+            .readers_cover_from(&mut facts, "gh-lab", "open", CiteShared::Off)
+            .await
+            .unwrap();
+        assert_eq!(auth.calls(), before, "everything was read before");
     }
 
     /// No answer about who reads a domain counts an agent: the reader list,

@@ -77,6 +77,11 @@ def lines(out: str) -> list[dict[str, Any]]:
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
+def but_bedrock(out: str) -> list[dict[str, Any]]:
+    """The lines without those about Bedrock, whose check runs beside everything."""
+    return [e for e in lines(out) if not e["event"].startswith("bedrock_")]
+
+
 def closed_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -114,7 +119,7 @@ def test_start_unreachable_server_exits_nonzero(
     url = f"http://127.0.0.1:{closed_port()}"
     assert cli(env=env_for(url, tmp_path)) == 2
     out = capsys.readouterr().out
-    (line,) = lines(out)
+    (line,) = but_bedrock(out)
     assert line["event"] == "start_refused"
     assert url in line["error"] and "could not be reached" in line["error"]
     assert TOKEN not in out and "Traceback" not in out
@@ -210,7 +215,7 @@ def test_sigterm_during_start_checks_exits_zero_at_once(
         assert cli(env=env_for(fake.url, tmp_path)) == 0
         took = time.monotonic() - started
     assert took < 2.5, took
-    names = [e["event"] for e in lines(capsys.readouterr().out)]
+    names = [e["event"] for e in but_bedrock(capsys.readouterr().out)]
     assert names == ["signal", "stopped"]
 
 
@@ -228,7 +233,7 @@ def test_an_unexpected_start_error_is_one_line_and_exit_2(
     url = f"http://127.0.0.1:{closed_port()}"
     assert cli(env=env_for(url, tmp_path)) == 2
     out = capsys.readouterr().out
-    (line,) = lines(out)
+    (line,) = but_bedrock(out)
     assert line["event"] == "start_refused"
     assert line["error"] == "RuntimeError: a bug in the checks"
     assert "Traceback" not in out
@@ -243,7 +248,7 @@ def test_a_refused_host_header_exits_2_naming_the_url(
         assert cli(env=env_for(fake.url, tmp_path)) == 2
         url = fake.url
     out = capsys.readouterr().out
-    (line,) = lines(out)
+    (line,) = but_bedrock(out)
     assert line["event"] == "start_refused"
     assert url in line["error"] and "400" in line["error"]
     assert TOKEN not in out
@@ -370,3 +375,62 @@ def test_main_without_arguments_runs_cli(
     assert main([]) == 2
     (line,) = lines(capsys.readouterr().out)
     assert line["event"] == "config_error"
+
+
+def test_the_bedrock_check_ends_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model that refuses is one ERROR line; the loops beat on until the stop."""
+    from tests.fakes.aws import FakeAWS
+
+    with FakeAWS((404, "ResourceNotFoundException", "no")) as aws:
+        monkeypatch.setenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME", aws.url)
+        with fake_in_thread() as fake:
+
+            def stop() -> None:
+                aws.asked.wait(10)
+                time.sleep(0.3)
+                os.kill(os.getpid(), signal.SIGTERM)
+
+            threading.Thread(target=stop, daemon=True).start()
+            env = env_for(fake.url, tmp_path, AWS_BEARER_TOKEN_BEDROCK="")
+            assert cli(env=env) == 0
+    found = lines(capsys.readouterr().out)
+    names = [e["event"] for e in found]
+    assert names[0] == "bedrock_ready"
+    assert names.count("bedrock_check_failed") == 1
+    assert "beat" in names and names[-1] == "stopped"
+
+
+def test_a_bug_is_one_line_and_exit_1(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from reverie import main
+
+    def broken(*_a: Any) -> None:
+        raise KeyError("a bug")
+
+    monkeypatch.setattr(main, "load_settings", broken)
+    assert cli(env=env_for("http://127.0.0.1:1", tmp_path)) == 1
+    got = capsys.readouterr()
+    (line,) = lines(got.out)
+    assert (line["event"], line["level"]) == ("crashed", "ERROR")
+    assert line["error"] == "KeyError: 'a bug'" and line["at"].startswith("test_main")
+    assert got.err == ""
+
+
+@pytest.mark.parametrize("login", ["reader:pl%40nted-pass", "pl@nted-pass", "me:x"])
+def test_a_login_in_the_servers_url_never_shows(
+    login: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    host = f"127.0.0.1:{closed_port()}"
+    assert cli(env=env_for(f"http://{login}@{host}", tmp_path)) == 2
+    assert cli(env=env_for(f"htp://{login}@{host}", tmp_path)) == 2
+    log.event("later", "the password pl@nted-pass alone")
+    got = capsys.readouterr()
+    refused = [e for e in lines(got.out) if e["event"] == "start_refused"]
+    assert len(refused) == 1 and host in refused[0]["error"]
+    shown = got.out + got.err
+    assert f"{login}@" not in shown and "pl%40nted" not in shown
+    if login != "me:x":
+        assert "nted-pass" not in shown

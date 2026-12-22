@@ -7,8 +7,8 @@ says what state the runner is in, what is not checked live and what is still ope
 It does what `crystalline <loop> run` does, with one difference: the agent is Pydantic AI calling Claude on AWS Bedrock,
 not Claude Code. It runs as one Kubernetes pod that reaches only the Crystalline server and Bedrock. Its rules for leases,
 sharing, outcomes and the run record are ported from `crates/cli/src/automation/run.rs` at **v0.40.2**. It was built and
-tested against a fake Crystalline server. **It has never run against a live Crystalline, against Bedrock, or on a
-cluster.**
+tested against a fake Crystalline server. **It has never done a run against a live Crystalline, called Bedrock, or run on
+a cluster.** Only its check of the `skills` tool at start ran against a live server, on 2026-12-22.
 
 ## What arrives
 
@@ -39,7 +39,10 @@ The modules in `src/reverie/`:
 | `schedule.py` | `@due` and five-field cron schedules. |
 | `config.py` | Settings from the environment. |
 | `pricing.py` | Model prices for the cost cap. |
-| `log.py` | One JSON line per event; every token is cut out. |
+| `bedrock.py` | The kind of AWS credentials, the check of each model at start, what an error of AWS means. |
+| `failure.py` | Why a connection failed, from the exceptions the libraries raise. |
+| `threads.py` | AWS work beside the event loop, and the end of the process while a request hangs. |
+| `log.py` | One JSON line per event, in the shape of Crystalline's own log; every secret is cut out. |
 | `main.py` | Start checks, both loops, the heartbeat, the stop. |
 
 `docs/design.md` is the decision record. Read it before you change anything structural: most questions are answered there,
@@ -49,7 +52,7 @@ with the reason.
 
 ### Tests
 
-- 436 tests pass (`uv run pytest`).
+- 499 tests pass (`uv run pytest`).
 - The tests run against a fake Crystalline server (`tests/fakes/crystalline.py`, a control route and a Streamable HTTP MCP
   server) and a scripted model. A fake proves the runner against our reading of Crystalline's source, not against
   Crystalline.
@@ -59,10 +62,11 @@ with the reason.
 - The image was built and checked locally for linux/amd64 and linux/arm64. The CI workflow first ran on GitHub with the pull request
   that brought the folder in.
 
-### Nothing has run live
+### Almost nothing has run live
 
-There is no `docs/live-check.md`: the live check was not run. Nothing has run against a live Crystalline server, against
-real Bedrock, or on a cluster. Not checked live:
+There is no `docs/live-check.md`: the live check was not run. Only the check of the `skills` tool at start ran against a
+live Crystalline server (0.40.2, on 2026-12-22, see the README). Nothing ran against real Bedrock or on a cluster. Not
+checked live:
 
 - the Bedrock call itself (`ConverseStream` for a Claude model, prompt caching, the AWS credential chain and an API key);
 - whether Bedrock's `input_tokens` include the cache tokens, which the cost cap with configured prices relies on;
@@ -87,7 +91,7 @@ runner refuses a server older than its version floor. `docs/design.md` D14 lists
 
 ### Pinned versions
 
-Crystalline: checked against **v0.40.3** (`contract.CHECKED_AGAINST`). The runner refuses a server older than v0.40.2
+Crystalline: checked against **v0.40.4** (`contract.CHECKED_AGAINST`). The runner refuses a server older than v0.40.2
 (`contract.CRYSTALLINE_VERSION`). Every Crystalline release moves the first one, after somebody read the contract against
 it; `scripts/version-pins.sh` fails the release's pull request until then. The second one moves only when a ported change
 needs the newer server.

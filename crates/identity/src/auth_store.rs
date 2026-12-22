@@ -1490,6 +1490,10 @@ pub struct AuthStore {
     /// milliseconds of CPU with no database access, and holding the lock across
     /// it would serialize every login behind every other login.
     guard: tokio::sync::Mutex<()>,
+    /// How many calls have asked this store for its database, so a test can
+    /// pin that an answer does not cost more calls with every domain pair.
+    #[cfg(any(test, feature = "testing"))]
+    calls: std::sync::atomic::AtomicUsize,
 }
 
 /// Create the tables on first open. `IF NOT EXISTS` throughout, so this is the
@@ -2060,6 +2064,8 @@ impl AuthStore {
         let store = AuthStore {
             db: AuthDb::turso(db, conn),
             guard: tokio::sync::Mutex::new(()),
+            #[cfg(any(test, feature = "testing"))]
+            calls: std::sync::atomic::AtomicUsize::new(0),
         };
         store.move_oauth_tokens().await?;
         Ok(store)
@@ -2146,6 +2152,8 @@ impl AuthStore {
         let store = AuthStore {
             db: AuthDb::Postgres(Box::new(pg)),
             guard: tokio::sync::Mutex::new(()),
+            #[cfg(any(test, feature = "testing"))]
+            calls: std::sync::atomic::AtomicUsize::new(0),
         };
         {
             let _guard = store.lock().await;
@@ -4084,9 +4092,38 @@ impl AuthStore {
     /// (every transaction begins and finishes under the guard), so it is
     /// rolled back before this caller's statements run.
     async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        #[cfg(any(test, feature = "testing"))]
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let guard = self.guard.lock().await;
         self.db.reset_stale_transaction().await;
         guard
+    }
+
+    /// How many calls have asked this store for its database so far. Each
+    /// runs at least one statement. Only in test builds and under the
+    /// `testing` feature.
+    #[cfg(any(test, feature = "testing"))]
+    #[doc(hidden)]
+    pub fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Rename `table` away (`aside`), so every read of it fails, or back
+    /// with its rows as they were.
+    #[cfg(test)]
+    pub(crate) async fn set_table_aside(&self, table: &str, aside: bool) {
+        let _guard = self.lock().await;
+        let away = format!("{table}_aside");
+        let (from, to) = if aside {
+            (table, away.as_str())
+        } else {
+            (away.as_str(), table)
+        };
+        self.db
+            .execute(&format!("ALTER TABLE {from} RENAME TO {to}"), vec![])
+            .await
+            .unwrap();
     }
 
     /// On Postgres, drop the credentials an account of `name` left behind

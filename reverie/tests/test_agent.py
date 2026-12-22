@@ -535,6 +535,10 @@ def test_usage_limits():
 
 def test_bedrock_auth_modes(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("AWS_BEARER_TOKEN_BEDROCK", raising=False)
+    # A key is only sent over TLS, so not the closed port of conftest.py; `hold` below stops
+    # the request before it leaves.
+    monkeypatch.delenv("AWS_ENDPOINT_URL_BEDROCK_RUNTIME")
+    monkeypatch.delenv("AWS_ENDPOINT_URL")
     chain = agent.bedrock_model(KNOWN_MODEL, "eu-central-1", None)
     assert isinstance(chain, BedrockConverseModel)
     assert chain.model_name == KNOWN_MODEL
@@ -634,6 +638,59 @@ async def test_check_server_tools_refuses_without_skills():
         with pytest.raises(StartupError) as e:
             await agent.check_server_tools(f.url, Secret(TOKEN))
     assert "skills" in str(e.value)
+
+
+async def test_a_slow_handshake_is_waited_for(fake: FakeCrystalline):
+    # `server/discover` is what the client sends first; its answer comes late, not never.
+    fake.mcp_delays["server/discover"] = 0.3
+    await agent.check_server_tools(fake.url, Secret(TOKEN))
+    assert next(m for _, m, _ in fake.mcp_requests) == "server/discover"
+
+
+def test_both_sessions_wait_longer_than_the_librarys_five_seconds(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    assert agent.MCP_INIT_LIMIT_S == 60
+    seen: list[object] = []
+    real = agent.MCPToolset
+
+    def keep(*args: Any, **kwargs: Any) -> Any:
+        seen.append(kwargs.get("init_timeout"))
+        return real(*args, **kwargs)
+
+    class Toolset:
+        def __class_getitem__(cls, _t: object) -> Any:
+            return keep
+
+    monkeypatch.setattr(agent, "MCPToolset", Toolset)
+    agent.crystalline_toolset("http://x", Secret(TOKEN), "eng", Loop.REFLECT, [])
+    agent.server_toolset("http://x", Secret(TOKEN), agent.SessionWatch())
+    assert seen == [60, 60]
+
+
+async def test_a_handshake_that_never_ends_is_refused_with_its_limit(
+    fake: FakeCrystalline, monkeypatch: pytest.MonkeyPatch
+):
+    from reverie.config import StartupError
+
+    monkeypatch.setattr(agent, "MCP_INIT_LIMIT_S", 0.2)
+    fake.mcp_delays["server/discover"] = None
+    with pytest.raises(StartupError) as e:
+        await agent.check_server_tools(fake.url, Secret(TOKEN))
+    text = str(e.value)
+    assert "did not answer the MCP handshake within 0.2 s" in text
+    assert "Failed to initialize" not in text
+
+
+async def test_a_run_whose_handshake_never_ends_says_so(
+    fake: FakeCrystalline, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setattr(agent, "MCP_INIT_LIMIT_S", 0.2)
+    take(fake)
+    fake.mcp_delays["server/discover"] = None
+    result = await run(fake, Script([[TextPart(SUMMARY)]]))
+    assert result.ended.kind is EndKind.BROKEN
+    assert "did not answer the MCP handshake within 0.2 s" in result.ended.detail
 
 
 async def test_check_server_tools_unreachable_is_startup_error():

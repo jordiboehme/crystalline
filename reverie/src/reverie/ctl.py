@@ -6,12 +6,14 @@ is not the protocol); anything else is unreachable. No message here holds a toke
 """
 
 import asyncio
+import re
+import secrets
 from dataclasses import dataclass
 from typing import Any, cast
 
 import httpx2
 
-from reverie import log
+from reverie import failure, log
 from reverie.contract import (
     LEASE_RENEW_SECS,
     RECORD_LIMIT_S,
@@ -26,12 +28,15 @@ from reverie.log import Secret
 
 __all__ = [
     "CtlClient",
+    "CtlError",
     "CtlRefused",
     "CtlUnreachable",
     "Lease",
     "LeaseGrant",
     "PromptSetup",
+    "answered_id",
     "is_busy",
+    "new_request_id",
     "renew_secs",
 ]
 
@@ -40,13 +45,23 @@ _sleep = asyncio.sleep
 
 # crates/remote/src/lib.rs (CTL_PATH).
 CTL_PATH = "/api/v1/ctl"
+# crates/engine/src/request_id.rs (HEADER): 1 to 64 letters, digits, `.`, `_` or `-`.
+REQUEST_ID_HEADER = "x-request-id"
 
 
-class CtlRefused(Exception):
+class CtlError(Exception):
+    """A verb that failed: a sentence, and the fields a log line shows beside it."""
+
+    def __init__(self, text: str, **fields: Any) -> None:
+        super().__init__(text)
+        self.fields = fields
+
+
+class CtlRefused(CtlError):
     """The server answered and said no; the message is its sentence."""
 
 
-class CtlUnreachable(Exception):
+class CtlUnreachable(CtlError):
     """No answer to act on, so the call is tried again: the server did not answer (network
     error, timeout, 5xx gateway), or it asked a question nobody here can answer."""
 
@@ -76,32 +91,29 @@ def _classify(response: httpx2.Response) -> Data | CtlRefused | CtlUnreachable:
       `RemoteFailure::Confirm`, which `is_refusal` does not count either, so it is tried again.
     """
     status = response.status_code
+    fields: Data = {"cause": "http", "status": status}
     if 300 <= status < 400:
-        return CtlRefused("the server answered with a redirect, which is not followed")
-    if status in (502, 503, 504):
-        return CtlUnreachable(f"the server answered with HTTP status {status}")
-    if status == 401:
-        return CtlUnreachable("the server did not accept the token")
-    if status == 403:
-        # mcp_gate.rs:353-355: an agent token on a server without `auth.mcp`. Not a refusal
-        # for Rust either (`RemoteFailure::Status`), so it stays unreachable; the text says
-        # what an admin checks.
-        return CtlUnreachable(
-            "the server answered 403: is auth.mcp on, and does the token belong to an "
-            "agent of the loops?"
+        return CtlRefused(
+            "the server answered with a redirect, which is not followed", **fields
         )
     if status in (404, 405):
         return CtlRefused(
-            f"the server answered with HTTP status {status}: no control route"
+            f"the server answered with HTTP status {status}: no control route", **fields
         )
     if not 200 <= status < 300:
-        return CtlUnreachable(f"the server answered with HTTP status {status}")
+        # 401 and 403 too (mcp_gate.rs:353-355): not a refusal for Rust either
+        # (`RemoteFailure::Status`); the text says what an admin checks.
+        return CtlUnreachable(failure.status_reason(status), **fields)
     try:
         envelope = response.json()
     except ValueError:
         envelope = None
     if not isinstance(envelope, dict):
-        return CtlRefused("the server did not answer in the control protocol")
+        return CtlRefused(
+            "the server did not answer in the control protocol; a proxy or another "
+            "service may have answered",
+            **fields,
+        )
     envelope = {str(k): v for k, v in envelope.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType, reportUnknownMemberType]
     if envelope.get("ok") is not True:
         error = envelope.get("error")
@@ -152,6 +164,22 @@ class LeaseGrant:
     note: str | None
 
 
+def new_request_id() -> str:
+    """An id for one request. The server keeps it and writes it as `request_id` on its own
+    lines (crates/engine/src/request_id.rs), so one filter shows both sides."""
+    return secrets.token_hex(8)
+
+
+# request_id.rs (accepted): what the server itself takes for an id.
+_REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+
+
+def answered_id(response: httpx2.Response, sent: str) -> str:
+    """The id of an answered request: a proxy may have put its own in the place of `sent`."""
+    answered = response.headers.get(REQUEST_ID_HEADER, "")
+    return answered if _REQUEST_ID.fullmatch(answered) else sent
+
+
 class CtlClient:
     def __init__(self, base_url: str, token: Secret, http: httpx2.AsyncClient) -> None:
         self._url = base_url.rstrip("/") + CTL_PATH
@@ -160,6 +188,14 @@ class CtlClient:
 
     async def verb(self, name: str, loop: Loop, **rest: Any) -> Data:
         """Send one ctl verb; its `data`. run.rs/client.rs: `verb`."""
+        request_id = new_request_id()
+        try:
+            return await self._send(name, loop, rest, request_id)
+        except CtlError as e:
+            e.fields.setdefault("request_id", request_id)
+            raise
+
+    async def _send(self, name: str, loop: Loop, rest: Data, request_id: str) -> Data:
         body: Data = {**rest, "v": 1, "cmd": name, "loop": loop.value}
         try:
             # run.rs: REMOTE_VERB_LIMIT bounds every remote verb, whatever the caller built.
@@ -167,22 +203,34 @@ class CtlClient:
                 response = await self._http.post(
                     self._url,
                     json=body,
-                    headers={"Authorization": f"Bearer {self._token.reveal()}"},
+                    headers={
+                        "Authorization": f"Bearer {self._token.reveal()}",
+                        REQUEST_ID_HEADER: request_id,
+                    },
                 )
         except TimeoutError:
             raise CtlUnreachable(
-                f"the server did not answer within {VERB_LIMIT_S} s"
+                f"the server did not answer within {VERB_LIMIT_S} s", cause="timeout"
             ) from None
         except httpx2.RequestError as e:
             # Any request that failed, a transport error, a body that cannot be decoded
             # (DecodingError) or too many redirects, is no answer of the server: unreachable,
             # as Rust's client counts every failure that is not a refusal.
-            # Only the type: a transport message may carry the URL or a header.
+            # Never its text: a transport message may carry the URL or a header.
+            why = failure.connection(e)
+            if why is None:
+                name = type(e).__name__
+                raise CtlUnreachable(
+                    f"the server could not be reached ({name})",
+                    cause="other",
+                    cause_type=name,
+                ) from None
             raise CtlUnreachable(
-                f"the server could not be reached ({type(e).__name__})"
+                f"the server could not be reached: {why.reason}", **why.fields
             ) from None
         result = _classify(response)
-        if isinstance(result, Exception):
+        if isinstance(result, CtlError):
+            result.fields["request_id"] = answered_id(response, request_id)
             raise result
         return result
 
@@ -245,8 +293,32 @@ class Lease:
         self._domain = domain
         self._grant = grant
 
-    def _event(self, name: str, **fields: Any) -> None:
-        log.event(name, loop=self._loop.value, domain=self._domain, **fields)
+    def _warn(self, name: str, message: str, **fields: Any) -> None:
+        log.event(
+            name,
+            message,
+            level="WARN",
+            loop=self._loop.value,
+            domain=self._domain,
+            **fields,
+        )
+
+    def _renew_failed(self, error: str, **fields: Any) -> None:
+        self._warn(
+            "ctl_renew_failed",
+            f"could not renew the lease on {self._domain}, trying again: {error}",
+            error=error,
+            **fields,
+        )
+
+    def _record_retry(self, e: CtlUnreachable, wait_s: float) -> None:
+        self._warn(
+            "ctl_record_retry",
+            f"could not record the run on {self._domain}, trying again: {e}",
+            wait_s=wait_s,
+            error=str(e),
+            **e.fields,
+        )
 
     def _args(self) -> Data:
         return {"domain": self._domain, "token": self._grant.token.reveal()}
@@ -269,9 +341,11 @@ class Lease:
             except CtlRefused as e:
                 return str(e)
             except CtlUnreachable as e:
-                self._event("ctl_renew_failed", error=str(e))
+                self._renew_failed(str(e), **e.fields)
             except TimeoutError:
-                self._event("ctl_renew_failed", error="took too long")
+                self._renew_failed(
+                    f"no answer within {RENEW_LIMIT_S} s", cause="timeout"
+                )
 
     async def share(self, summary: str) -> Data:
         return await self._client.verb(
@@ -289,7 +363,9 @@ class Lease:
                     "automation_run_record", self._loop, **self._args(), report=report
                 )
         except TimeoutError:
-            raise CtlUnreachable("the record took too long") from None
+            raise CtlUnreachable(
+                f"the record did not answer within {limit:.0f} s", cause="timeout"
+            ) from None
 
     async def _with_retries(self, report: Data) -> Data:
         """run.rs: with_retries. Again after each wait while unreachable; a refusal at once."""
@@ -301,7 +377,7 @@ class Lease:
                 wait = next(waits, None)
                 if wait is None:
                     raise
-                self._event("ctl_record_retry", wait_s=wait, error=str(e))
+                self._record_retry(e, wait)
                 await _sleep(wait)
 
     async def record(self, report: Data, stopping: asyncio.Event) -> Data:
@@ -341,5 +417,5 @@ class Lease:
             left = deadline - asyncio.get_running_loop().time()
             if left <= 0:
                 raise
-            self._event("ctl_record_retry", wait_s=0, error=str(e))
+            self._record_retry(e, 0)
             return await self._record_once(report, left)

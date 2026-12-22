@@ -5,6 +5,7 @@ The cases follow `run.rs: run_one` at Crystalline v0.40.2, for both loops where 
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -923,6 +924,10 @@ async def test_tool_call_events(
         ("write_engram", False),
     ]
     assert all(e["loop"] == "reflect" and e["domain"] == "eng" for e in calls)
+    # Why it failed is a code: the server's text can quote what the domain holds.
+    assert [e.get("reason") for e in calls] == [None, "refused"]
+    assert [e["level"] for e in calls] == ["INFO", "WARN"]
+    assert all(re.fullmatch(r"\d+\.\d{3}s", e["elapsed"]) for e in calls)
     # Never the arguments, never the result or the error's text.
     assert "ARGUMENT-VALUE" not in out
     assert "REFUSAL-DETAIL" not in out
@@ -1061,7 +1066,8 @@ async def test_a_setup_failure_is_recorded_with_its_type(
     assert result is RunResult.RECORDED_FAILED
     report = only_report(fake)
     assert report["summary"] == (
-        f"The run could not start: ValueError: no such model for {log.REDACTED}"
+        # Never a ValueError's text: it can quote a header, and so a credential.
+        "The run could not start: an unexpected error (ValueError)"
     )
     assert report["failure_kind"] == "transient"
     assert fake.leases == {}
@@ -1093,3 +1099,18 @@ async def test_a_lease_refused_as_the_agent_ends_is_logged(
     await go(fake, http, Script([[TextPart(SUMMARY)]]))
     lost = events(capsys.readouterr().out, "lease_lost")
     assert [(e["reason"], e["at_end"]) for e in lost] == [("lease is not held", True)]
+
+
+async def test_the_agents_words_stay_as_written(
+    fake: FakeCrystalline, http: httpx2.AsyncClient
+):
+    """The summary goes into the pull request: only real tokens are cut out of it."""
+    due(fake)
+    words = "Authorization: authentication-required, session_token: rotates daily"
+    cag, key_id = "cag_" + "0123456789abcdef" * 4, "AKIAPLANTEDPLANTED12"
+    script = Script([[TextPart(f"{SUMMARY}\n{words}\n{TOKEN} {cag} {key_id}")]])
+    assert await go(fake, http, script) is RunResult.RECORDED_OK
+    summary = only_report(fake)["summary"]
+    assert words in summary
+    for secret in (TOKEN, cag, key_id):
+        assert secret not in summary

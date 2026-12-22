@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-reverie = "reverie.main:main"
+reverie = "reverie.main:entry"
 
 [dependency-groups]
 dev = [

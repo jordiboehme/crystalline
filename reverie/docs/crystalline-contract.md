@@ -2,7 +2,8 @@
 
 The runner was written against Crystalline **v0.40.2** (tag `v0.40.2`: tag object `38f32949`, commit `be509e10`,
 2026-12-17). Every fact below was read in the source at that tag, with `git show v0.40.2:<path>`, and each one names its
-file and line there. The runner was not run against a live server (see `HANDOVER.md`).
+file and line there. Of the runner, only the check of the `skills` tool at start has run against a live server (0.40.2, on
+2026-12-22; see the README's "What was checked live").
 
 The lines were read again on 2026-12-21, when the folder moved into the Crystalline repository: `main` was the v0.40.2
 commit itself, and every line still says what is written here. Since then the test
@@ -13,6 +14,10 @@ and the request and answer shapes: read those again by hand.
 Read against v0.40.3 on 2026-12-21: of the files named below only `client.rs`, `core` (a test), `mcp.rs` and the reflect
 prompt changed since v0.40.2. The run domain header is percent-encoded now (see [The MCP session](#the-mcp-session)) and
 the reflect prompt has three more rules, which the server sends. The line numbers below are still those of v0.40.2.
+
+Read against v0.40.4 on 2026-12-22: of the files named below only `mcp.rs` and the engine's `automation.rs` changed since
+v0.40.3. The server works out faster which domains a session may read. Its answers, refusals and limits are the same, so
+no fact below moved.
 
 Every new Crystalline version needs this read again: read each line below at that version. Where a fact changed, change
 the runner file named in the last column and the tests that port it. Then set `CHECKED_AGAINST` in `contract.py` to the
@@ -33,6 +38,7 @@ Paths are relative to the Crystalline repository. "core" is `crates/core/src/aut
 | The loop values are `reflect` and `evolve`. | core `:102` (`Loop`) | `contract.py` (`Loop`) |
 | A refusal counts as a refusal only when it is `Refused` or `Invalid`; anything else is tried again. | `crates/cli/src/automation/client.rs:133` (`is_refusal`) | `ctl.py` (`_classify`) |
 | Every remote verb is bounded by 300 s. | `crates/cli/src/automation.rs:57` (`REMOTE_VERB_LIMIT`) | `contract.py` (`VERB_LIMIT_S`) |
+| The server works a status to its end when the client has left. **Choice:** the runner waits 240 s for one, below the 300 s above. | `crates/rest/src/detach.rs:34` (read at v0.40.3) | `beats.py` (`BEAT_STATUS_LIMIT_S`) |
 
 ## The HTTP answer
 
@@ -113,6 +119,16 @@ marked below.
 | A run's session sends `Authorization: Bearer <token>`, `X-Crystalline-Run-Domain` and `X-Crystalline-Run-Loop`. | `crates/cli/src/automation/client.rs:178-181`; `crates/service/src/mcp.rs:7707` (`RUN_DOMAIN_HEADER`), `:7714` (`RUN_LOOP_HEADER`) | `contract.py`, `agent.py` |
 | The server reads both run headers with `HeaderValue::to_str` and trims them, so only visible ASCII arrives. Since 0.40.3 the run domain is sent percent-encoded (`run_domain_header_value`) and decoded (`run_domain_of_header`, both in `mcp.rs`); the drift test covers the encoding. | `crates/service/src/mcp.rs:1627` (`header_text`), `:1631` (`to_str`) | `contract.py` (`run_domain_header`, `bindable`), `run.py` |
 | A domain name may hold any alphanumeric character, Unicode included, plus `-`, `_` and `.`; so a valid domain name can need the encoding above, which v0.40.2 does not decode. | `crates/core/src/config/registration.rs:67` (`validate_domain_name`) | `run.py` (skips such a domain on a server before 0.40.3, `domain_unbindable`) |
+
+The time of an agent's handshake is no fixed fact. Before 0.40.4 the server compares the readers of every pair of domains
+in it, so it grows with the square of their number. `agent.py` (`MCP_INIT_LIMIT_S`) gives it 60 s.
+
+## The log
+
+| Fact | Source at v0.40.3 | Used in |
+|---|---|---|
+| The server keeps an incoming `x-request-id` of 1 to 64 letters, digits, `.`, `_` or `-`, and writes it as `request_id` on its own lines. | `crates/engine/src/request_id.rs` (`HEADER`, `accepted`) | `ctl.py`, `agent.py` |
+| A JSON line starts with `timestamp`, `level`, `message` and `target`, with the event's fields beside them. | `crates/service/src/logging.rs` | `log.py` |
 
 ## Not read from source
 

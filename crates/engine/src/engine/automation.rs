@@ -2229,7 +2229,13 @@ impl Engine {
     /// The domains of `all` a run working on `targets` may not read: those
     /// not every reader of each target may read ([`Reach::ReadLimit`]).
     /// Fails safe: a domain whose readers cannot be compared is hidden.
+    ///
+    /// Every pair is held against the rule on its own, but who reads a
+    /// domain is read from the accounts store once for all pairs: the reads
+    /// grow with the domains, not with the pairs. So a right withdrawn while
+    /// this call runs may count only from the next call on.
     async fn hidden_beside(&self, all: &[String], targets: &[String]) -> HashSet<String> {
+        let mut facts = crate::scope::ReaderFacts::default();
         let mut hidden = HashSet::new();
         for source in all {
             for target in targets {
@@ -2237,7 +2243,12 @@ impl Engine {
                     continue;
                 }
                 match self
-                    .readers_cover_in(target, source, super::sources::Reach::ReadLimit)
+                    .readers_cover_from(
+                        &mut facts,
+                        target,
+                        source,
+                        super::sources::Reach::ReadLimit,
+                    )
                     .await
                 {
                     Ok(true) => {}
@@ -2320,6 +2331,161 @@ fn lease_lost(lp: Loop, domain: &str) -> EngineError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GitHub as fixed tables: which of the domains it governs, and who
+    /// reads each (`None` when that is not known).
+    struct Tables(std::collections::HashMap<String, Option<HashSet<String>>>);
+
+    #[async_trait::async_trait]
+    impl crate::scope::KnowledgeGovernor for Tables {
+        fn governed_domains(&self) -> HashSet<String> {
+            self.0.keys().cloned().collect()
+        }
+        async fn knowledge(&self, _: &str, _: &str) -> crate::scope::GithubKnowledge {
+            crate::scope::GithubKnowledge::Unlinked
+        }
+        async fn repository_public(&self, _: &str) -> bool {
+            false
+        }
+        async fn readers(&self, domain: &str) -> Option<HashSet<String>> {
+            self.0.get(domain).cloned().flatten()
+        }
+    }
+
+    /// The domains hidden beside `targets` as they were worked out before
+    /// the reads were shared (0.40.3): every pair asked alone.
+    async fn hidden_pairwise(
+        engine: &Engine,
+        all: &[String],
+        targets: &[String],
+    ) -> HashSet<String> {
+        let mut hidden = HashSet::new();
+        for source in all {
+            for target in targets {
+                if target == source {
+                    continue;
+                }
+                let reach = crate::engine::sources::Reach::ReadLimit;
+                match engine.readers_cover_in(target, source, reach).await {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => {
+                        hidden.insert(source.clone());
+                        break;
+                    }
+                }
+            }
+        }
+        hidden
+    }
+
+    /// **The read limit hides the same domains with shared reads**, over
+    /// shared, private and governed domains, domains on GitHub and not, a
+    /// domain with no record and one no read answers, for every setting of
+    /// `reflection.cite_shared` and `reflection.backup_sources`, and for one
+    /// target, two and all of them.
+    #[tokio::test]
+    async fn the_domains_hidden_beside_a_run_are_the_same_with_shared_reads() {
+        use crate::auth_store::{AuthStore, MemberLevel, ReflectionLevel, Role};
+        use crystalline_core::config::{
+            BackupSources, CiteShared, DomainEntry, GlobalConfig, OriginConfig, ReflectionConfig,
+        };
+
+        let tmp = tempfile::tempdir().unwrap();
+        let auth = std::sync::Arc::new(
+            AuthStore::open(&tmp.path().join("web-auth.db"))
+                .await
+                .unwrap(),
+        );
+        for (name, role) in [
+            ("boss", Role::Admin),
+            ("keeper", Role::Editor),
+            ("mem", Role::Viewer),
+            ("guest", Role::None),
+        ] {
+            auth.add_user(name, name, None, role, "pw12345678")
+                .await
+                .unwrap();
+        }
+        for domain in ["lab", "vault", "gh-lab", "gh-dark"] {
+            auth.set_domain_visibility(domain, true, "keeper")
+                .await
+                .unwrap();
+        }
+        auth.upsert_domain_member("lab", "mem", MemberLevel::Viewer, None, "keeper")
+            .await
+            .unwrap();
+        auth.set_reflection_grant("team", "guest", ReflectionLevel::Reader, "keeper")
+            .await
+            .unwrap();
+        let readers = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect());
+        let governor = std::sync::Arc::new(Tables(
+            [
+                ("gh-lab".to_string(), readers(&["mem"])),
+                ("gh-dark".to_string(), None),
+            ]
+            .into(),
+        ));
+        let all: Vec<String> = [
+            "open", "team", "lab", "vault", "gh-lab", "gh-dark", "gone", " ",
+        ]
+        .map(String::from)
+        .into();
+        let mut answers = HashSet::new();
+        for cite in [CiteShared::On, CiteShared::Off] {
+            for backup in [
+                BackupSources::Full,
+                BackupSources::HoldBack,
+                BackupSources::Refuse,
+            ] {
+                let mut cfg = GlobalConfig::default();
+                for name in &all {
+                    let mut entry = DomainEntry::file(tmp.path().join(name.trim()));
+                    if ["team", "gh-lab", "gh-dark"].contains(&name.as_str()) {
+                        entry.origin = Some(OriginConfig {
+                            repo: format!("acme/{name}"),
+                            path: None,
+                            branch: None,
+                            poll_secs: None,
+                        });
+                    }
+                    cfg.domains.insert(name.clone(), entry);
+                }
+                cfg.reflection = Some(ReflectionConfig {
+                    cite_shared: Some(cite),
+                    backup_sources: Some(backup),
+                });
+                let store = crystalline_index::TursoStore::open_in_memory()
+                    .await
+                    .unwrap();
+                let engine = Engine::new(
+                    std::sync::Arc::new(tokio::sync::Mutex::new(store)),
+                    cfg,
+                    None,
+                    None,
+                )
+                .with_token_store_dir(tmp.path().join("tokens"));
+                engine.set_domain_access(std::sync::Arc::new(
+                    crate::scope::DomainAccess::new(auth.clone()).with_governor(governor.clone()),
+                ));
+                let mut runs: Vec<Vec<String>> =
+                    all.iter().map(|name| vec![name.clone()]).collect();
+                runs.push(vec!["open".to_string(), "lab".to_string()]);
+                runs.push(all.clone());
+                for targets in runs {
+                    let shared = engine.hidden_beside(&all, &targets).await;
+                    assert_eq!(
+                        shared,
+                        hidden_pairwise(&engine, &all, &targets).await,
+                        "{cite:?}, {backup:?}, a run on {targets:?}"
+                    );
+                    let mut shared: Vec<String> = shared.into_iter().collect();
+                    shared.sort();
+                    answers.insert(shared);
+                }
+            }
+        }
+        assert!(answers.len() > 5, "a mix of answers: {answers:?}");
+    }
 
     fn key(key: &str, version: &str) -> DueKey {
         DueKey {
