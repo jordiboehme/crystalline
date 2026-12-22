@@ -8,7 +8,7 @@ use crystalline_core::reflection::read_provenance;
 use crystalline_remote::provider::FileCommit;
 use crystalline_remote::reflections_backup::BACKUP_BRANCH;
 use crystalline_service::engine::EngineError;
-use crystalline_service::rest::{AuthStore, MemberLevel, ReflectionLevel, Role};
+use crystalline_service::rest::{AuthStore, ReflectionLevel, Role};
 use crystalline_service::{HistoryPage, ReflectionCaller, Scope};
 use serde_json::{Value, json};
 
@@ -104,6 +104,24 @@ async fn add(auth: &AuthStore, name: &str, role: Role) {
         .unwrap();
 }
 
+/// Nothing of a page's record is anywhere in `answer`.
+fn assert_no_record(answer: &Value) {
+    let text = answer.to_string();
+    for part in [
+        ANNA,
+        NAMELESS,
+        JORDI,
+        "claude-code",
+        "changed_",
+        "reflected",
+        "reflection:",
+        "sources",
+        "harbor",
+    ] {
+        assert!(!text.contains(part), "{part}: {text}");
+    }
+}
+
 #[tokio::test]
 async fn a_backup_names_the_editors_of_this_page_and_never_shows_its_message() {
     let mock = Arc::new(MockProvider::new());
@@ -138,12 +156,12 @@ async fn a_backup_names_the_editors_of_this_page_and_never_shows_its_message() {
     assert_eq!(calls(&mock), (before.0 + 1, before.1));
     // A version costs its text and the one before it, once.
     let two = version(&fx, "a.md", &second, &owner()).await.unwrap();
-    // The section's own record is part of the text a reader gets, as it is on
-    // the page, so the counts hold its lines too.
-    assert_eq!(two["removed"], 1);
-    assert!(two["added"].as_u64().unwrap() >= 1, "{two}");
-    let page = fx.engine.read_reflection("eng", "a.md", &owner()).await;
-    assert_eq!(two["text"], page.unwrap()["markdown"]);
+    // One line was edited. Who did it, and when, is in the list by name and
+    // nowhere in the text.
+    assert_eq!((&two["added"], &two["removed"]), (&json!(1), &json!(1)));
+    assert_eq!(two["text"], "# Page\n\nthree\n");
+    assert_eq!(two["before"], "# Page\n\none\n");
+    assert_no_record(&two);
     assert_eq!(two["writer"], Value::Null);
     assert_eq!(two["restorable"], false, "the text the page has now");
     assert_eq!(calls(&mock), (before.0 + 1, before.1 + 2));
@@ -208,20 +226,20 @@ async fn a_hostile_name_names_nobody_on_another_page() {
     }
 }
 
-/// The texts and the counts are of what this reader may see.
+/// The record of a page (who changed it, when, from which sources) is in no
+/// version, whoever reads. The page itself still answers it as before.
 #[tokio::test]
-async fn a_source_of_a_closed_domain_is_in_no_text_and_no_count() {
+async fn nobody_gets_the_pages_record_from_its_history() {
     let mock = Arc::new(MockProvider::new());
     main_commit(&mock);
     let (fx, auth) = home_beside_harbor(mock.clone(), true).await;
     let plain = write(
         "wide.md",
-        "# Wide\n\nFor people.\n\n## Team\n\nFive people.\n",
+        "---\ntitle: Wide open\nfreshness: 7 days\n---\n# Wide\n\nFor people.\n\n## Team\n\nFive people.\n",
     );
-    fx.engine.write_reflection(&plain, &agent()).await.unwrap();
+    fx.engine.write_reflection(&plain, &owner()).await.unwrap();
     let first = commit(&fx, &mock).await;
     let mut sourced = citing_harbor("wide.md");
-    sourced.expected_checksum = Some(checksum(&fx, "wide.md").await);
     // The page's own text, so the sources are the only change.
     sourced.markdown = None;
     fx.engine
@@ -234,52 +252,45 @@ async fn a_source_of_a_closed_domain_is_in_no_text_and_no_count() {
         .await
         .unwrap();
     add(&auth, "vera", Role::Viewer).await;
-    let all = version(&fx, "wide.md", &second, &owner()).await.unwrap();
-    assert!(all["text"].as_str().unwrap().contains("harbor"));
-    assert!(all["added"].as_u64().unwrap() > 0);
-    // The cache is warm with the whole text now.
-    let hers = version(&fx, "wide.md", &second, &account("vera"))
-        .await
-        .unwrap();
-    assert!(!hers.to_string().contains("harbor"), "{hers}");
-    assert!(
-        hers["added"].as_u64() < all["added"].as_u64(),
-        "{} {}",
-        hers["added"],
-        all["added"]
-    );
-    // What is answered for the text the page has now is what the page's own
-    // read answers.
-    let page = fx
-        .engine
-        .read_reflection("eng", "wide.md", &account("vera"))
-        .await
-        .unwrap();
-    assert_eq!(hers["text"], page["markdown"]);
-
-    // Somebody who reads no engrams here sees no source at all, and no link
-    // to the repository.
+    add(&auth, "carl", Role::Editor).await;
     add(&auth, "nora", Role::None).await;
+    auth.set_reflection_level("nora", ReflectionLevel::Contributor)
+        .await
+        .unwrap();
+    let mut answers = Vec::new();
+    for who in [owner(), account("carl"), account("vera"), account("nora")] {
+        // Only the record changed: a version all the same, with no change.
+        let rows = list(&fx, "wide.md", &who).await.unwrap();
+        assert_eq!(rows["versions"].as_array().unwrap().len(), 2);
+        let mut shown = version(&fx, "wide.md", &second, &who).await.unwrap();
+        assert_no_record(&shown);
+        assert_eq!((&shown["added"], &shown["removed"]), (&json!(0), &json!(0)));
+        assert_eq!(shown["text"], shown["before"]);
+        let text = shown["text"].as_str().unwrap();
+        assert!(
+            text.starts_with("---\ntitle: Wide open\nfreshness: 7 days\n---\n"),
+            "the other keys stay: {text}"
+        );
+        // The first one says what the page says now, so there is nothing to
+        // restore for anybody.
+        let old = version(&fx, "wide.md", &first, &who).await.unwrap();
+        assert_no_record(&old);
+        assert_eq!(old["restorable"], false);
+        shown["restorable"] = Value::Null;
+        answers.push(shown);
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    let page = fx.engine.read_reflection("eng", "wide.md", &owner()).await;
+    let page = page.unwrap()["markdown"].as_str().unwrap().to_string();
+    assert!(page.contains("harbor") && page.contains(ANNA), "{page}");
+
+    // Somebody who reads no engrams here gets no link to the repository.
+    let rows = list(&fx, "wide.md", &account("nora")).await.unwrap();
+    assert_eq!(rows["versions"][0]["url"], Value::Null, "{rows}");
     auth.set_domain_visibility("eng", true, "keeper")
         .await
         .unwrap();
-    auth.upsert_domain_member(
-        "eng",
-        "nora",
-        MemberLevel::None,
-        Some(ReflectionLevel::Contributor),
-        "keeper",
-    )
-    .await
-    .unwrap();
-    let nora = account("nora");
-    let hers = version(&fx, "wide.md", &second, &nora).await.unwrap();
-    assert!(
-        !hers["text"].as_str().unwrap().contains("sources"),
-        "{hers}"
-    );
-    let rows = list(&fx, "wide.md", &nora).await.unwrap();
-    assert_eq!(rows["versions"][0]["url"], Value::Null, "{rows}");
 
     // Out of the domain, a warm cache answers vera as the page does.
     let vera = account("vera");
@@ -294,6 +305,97 @@ async fn a_source_of_a_closed_domain_is_in_no_text_and_no_count() {
         assert_eq!(refused.unwrap_err().to_string(), read);
     }
     assert_eq!(calls(&mock), before);
+}
+
+/// The record is cut out as a key of the frontmatter. Where the frontmatter
+/// does not read, nobody can tell what in it is the record, so the version
+/// answers a sentence.
+#[tokio::test]
+async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
+    let mock = Arc::new(MockProvider::new());
+    let fx = home_with_names(&mock).await;
+    edit(&fx, "a.md", "now", &owner()).await;
+    let now = commit(&fx, &mock).await;
+    let record = format!(
+        "reflection:\n  _top:\n    changed_at: 2026-12-22T08:22:22Z\n    changed_by:\n    - {ANNA}\n"
+    );
+    let words = "# Page\n\nold\n";
+    let seed = |text: String| {
+        mock.add_commit(BTreeMap::from([(
+            "reflections/a.md".to_string(),
+            text.into_bytes(),
+        )]))
+    };
+    let readable = [
+        // Only the record, with either line end.
+        (format!("---\n{record}---\n\n{words}"), words.to_string()),
+        (
+            format!("---\n{record}---\n\n{words}").replace('\n', "\r\n"),
+            words.to_string(),
+        ),
+        (words.to_string(), words.to_string()),
+        (
+            format!("---\ntitle: T\n{record}status: current\n---\n{words}"),
+            format!("---\ntitle: T\nstatus: current\n---\n{words}"),
+        ),
+        // Twice, as a bad merge leaves it.
+        (
+            format!("---\n{record}{record}---\n\n{words}"),
+            words.to_string(),
+        ),
+        // Words that begin with a rule are words.
+        (
+            format!("---\n{record}---\n\n---\n\n{words}"),
+            format!("---\n\n{words}"),
+        ),
+    ];
+    let broken = [
+        // Never closed.
+        format!("---\n{record}\n{words}"),
+        // Something before the opening line.
+        format!("\u{feff}---\n{record}---\n\n{words}"),
+        format!("\n---\n{record}---\n\n{words}"),
+        // No YAML, a flow map, a line that is no key.
+        format!("---\ntitle: \"open\n{record}---\n\n{words}"),
+        format!("---\n{{reflection: {{_top: {{changed_by: [{ANNA}]}}}}}}\n---\n\n{words}"),
+        format!("---\n<<<<<<< ours\n{record}---\n\n{words}"),
+        // The record lost its indent, so its lines are keys of their own.
+        format!("---\nreflection:\nchanged_by:\n- {ANNA}\n---\n\n{words}"),
+        // A second one below the first.
+        format!("---\n{record}---\n---\n{record}---\n\n{words}"),
+    ];
+    let readable = readable.map(|(text, shown)| (seed(text.clone()), text, shown));
+    let broken = broken.map(|text| (seed(text.clone()), text));
+    let mut shas = vec![&now];
+    shas.extend(broken.iter().map(|(sha, _)| sha));
+    shas.extend(readable.iter().map(|(sha, _, _)| sha));
+    let path = "a.md";
+    listed(&mock, path, &shas);
+    for (sha, text, shown) in &readable {
+        let answer = version(&fx, path, sha, &owner()).await.unwrap();
+        assert_eq!(answer["text"], json!(shown), "{text}");
+        assert_eq!(answer["restorable"], true, "{text}");
+        assert_no_record(&answer);
+    }
+    for (sha, text) in &broken {
+        let answer = version(&fx, path, sha, &owner()).await.unwrap();
+        assert_eq!(answer["text"], Value::Null, "{text}");
+        assert!(answer["note"].is_string(), "{answer}");
+        assert_eq!(answer["added"], Value::Null);
+        assert_eq!(answer["restorable"], false, "{text}");
+        assert_no_record(&answer);
+        let sum = checksum(&fx, path).await;
+        let refused = restore(&fx, path, sha, &sum, &owner()).await.unwrap_err();
+        assert!(matches!(refused, EngineError::Refused(_)), "{refused:?}");
+        assert!(!refused.to_string().contains(ANNA), "{refused}");
+    }
+    // The version after a broken one has nothing to compare with.
+    let newest = version(&fx, path, &now, &owner()).await.unwrap();
+    assert_eq!(newest["text"], "# Page\n\nnow\n");
+    assert_eq!(newest["before"], Value::Null);
+    assert_eq!(newest["added"], Value::Null);
+    assert!(newest["note"].is_string(), "{newest}");
+    assert_no_record(&newest);
 }
 
 /// A page that is held back is off the branch: its newest commit is the
@@ -402,6 +504,7 @@ async fn a_restore_keeps_todays_settings_and_sources() {
         .await
         .unwrap_err();
     assert!(matches!(same, EngineError::Refused(_)), "{same:?}");
+    let before = crystalline_core::time::now().rfc3339_secs_z();
     restore(&fx, "a.md", &first, &sum, &signed_in_owner(JORDI))
         .await
         .unwrap();
@@ -414,6 +517,7 @@ async fn a_restore_keeps_todays_settings_and_sources() {
     let record = &read_provenance(&text)[&id];
     assert_eq!(record.sources.len(), 1, "{text}");
     assert!(record.changed_by.contains(&JORDI.to_string()), "{text}");
+    assert!(record.changed_at.as_ref() >= Some(&before), "{text}");
     // The next backup names who restored it.
     let message = backed_up(&fx, &mock).await;
     assert!(message.ends_with("reflections/a.md: Jordi B"), "{message}");

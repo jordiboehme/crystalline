@@ -3,9 +3,8 @@
 //! the save's own business. What is asked here first is what the save does
 //! not ask, or what a reader must know before the button is shown.
 
-use super::version::why_not_shown;
+use super::version::{NO_RECORD_CUT, why_not_shown, without_record};
 use super::*;
-use crate::engine::reflection::without_provenance;
 use crate::engine::reflection_restore::without_ids;
 use crate::params::{SaveParams, WriteReflectionParams};
 
@@ -172,13 +171,11 @@ pub(super) fn text(page: &Page, old: &str) -> Result<String> {
             Ok(text)
         }
         Kind::Reflection { text: now, .. } => {
-            // Which sources it had and what the page said about itself then
-            // stays in the past. The filter a reader's view goes through
-            // only takes sources away, so nothing comes back here that the
-            // reader was not shown.
-            let words = |text: &str| r::without_page_keys(&without_provenance(text));
-            let text = words(old);
-            if without_ids(&text) == without_ids(&words(now)) {
+            // The old record and what the page said about itself then stay in
+            // the past: the save writes who restored it, and when.
+            let words = |text: &str| Some(r::without_page_keys(&without_record(text)?));
+            let text = words(old).ok_or_else(|| EngineError::Refused(NO_RECORD_CUT.into()))?;
+            if words(now).is_some_and(|now| without_ids(&now) == without_ids(&text)) {
                 return Err(EngineError::Refused(SAME.into()));
             }
             Ok(text)

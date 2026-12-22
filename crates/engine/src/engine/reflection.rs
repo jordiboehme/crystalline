@@ -9,7 +9,7 @@ use crystalline_core::relink::BodyGate;
 
 use super::backup_editors::BackupEditor;
 use super::fence::{DiskUndo, KeepText, OnRefusal, RowOp};
-use super::sources::{SourceFacts, SourceSight};
+use super::sources::SourceFacts;
 use super::*;
 use crate::changes::ReflectionChanged;
 use crate::collab::session::{MovedTo, RoomDoc};
@@ -1331,16 +1331,6 @@ pub(crate) fn without_provenance(text: &str) -> String {
             .map(|parts| parts.body.trim_start_matches(['\n', '\r']).to_string())
             .unwrap_or_else(|| text.to_string())
     })
-}
-
-/// `text` with only the sources its reader may see: none for one who reads no
-/// engrams here, and without those of a domain that is closed to them.
-fn shown_markdown(access: &ReflectionAccess, sight: Option<&SourceSight>, text: &str) -> String {
-    match sight {
-        _ if !access.engrams_visible => without_provenance(text),
-        Some(sight) => sight.shown_text(text),
-        None => text.to_string(),
-    }
 }
 
 /// A source's state and its engram's title: `current`, `changed` (the
@@ -3447,43 +3437,9 @@ impl Engine {
         Ok(read_opt(&access.abs(inner))?.map(|text| sha256_hex(text.as_bytes())))
     }
 
-    /// Which sources this caller sees on a page that records `prov`. `None`
-    /// when there is nothing to ask: every source is of the page's own domain,
-    /// or the caller reads no engrams here and is shown no source at all.
-    async fn sight_of_sources(
-        &self,
-        access: &ReflectionAccess,
-        prov: &r::Provenance,
-        caller: &ReflectionCaller,
-    ) -> Result<Option<SourceSight>> {
-        let elsewhere = prov
-            .values()
-            .any(|record| record.sources.iter().any(|src| src.domain.is_some()));
-        if !access.engrams_visible || !elsewhere {
-            return Ok(None);
-        }
-        self.source_sight(&caller.scope, caller.reaches_mounts)
-            .await
-            .map(Some)
-    }
-
-    /// `text`, a page of this Reflection as it is stored or was once, as
-    /// `caller` may read it: what [`Engine::read_reflection`] answers as
-    /// `markdown`.
-    pub(super) async fn reflection_text_for(
-        &self,
-        access: &ReflectionAccess,
-        text: &str,
-        caller: &ReflectionCaller,
-    ) -> Result<String> {
-        let prov = r::read_provenance(text);
-        let sight = self.sight_of_sources(access, &prov, caller).await?;
-        Ok(shown_markdown(access, sight.as_ref(), text))
-    }
-
     /// The page at `inner` as it is stored, for a caller who may read it: the
-    /// gate of [`Engine::read_reflection`]. The text still names every source;
-    /// [`Engine::reflection_text_for`] is what the caller may see of it.
+    /// gate of [`Engine::read_reflection`]. The text still names every source,
+    /// also the ones the caller may not see.
     pub(super) async fn stored_reflection(
         &self,
         domain: &str,
@@ -3513,7 +3469,18 @@ impl Engine {
         // own domain for a source of another): a page without sources asks
         // the index nothing. A source in a domain the reader may not open is
         // neither read nor shown; its section counts it.
-        let sight = self.sight_of_sources(&access, &prov, caller).await?;
+        let sight = if access.engrams_visible
+            && prov
+                .values()
+                .any(|record| record.sources.iter().any(|src| src.domain.is_some()))
+        {
+            Some(
+                self.source_sight(&caller.scope, caller.reaches_mounts)
+                    .await?,
+            )
+        } else {
+            None
+        };
         let sees = |src: &r::SourceRef| sight.as_ref().is_none_or(|sight| sight.sees(src));
         // The engrams the page cites on connected servers, asked of all
         // their servers in one call, and only for a page that may reach
@@ -3562,7 +3529,11 @@ impl Engine {
         // it without that source. The sections, `line` included, are counted
         // on the markdown answered, so a line always points at its heading
         // there.
-        let markdown = shown_markdown(&access, sight.as_ref(), &text);
+        let markdown = match &sight {
+            _ if !access.engrams_visible => without_provenance(&text),
+            Some(sight) => sight.shown_text(&text),
+            None => text.clone(),
+        };
         // A section whose only difference from what was last reflected is a
         // task box is not changed: ticking a box is not something to weigh.
         let reflected = r::parse_baseline(&baseline_or_seed(

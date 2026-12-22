@@ -5,7 +5,8 @@
 //! **Rights first.** Every verb here reads the page as it is now, for this
 //! caller, through the verb that shows it. Who may not read it gets that
 //! verb's own answer, before the cache or GitHub is asked anything. An old
-//! Reflection text goes through the same choice of sources as the page.
+//! Reflection text comes without the page's record (who changed it, when and
+//! from which sources), for everybody.
 //!
 //! **Few calls.** A list costs one call, a version at most two reads and one
 //! more list. What was read stays in memory ([`cache`]) for every reader.

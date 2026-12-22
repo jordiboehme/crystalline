@@ -7,6 +7,8 @@ use super::*;
 const ABSENT: &str = "The page was not on GitHub in this version.";
 const NOT_UTF8: &str = "This version is not UTF-8 text, so it cannot be shown.";
 const TOO_LARGE: &str = "This version is too large to be shown.";
+pub(super) const NO_RECORD_CUT: &str =
+    "The frontmatter of this version cannot be read, so the version cannot be shown.";
 const BEFORE_NOT_SHOWN: &str =
     "The version before this one cannot be shown, so the changes are not marked.";
 
@@ -49,14 +51,15 @@ impl Engine {
                 return Ok(answer);
             }
         };
-        let shown = self.version_for(&page, &stored, caller).await?;
+        let Some(shown) = page.shown(&stored) else {
+            answer["note"] = json!(NO_RECORD_CUT);
+            return Ok(answer);
+        };
+        // `None` for a text that is there and cannot be shown.
         let before = match before {
-            Text::Shown(before) => Some(self.version_for(&page, &before, caller).await?),
-            Text::Absent => None,
-            Text::NotUtf8 | Text::TooLarge => {
-                answer["note"] = json!(BEFORE_NOT_SHOWN);
-                None
-            }
+            Text::Shown(before) => page.shown(&before).map(Some),
+            Text::Absent => Some(None),
+            Text::NotUtf8 | Text::TooLarge => None,
         };
         if let Kind::Engram { .. } = page.kind {
             answer["writer"] = json!(
@@ -69,22 +72,22 @@ impl Engine {
         answer["restorable"] = json!(
             self.may_restore(&page, caller).await.is_ok() && restore::text(&page, &stored).is_ok()
         );
-        if answer.get("note").is_none() {
-            // Off the runtime: two long texts take their time.
-            let (added, removed, texts) = tokio::task::spawn_blocking(move || {
-                let (added, removed) =
-                    changes::line_counts(before.as_deref().unwrap_or_default(), &shown);
-                (added, removed, (shown, before))
-            })
-            .await
-            .map_err(|e| EngineError::Internal(e.to_string()))?;
-            answer["added"] = json!(added);
-            answer["removed"] = json!(removed);
-            answer["text"] = json!(texts.0);
-            answer["before"] = json!(texts.1);
-        } else {
+        let Some(before) = before else {
+            answer["note"] = json!(BEFORE_NOT_SHOWN);
             answer["text"] = json!(shown);
-        }
+            return Ok(answer);
+        };
+        // Off the runtime: two long texts take their time.
+        let (counts, shown, before) = tokio::task::spawn_blocking(move || {
+            let counts = changes::line_counts(before.as_deref().unwrap_or_default(), &shown);
+            (counts, shown, before)
+        })
+        .await
+        .map_err(|e| EngineError::Internal(e.to_string()))?;
+        answer["added"] = json!(counts.0);
+        answer["removed"] = json!(counts.1);
+        answer["text"] = json!(shown);
+        answer["before"] = json!(before);
         Ok(answer)
     }
 
@@ -183,19 +186,53 @@ impl Engine {
         self.history.keep_text(key.clone(), &text);
         Ok(text)
     }
+}
 
-    /// `text`, an old one of `page`, as `caller` may read it.
-    async fn version_for(
-        &self,
-        page: &Page,
-        text: &str,
-        caller: &ReflectionCaller,
-    ) -> Result<String> {
-        match &page.kind {
-            Kind::Engram { .. } => Ok(text.to_string()),
-            Kind::Reflection { access, .. } => self.reflection_text_for(access, text, caller).await,
+impl Page {
+    /// `text`, an old one of this page, as everybody may read it. `None` when
+    /// a Reflection page's record cannot be told from its words.
+    fn shown(&self, text: &str) -> Option<String> {
+        match &self.kind {
+            Kind::Engram { .. } => Some(text.to_string()),
+            Kind::Reflection { .. } => without_record(text),
         }
     }
+}
+
+/// A Reflection page's `text` without its record, the
+/// [`r::PROVENANCE_KEY`] of its frontmatter: who changed what, when and from
+/// which sources. The history shows it to nobody. The other keys stay.
+///
+/// `None` when the frontmatter does not read, so that nothing of a record it
+/// may hold gets out. That is stricter than what the page itself does with
+/// such a text, because an old text can come from anybody who can push to
+/// the branch and nobody can repair it.
+pub(super) fn without_record(text: &str) -> Option<String> {
+    use crystalline_core::frontmatter::{key_blocks, split_frontmatter};
+    let Some(parts) = split_frontmatter(text) else {
+        // An opening line that never closes, or one with a mark or an empty
+        // line before it: no frontmatter to the parser, and one to a reader.
+        let start = text.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        let opens = start.lines().next().is_some_and(|l| l.trim_end() == "---");
+        return (!opens).then(|| text.to_string());
+    };
+    // Of each record there: whether it is a map.
+    let records = |yaml: &str| -> Option<Vec<bool>> {
+        let blocks = key_blocks(yaml)?.blocks;
+        let records = blocks.into_iter().filter(|b| b.key == r::PROVENANCE_KEY);
+        Some(records.map(|b| b.value.is_mapping()).collect())
+    };
+    // A record that is no map lost its indent, and its lines are among the
+    // other keys.
+    let reads = records(parts.yaml)?.into_iter().all(|is_map| is_map);
+    // A second frontmatter below the first is part of the body.
+    let again = split_frontmatter(parts.body.trim_start())
+        .and_then(|below| records(below.yaml))
+        .is_some_and(|below| !below.is_empty());
+    if !reads || again {
+        return None;
+    }
+    r::write_provenance(text, &r::Provenance::new()).ok()
 }
 
 pub(super) fn why_not_shown(text: &Text) -> &'static str {
