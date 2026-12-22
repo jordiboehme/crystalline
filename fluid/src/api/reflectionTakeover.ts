@@ -142,16 +142,22 @@ const WORKING_POLL_MS = 2_000;
 /** While a person has to merge; the server itself looks every few minutes. */
 const WAITING_POLL_MS = 15_000;
 
+/** While something else has to end first, such as the old folder's way back. */
+export const LOOKING_POLL_MS = 5_000;
+
 /** How soon to ask for the status again; false once nothing moves by itself. */
 export function takeoverPollMs(
-  step: TakeoverStep | null | undefined,
+  takeover: ReflectionTakeover | undefined,
 ): number | false {
-  switch (step) {
+  switch (takeover?.step) {
     case "changing_home":
     case "restoring":
       return WORKING_POLL_MS;
     case "waiting_merge":
       return WAITING_POLL_MS;
+    case "backup_held":
+      // No event tells that the reason against the choices is gone.
+      return takeover.refusal === null ? false : LOOKING_POLL_MS;
     default:
       return false;
   }
@@ -159,7 +165,9 @@ export function takeoverPollMs(
 
 /** Whether a takeover is on its way, so no other can start. */
 export function takeoverRuns(step: TakeoverStep | null | undefined): boolean {
-  return takeoverPollMs(step) !== false;
+  return (
+    step === "changing_home" || step === "waiting_merge" || step === "restoring"
+  );
 }
 
 function path(domain: string): string {

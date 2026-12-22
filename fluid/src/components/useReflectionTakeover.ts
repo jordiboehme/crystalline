@@ -9,20 +9,20 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { syncStatusKey } from "../api/admin";
 import { ApiProblem } from "../api/client";
 import { manifestKey } from "../api/domain";
 import { invalidateReflection } from "../api/reflectionDomains";
 import {
+  LOOKING_POLL_MS,
   cancelTakeover,
   fetchTakeover,
   resolveTakeover,
   startTakeover,
   takeoverKey,
   takeoverPollMs,
-  takeoverRuns,
 } from "../api/reflectionTakeover";
 import type {
   ReflectionTakeover,
@@ -36,6 +36,12 @@ export type TakeoverAct = "start" | "cancel" | TakeoverChoice;
 export interface TakeoverProblem {
   act: TakeoverAct;
   error: Error;
+  /**
+   * `refused`: the server said no, and nothing happened. `looking`: its answer
+   * did not arrive, and the status is read until something moves. `lost`: that
+   * was given up.
+   */
+  outcome: "refused" | "looking" | "lost";
 }
 
 export interface ReflectionTakeoverState {
@@ -45,6 +51,7 @@ export interface ReflectionTakeoverState {
   error: Error | null;
   /** What was pressed and has not answered yet. */
   busy: TakeoverAct | null;
+  /** Gone as soon as the takeover moves on from where it was pressed. */
   problem: TakeoverProblem | null;
   run: (act: TakeoverAct) => void;
   clearProblem: () => void;
@@ -66,24 +73,72 @@ function send(domain: string, act: TakeoverAct): Promise<ReflectionTakeover> {
   }
 }
 
+/**
+ * Whether the press may have worked all the same: no answer came, or one that
+ * is not the server's own, such as a proxy's that stopped waiting. A start
+ * checks a whole backup before it answers and goes on without its client, so
+ * this is an ordinary end of one that worked.
+ */
+function isUnanswered(error: Error): boolean {
+  return (
+    !(error instanceof ApiProblem) ||
+    !error.described ||
+    // 0 for no answer, a success with a body nobody can read, and the two a
+    // proxy may describe in a body of its own.
+    error.status < 400 ||
+    error.status === 502 ||
+    error.status === 504
+  );
+}
+
+/** How long the page looks for the effect of a press without an answer. */
+const LOOK_FOR_MS = 10 * 60_000;
+
+/** What tells one state of a takeover from the next, also at the same step. */
+function markOf(takeover: ReflectionTakeover | undefined): string | undefined {
+  return takeover === undefined
+    ? undefined
+    : JSON.stringify([
+        takeover.step,
+        takeover.number,
+        takeover.finishedAt,
+        takeover.setAside,
+      ]);
+}
+
+/** A failed press, and the state it was pressed at. */
+interface Failure extends TakeoverProblem {
+  mark: string | undefined;
+}
+
 /** `enabled` is whether the caller is an instance admin: nobody else may ask. */
 export function useReflectionTakeover(
   domain: string,
   enabled: boolean,
 ): ReflectionTakeoverState {
   const queryClient = useQueryClient();
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const looking = failure?.outcome === "looking";
   const status = useQuery({
     queryKey: takeoverKey(domain),
     queryFn: () => fetchTakeover(domain),
     enabled,
-    refetchInterval: (query) =>
-      isFinal(query.state.error)
-        ? false
-        : takeoverPollMs(query.state.data?.step),
+    refetchInterval: (query) => {
+      if (isFinal(query.state.error)) {
+        return false;
+      }
+      const poll = takeoverPollMs(query.state.data);
+      return looking
+        ? Math.min(poll || LOOKING_POLL_MS, LOOKING_POLL_MS)
+        : poll;
+    },
   });
+  const step = status.data?.step;
+  const mark = markOf(status.data);
 
-  const act = useMutation({
-    mutationFn: (what: TakeoverAct) => send(domain, what),
+  const press = useMutation({
+    mutationFn: ({ act }: { act: TakeoverAct; mark: string | undefined }) =>
+      send(domain, act),
     retry: false,
     onSuccess: (answer) => {
       const queryKey = takeoverKey(domain);
@@ -91,42 +146,62 @@ export function useReflectionTakeover(
       void queryClient.cancelQueries({ queryKey, exact: true });
       queryClient.setQueryData(queryKey, answer);
     },
-    onError: () => {
+    onError: (error, pressed) => {
+      setFailure({
+        ...pressed,
+        error,
+        outcome: isUnanswered(error) ? "looking" : "refused",
+      });
       // A refusal often means that the step moved on meanwhile.
       void refreshAfterWrite(queryClient, { queryKey: takeoverKey(domain) });
     },
   });
 
+  // A failure belongs to the state it was pressed at. Once that moved on it is
+  // dropped for good, so it cannot come back when the same step does.
+  if (failure !== null && failure.mark !== mark) {
+    setFailure(null);
+  }
+  useEffect(() => {
+    if (!looking) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      setFailure((was) => (was === null ? null : { ...was, outcome: "lost" }));
+    }, LOOK_FOR_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [looking]);
+
   // Once the home or the folder changed, everything drawn from them is old:
   // the Reflection and its state, the MANIFEST's policies and the sync card.
-  const step = status.data?.step;
-  const seen = useRef(step);
+  const seen = useRef(mark);
   useEffect(() => {
     const before = seen.current;
-    seen.current = step;
+    seen.current = mark;
     if (
       before !== undefined &&
-      before !== step &&
+      before !== mark &&
       (step === "restoring" || step === "done" || step === "backup_held")
     ) {
       invalidateReflection(queryClient, domain);
       void refreshAfterWrite(queryClient, { queryKey: manifestKey(domain) });
       void refreshAfterWrite(queryClient, { queryKey: syncStatusKey(domain) });
     }
-  }, [domain, queryClient, step]);
-
-  // A refused cancel says nothing any more once the takeover is over.
-  const problem =
-    act.isError && (act.variables !== "cancel" || takeoverRuns(step))
-      ? { act: act.variables, error: act.error }
-      : null;
+  }, [domain, mark, queryClient, step]);
 
   return {
     takeover: status.data,
     error: status.error,
-    busy: act.isPending ? act.variables : null,
-    problem,
-    run: act.mutate,
-    clearProblem: act.reset,
+    busy: press.isPending ? press.variables.act : null,
+    problem: failure,
+    run: (act) => {
+      setFailure(null);
+      press.mutate({ act, mark });
+    },
+    clearProblem: () => {
+      setFailure(null);
+    },
   };
 }

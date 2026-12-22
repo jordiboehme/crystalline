@@ -456,6 +456,49 @@ describe("the question before a takeover", () => {
   });
 });
 
+describe("an open question whose answer changes", () => {
+  /** What a change event or a window focus does: the status is read again. */
+  function look() {
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+  }
+
+  it("closes when the action behind it becomes another one", async () => {
+    serve();
+    renderApp("/d/eng/settings");
+    await arm();
+    await userEvent.type(screen.getByLabelText("Type eng to confirm"), "eng");
+    now = status({ mode: "restore" });
+    look();
+    await screen.findByRole("button", { name: RESTORE });
+    expect(screen.queryByLabelText("Type eng to confirm")).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Confirm/ })).toBeNull();
+    expect(button(RESTORE)).toHaveFocus();
+
+    // The new question is checked for itself, with an empty field.
+    preview = () => previewOf({ mode: "restore" });
+    await arm(RESTORE);
+    expect(count("GET", PREVIEW)).toBe(2);
+    expect(screen.getByLabelText("Type eng to confirm")).toHaveValue("");
+  });
+
+  it("does not offer a confirm under the preview of another action", async () => {
+    serve();
+    renderApp("/d/eng/settings");
+    await part();
+    // The home moved, and only the preview knows it.
+    preview = () => {
+      now = status({ mode: "restore" });
+      return previewOf({ mode: "restore" });
+    };
+    await userEvent.click(button(TAKE_OVER));
+    await screen.findByRole("button", { name: RESTORE });
+    expect(screen.queryByRole("button", { name: /^Confirm/ })).toBeNull();
+    expect(count("POST", TAKEOVER)).toBe(0);
+  });
+});
+
 describe("a start", () => {
   it("says that it works, cannot be pressed twice, and hands the focus to the step", async () => {
     let started: (value: unknown) => void = () => {};
@@ -586,6 +629,22 @@ describe("the steps", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("leaves the focus alone when a step changes by itself", async () => {
+    now = WAITING;
+    serve();
+    renderApp("/d/eng/settings");
+    await part();
+    button("Cancel").focus();
+    await userEvent.click(document.body);
+    expect(document.body).toHaveFocus();
+    now = DONE;
+    act(() => {
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await screen.findByText("Files restored");
+    expect(document.body).toHaveFocus();
+  });
+
   it("names the reason and the next try of a step that failed", async () => {
     now = status({
       step: "restoring",
@@ -617,6 +676,43 @@ describe("the steps", () => {
     await part();
     expect(step()).toHaveTextContent("Reason: the record cannot be read");
     expect(button(TAKE_OVER)).toBeVisible();
+  });
+
+  it("asks to choose only where the choices are", async () => {
+    now = HELD;
+    serve();
+    const first = renderApp("/d/eng/settings");
+    await part();
+    expect(step()).toHaveTextContent("Choose which one to keep.");
+    first.unmount();
+
+    now = { ...HELD, mode: "take_over" };
+    renderApp("/d/eng/settings");
+    await part();
+    expect(step()).toHaveTextContent("Backup on hold");
+    expect(step()).not.toHaveTextContent("Choose");
+    expect(button(TAKE_OVER)).toBeVisible();
+  });
+
+  it("says nothing of a finished takeover that a later home makes false", async () => {
+    now = { ...DONE, mode: "take_over" };
+    serve();
+    renderApp("/d/eng/settings");
+    await part();
+    expect(within(step()).getByRole("status")).toHaveTextContent(
+      "The last takeover or restore is finished.",
+    );
+    expect(button(TAKE_OVER)).toBeVisible();
+  });
+
+  it("names both halves of a change of the home", async () => {
+    now = status({ step: "changing_home" });
+    serve();
+    renderApp("/d/eng/settings");
+    await part();
+    expect(within(step()).getByRole("status")).toHaveTextContent(
+      "The change must be on GitHub and on this server before the restore starts.",
+    );
   });
 
   it("shows files, time and the old folder once it is done", async () => {
@@ -781,6 +877,157 @@ describe("following a takeover", () => {
     await pass(4_000);
     expect(step()).toHaveTextContent("Files restored");
     expect(screen.queryByText("the server restarts")).toBeNull();
+  });
+
+  /** Pressing with the clock held. */
+  const user = () =>
+    userEvent.setup({ advanceTimers: (ms) => vi.advanceTimersByTime(ms) });
+
+  /** Fail every POST the way `problem` says; the status still answers. */
+  function losing(problem: ApiProblem) {
+    const answers = apiMock.getMockImplementation();
+    apiMock.mockImplementation((path, init) =>
+      init?.method === "POST"
+        ? Promise.reject(problem)
+        : (answers?.(path, init) as Promise<never>),
+    );
+  }
+
+  const LOST = new ApiProblem(
+    0,
+    "network error",
+    "Could not reach the server.",
+  );
+  const PROXY = new ApiProblem(
+    504,
+    "The server answered 504",
+    "A proxy.",
+    {},
+    false,
+  );
+  const UNKNOWN = /answer of the server did not arrive/;
+
+  async function startLost(problem: ApiProblem, label = TAKE_OVER) {
+    losing(problem);
+    const press = user();
+    await press.click(button(label));
+    await screen.findByText("The backup is checked. This will happen:");
+    await press.type(screen.getByLabelText("Type eng to confirm"), "eng");
+    await press.click(screen.getByRole("button", { name: /^Confirm/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
+  }
+
+  it.each([
+    ["a lost connection", LOST],
+    ["a proxy that stopped waiting", PROXY],
+    [
+      "a proxy that found no server",
+      new ApiProblem(503, "The server answered 503", "A proxy.", {}, false),
+    ],
+    [
+      "a proxy that answers in JSON",
+      new ApiProblem(504, "timeout", "upstream timed out"),
+    ],
+  ])(
+    "finds a start that took effect behind %s, and forgets the failure for good",
+    async (_what, problem) => {
+      await mounted();
+      await startLost(problem);
+      // The server still checks the backup: the status says nothing yet.
+      await pass(30_000);
+      expect(screen.getByRole("alert")).toHaveTextContent(UNKNOWN);
+
+      now = status({ step: "restoring", mode: "restore" });
+      await pass(6_000);
+      expect(step()).toHaveTextContent("Restoring");
+      expect(screen.queryByRole("alert")).toBeNull();
+      now = DONE;
+      await pass(3_000);
+      expect(button(RESTORE)).toHaveAccessibleDescription("");
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it("does not bring a failure back when the step it was pressed at comes again", async () => {
+    now = DONE;
+    preview = () => previewOf({ mode: "restore" });
+    await mounted();
+    await startLost(LOST, RESTORE);
+    now = status({ step: "restoring", mode: "restore" });
+    await pass(6_000);
+    now = DONE;
+    await pass(3_000);
+    expect(step()).toHaveTextContent("Files restored");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("notices a restore that began and ended between two looks", async () => {
+    now = DONE;
+    preview = () => previewOf({ mode: "restore" });
+    await mounted();
+    await startLost(LOST, RESTORE);
+    const manifests = count("GET", "/domains/eng/manifest");
+    now = { ...DONE, finished_at: "2026-12-21T15:00:00Z" };
+    await pass(6_000);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(count("GET", "/domains/eng/manifest")).toBeGreaterThan(manifests);
+  });
+
+  it("finds a choice that took effect although its answer was lost", async () => {
+    now = HELD;
+    await mounted();
+    losing(LOST);
+    await user().click(button("Restore again"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(UNKNOWN);
+    now = status({ step: "restoring", mode: "restore" });
+    await pass(6_000);
+    expect(step()).toHaveTextContent("Restoring");
+    expect(screen.queryByRole("alert")).toBeNull();
+    now = DONE;
+    await pass(3_000);
+    expect(step()).toHaveTextContent("Files restored");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("stops looking after a while and says so", async () => {
+    await mounted();
+    await startLost(LOST);
+    await pass(11 * 60_000);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "nothing has changed since then",
+    );
+    const before = count("GET", TAKEOVER);
+    await pass(60_000);
+    expect(count("GET", TAKEOVER)).toBe(before);
+  });
+
+  it("does not look for a start the server refused", async () => {
+    await mounted();
+    losing(new ApiProblem(409, "conflict", "open sync conflicts"));
+    const press = user();
+    await press.click(button(TAKE_OVER));
+    await screen.findByText("The backup is checked. This will happen:");
+    await press.type(screen.getByLabelText("Type eng to confirm"), "eng");
+    await press.click(button("Confirm takeover"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "open sync conflicts",
+    );
+    await pass(100);
+    const before = count("GET", TAKEOVER);
+    await pass(60_000);
+    expect(count("GET", TAKEOVER)).toBe(before);
+  });
+
+  it("opens the choices by itself once the old folder is back", async () => {
+    now = { ...HELD, refusal: "the old folder is being put back" };
+    await mounted();
+    expect(button("Restore again")).toHaveAttribute("aria-disabled", "true");
+    now = HELD;
+    await pass(6_000);
+    expect(button("Restore again")).toHaveAttribute("aria-disabled", "false");
+    const before = count("GET", TAKEOVER);
+    await pass(60_000);
+    expect(count("GET", TAKEOVER)).toBe(before);
   });
 
   it("stops when the card goes away", async () => {

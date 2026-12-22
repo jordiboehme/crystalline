@@ -13,14 +13,13 @@
 import type { ReactElement, Ref } from "react";
 import { useId } from "react";
 
-import { problemDetail } from "../api/client";
 import { takeoverRuns } from "../api/reflectionTakeover";
 import type {
   ReflectionTakeover,
   TakeoverChoice,
 } from "../api/reflectionTakeover";
 import { formatInstant, isWebAddress } from "../format";
-import { ProblemNotice } from "./ProblemNotice";
+import { TakeoverFailure } from "./TakeoverFailure";
 import { BUTTON, Chip, FOCUS_RING } from "./primitives";
 import type { ChipVariant } from "./primitives";
 import type { TakeoverAct, TakeoverProblem } from "./useReflectionTakeover";
@@ -63,7 +62,7 @@ function face(takeover: ReflectionTakeover): {
       return {
         chip: "Changing the home",
         variant: "accent",
-        says: "The server writes the new home to GitHub.",
+        says: "This server becomes the home. The change must be on GitHub and on this server before the restore starts.",
       };
     case "waiting_merge":
       return {
@@ -81,7 +80,7 @@ function face(takeover: ReflectionTakeover): {
       return {
         chip: "Done",
         variant: "positive",
-        says: "The Reflection is on this server.",
+        says: "The last takeover or restore is finished.",
       };
     case "declined":
       return {
@@ -93,7 +92,7 @@ function face(takeover: ReflectionTakeover): {
       return {
         chip: "Backup on hold",
         variant: "caution",
-        says: "This server does not back up its Reflection now. The backup on GitHub is a different one: another server changed it, or the restore was stopped. Choose which one to keep.",
+        says: "This server does not back up its Reflection now. The backup on GitHub is a different one: another server changed it, or the restore was stopped.",
       };
     default:
       return {
@@ -177,6 +176,7 @@ export function TakeoverStep({
       )}
       <Facts takeover={takeover} />
 
+      {choosing && <p>Choose which one to keep.</p>}
       {choosing && disabledReason !== undefined && (
         <p id={`${id}-shut`}>{disabledReason}</p>
       )}
@@ -222,12 +222,7 @@ export function TakeoverStep({
         </button>
       )}
       {failed !== null && (
-        <>
-          <ProblemNotice error={failed.error} />
-          <span id={`${id}-problem`} hidden>
-            {problemDetail(failed.error)}
-          </span>
-        </>
+        <TakeoverFailure id={`${id}-problem`} problem={failed} />
       )}
     </div>
   );

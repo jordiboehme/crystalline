@@ -11,13 +11,14 @@
  * Everybody else causes no request and sees nothing.
  */
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactElement } from "react";
 import { useEffect, useId, useRef, useState } from "react";
 
-import { ApiProblem, problemDetail } from "../api/client";
+import { ApiProblem } from "../api/client";
 import {
   fetchTakeoverPreview,
+  takeoverKey,
   takeoverPreviewKey,
   takeoverRuns,
 } from "../api/reflectionTakeover";
@@ -29,10 +30,13 @@ import {
   RENAMING_REASON,
 } from "./DestructiveAction";
 import { ProblemNotice } from "./ProblemNotice";
+import { TakeoverFailure } from "./TakeoverFailure";
 import { TakeoverPreview } from "./TakeoverPreview";
 import { TakeoverStep, workingLabel } from "./TakeoverStep";
 import { BUTTON } from "./primitives";
+import { refreshAfterWrite } from "../query/refreshAfterWrite";
 import { useReflectionTakeover } from "./useReflectionTakeover";
+import type { TakeoverAct } from "./useReflectionTakeover";
 
 const WORDS: Record<
   TakeoverMode,
@@ -61,7 +65,10 @@ export function ReflectionTakeover({
   const { capabilities } = useAuth();
   const { takeover, error, busy, problem, run, clearProblem } =
     useReflectionTakeover(domain, capabilities.canAdminister);
-  const [confirming, setConfirming] = useState(false);
+  const queryClient = useQueryClient();
+  // What the open question asks about; null while none is open.
+  const [asked, setAsked] = useState<TakeoverMode | null>(null);
+  const confirming = asked !== null;
   const headingId = useId();
   const problemId = useId();
   const stepBlock = useRef<HTMLDivElement>(null);
@@ -79,9 +86,10 @@ export function ReflectionTakeover({
       : (takeover?.refusal ?? undefined);
   const offered = mode !== null && !runs && !held;
   // A question whose control went away or was shut is not asked again by
-  // itself when the control comes back.
-  if (confirming && (!offered || reason !== undefined)) {
-    setConfirming(false);
+  // itself when the control comes back. One whose button now does something
+  // else is closed too: its text and the typed name were for the other thing.
+  if (confirming && (!offered || reason !== undefined || asked !== mode)) {
+    setAsked(null);
   }
 
   const check = useQuery({
@@ -94,18 +102,39 @@ export function ReflectionTakeover({
     refetchOnReconnect: false,
   });
   // An answer from an earlier question is not shown while a new one loads.
-  const preview = check.isFetching ? undefined : check.data;
+  const checked = check.isFetching ? undefined : check.data;
+  // The preview can know of a new home before the status does. It is then no
+  // answer to this question, and the status that is read again closes it.
+  const otherMode =
+    confirming && checked !== undefined && checked.mode !== asked;
+  const preview = otherMode ? undefined : checked;
+  useEffect(() => {
+    if (otherMode) {
+      void refreshAfterWrite(queryClient, { queryKey: takeoverKey(domain) });
+    }
+  }, [domain, otherMode, queryClient]);
 
-  // The pressed control can go away with its step. The focus is then on the
-  // next step rather than at the top of the page, but only for a reader who
-  // was in here.
-  const inside = useRef(false);
+  // The pressed control goes away with its step. The focus is then on the next
+  // step rather than at the top of the page. Only a step that follows a press
+  // here does that: one that moves by itself leaves the reader alone.
+  const pressed = useRef(false);
   useEffect(() => {
     const active = document.activeElement;
-    if (inside.current && (active === null || active === document.body)) {
+    if (pressed.current && (active === null || active === document.body)) {
       stepBlock.current?.focus({ preventScroll: true });
     }
+    pressed.current = false;
   }, [step]);
+  const refused = problem?.outcome === "refused";
+  useEffect(() => {
+    if (refused) {
+      pressed.current = false;
+    }
+  }, [refused]);
+  function press(act: TakeoverAct) {
+    pressed.current = true;
+    run(act);
+  }
 
   if (!capabilities.canAdminister) {
     return null;
@@ -123,21 +152,9 @@ export function ReflectionTakeover({
     return null;
   }
 
-  const startFailed = problem?.act === "start" ? problem.error : null;
+  const startFailed = problem?.act === "start" ? problem : null;
   return (
-    <section
-      aria-labelledby={headingId}
-      className="flex flex-col gap-3"
-      onFocus={() => {
-        inside.current = true;
-      }}
-      onBlur={(event) => {
-        const next = event.relatedTarget;
-        if (next instanceof Node && !event.currentTarget.contains(next)) {
-          inside.current = false;
-        }
-      }}
-    >
+    <section aria-labelledby={headingId} className="flex flex-col gap-3">
       <h3 id={headingId} className="text-sm font-semibold">
         Home of the Reflection
       </h3>
@@ -149,9 +166,9 @@ export function ReflectionTakeover({
         problem={problem}
         disabledReason={reason}
         onCancel={() => {
-          run("cancel");
+          press("cancel");
         }}
-        onResolve={held ? run : undefined}
+        onResolve={held ? press : undefined}
       />
       {error !== null && <ProblemNotice error={error} />}
       {offered && (
@@ -168,12 +185,12 @@ export function ReflectionTakeover({
               if (next) {
                 clearProblem();
               }
-              setConfirming(next);
+              setAsked(next ? mode : null);
             }}
             confirmBlockedReason={
               preview !== undefined
                 ? undefined
-                : check.isFetching
+                : check.isFetching || otherMode
                   ? "The backup is still being checked."
                   : "The backup could not be checked."
             }
@@ -187,7 +204,7 @@ export function ReflectionTakeover({
                 >
                   {preview !== undefined
                     ? "The backup is checked. This will happen:"
-                    : check.isFetching
+                    : check.isFetching || otherMode
                       ? "Checking the backup on GitHub. This can take a while."
                       : "The backup could not be checked."}
                 </p>
@@ -211,7 +228,7 @@ export function ReflectionTakeover({
               </div>
             }
             onConfirm={() => {
-              run("start");
+              press("start");
             }}
           />
           <p
@@ -223,12 +240,7 @@ export function ReflectionTakeover({
               : (reason ?? WORDS[mode].does)}
           </p>
           {startFailed !== null && (
-            <>
-              <ProblemNotice error={startFailed} />
-              <span id={problemId} hidden>
-                {problemDetail(startFailed)}
-              </span>
-            </>
+            <TakeoverFailure id={problemId} problem={startFailed} />
           )}
         </div>
       )}
