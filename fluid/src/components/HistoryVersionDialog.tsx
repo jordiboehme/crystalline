@@ -141,49 +141,55 @@ export default function HistoryVersionDialog({
           }}
           className="fixed top-1/2 left-1/2 z-50 flex max-h-[calc(100dvh-2rem)] w-[min(64rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 flex-col gap-3 overflow-y-auto rounded border border-slate-200 bg-white p-4 shadow-xl dark:border-slate-700 dark:bg-slate-900"
         >
-          <div>
-            <Dialog.Title className="text-lg font-semibold">
-              {row.at === null
-                ? "Version without a date"
-                : `Version of ${when}`}
-            </Dialog.Title>
-            <Dialog.Description className="text-sm wrap-anywhere text-ink-3">
-              {names}
-            </Dialog.Description>
-            {row.message !== null && (
-              <p className="text-sm wrap-anywhere text-ink-3">{row.message}</p>
+          {/* The head and the text scroll when there is little room, so the
+              buttons stay in view. The edge is for the focus rings. */}
+          <div className="-m-1 flex min-h-24 flex-1 flex-col gap-3 overflow-y-auto p-1">
+            <div>
+              <Dialog.Title className="text-lg font-semibold">
+                {row.at === null
+                  ? "Version without a date"
+                  : `Version of ${when}`}
+              </Dialog.Title>
+              <Dialog.Description className="text-sm wrap-anywhere text-ink-3">
+                {names}
+              </Dialog.Description>
+              {row.message !== null && (
+                <p className="text-sm wrap-anywhere text-ink-3">
+                  {row.message}
+                </p>
+              )}
+            </div>
+            {version.data !== undefined ? (
+              <VersionText
+                version={version.data}
+                authors={row.authors}
+                older={older}
+                room={asking === null ? ROOM : "min-h-32"}
+              />
+            ) : version.error !== null ? (
+              <>
+                <ProblemNotice
+                  error={version.error}
+                  message={historyProblemText(version.error, "version")}
+                />
+                <div>
+                  <button
+                    type="button"
+                    className={BUTTON.secondary}
+                    onClick={() => {
+                      void version.refetch();
+                    }}
+                  >
+                    Try again
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className={ROOM}>
+                <Loading compact label="Loading the version" />
+              </div>
             )}
           </div>
-          {version.data !== undefined ? (
-            <VersionText
-              version={version.data}
-              authors={row.authors}
-              older={older}
-              room={asking === null ? ROOM : "min-h-32"}
-            />
-          ) : version.error !== null ? (
-            <>
-              <ProblemNotice
-                error={version.error}
-                message={historyProblemText(version.error, "version")}
-              />
-              <div>
-                <button
-                  type="button"
-                  className={BUTTON.secondary}
-                  onClick={() => {
-                    void version.refetch();
-                  }}
-                >
-                  Try again
-                </button>
-              </div>
-            </>
-          ) : (
-            <div className={ROOM}>
-              <Loading compact label="Loading the version" />
-            </div>
-          )}
           {reload !== null && (
             <ProblemNotice error={restore.error ?? ""} message={reload} />
           )}
@@ -374,6 +380,7 @@ function Question({
   onNo: () => void;
 }): ReactNode {
   const id = useId();
+  const what = useId();
   const yes = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     yes.current?.focus();
@@ -382,13 +389,14 @@ function Question({
     <div
       role="group"
       aria-labelledby={id}
+      aria-describedby={what}
       className="flex flex-wrap items-end gap-x-4 gap-y-3 text-sm"
     >
       <div className="min-w-0 flex-1 basis-72">
         <p id={id} className="font-semibold">
           Restore this version?
         </p>
-        <p className="text-ink-3">
+        <p id={what} className="text-ink-3">
           {WHAT_HAPPENS[saves]} Nothing is removed from the history.
           {newerHere &&
             " The text the page has now is not on GitHub yet, so this history does not keep it."}
@@ -418,8 +426,10 @@ function Question({
           type="button"
           aria-disabled={pending}
           className={`${BUTTON.primary} aria-disabled:opacity-50`}
-          onClick={() => {
-            if (!pending) onYes();
+          onClick={(event) => {
+            // The button lies where the one that asked was, so the rest of a
+            // double click lands here. It is no answer. By keyboard it is 0.
+            if (!pending && event.detail <= 1) onYes();
           }}
         >
           {pending ? "Restoring" : "Yes, restore it"}

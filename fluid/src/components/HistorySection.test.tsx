@@ -666,6 +666,9 @@ describe("a restore", () => {
       name: "Yes, restore it",
     });
     expect(yes).toHaveFocus();
+    expect(question).toHaveAccessibleDescription(
+      "The old text becomes a new edit by you. Nothing is removed from the history.",
+    );
     // The question stands where the buttons were: one way back, one forward.
     for (const name of ["Close", "Restore this version"]) {
       expect(within(dialog).queryByRole("button", { name })).toBeNull();
@@ -688,6 +691,29 @@ describe("a restore", () => {
       expect(calls(LIST)).toHaveLength(2);
     });
     expect(rows()[1]).toHaveFocus();
+  });
+
+  it("is answered by keyboard, but not by the rest of a double click", async () => {
+    mount();
+    const dialog = await openVersion();
+    (
+      await within(dialog).findByRole("button", {
+        name: "Restore this version",
+      })
+    ).focus();
+    await userEvent.keyboard("{Enter}");
+    const yes = within(dialog).getByRole("button", { name: "Yes, restore it" });
+    expect(yes).toHaveFocus();
+    fireEvent.click(yes, { detail: 2 });
+    // A restore that was sent would say so on the button.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+    expect(calls(RESTORE)).toHaveLength(0);
+    expect(yes).toHaveAttribute("aria-disabled", "false");
+    await userEvent.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
+    expect(calls(RESTORE)).toHaveLength(1);
   });
 
   it("goes back to the button on Cancel and writes nothing", async () => {

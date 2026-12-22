@@ -452,6 +452,102 @@ test("a long version fits a small phone, and nothing in it jumps", async ({
   expect((await changes.boundingBox())?.y).toBe(pane?.y);
 });
 
+for (const [how, width] of [
+  ["double click", 1280],
+  ["double click", 390],
+  ["double tap", 390],
+] as const) {
+  test.describe(`a ${how} at ${String(width)}`, () => {
+    test.use({
+      viewport: { width, height: width > 600 ? 800 : 844 },
+      hasTouch: how === "double tap",
+    });
+    test("asks before a restore, and does not answer", async ({ page }) => {
+      await signIn(page);
+      const permalink = await createEngram(page, "The bell is silent today.\n");
+      const fake = await fakeHistory(page, {
+        restore: (route) => answer(route, { checksum: "x" }),
+      });
+      const restores = () =>
+        fake.asked.filter((one) => one.startsWith("/restore")).length;
+      await page.goto(`d/${DOMAIN}/e/${permalink}`);
+      await toggle(page).click();
+      await section(page)
+        .getByRole("listitem")
+        .getByRole("button")
+        .first()
+        .click();
+      const dialog = page.getByRole("dialog");
+      await expect(dialog.locator(".cm-deletedChunk")).toBeVisible();
+      const offer = await dialog
+        .getByRole("button", { name: "Restore this version" })
+        .boundingBox();
+      if (offer === null) throw new Error("no button to restore");
+      const x = offer.x + offer.width - 6;
+      const y = offer.y + offer.height / 2;
+      if (how === "double tap") {
+        await page.touchscreen.tap(x, y);
+        await page.touchscreen.tap(x, y);
+      } else {
+        await page.mouse.dblclick(x, y);
+      }
+
+      const yes = dialog.getByRole("button", { name: "Yes, restore it" });
+      await expect(yes).toBeVisible();
+      // The second press did land on the answer.
+      const under = await yes.boundingBox();
+      expect(under?.x).toBeLessThan(x);
+      expect(under?.y).toBeLessThan(y);
+      // A restore would be sent, and the dialog gone, long before this.
+      await page.waitForTimeout(1000);
+      expect(restores()).toBe(0);
+      await expect(yes).toHaveAttribute("aria-disabled", "false");
+
+      // One press of its own, at the same place, is an answer.
+      if (how === "double tap") await page.touchscreen.tap(x, y);
+      else await page.mouse.click(x, y);
+      await expect(dialog).toHaveCount(0);
+      expect(restores()).toBe(1);
+    });
+  });
+}
+
+test("a failed restore leaves its answers in view on a small phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 640 });
+  await signIn(page);
+  const permalink = await createEngram(page, "The bell is silent today.\n");
+  await fakeHistory(page, {
+    list: () =>
+      list({
+        newer_here: true,
+        versions: [row("c4", { authors: LONG_NAMES, message: LONG_MESSAGE })],
+      }),
+    version: () => version(LONG),
+    restore: (route) =>
+      answer(route, { problem: 503, detail: "GitHub does not answer." }),
+  });
+  await page.goto(`d/${DOMAIN}/e/${permalink}`);
+  await toggle(page).click();
+  await section(page).getByRole("listitem").getByRole("button").click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Restore this version" }).click();
+  const box = await dialog.boundingBox();
+  await dialog.getByRole("button", { name: "Yes, restore it" }).click();
+  await expect(dialog.getByRole("alert")).toBeInViewport({ ratio: 1 });
+  for (const name of ["Cancel", "Yes, restore it"]) {
+    await expect(dialog.getByRole("button", { name })).toBeInViewport({
+      ratio: 1,
+    });
+  }
+  expect(await dialog.boundingBox()).toEqual(box);
+  // The text can still be read above the question.
+  const changed = dialog.locator(".cm-changedLine").first();
+  await changed.scrollIntoViewIfNeeded();
+  await expect(changed).toBeInViewport({ ratio: 1 });
+});
+
 for (const [who, user, password] of [
   ["an admin", ADMIN, ADMIN_PASSWORD],
   ["an editor who may not share", PEER, PEER_PASSWORD],
@@ -691,6 +787,11 @@ test.describe("pictures of every state", () => {
           .getByRole("button", { name: "Restore this version" })
           .click();
         await shot("18b-dialog-long-confirm-640");
+        fake.restore = (route) =>
+          answer(route, { problem: 503, detail: "GitHub does not answer." });
+        await dialog.getByRole("button", { name: "Yes, restore it" }).click();
+        await expect(dialog.getByRole("alert")).toBeVisible();
+        await shot("18c-dialog-long-failed-640");
         await page.setViewportSize({ width, height: width > 600 ? 800 : 844 });
         await open({
           list: () =>
