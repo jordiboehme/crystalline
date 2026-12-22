@@ -6823,11 +6823,11 @@ export type RestorePageVersionErrors = {
      */
     400: ProblemDetail;
     /**
-     * No identity.
+     * The anonymous viewer, or no identity: sign in to restore a version.
      */
     401: ProblemDetail;
     /**
-     * The anonymous viewer, a caller who may read the page and not change it, a request without its CSRF token, or a read-only instance or domain.
+     * A caller who may read the page and not change it, a request without its CSRF token, or a read-only instance or domain.
      */
     403: ProblemDetail;
     /**
@@ -6835,7 +6835,7 @@ export type RestorePageVersionErrors = {
      */
     404: ProblemDetail;
     /**
-     * A Reflection page that changed since `expected_checksum` (detail starting "stale edit"; nothing is written), or a Reflection that is not here.
+     * Nothing is written. A Reflection page that changed since `expected_checksum` (detail starting "stale edit"), or a Reflection that is not here. For an engram and a page: only the previous host of a host move has the file, or another instance hosts the domain; the detail names the remedy.
      */
     409: ProblemDetail;
     /**
@@ -6847,7 +6847,7 @@ export type RestorePageVersionErrors = {
      */
     415: ProblemDetail;
     /**
-     * Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, a version that cannot be restored (the detail says why), or GitHub does not show the repository.
+     * A field that is missing, not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, a version that cannot be restored (the detail says why), or GitHub does not show the repository.
      */
     422: ProblemDetail;
     /**

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use super::github_governed::{PASSWORD, client, login, with_session};
 use super::history::{ALPHA, Team, commit, connect, connect_with, list, three_versions};
 use super::origin::engram;
-use crate::support::MockProvider;
+use crate::support::{MockProvider, ScratchStateDir, maintenance_guard};
 
 const HISTORY: &str = "/api/v1/domains/team/history";
 const VERSION: &str = "/api/v1/domains/team/history/version";
@@ -30,10 +30,13 @@ struct Served {
     root: PathBuf,
     mock: Arc<MockProvider>,
     auth: Arc<AuthStore>,
+    /// A restore marks its domain in the state directory.
+    state: ScratchStateDir,
     _tmp: tempfile::TempDir,
 }
 
 async fn serve(team: Team) -> Served {
+    let state = ScratchStateDir::acquire();
     let auth = team.accounts(&[]).await;
     for (name, display, role) in [
         ("ada", "Ada L", Role::Editor),
@@ -69,6 +72,7 @@ async fn serve(team: Team) -> Served {
         root,
         mock,
         auth,
+        state,
         _tmp: tmp,
     }
 }
@@ -436,8 +440,9 @@ async fn who_may_not_read_the_page_meets_a_page_that_is_not_there() {
     }
 }
 
-/// A visitor hears the same about a page, a missing one and a domain nobody
-/// registered.
+/// A visitor hears the same from both reads about a page, a missing one and a
+/// domain nobody registered. The restore answers as every write does: 401, and
+/// 404 for a domain a visitor does not see.
 #[tokio::test]
 async fn a_visitor_is_asked_to_sign_in() {
     let (team, _) = three_versions().await;
@@ -451,14 +456,123 @@ async fn a_visitor_is_asked_to_sign_in() {
     let s = serve(team).await;
     let calls = s.mock.file_commits_calls().len();
     let mut said = std::collections::BTreeSet::new();
-    for (domain, page) in [("team", "alpha"), ("team", "nope"), ("ghost", "alpha")] {
-        for (status, detail) in each_route(&s, None, domain, page).await {
+    for (domain, page, write) in [
+        ("team", "alpha", 401),
+        ("team", "nope", 401),
+        ("ghost", "alpha", 404),
+    ] {
+        let [list, version, (status, detail)] = each_route(&s, None, domain, page).await;
+        for (status, detail) in [list, version] {
             assert_eq!(status, 403, "{detail}");
             said.insert(detail.to_string());
         }
+        assert_eq!(status, write, "{domain}/{page}: {detail}");
     }
     assert_eq!(said.len(), 1, "{said:?}");
+    s.auth
+        .set_domain_visibility("team", true, "ada")
+        .await
+        .unwrap();
+    let [_, _, (status, hidden)] = each_route(&s, None, "team", "alpha").await;
+    let [_, _, (_, ghost)] = each_route(&s, None, "ghost", "alpha").await;
+    assert_eq!(status, 404, "{hidden}");
+    assert_eq!(
+        hidden.as_str().unwrap(),
+        ghost.as_str().unwrap().replace("ghost", "team")
+    );
     assert_eq!(s.mock.file_commits_calls().len(), calls);
+}
+
+/// The save goes where the address points, and the sweep is owed there.
+#[tokio::test]
+async fn a_restore_by_full_address_marks_the_domain_it_saved_in() {
+    let _serialized = maintenance_guard().await;
+    let (team, shas) = three_versions().await;
+    team.eng.domain_add_virtual("here").await.unwrap();
+    let s = serve(team).await;
+    std::fs::remove_file(s.state.maintenance_path()).ok();
+    let ada = s.login("ada").await;
+    let mut body = json!({
+        "engram": "crystalline://team/alpha",
+        "commit": shas[0],
+        "expected_checksum": "0000",
+    });
+    let path = "/api/v1/domains/here/history/restore";
+    let (status, _, stale) = s.ask(Some(&ada), Method::POST, path, Some(&body)).await;
+    assert_eq!(status, 412, "{stale}");
+    assert!(stale["current_content"].as_str().unwrap().contains("three"));
+    body["expected_checksum"] = s.checksum(&ada).await;
+    let (status, _, receipt) = s.ask(Some(&ada), Method::POST, path, Some(&body)).await;
+    assert_eq!(status, 200, "{receipt}");
+    assert_eq!(receipt["domain"], "team");
+    assert_eq!(s.file(), text("one").into_bytes());
+    let pending = crystalline_service::maintenance::load().pending_domains;
+    assert!(pending.contains(&"team".to_string()), "{pending:?}");
+    assert!(!pending.contains(&"here".to_string()), "{pending:?}");
+}
+
+#[tokio::test]
+async fn a_locked_domain_restores_nothing() {
+    let (team, shas) = three_versions().await;
+    let s = serve(team).await;
+    let ada = s.login("ada").await;
+    let checksum = s.checksum(&ada).await;
+    let manifest = s.root.join("MANIFEST.md");
+    let open = std::fs::read_to_string(&manifest).unwrap();
+    let locked = open.replacen("status: current\n", "status: current\nread_only: on\n", 1);
+    assert_ne!(locked, open);
+    std::fs::write(&manifest, locked).unwrap();
+    let body = json!({ "engram": "alpha", "commit": shas[0], "expected_checksum": checksum });
+    let (status, refused) = s.restore(&ada, body).await;
+    assert_eq!(status, 403, "{refused}");
+    assert!(
+        refused["detail"].as_str().unwrap().contains("read-only"),
+        "{refused}"
+    );
+    assert_eq!(s.file(), engram("Alpha", "alpha", "one\n2\nthree"));
+}
+
+#[tokio::test]
+async fn where_changes_are_reviewed_a_restore_is_the_callers_draft() {
+    let (team, shas) = three_versions().await;
+    team.eng
+        .set_review_mode(
+            "team",
+            Some(crystalline_core::config::ReviewMode::Overlay),
+            crystalline_service::ReviewModeConfirm::Confirmed { folds: Vec::new() },
+            &crystalline_service::Scope::Unrestricted,
+        )
+        .await
+        .unwrap();
+    let s = serve(team).await;
+    let (ada, bob) = (s.login("ada").await, s.login("bob").await);
+    let body = json!({
+        "engram": "alpha",
+        "commit": shas[0],
+        "expected_checksum": s.checksum(&ada).await,
+    });
+    let (status, receipt) = s.restore(&ada, body).await;
+    assert_eq!(status, 200, "{receipt}");
+    assert_eq!(receipt["draft"], true, "{receipt}");
+    let path = "/api/v1/domains/team/engrams/alpha";
+    let (_, hers) = s.get(&ada, path).await;
+    assert_eq!(hers["content"], text("one"));
+    let (_, shared) = s.get(&bob, path).await;
+    assert_eq!(shared["content"], text("one\n2\nthree"));
+    assert_eq!(s.file(), text("one\n2\nthree").into_bytes());
+}
+
+#[tokio::test]
+async fn a_request_without_a_commit_does_not_read() {
+    let (team, _) = three_versions().await;
+    let s = serve(team).await;
+    let ada = s.login("ada").await;
+    let (status, answer) = s.get(&ada, &format!("{VERSION}?engram=alpha")).await;
+    assert_eq!(status, 400, "{answer}");
+    let body = json!({ "engram": "alpha", "expected_checksum": "x" });
+    // JSON that lacks a field, which every write answers with 422.
+    let (status, answer) = s.restore(&ada, body).await;
+    assert_eq!(status, 422, "{answer}");
 }
 
 #[tokio::test]

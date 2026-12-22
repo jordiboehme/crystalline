@@ -405,6 +405,10 @@ async fn a_version_whose_record_cannot_be_cut_out_is_not_shown() {
         cut_at_key("\n<<<<<<< ours\n"),
         cut_at_key("=======\n>>>>>>> theirs\n\n"),
         cut_at_key("\u{2028}    "),
+        // More than one closing line put there.
+        cut_at_key("---\n"),
+        cut_at_key("---\n---\n"),
+        cut_at_key("\n---\n\n---\n    "),
         // Other line ends.
         with_ends("\u{85}"),
         with_ends("\u{2028}"),

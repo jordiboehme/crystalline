@@ -4493,7 +4493,7 @@
             }
           },
           "401": {
-            "description": "No identity.",
+            "description": "The anonymous viewer, or no identity: sign in to restore a version.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4503,7 +4503,7 @@
             }
           },
           "403": {
-            "description": "The anonymous viewer, a caller who may read the page and not change it, a request without its CSRF token, or a read-only instance or domain.",
+            "description": "A caller who may read the page and not change it, a request without its CSRF token, or a read-only instance or domain.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4523,7 +4523,7 @@
             }
           },
           "409": {
-            "description": "A Reflection page that changed since `expected_checksum` (detail starting \"stale edit\"; nothing is written), or a Reflection that is not here.",
+            "description": "Nothing is written. A Reflection page that changed since `expected_checksum` (detail starting \"stale edit\"), or a Reflection that is not here. For an engram and a page: only the previous host of a host move has the file, or another instance hosts the domain; the detail names the remedy.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4553,7 +4553,7 @@
             }
           },
           "422": {
-            "description": "Not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, a version that cannot be restored (the detail says why), or GitHub does not show the repository.",
+            "description": "A field that is missing, not exactly one of `engram` and `reflection`, a `page` outside 1 to 100, a version that cannot be restored (the detail says why), or GitHub does not show the repository.",
             "content": {
               "application/problem+json": {
                 "schema": {

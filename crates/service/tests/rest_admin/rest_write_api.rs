@@ -4811,13 +4811,7 @@ async fn the_write_matrix_holds_on_every_route() {
             .unwrap();
         assert_eq!(
             resp.status(),
-            // The history says the same to a visitor on all its routes, for
-            // every page and domain: sign in to see it.
-            if op.path.ends_with("/history/restore") {
-                403
-            } else {
-                401
-            },
+            401,
             "{} {} as the anonymous viewer: told to log in, never served",
             op.method,
             op.path

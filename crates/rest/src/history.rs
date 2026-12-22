@@ -20,7 +20,7 @@ use utoipa::{IntoParams, ToSchema};
 use super::auth::Identity;
 use super::engrams::STALE_EDIT;
 use super::reflection_pages::typed_value;
-use super::reflections::{caller, reflection_error};
+use super::reflections::{caller, reflection_error, refuse_anonymous};
 use super::{
     ApiError, ApiJson, ApiPath, ApiQuery, ConflictDetail, ProblemDetail, RestState, display_names,
     precondition_failed, refuse_read_only, versioned_etag,
@@ -36,6 +36,9 @@ const LAST_PAGE: i64 = 100;
 
 const ONE_ADDRESS: &str =
     "name one page: `engram` with its permalink or `reflection` with its path, not both";
+
+const ANONYMOUS_RESTORE: &str =
+    "anonymous visitors cannot restore a version of a page; sign in to restore it";
 
 /// The page a request names.
 fn address<'a>(
@@ -487,15 +490,16 @@ pub async fn version(
         ),
         (
             status = 401,
-            description = "No identity.",
+            description = "The anonymous viewer, or no identity: sign in to \
+                           restore a version.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
         (
             status = 403,
-            description = "The anonymous viewer, a caller who may read the \
-                           page and not change it, a request without its CSRF \
-                           token, or a read-only instance or domain.",
+            description = "A caller who may read the page and not change it, \
+                           a request without its CSRF token, or a read-only \
+                           instance or domain.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -508,10 +512,12 @@ pub async fn version(
         ),
         (
             status = 409,
-            description = "A Reflection page that changed since \
-                           `expected_checksum` (detail starting \"stale \
-                           edit\"; nothing is written), or a Reflection that \
-                           is not here.",
+            description = "Nothing is written. A Reflection page that changed \
+                           since `expected_checksum` (detail starting \"stale \
+                           edit\"), or a Reflection that is not here. For an \
+                           engram and a page: only the previous host of a \
+                           host move has the file, or another instance hosts \
+                           the domain; the detail names the remedy.",
             body = ProblemDetail,
             content_type = "application/problem+json",
         ),
@@ -531,8 +537,9 @@ pub async fn version(
         ),
         (
             status = 422,
-            description = "Not exactly one of `engram` and `reflection`, a \
-                           `page` outside 1 to 100, a version that cannot be \
+            description = "A field that is missing, not exactly one of \
+                           `engram` and `reflection`, a `page` outside 1 to \
+                           100, a version that cannot be \
                            restored (the detail says why), or GitHub does not \
                            show the repository.",
             body = ProblemDetail,
@@ -553,8 +560,18 @@ pub async fn restore(
     ApiPath(domain): ApiPath<String>,
     ApiJson(body): ApiJson<RestoreVersionBody>,
 ) -> Result<Response, ApiError> {
+    let page = address(body.engram.as_deref(), body.reflection.as_deref());
+    // Before all else, as every write does it: a domain the visitor does not
+    // see is unknown, and any other answer is to sign in.
+    if matches!(page, Ok(HistoryPage::Reflection(_))) {
+        refuse_anonymous(&state, &identity, &domain, ANONYMOUS_RESTORE).await?;
+    } else if identity.user.is_none() {
+        let scope = identity.scope();
+        state.engine.require_domain(&domain, &scope).await?;
+        return Err(ApiError::unauthorized(ANONYMOUS_RESTORE));
+    }
     refuse_read_only(&state)?;
-    let page = address(body.engram.as_deref(), body.reflection.as_deref())?;
+    let page = page?;
     let n = list_page(body.page)?;
     let restored: Result<Value, EngineError> = state
         .engine
@@ -569,7 +586,11 @@ pub async fn restore(
         .await;
     match (page, restored) {
         (HistoryPage::Engram(_), Ok(receipt)) => {
-            crate::maintenance::record_pending(&domain);
+            // A full address saves in the domain it names, not in the path's.
+            match receipt["domain"].as_str() {
+                Some(saved_in) => crate::maintenance::record_pending(saved_in),
+                None => tracing::warn!("a restore named no domain; no sweep is noted for it"),
+            }
             Ok(Json(receipt).into_response())
         }
         (HistoryPage::Reflection(_), Ok(receipt)) => Ok(Json(receipt).into_response()),

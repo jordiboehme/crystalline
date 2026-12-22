@@ -232,16 +232,20 @@ pub(super) fn without_record(text: &str) -> Option<String> {
     if !records.is_empty() {
         // The first line below the closing line can be the rest of a record
         // that line was put into: an indented one always, a list item when
-        // the record waits for one. A page may open with a list.
+        // the record waits for one. A page may open with a list. A record
+        // that waits can have got more than one such line.
+        let waits = records.iter().any(|record| ends_without_value(record));
         let below = parts
             .body
             .split(ends_line)
-            .find(|line| !line.trim().is_empty() && !is_conflict_marker(line))
+            .find(|line| {
+                !line.trim().is_empty()
+                    && !is_conflict_marker(line)
+                    && !(waits && line.trim_end() == "---")
+            })
             .unwrap_or_default();
         let item = below.trim_end() == "-" || below.starts_with("- ") || below.starts_with("-\t");
-        if below.starts_with(char::is_whitespace)
-            || (item && records.iter().any(|record| ends_without_value(record)))
-        {
+        if below.starts_with(char::is_whitespace) || (item && waits) {
             return None;
         }
     }
