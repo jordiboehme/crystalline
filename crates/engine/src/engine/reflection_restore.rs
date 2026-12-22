@@ -460,6 +460,9 @@ impl Engine {
         dir: &Path,
         fetched: restore::Fetched,
     ) -> Result<RestoreOutcome> {
+        // The notes of the folder that was there before. Read here, because
+        // the Reflection opens again in `finish`.
+        let replaced = self.backup_editors(domain);
         let outcome = restore::finish(spec, root, dir, fetched)?;
         match &outcome {
             RestoreOutcome::Restored {
@@ -467,6 +470,7 @@ impl Engine {
                 files,
                 skipped_large,
             } => {
+                self.drop_backup_editors(domain, &replaced, &BTreeSet::new());
                 tracing::info!(
                     domain = %domain,
                     commit = %commit,

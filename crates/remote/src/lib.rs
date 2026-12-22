@@ -17,6 +17,7 @@
 //! existing sync engine.
 
 pub mod archive;
+pub mod backup_message;
 pub mod changes;
 pub mod error;
 pub mod fanout;

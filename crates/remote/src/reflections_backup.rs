@@ -353,6 +353,19 @@ pub fn reflection_path<'a>(spec: &OriginSpec, path: &'a str) -> Option<&'a str> 
     inner_path(path, prefix(spec))
 }
 
+/// Which of `files` (repo path and bytes) the last backup from here did not
+/// carry in this very state: the ones a commit now would change.
+pub fn changed_since_backup<'a>(
+    state_dir: &Path,
+    files: impl Iterator<Item = (&'a String, &'a Vec<u8>)>,
+) -> BTreeSet<String> {
+    let state = load(state_dir);
+    files
+        .filter(|(path, bytes)| state.files.get(*path) != Some(&crate::state::sha256_hex(bytes)))
+        .map(|(path, _)| path.clone())
+        .collect()
+}
+
 /// [`backup_reflections`] for `files` read already ([`collect_backup`]):
 /// exactly these bytes go out, less `held`.
 ///

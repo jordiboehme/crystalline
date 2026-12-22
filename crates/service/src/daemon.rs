@@ -946,6 +946,11 @@ pub async fn run_serve(
         Some(store) => Some(store),
         None => open_domain_access(&engine, &loaded.effective, pg_start.as_ref()).await?,
     };
+    // Before the backup task runs: a backup with nobody to ask names every
+    // person Someone.
+    if let Some(auth) = &accounts {
+        install_display_names(&engine, auth);
+    }
     // Who may read each env-defined team domain on an instance with a GitHub
     // App, recorded before anything is served so a private one is closed
     // from its first request on. A private record that cannot be written
@@ -1532,6 +1537,36 @@ fn warn_shadowed_domains(env: &overlay::EnvOverlay, registry: &GlobalConfig) {
             );
         }
     }
+}
+
+/// The display names a Reflection backup shows, read from the accounts.
+struct AccountNames(Arc<crate::rest::AuthStore>);
+
+#[async_trait::async_trait]
+impl crate::engine::DisplayNames for AccountNames {
+    async fn display(&self, logins: &[String]) -> HashMap<String, String> {
+        match self
+            .0
+            .display_names(logins.iter().map(String::as_str))
+            .await
+        {
+            Ok(names) => names,
+            // The backup goes out all the same, and a login never stands in
+            // for a name.
+            Err(e) => {
+                tracing::warn!(
+                    "reflection backup: the display names cannot be read, so its editors are named Someone: {e:#}"
+                );
+                HashMap::new()
+            }
+        }
+    }
+}
+
+/// Let the backups of `engine` ask `auth` for display names. The first store
+/// stays, as with the domain access.
+fn install_display_names(engine: &Engine, auth: &Arc<crate::rest::AuthStore>) {
+    engine.set_display_names(Arc::new(AccountNames(auth.clone())));
 }
 
 /// Open the accounts store the daemon keeps for domain access and the HTTP
@@ -3525,6 +3560,8 @@ fn http_base(
     engine.set_domain_access(Arc::new(
         crate::scope::DomainAccess::new(auth.clone()).with_governor(engine.knowledge_governor()),
     ));
+
+    install_display_names(&engine, &auth);
 
     // And the same rule answers where this instance's pages are, for an HTTP
     // caller from its own headers and for a local one from the address this

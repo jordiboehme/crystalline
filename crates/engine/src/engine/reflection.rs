@@ -7,6 +7,7 @@ use crystalline_core::reflection as r;
 use crystalline_core::reflection::{ReflectionHome, ReflectionState};
 use crystalline_core::relink::BodyGate;
 
+use super::backup_editors::BackupEditor;
 use super::fence::{DiskUndo, KeepText, OnRefusal, RowOp};
 use super::sources::SourceFacts;
 use super::*;
@@ -2710,6 +2711,9 @@ impl Engine {
             asked_repo_readers,
         )
         .await?;
+        if current.as_deref() != Some(final_text.as_str()) {
+            self.note_backup_editors(&p.domain, &p.path, &[BackupEditor::of(caller)]);
+        }
         self.mark_reflection_dirty(&p.domain, BackupCause::Settled);
         self.announce_reflection(
             &p.domain,
@@ -3119,6 +3123,12 @@ impl Engine {
                 OnRefusal::put_back(domain, undo),
             )
             .await?;
+            let typists: Vec<BackupEditor> = authors
+                .changed
+                .iter()
+                .map(|login| BackupEditor::person(login))
+                .collect();
+            self.note_backup_editors(domain, inner, &typists);
             // The typist when the save holds one person's words alone; a
             // save of several, or of somebody the room cannot name, is by
             // nobody in particular.
@@ -4032,6 +4042,15 @@ impl Engine {
             self.move_disclosures(access.domain_id, &mv.pact_from, &mv.pact_to)
                 .await?;
         }
+        // What was edited at the old path is part of the page at the new one.
+        // The pages that only follow the move are nobody's edit.
+        let mover = [BackupEditor::of(caller)];
+        self.move_backup_editors(domain, from, to);
+        self.note_backup_editors(domain, to, &mover);
+        if staged.pact.is_some() {
+            self.move_backup_editors(domain, &mv.pact_from, &mv.pact_to);
+            self.note_backup_editors(domain, &mv.pact_to, &mover);
+        }
         drop(_locks);
         // The page has moved: the room's sockets learn its new path now, and
         // the fence lifts.
@@ -4602,6 +4621,10 @@ impl Engine {
         ops.extend(pact.as_deref().map(RowOp::DeletePage));
         self.commit_reflection_rows(access.domain_id, &ops, OnRefusal::put_back(domain, undo))
             .await?;
+        self.forget_backup_editors(domain, inner);
+        if let Some(pact) = &pact {
+            self.forget_backup_editors(domain, pact);
+        }
         self.drop_disclosures(access.domain_id, inner).await?;
         if let Some(pact) = &pact {
             self.drop_disclosures(access.domain_id, pact).await?;
@@ -4791,6 +4814,9 @@ impl Engine {
             OnRefusal::put_back(domain, undo),
         )
         .await?;
+        if final_text != text {
+            self.note_backup_editors(domain, inner, &[BackupEditor::of(caller)]);
+        }
         self.mark_reflection_dirty(domain, BackupCause::Settled);
         self.announce_reflection(
             domain,

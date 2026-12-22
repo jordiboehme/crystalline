@@ -1606,6 +1606,13 @@ pub struct Engine {
     // and an HTTP one alike; absent in every process that serves no HTTP
     // surface, which is the same set that never had one to disagree with.
     web_origin: std::sync::OnceLock<Arc<dyn crate::web_url::WebOrigin>>,
+    // Who a login is to a reader of the backup branch, installed once by the
+    // daemon when it has the accounts. Absent, a backup names every account
+    // "Someone".
+    display_names: std::sync::OnceLock<Arc<dyn DisplayNames>>,
+    // Held for a read-change-write of the file that says who edited which
+    // page since its last backup, never across an await.
+    backup_editors: std::sync::Mutex<()>,
     // The sessions currently working inside somebody else's draft. Always
     // present rather than a `OnceLock` like the resolver above: it is a plain
     // in-memory registry with no store behind it, so an engine that nobody
@@ -2944,6 +2951,8 @@ impl Engine {
             app_loading: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             sources: std::sync::OnceLock::new(),
             web_origin: std::sync::OnceLock::new(),
+            display_names: std::sync::OnceLock::new(),
+            backup_editors: std::sync::Mutex::new(()),
             joins: Arc::new(crate::join::Joins::default()),
             rename_pause: crate::rename::RenamePause::default(),
             rename_slot: std::sync::Mutex::new(None),
@@ -5225,6 +5234,9 @@ impl Engine {
                 // Decided from the bytes that go out as well as from the
                 // index: a file edited on disk before the index read it is
                 // held back too.
+                // The editors are read before the pages, so every note this
+                // backup takes away is one whose text it carries.
+                let noted = self.backup_editors(&domain);
                 let files = crystalline_remote::reflections_backup::collect_backup(&spec, &root)?;
                 let held;
                 (held_pages, held) = self.held_from_backup(&domain, &spec, &files).await?;
@@ -5239,19 +5251,31 @@ impl Engine {
                         tracing::debug!(domain = %domain, "reflection backup: the full check failed: {e}");
                         Vec::new()
                     });
+                let message = self
+                    .backup_message(&domain, &spec, &state_dir, &files, &held, &noted)
+                    .await;
                 let outcome = crystalline_remote::reflections_backup::backup_collected(
                     provider.as_ref(),
                     &spec,
                     &state_dir,
-                    &format!("Back up the Reflection of {domain}"),
+                    &message,
                     files,
                     &held,
                     // After a takeover the old server may still write there.
                     crystalline_remote::reflections_takeover::exists(&state_dir),
                 )
                 .await?;
-                if let BackupOutcome::HeadMoved { head } = &outcome {
-                    self.hold_reflection_backup(&domain, &state_dir, head)?;
+                match &outcome {
+                    BackupOutcome::HeadMoved { head } => {
+                        self.hold_reflection_backup(&domain, &state_dir, head)?;
+                    }
+                    // The branch holds the pages as they are, also when there
+                    // was nothing to commit: a note kept for a page written
+                    // back to its old text would name the person on a later
+                    // change somebody made by hand.
+                    BackupOutcome::Committed { .. } | BackupOutcome::NothingToBackUp => {
+                        self.drop_backup_editors(&domain, &noted, &held);
+                    }
                 }
                 Ok(outcome)
             })
@@ -10106,6 +10130,8 @@ pub use automation::{Delivery, WEBHOOK_NO_SECRET, WebhookTarget, asking_mounts};
 pub use freshness::{PageClock, page_clocks_in};
 pub use uploads::{file_answer, is_text_file_mime, upload_bytes};
 mod attachments;
+mod backup_editors;
+pub use backup_editors::DisplayNames;
 mod close_folders;
 pub use close_folders::FolderProbe;
 mod configure;

@@ -904,7 +904,7 @@ async fn a_write_while_the_folder_is_replaced_is_refused() {
     assert_eq!(b.page("own.md"), OWN);
 }
 
-async fn typed(joined: &Joined, line: &str) {
+pub(crate) async fn typed(joined: &Joined, line: &str) {
     use yrs::sync::{Message, SyncMessage};
     use yrs::updates::decoder::Decode;
     use yrs::updates::encoder::Encode;
@@ -2471,4 +2471,64 @@ async fn the_preview_wants_the_folder_too() {
     let started = b.try_start().await.unwrap_err();
     assert_eq!(shown.to_string(), started);
     assert!(started.contains("holds no MANIFEST.md"), "{started}");
+}
+
+/// The notes of who edited which page since the last backup.
+fn noted(b: &Instance) -> String {
+    std::fs::read_to_string(b.state_dir().join("reflections-editors.json")).unwrap_or_default()
+}
+
+/// The notes speak of the folder that was replaced: they go when the backup
+/// is in its place, and not before, because a stop gives the old folder back.
+#[tokio::test]
+async fn the_names_for_the_next_backup_go_with_the_replaced_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mock = forge(HOME);
+    let b = home_with_other_pages(tmp.path(), &mock).await;
+    let edit = |path: &str| write(path, "# Page\n\nText.\n");
+    let by = |name: &str| crystalline_service::ReflectionCaller::person(Scope::Unrestricted, name);
+    b.eng
+        .write_reflection(&edit("noted.md"), &by("anna-login"))
+        .await
+        .unwrap();
+    assert!(noted(&b).contains("anna-login"));
+
+    let hold = b.eng.hold_next_reflection_swap();
+    let eng = b.eng.clone();
+    let run = tokio::spawn(async move {
+        eng.start_reflection_takeover("eng", ShareActor::Owner, "owner")
+            .await
+            .unwrap()
+    });
+    hold.reached().await;
+    run.abort();
+    let _ = run.await;
+    assert!(noted(&b).contains("anna-login"), "not finished yet");
+    let b = restarted_as(b, &mock, HOME).await;
+    b.eng.skip_reflection_restore("eng", true).await.unwrap();
+    assert!(b.folder().join("noted.md").exists());
+    assert!(noted(&b).contains("anna-login"), "the old folder is back");
+
+    let status = b.resolve(BackupChoice::RestoreAgain).await;
+    assert_eq!(status["step"], "done", "{status}");
+    assert!(!b.folder().join("noted.md").exists());
+    assert!(!noted(&b).contains("anna-login"), "{}", noted(&b));
+
+    // A stop at the very end: the edits of the restored folder go with it.
+    b.eng
+        .write_reflection(&edit("later.md"), &by("jordi-login"))
+        .await
+        .unwrap();
+    assert!(noted(&b).contains("jordi-login"));
+    std::fs::write(marker(&b), "{}").unwrap();
+    let b = restarted_as(b, &mock, HOME).await;
+    b.eng.skip_reflection_restore("eng", true).await.unwrap();
+    assert!(!b.folder().join("later.md").exists());
+    assert!(!noted(&b).contains("jordi-login"), "{}", noted(&b));
+}
+
+async fn restarted_as(b: Instance, mock: &Arc<MockProvider>, url: &str) -> Instance {
+    let dir = b.dir.clone();
+    drop(b);
+    instance(&dir, mock.clone(), url).await
 }

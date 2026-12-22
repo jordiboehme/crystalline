@@ -91,7 +91,7 @@ impl Engine {
         }
         match record.step {
             Step::BackupHeld { .. } => {
-                self.put_old_reflection_back(domain, &record).await?;
+                self.put_old_reflection_back(domain, &record, false).await?;
                 Ok(Some(RestoreOutcome::SkippedNotEmpty))
             }
             // Done with the marker still there: it stopped before the last
@@ -275,6 +275,8 @@ impl Engine {
         let Some(mut record) = takeover::read(&dir).map_err(as_refusal)? else {
             return Ok(false);
         };
+        // Whatever is noted by now was edited in the folder that goes away.
+        let replaced = record.step == Step::Done;
         match record.step {
             Step::Restoring | Step::Done => {
                 record.step = Step::BackupHeld {
@@ -286,12 +288,20 @@ impl Engine {
             Step::BackupHeld { .. } => {}
             _ => return Ok(false),
         }
-        self.put_old_reflection_back(domain, &record).await?;
+        self.put_old_reflection_back(domain, &record, replaced)
+            .await?;
         Ok(true)
     }
 
-    /// Give the domain its set-aside folder again and open the gate.
-    async fn put_old_reflection_back(&self, domain: &str, record: &Takeover) -> Result<()> {
+    /// Give the domain its set-aside folder again and open the gate. With
+    /// `drop_editors` the names noted for the next backup go too: they are
+    /// those of the folder this one replaces.
+    async fn put_old_reflection_back(
+        &self,
+        domain: &str,
+        record: &Takeover,
+        drop_editors: bool,
+    ) -> Result<()> {
         let (_, root, dir) = self.origin_spec_for_domain(domain)?;
         if let Some(name) = record.set_aside.clone() {
             require_mounted(domain, &root)?;
@@ -308,6 +318,11 @@ impl Engine {
             let synced = self.sync(Some(domain)).await;
             back?;
             synced?;
+        }
+        // While the gate is closed, so no edit of the old folder is in them.
+        if drop_editors {
+            let noted = self.backup_editors(domain);
+            self.drop_backup_editors(domain, &noted, &BTreeSet::new());
         }
         restore::finish_skipped(&dir)?;
         self.mark_reflection_dirty(domain, BackupCause::Settled);
@@ -341,7 +356,8 @@ impl Engine {
         Ok(self.held_from_backup(domain, spec, &files).await?.1)
     }
 
-    /// `domain`, whose folder is `root`, was unregistered: its record goes,
+    /// `domain`, whose folder is `root`, was unregistered: its record goes
+    /// with the names noted for its next backup,
     /// and the copies of its old folders stay on disk. After a restore that
     /// runs, which still writes the record. A folder that may be half replaced
     /// gets its old files back first, because nobody will be told about it.
@@ -382,6 +398,7 @@ impl Engine {
                 );
             }
         }
+        self.remove_backup_editors(&dir);
         if let Err(e) = takeover::remove(&dir) {
             tracing::warn!(
                 domain = %domain,
