@@ -71,7 +71,7 @@ use crate::changes::{
     ReflectionChangeKind, change_label,
 };
 use crate::collab::session::AgentPeer;
-use crate::domain_view::{DomainView, shown};
+use crate::domain_view::{DomainView, ShadowedFacts, shown};
 use crate::failure_watch::FailureWatch;
 use crate::origin;
 use crate::overlay::{self, EnvOverlay, LoadedConfig};
@@ -1048,6 +1048,9 @@ pub struct Engine {
     // (`Engine::loop_work`). See `Engine::due_detections`.
     #[cfg(any(test, feature = "testing"))]
     due_detections: std::sync::atomic::AtomicU64,
+    // The one permit for the heavy work of the evolve sweeps, and the way to
+    // the blocking pool. See `sweep_gate`.
+    sweep_gate: sweep_gate::SweepGate,
     // How many reads of page texts the page clocks made (one per bulk read
     // or per page). See `Engine::page_text_reads`.
     #[cfg(any(test, feature = "testing"))]
@@ -2805,6 +2808,7 @@ impl Engine {
             reflection_text_loads: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "testing"))]
             due_detections: std::sync::atomic::AtomicU64::new(0),
+            sweep_gate: sweep_gate::SweepGate::default(),
             #[cfg(any(test, feature = "testing"))]
             page_text_reads: std::sync::atomic::AtomicU64::new(0),
             #[cfg(any(test, feature = "testing"))]
@@ -4480,6 +4484,13 @@ impl Engine {
     pub fn due_detections(&self) -> u64 {
         self.due_detections
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What the evolve sweeps of this engine run on the blocking pool, and a
+    /// hook into the start of each piece.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn sweep_watch(&self) -> Arc<SweepWatch> {
+        self.sweep_gate.watch()
     }
 
     /// How many times a caller's visibility was folded since this engine was
@@ -10278,6 +10289,9 @@ mod skill_engrams;
 pub(crate) use skill_engrams::is_skill_text;
 mod skills_catalog;
 mod sources;
+mod sweep_gate;
+#[cfg(any(test, feature = "testing"))]
+pub use sweep_gate::{SweepHook, SweepPiece, SweepWatch};
 mod sync;
 mod threads;
 mod transfer;

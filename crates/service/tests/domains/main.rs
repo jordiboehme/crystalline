@@ -21,6 +21,7 @@ mod domain_settings;
 mod dotted_root;
 mod evolve;
 mod evolve_twins;
+mod evolve_workers;
 mod file_host;
 mod metal_runtime;
 mod read_only_rows;
