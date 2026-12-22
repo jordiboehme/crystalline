@@ -9,6 +9,8 @@ answers. No lease token, agent token or Bedrock key reaches a log line, a record
 import asyncio
 import time
 from collections.abc import Callable, Coroutine
+from contextlib import suppress
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
@@ -63,6 +65,33 @@ class RunResult(Enum):
     """The caller held the run after reading the server's version; nothing was taken."""
     UNBINDABLE = "unbindable"
     """The server is too old to read the domain's name in the run header; nothing was taken."""
+
+
+@dataclass
+class _Tally:
+    """What the log says of one run that took a lease: once, however the run ends."""
+
+    started: datetime
+    meter: Meter = field(default_factory=Meter)
+    told: bool = False
+    """Whether the line with the run's duration and cost is written."""
+
+    def used(self) -> tuple[str, Data]:
+        """What the run took: the words for its sentence, and the fields as numbers."""
+        seconds = (datetime.now(UTC) - self.started).total_seconds()
+        meter = self.meter
+        fields: Data = {
+            "elapsed": f"{seconds:.3f}s",
+            "duration_s": round(seconds, 3),
+            "cost_usd": float(meter.cost) if meter.cost_error is None else None,
+            "cost_error": meter.cost_error,
+            "requests": meter.requests,
+            "input_tokens": meter.input_tokens,
+            "output_tokens": meter.output_tokens,
+            "cache_read_tokens": meter.cache_read_tokens,
+            "cache_write_tokens": meter.cache_write_tokens,
+        }
+        return f"after {log.lasted(seconds)}, {meter.cost_text()}", fields
 
 
 async def _unless_stopped[T](
@@ -157,7 +186,7 @@ async def run_one(
             domain=domain,
             note=grant.note,
         )
-    started = datetime.now(UTC)
+    tally = _Tally(started=datetime.now(UTC))
     lease = Lease(ctl, loop, domain, grant)
     log.event(
         "lease_taken",
@@ -177,7 +206,7 @@ async def run_one(
         disallowed_tools=setup.disallowed_tools,
         lease=lease,
         share_refused=grant.share_refused,
-        started=started,
+        tally=tally,
     )
     # Nothing holds the token any more; one per run would otherwise pile up for good. When
     # the run raised, it stays redacted: the caller may log what was raised.
@@ -196,7 +225,7 @@ async def _with_lease(
     disallowed_tools: list[str],
     lease: Lease,
     share_refused: str | None,
-    started: datetime,
+    tally: _Tally,
 ) -> RunResult:
     """Everything after the take: each path reaches the record, or the release."""
     s = settings.loops[loop]
@@ -204,7 +233,7 @@ async def _with_lease(
     # not going to share anyway.
     if s.share and share_refused is not None:
         return await _fail_and_record(
-            lease, loop, domain, started, share_refused, stopping
+            lease, loop, domain, tally, share_refused, stopping
         )
 
     renewer = _Renewer(lease, loop, domain)
@@ -223,7 +252,7 @@ async def _with_lease(
             await renewer.stop()
             why = model_failure(e) or Failure(log.error_text(e))
             return await _fail_and_record(
-                lease, loop, domain, started, why.reason, stopping, **why.fields
+                lease, loop, domain, tally, why.reason, stopping, **why.fields
             )
         result = await _run_and_finish(
             loop,
@@ -234,12 +263,14 @@ async def _with_lease(
             toolset,
             lease,
             renewer,
-            started,
+            tally,
             stopping,
             settings.transcript,
             settings.aws_region,
         )
-    except BaseException:
+    except BaseException as e:
+        # Before anything is awaited: this task may be cancelled again.
+        _tell_cut_short(loop, domain, s, settings.aws_region, tally, e)
         # Not a path run.rs has: a bug here, or the caller cancelled this run. The lease
         # must not wait 5 minutes to go stale. Its token stays redacted: the caller may log
         # what was raised.
@@ -248,22 +279,6 @@ async def _with_lease(
         raise
     await renewer.stop()
     return result
-
-
-def _used(started: datetime, meter: Meter) -> tuple[str, Data]:
-    """What a run took: the words for its sentence, and the fields as numbers."""
-    seconds = (datetime.now(UTC) - started).total_seconds()
-    fields: Data = {
-        "elapsed": f"{seconds:.3f}s",
-        "duration_s": round(seconds, 3),
-        "cost_usd": float(meter.cost) if meter.cost_known else None,
-        "requests": meter.requests,
-        "input_tokens": meter.input_tokens,
-        "output_tokens": meter.output_tokens,
-        "cache_read_tokens": meter.cache_read_tokens,
-        "cache_write_tokens": meter.cache_write_tokens,
-    }
-    return f"after {log.lasted(seconds)}, {meter.cost_text()}", fields
 
 
 async def _run_and_finish(
@@ -275,7 +290,7 @@ async def _run_and_finish(
     toolset: AbstractToolset[None],
     lease: Lease,
     renewer: _Renewer,
-    started: datetime,
+    tally: _Tally,
     stopping: asyncio.Event,
     transcript: bool,
     region: str,
@@ -286,12 +301,19 @@ async def _run_and_finish(
         loop=loop.value,
         domain=domain,
     )
-    # Made here: a stop or a lost lease cancels the agent, and what it returns is lost.
-    meter = Meter()
     ended, last, session = await _run_agent(
-        loop, domain, s, prompt, model, toolset, renewer, stopping, transcript, meter
+        loop,
+        domain,
+        s,
+        prompt,
+        model,
+        toolset,
+        renewer,
+        stopping,
+        transcript,
+        tally.meter,
     )
-    took, used = _used(started, meter)
+    took, used = tally.used()
 
     # run.rs: run_one
     summary = parse_run_summary(last) if last is not None else None
@@ -337,6 +359,7 @@ async def _run_and_finish(
         # The run's own `elapsed`, not the one of the step that failed.
         **{**ended.fields, **used},
     )
+    tally.told = True
 
     async def finish() -> tuple[bool, Data | Exception]:
         share_failed = False
@@ -346,7 +369,7 @@ async def _run_and_finish(
         # cap never cuts it.
         recorded_summary = f"{RUN_NOT_SHARED}\n\n{text}" if share_failed else text
         report: Data = {
-            "started_at": started.isoformat(),
+            "started_at": tally.started.isoformat(),
             "outcome": outcome,
             "done": done,
             "summary": recorded_summary,
@@ -400,6 +423,46 @@ async def _run_and_finish(
         done=done,
     )
     return RunResult.RECORDED_FAILED if outcome == "failed" else RunResult.RECORDED_OK
+
+
+def _tell_cut_short(
+    loop: Loop,
+    domain: str,
+    s: LoopSettings,
+    region: str,
+    tally: _Tally,
+    e: BaseException,
+) -> None:
+    """The `run_outcome` of a run that `e` ends before it had its line; never raises.
+
+    The caller raises `e` on, and whoever catches it logs its text.
+    """
+    if tally.told:
+        return
+    level: log.Level = "ERROR"
+    # Not an EndKind: `judge` never sees such a run, and nothing is recorded.
+    ended = "crashed"
+    why = f"the run crashed, which is a bug: {type(e).__name__}"
+    if isinstance(e, asyncio.CancelledError):
+        level, ended = "WARN", EndKind.STOPPED.value
+        why = "the run was cancelled before it was over"
+    with suppress(Exception):
+        took, used = tally.used()
+        log.event(
+            "run_outcome",
+            f"the {loop.value} run on {domain} ended: failed, {took} - {why}",
+            level=level,
+            loop=loop.value,
+            domain=domain,
+            ended=ended,
+            detail=why,
+            outcome="failed",
+            done=0,
+            failure_kind=None,
+            region=region,
+            model=s.model_id,
+            **used,
+        )
 
 
 def _lease_lost(loop: Loop, domain: str, why: str, **fields: Any) -> None:
@@ -560,15 +623,14 @@ async def _fail_and_record(
     lease: Lease,
     loop: Loop,
     domain: str,
-    started: datetime,
+    tally: _Tally,
     reason: str,
     stopping: asyncio.Event,
     **fields: Any,
 ) -> RunResult:
     """Record a run that could not start as failed (run.rs: Lease::fail_and_err)."""
-    # The lease was taken for nothing, and the server backs the domain off. No agent ran, so
-    # nothing was used.
-    took, used = _used(started, Meter())
+    # The lease was taken for nothing, and the server backs the domain off.
+    took, used = tally.used()
     log.event(
         "run_not_started",
         f"the {loop.value} run on {domain} could not start ({took}): {reason}",
@@ -578,8 +640,9 @@ async def _fail_and_record(
         reason=reason,
         **{**fields, **used},
     )
+    tally.told = True
     report: Data = {
-        "started_at": started.isoformat(),
+        "started_at": tally.started.isoformat(),
         "outcome": "failed",
         "done": 0,
         "summary": f"The run could not start: {reason}",

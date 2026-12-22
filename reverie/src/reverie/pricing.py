@@ -13,6 +13,7 @@ from genai_prices import calc_price
 from genai_prices.data_snapshot import get_snapshot
 from pydantic_ai.usage import RequestUsage, RunUsage
 
+from reverie import failure
 from reverie.config import ConfigError, LoopSettings
 
 PROVIDER = "bedrock"
@@ -50,6 +51,17 @@ class Price:
         return (input_cost + usage.output_tokens * self.own_output_per_mtok) / _MTOK
 
 
+# Why the cost of a run is unknown, as its log line says it.
+NO_PRICE = "no price known for the model"
+NO_COUNTS = "no token counts in the answer"
+
+
+def pricing_failed(e: Exception) -> str:
+    """The reason for a price that raised: the types only, never the library's text."""
+    *_, (_, types) = failure.chain(e)
+    return f"pricing failed ({types})"
+
+
 @dataclass
 class Meter:
     """What one run used so far, the sum over the model's answers.
@@ -66,8 +78,10 @@ class Meter:
     cache_write_tokens: int = 0
     cost: Decimal = Decimal(0)
     """In USD, of the answers that had a price."""
-    cost_known: bool = True
-    """Whether `cost` holds every answer."""
+    cost_error: str | None = None
+    """Why `cost` does not hold every answer, the first reason; None while it does."""
+    no_price: str = NO_PRICE
+    """The reason for an answer that is added without a price."""
 
     def add(self, usage: RequestUsage, price: Price | None) -> None:
         """Count one answer; raises what the pricing raises, with the tokens counted.
@@ -81,16 +95,24 @@ class Meter:
         self.output_tokens += usage.output_tokens
         self.cache_read_tokens += usage.cache_read_tokens
         self.cache_write_tokens += usage.cache_write_tokens
-        known, self.cost_known = self.cost_known, False
-        if price is None:
-            return
-        self.cost += price.cost(usage)
-        # An answer that told no usage is priced as if it had used nothing.
-        self.cost_known = known and not usage.unmeasured_requests
+        error = None
+        try:
+            if price is None:
+                error = self.no_price
+            else:
+                self.cost += price.cost(usage)
+                if usage.unmeasured_requests:
+                    # Priced as if it had used nothing.
+                    error = NO_COUNTS
+        except Exception as e:
+            error = pricing_failed(e)
+            raise
+        finally:
+            self.cost_error = self.cost_error or error
 
     def cost_text(self) -> str:
         """The cost in the words of a log sentence."""
-        if not self.cost_known:
+        if self.cost_error is not None:
             return "cost unknown"
         if self.requests == 0:
             return "no cost"

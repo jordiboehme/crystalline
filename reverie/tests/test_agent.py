@@ -561,7 +561,7 @@ async def test_an_error_while_pricing_ends_no_run_without_a_cap(
     s = loop_settings(model_id=KNOWN_MODEL)
     result = await run(fake, script, settings=s, meter=meter)
     assert result.ended.kind is EndKind.EXITED_OK
-    assert not meter.cost_known
+    assert meter.cost_error == "pricing failed (RuntimeError)"
     assert (meter.requests, meter.input_tokens, meter.output_tokens) == (2, 2000, 20)
 
 
@@ -576,7 +576,8 @@ async def test_an_error_while_pricing_ends_a_run_with_a_cap(
     result = await run(fake, script, settings=s, meter=meter)
     assert result.ended.kind is EndKind.EXITED_ERROR
     assert "the price data is broken" in result.ended.detail
-    assert meter.requests == 1 and not meter.cost_known
+    assert meter.requests == 1
+    assert meter.cost_error == "pricing failed (RuntimeError)"
 
 
 async def test_a_price_lookup_that_fails_ends_no_run_without_a_cap(
@@ -590,7 +591,8 @@ async def test_a_price_lookup_that_fails_ends_no_run_without_a_cap(
     meter = Meter()
     result = await run(fake, Script([[TextPart(SUMMARY)]]), meter=meter)
     assert result.ended.kind is EndKind.EXITED_OK
-    assert meter.requests == 1 and not meter.cost_known
+    assert meter.requests == 1
+    assert meter.cost_error == "pricing failed (RuntimeError)"
 
 
 # --- the model ------------------------------------------------------------

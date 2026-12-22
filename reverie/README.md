@@ -483,13 +483,15 @@ Fields that say why something failed:
 
 Every run that took a lease writes one line with its duration and its cost: `run_outcome`, or `run_not_started` when the
 agent could not start. The sentence says both, for example "the evolve run on team ended: done, 3 items, after 4m 12s,
-about $0.42". Only a run that ended with an unexpected error (`run_error`) or that was still going when the stop budget
-ran out (`stop_slow`) can be without it. The fields are numbers, so a log viewer can add them up:
+about $0.42". A run that broke with an unexpected error has the line too, with `ended` `crashed`, and `run_error`
+follows it. So does a run that was still going when the stop budget ran out (`stop_slow`), with `ended` `stopped` and
+"the run was cancelled before it was over". The fields are numbers, so a log viewer can add them up:
 
 | Field | Meaning |
 |---|---|
 | `duration_s` | The seconds from the lease to the end of the agent, without the share and the record. `elapsed` is the same time as text. |
 | `cost_usd` | The cost in US dollars, or null when it is unknown. |
+| `cost_error` | Why the cost is unknown, else null: `no price known for the model`, `no token counts in the answer`, or `pricing failed` with the names of the Python exceptions. |
 | `requests` | How many answers the model gave. |
 | `input_tokens` | All input tokens, with the cache reads and the cache writes. Bedrock counts these apart, and the runner adds them up. |
 | `cache_read_tokens`, `cache_write_tokens` | The part of `input_tokens` that was read from the cache or written to it. |

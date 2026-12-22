@@ -416,6 +416,16 @@ async def test_bedrocks_cache_tokens_are_part_of_the_input(
     )
 
 
+async def test_an_answer_without_token_counts_has_no_known_cost(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with FakeAWS(text=SUMMARY, counts=False) as aws:
+        line, _, _ = await run_outcome(aws, monkeypatch, capsys)
+    assert line["outcome"] == "done" and "cost unknown" in line["message"]
+    assert (line["requests"], line["cost_usd"]) == (1, None)
+    assert line["cost_error"] == "no token counts in the answer"
+
+
 async def test_the_key_never_shows_when_bedrock_refuses_it(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

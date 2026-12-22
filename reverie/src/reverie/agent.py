@@ -408,13 +408,16 @@ def _last_model_text(messages: list[ModelMessage]) -> str | None:
     return None
 
 
-def _price(s: LoopSettings, cap: Decimal | None) -> pricing.Price | None:
+def _price(
+    s: LoopSettings, cap: Decimal | None, meter: pricing.Meter
+) -> pricing.Price | None:
     """The price of the run's model; only a run with a cap fails when the lookup does."""
     try:
         return pricing.price_for(s.model_id, s)
-    except Exception:
+    except Exception as e:
         if cap is not None:
             raise
+        meter.no_price = pricing.pricing_failed(e)
         return None
 
 
@@ -456,7 +459,7 @@ async def run_agent(
     its text, redacted, and the names of the tools it called.
     """
     cap = Decimal(str(s.max_cost_usd)) if s.max_cost_usd is not None else None
-    price = _price(s, cap)
+    price = _price(s, cap, meter)
     if cap is not None and price is None:
         return _broken(f"no price is known for the model {s.model_id!r}")
 

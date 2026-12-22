@@ -8,7 +8,8 @@ model takes the next step of `script`, the last one again and again:
 - `"cut"`: the connection is closed without an answer;
 - `(status, code, message)`: an AWS error.
 
-`cache` holds the cache fields of an answer's usage, such as `cacheReadInputTokens`.
+`cache` holds the cache fields of an answer's usage, such as `cacheReadInputTokens`. Without `counts`
+a streamed answer ends before its usage.
 """
 
 import json
@@ -48,12 +49,14 @@ class FakeAWS:
         stop: str = "end_turn",
         sts: tuple[int, str, str] | None = None,
         cache: dict[str, int] | None = None,
+        counts: bool = True,
     ) -> None:
         self.script = list(script) or ["text"]
         self.text = text
         self.stop = stop
         self.sts = sts
         self.cache = cache or {}
+        self.counts = counts
         self.paths: list[str] = []
         self.bodies: list[dict[str, Any]] = []
         self.asked = threading.Event()
@@ -113,6 +116,8 @@ class FakeAWS:
                     _frame("messageStop", {"stopReason": fake.stop}),
                     _frame("metadata", {"usage": usage, "metrics": {"latencyMs": 1}}),
                 ]
+                if not fake.counts:
+                    frames.pop()
                 kind = "application/vnd.amazon.eventstream"
                 self._answer(200, b"".join(frames), kind)
 
